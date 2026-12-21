@@ -1,5 +1,6 @@
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage } from './_all';
 import type { Translations } from './_types';
+import type { TranslationsEn } from './translations/en';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
 import { getLocaleBundleRevision, hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
 import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
@@ -30,7 +31,9 @@ type TranslationValueAtPath<T, Key extends string> = Key extends `${infer Head}.
         ? NonNullable<T[Key]>
         : never;
 
-type HostTranslationKey = TranslationKeyFromStructure<Translations>;
+// Keys come from the English source type. Walking the locale shape instead instantiates it for every node,
+// which brings the catalog to the compiler's instantiation limit; the key set is the same.
+type HostTranslationKey = TranslationKeyFromStructure<TranslationsEn>;
 export type TranslationKey = HostTranslationKey | BundledPluginTranslationKey;
 
 type HostTranslationParams<K extends HostTranslationKey> =
