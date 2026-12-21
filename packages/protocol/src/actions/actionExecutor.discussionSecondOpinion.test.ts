@@ -391,6 +391,24 @@ describe('Second opinion canonical Action composition', () => {
       content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}` }] } });
   });
 
+  it.each([
+    ['discussion.create', 'create'], ['discussion.invite', 'invite'], ['discussion.post', 'ask'],
+  ] as const)('yields to an approval on its %s child instead of reading it as output or skipping it', async (childId, stage) => {
+    const f = fixture();
+    const waived = ['discussion.second_opinion.start', 'discussion.create', 'discussion.invite', 'discussion.post',
+      'session.access.grant.set', 'session.transcript.get', 'session.spawn_new'].filter(id => id !== childId);
+    const context = { ...f.context, surface: 'cli' as const, bypassApprovals: false,
+      actionCaller: { kind: 'host' as const }, runtimeAccountId: 'alice', actionRequestId: `cli-${childId}`, actionsSettings: normalizeActionsSettingsV1({ v: 1,
+      approvalWaivedSurfaces: Object.fromEntries(waived.map(id => [id, ['cli']])),
+      actions: { [childId]: { approvalRequiredSurfaces: ['cli'] } } }) };
+    const result = await f.executor.execute('discussion.second_opinion.start',
+      { ...request, intent: 'ask', confirmedPreview: f.preview() }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+      result: { status: 'pending', stage, errorCode: 'approval_required' } });
+    expect(f.approvals.at(-1)).toMatchObject({ actionId: childId });
+    expect(f.posts).toEqual([]);
+  });
+
   it('honors the previewed source grant for a prospective person', async () => {
     const f = fixture({ needsGrant: true, discussionSourceGap: true });
     const input = { ...request, participants: [{ kind: 'account', accountId: 'bob' }] };
