@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
 import {
     AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
-    AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema,
+    AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema,
 } from "@happier-dev/protocol/automations/automationApiV3";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
@@ -16,13 +16,15 @@ import { sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentE
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { automationRoutes } from "./automationRoutes";
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
+
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
 function workflowRecipe(kind: "session" | "detached_run") {
     return JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
@@ -37,11 +39,50 @@ describe("Automation current transport and retained 0.2 data", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-current-automation-transport-",
+            initAuth: true,
             env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1" },
         });
     }, 120_000);
 
     afterAll(async () => await harness.close());
+
+    it("accepts PARITY's bodyless authenticated Run now and replays its admitted Run once", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "PARITY bodyless", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+            triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: false, everyMs: 60_000 } },
+        } });
+        const token = await createAccountTokenForTests(account.id, {
+            kind: "account", authority: "present_user", signIn: "new",
+        });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const request = {
+                method: "POST" as const, url: `/v3/automations/${automation.id}/run-now`,
+                headers: { authorization: `Bearer ${token}`,
+                    "idempotency-key": "parity-1216-disabled-trigger-native-diagnosis",
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+            };
+            const response = await app.inject(request);
+            expect(response.statusCode, response.body).toBe(200);
+            const first = AutomationV3RunMutationResponseSchema.parse(response.json());
+            expect(first.workflowRun?.workflowRunId).toBe(first.run.id);
+            const replay = await app.inject(request);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(first.run.id);
+            const invalid = await app.inject({ ...request, payload: { unrelated: true } });
+            expect(invalid.statusCode, invalid.body).toBe(400);
+            expect(invalid.json()).toEqual({ error: "invalid-params" });
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        }, { authentication: "real" });
+    });
 
     it.each(["session", "detached_run"] as const)("preserves the revoked Machine refusal for Workflow Run now with a %s target", async kind => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
