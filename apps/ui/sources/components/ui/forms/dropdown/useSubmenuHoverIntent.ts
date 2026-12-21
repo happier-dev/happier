@@ -68,6 +68,7 @@ export function useSubmenuHoverIntent(
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = null;
     pendingHoverIdRef.current = null;
+    waitingHoverRef.current = null;
   }, []);
   React.useEffect(() => clear, [clear]);
   React.useEffect(() => {

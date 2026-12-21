@@ -34,3 +34,33 @@ it('opens no submenu for the row under a resting pointer until the pointer moves
     expect(open).toHaveBeenCalledOnce();
     await act(async () => { root.unmount(); });
 });
+
+it('discards the resting row hover when the pointer leaves the menu', async () => {
+    vi.useFakeTimers();
+    let intent: SubmenuHoverIntent | null = null;
+    function Menu() {
+        intent = useSubmenuHoverIntent({ activeItemId: null, enabled: true, closeSubmenu: () => {} });
+        return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    await act(async () => { root.render(<Menu />); });
+    const open = vi.fn();
+
+    try {
+        act(() => { intent!.hoverItem('workflows', open); });
+        // The first move is the event that leaves the menu. Move again over the page outside it.
+        act(() => {
+            move(552, 529);
+            intent!.scheduleClose();
+            move(560, 525);
+            vi.advanceTimersByTime(1000);
+        });
+        expect(open).not.toHaveBeenCalled();
+
+        // The same submenu remains available when the pointer intentionally returns to its row.
+        act(() => { move(548, 531); intent!.hoverItem('workflows', open); vi.advanceTimersByTime(1000); });
+        expect(open).toHaveBeenCalledOnce();
+    } finally {
+        await act(async () => { root.unmount(); });
+    }
+});
