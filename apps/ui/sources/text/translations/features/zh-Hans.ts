@@ -19317,6 +19317,9 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 nobody: '无人',
                 fromJoining: '加入后',
                 earlierToo: '包括之前',
+                browserAllow: "允许",
+                browserCaptureOnly: "仅捕获",
+                browserDeny: "阻止",
             },
             consequence: {
                 sessionsPrivate: "以私密开始；每个人自己选择与此团队共享什么。",
@@ -19328,6 +19331,9 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 outsideAnyone: "能共享会话的人也可以在此团队之外共享。",
                 outsideAdmins: "只有此团队的管理员可以在外部共享会话。",
                 outsideNobody: "会话不能在此团队之外共享。",
+                browserAllow: "团队策略允许通过扩展程序捕获内容和控制标签页。",
+                browserCaptureOnly: "团队策略允许通过扩展程序捕获内容，但禁止控制标签页。",
+                browserDeny: "团队策略禁止通过扩展程序捕获内容和控制标签页。",
                 historyFromJoining: "从加入时起共享给此团队的会话。",
                 historyEarlier: "也包括加入前共享给此团队的会话。",
                 groupHistoryFromJoining: "加入后共享给此群组的会话。",
@@ -19336,6 +19342,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             externalSharingSection: "向团队外共享",
             sharingOutsideTeam: "向此团队外共享",
             historyDefaultSection: "新成员可见内容",
+            browserExtensionSection: "个人浏览器",
             saved: '已保存',
             memberDefaults: {
                 title: "成员默认值",

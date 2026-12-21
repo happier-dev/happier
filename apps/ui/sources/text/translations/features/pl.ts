@@ -19469,6 +19469,9 @@ const polish: TeamsTranslationRoot = {
                 nobody: 'Nikt',
                 fromJoining: 'Od dołączenia',
                 earlierToo: 'Także wcześniejsze',
+                browserAllow: "Zezwól",
+                browserCaptureOnly: "Tylko przechwytywanie",
+                browserDeny: "Zablokuj",
             },
             consequence: {
                 sessionsPrivate: "Zaczynają jako prywatne; każdy wybiera, co udostępnia temu zespołowi.",
@@ -19480,6 +19483,9 @@ const polish: TeamsTranslationRoot = {
                 outsideAnyone: "Kto może udostępnić sesję, może ją też udostępnić poza tym zespołem.",
                 outsideAdmins: "Tylko administratorzy tego zespołu mogą udostępnić sesję na zewnątrz.",
                 outsideNobody: "Sesji nie można udostępniać poza tym zespołem.",
+                browserAllow: "Zasady zespołu zezwalają na przechwytywanie i sterowanie kartami przez rozszerzenie.",
+                browserCaptureOnly: "Zasady zespołu zezwalają na przechwytywanie przez rozszerzenie. Sterowanie kartami jest zablokowane.",
+                browserDeny: "Zasady zespołu blokują przechwytywanie i sterowanie kartami przez rozszerzenie.",
                 historyFromJoining: "Sesje udostępnione temu zespołowi od dołączenia.",
                 historyEarlier: "Także sesje udostępnione temu zespołowi przed dołączeniem.",
                 groupHistoryFromJoining: "Sesje udostępnione tej grupie od dołączenia.",
@@ -19488,6 +19494,7 @@ const polish: TeamsTranslationRoot = {
             externalSharingSection: "Udostępnianie poza zespołem",
             sharingOutsideTeam: "Udostępnianie poza tym zespołem",
             historyDefaultSection: "Nowi członkowie widzą",
+            browserExtensionSection: "Osobista przeglądarka",
             saved: 'Zapisano',
             memberDefaults: {
                 title: "Domyślne dla członków",

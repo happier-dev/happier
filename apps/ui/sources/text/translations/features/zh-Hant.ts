@@ -19337,6 +19337,9 @@ const traditionalChinese: TeamsTranslationRoot = {
                 nobody: '無人',
                 fromJoining: '加入後',
                 earlierToo: '包含之前',
+                browserAllow: "允許",
+                browserCaptureOnly: "僅擷取",
+                browserDeny: "封鎖",
             },
             consequence: {
                 sessionsPrivate: "以私人開始；每個人自行選擇與此團隊共用什麼。",
@@ -19348,6 +19351,9 @@ const traditionalChinese: TeamsTranslationRoot = {
                 outsideAnyone: "能共用工作階段的人也可以在此團隊之外共用。",
                 outsideAdmins: "只有此團隊的管理員可以在外部共用工作階段。",
                 outsideNobody: "工作階段無法在此團隊之外共用。",
+                browserAllow: "團隊原則允許透過擴充功能擷取內容和控制分頁。",
+                browserCaptureOnly: "團隊原則允許透過擴充功能擷取內容，但禁止控制分頁。",
+                browserDeny: "團隊原則禁止透過擴充功能擷取內容和控制分頁。",
                 historyFromJoining: "從加入時起共用給此團隊的工作階段。",
                 historyEarlier: "也包含加入前共用給此團隊的工作階段。",
                 groupHistoryFromJoining: "加入後共用給此群組的工作階段。",
@@ -19356,6 +19362,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             externalSharingSection: "向團隊外共用",
             sharingOutsideTeam: "向此團隊外共用",
             historyDefaultSection: "新成員可見內容",
+            browserExtensionSection: "個人瀏覽器",
             saved: '已儲存',
             memberDefaults: {
                 title: "成員預設值",

@@ -663,6 +663,9 @@ export const english = {
                 nobody: 'Nobody',
                 fromJoining: 'From joining',
                 earlierToo: 'Earlier too',
+                browserAllow: "Allow",
+                browserCaptureOnly: "Capture only",
+                browserDeny: "Block",
             },
             consequence: {
                 sessionsPrivate: "Start private; each person chooses what to share with this Team.",
@@ -674,6 +677,9 @@ export const english = {
                 outsideAnyone: "Anyone who can share a session may also share it outside this Team.",
                 outsideAdmins: "Only this Team’s admins can share a session outside it.",
                 outsideNobody: "Sessions can’t be shared outside this Team.",
+                browserAllow: "Team policy allows capture and tab control through the companion extension.",
+                browserCaptureOnly: "Team policy allows capture through the companion extension. Tab control is blocked.",
+                browserDeny: "Team policy blocks capture and tab control through the companion extension.",
                 historyFromJoining: "Sessions shared with this Team from when they join.",
                 historyEarlier: "Sessions shared with this Team before they joined, too.",
                 groupHistoryFromJoining: "Sessions shared with this Group from when they join.",
@@ -682,6 +688,7 @@ export const english = {
             externalSharingSection: "Sharing outside the Team",
             sharingOutsideTeam: "Sharing outside this Team",
             historyDefaultSection: "New members see",
+            browserExtensionSection: "Personal browser",
             saved: 'Saved',
             memberDefaults: {
                 title: "Defaults for members",

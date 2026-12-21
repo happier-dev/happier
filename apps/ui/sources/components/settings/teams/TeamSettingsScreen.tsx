@@ -33,7 +33,11 @@ import {
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
-import { DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1 } from '@happier-dev/protocol/browser/policy/v1';
+import {
+    BrowserUserBrowserExtensionPolicyV1Schema,
+    DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
+    type BrowserUserBrowserExtensionPolicyV1,
+} from '@happier-dev/protocol/browser/policy/v1';
 import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
@@ -50,6 +54,7 @@ import { teamMutationFailureLabel } from './teamMutationPresentation';
 import { useEditedMetadataDraft } from './useEditedMetadataDraft';
 import { teamSignInFailureAction } from './useTeamReadFailureAction';
 import {
+    browserExtensionPolicyOption,
     externalSharingConsequence,
     externalSharingLabel,
     historyConsequence,
@@ -393,6 +398,10 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
     const canEdit = context.team.capabilities.managePolicy && context.canMutate && !busy;
     // Nobody changes an archived Team, and a viewer without the capability never could.
     const readOnly = !context.team.capabilities.managePolicy || context.archived;
+    const browserExtensionPolicy = policy.userBrowserExtension ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
+    const browserExtensionOptions = BrowserUserBrowserExtensionPolicyV1Schema.options.map((option) =>
+        browserExtensionPolicyOption(option));
+    const browserExtensionChoice = browserExtensionOptions.find((option) => option.id === browserExtensionPolicy);
 
     const patch = React.useCallback(async (
         next: Parameters<typeof setTeamPolicy>[0] extends infer P
@@ -424,7 +433,7 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
         value: TeamPolicyField[K],
     ) => {
         const current = field === 'userBrowserExtension'
-            ? policy.userBrowserExtension ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension
+            ? browserExtensionPolicy
             : policy[field];
         if (!canEdit || current === value) return;
         void patch({ [field]: value } as Pick<TeamPolicyField, K>);
@@ -489,6 +498,15 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
                             mode="info"
                             showChevron={false}
                         />
+                        <Item
+                            testID="team-settings-browser-extension"
+                            title={t('teams.settings.browserExtensionSection')}
+                            subtitle={browserExtensionChoice?.description}
+                            subtitleLines={0}
+                            detail={browserExtensionChoice?.label}
+                            mode="info"
+                            showChevron={false}
+                        />
                     </>
                 ) : (
                     <>
@@ -544,6 +562,16 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
                             onChange={(option) => choose('defaultSessionHistoryAccess', option)}
                             disabled={!canEdit}
                             testIDPrefix="team-settings-history-default"
+                        />
+                        <SegmentedChoiceItem<BrowserUserBrowserExtensionPolicyV1>
+                            testID="team-settings-browser-extension"
+                            title={t('teams.settings.browserExtensionSection')}
+                            subtitleLines={0}
+                            options={browserExtensionOptions}
+                            value={browserExtensionPolicy}
+                            onChange={(option) => choose('userBrowserExtension', option)}
+                            disabled={!canEdit}
+                            testIDPrefix="team-settings-browser-extension"
                         />
                     </>
                 )}

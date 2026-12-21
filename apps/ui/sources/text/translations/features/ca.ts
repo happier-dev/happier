@@ -19455,6 +19455,9 @@ const catalan: TeamsTranslationRoot = {
                 nobody: 'Ningú',
                 fromJoining: 'Des que entren',
                 earlierToo: 'També abans',
+                browserAllow: "Permet",
+                browserCaptureOnly: "Només captura",
+                browserDeny: "Bloca",
             },
             consequence: {
                 sessionsPrivate: "Comencen privades; cada persona tria què comparteix amb aquest equip.",
@@ -19466,6 +19469,9 @@ const catalan: TeamsTranslationRoot = {
                 outsideAnyone: "Qui pot compartir una sessió també la pot compartir fora d’aquest equip.",
                 outsideAdmins: "Només els administradors d’aquest equip poden compartir una sessió fora.",
                 outsideNobody: "Les sessions no es poden compartir fora d’aquest equip.",
+                browserAllow: "La política de l’equip permet capturar i controlar pestanyes amb l’extensió.",
+                browserCaptureOnly: "La política de l’equip permet capturar amb l’extensió. El control de pestanyes està blocat.",
+                browserDeny: "La política de l’equip bloca la captura i el control de pestanyes amb l’extensió.",
                 historyFromJoining: "Sessions compartides amb aquest equip des que hi entren.",
                 historyEarlier: "També sessions compartides amb aquest equip abans que hi entressin.",
                 groupHistoryFromJoining: "Sessions compartides amb aquest grup des que hi entren.",
@@ -19474,6 +19480,7 @@ const catalan: TeamsTranslationRoot = {
             externalSharingSection: "Compartició fora de l’equip",
             sharingOutsideTeam: "Compartició fora d’aquest equip",
             historyDefaultSection: "Els membres nous veuen",
+            browserExtensionSection: "Navegador personal",
             saved: 'Desat',
             memberDefaults: {
                 title: "Valors per defecte per als membres",

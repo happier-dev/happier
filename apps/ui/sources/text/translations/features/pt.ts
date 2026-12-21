@@ -19427,6 +19427,9 @@ const portuguese: TeamsTranslationRoot = {
                 nobody: 'Ninguém',
                 fromJoining: 'Desde a entrada',
                 earlierToo: 'Também antes',
+                browserAllow: "Permitir",
+                browserCaptureOnly: "Só captura",
+                browserDeny: "Bloquear",
             },
             consequence: {
                 sessionsPrivate: "Começam privadas; cada pessoa escolhe o que partilha com esta equipa.",
@@ -19438,6 +19441,9 @@ const portuguese: TeamsTranslationRoot = {
                 outsideAnyone: "Quem pode partilhar uma sessão também a pode partilhar fora desta equipa.",
                 outsideAdmins: "Só os administradores desta equipa podem partilhar uma sessão para fora.",
                 outsideNobody: "As sessões não podem ser partilhadas fora desta equipa.",
+                browserAllow: "A política da equipa permite capturar e controlar separadores através da extensão.",
+                browserCaptureOnly: "A política da equipa permite capturar através da extensão. O controlo dos separadores está bloqueado.",
+                browserDeny: "A política da equipa bloqueia a captura e o controlo dos separadores através da extensão.",
                 historyFromJoining: "Sessões partilhadas com esta equipa desde que entram.",
                 historyEarlier: "Também sessões partilhadas com esta equipa antes de entrarem.",
                 groupHistoryFromJoining: "Sessões partilhadas com este grupo desde que entram.",
@@ -19446,6 +19452,7 @@ const portuguese: TeamsTranslationRoot = {
             externalSharingSection: "Partilhar fora da equipa",
             sharingOutsideTeam: "Partilhar fora desta equipa",
             historyDefaultSection: "Os novos membros veem",
+            browserExtensionSection: "Navegador pessoal",
             saved: 'Guardado',
             memberDefaults: {
                 title: "Predefinições para membros",

@@ -19251,6 +19251,9 @@ const german: TeamsTranslationRoot = {
                 nobody: 'Niemand',
                 fromJoining: 'Ab Beitritt',
                 earlierToo: 'Auch frühere',
+                browserAllow: "Erlauben",
+                browserCaptureOnly: "Nur erfassen",
+                browserDeny: "Sperren",
             },
             consequence: {
                 sessionsPrivate: "Privat starten; jede Person wählt, was sie mit diesem Team teilt.",
@@ -19262,6 +19265,9 @@ const german: TeamsTranslationRoot = {
                 outsideAnyone: "Wer eine Sitzung teilen kann, darf sie auch außerhalb dieses Teams teilen.",
                 outsideAdmins: "Nur Admins dieses Teams können eine Sitzung außerhalb teilen.",
                 outsideNobody: "Sitzungen können nicht außerhalb dieses Teams geteilt werden.",
+                browserAllow: "Die Teamrichtlinie erlaubt das Erfassen und Steuern von Tabs über die Erweiterung.",
+                browserCaptureOnly: "Die Teamrichtlinie erlaubt das Erfassen über die Erweiterung. Die Tab-Steuerung ist gesperrt.",
+                browserDeny: "Die Teamrichtlinie sperrt das Erfassen und Steuern von Tabs über die Erweiterung.",
                 historyFromJoining: "Mit diesem Team geteilte Sitzungen ab ihrem Beitritt.",
                 historyEarlier: "Auch Sitzungen, die vor ihrem Beitritt mit diesem Team geteilt wurden.",
                 groupHistoryFromJoining: "Mit dieser Gruppe geteilte Sitzungen ab ihrem Beitritt.",
@@ -19270,6 +19276,7 @@ const german: TeamsTranslationRoot = {
             externalSharingSection: "Teilen außerhalb des Teams",
             sharingOutsideTeam: "Teilen außerhalb dieses Teams",
             historyDefaultSection: "Neue Mitglieder sehen",
+            browserExtensionSection: "Persönlicher Browser",
             saved: 'Gespeichert',
             memberDefaults: {
                 title: "Standards für Mitglieder",

@@ -19517,6 +19517,9 @@ const french: TeamsTranslationRoot = {
                 nobody: 'Personne',
                 fromJoining: 'Depuis l’arrivée',
                 earlierToo: 'Aussi avant',
+                browserAllow: "Autoriser",
+                browserCaptureOnly: "Capture seule",
+                browserDeny: "Bloquer",
             },
             consequence: {
                 sessionsPrivate: "Les sessions démarrent en privé ; chacun choisit ce qu’il partage avec cette équipe.",
@@ -19528,6 +19531,9 @@ const french: TeamsTranslationRoot = {
                 outsideAnyone: "Quiconque peut partager une session peut aussi la partager hors de cette équipe.",
                 outsideAdmins: "Seuls les admins de cette équipe peuvent partager une session à l’extérieur.",
                 outsideNobody: "Les sessions ne peuvent pas être partagées hors de cette équipe.",
+                browserAllow: "La politique de l’équipe autorise la capture et le contrôle des onglets via l’extension.",
+                browserCaptureOnly: "La politique de l’équipe autorise la capture via l’extension. Le contrôle des onglets est bloqué.",
+                browserDeny: "La politique de l’équipe bloque la capture et le contrôle des onglets via l’extension.",
                 historyFromJoining: "Les sessions partagées avec cette équipe à partir de leur arrivée.",
                 historyEarlier: "Aussi les sessions partagées avec cette équipe avant leur arrivée.",
                 groupHistoryFromJoining: "Les sessions partagées avec ce groupe à partir de leur arrivée.",
@@ -19536,6 +19542,7 @@ const french: TeamsTranslationRoot = {
             externalSharingSection: "Partage hors de l’équipe",
             sharingOutsideTeam: "Partage hors de cette équipe",
             historyDefaultSection: "Les nouveaux membres voient",
+            browserExtensionSection: "Navigateur personnel",
             saved: 'Enregistré',
             memberDefaults: {
                 title: "Valeurs par défaut des membres",

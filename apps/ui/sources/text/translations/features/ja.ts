@@ -19377,6 +19377,9 @@ const japanese: TeamsTranslationRoot = {
                 nobody: 'なし',
                 fromJoining: '参加以降',
                 earlierToo: '以前も',
+                browserAllow: "許可",
+                browserCaptureOnly: "キャプチャのみ",
+                browserDeny: "ブロック",
             },
             consequence: {
                 sessionsPrivate: "非公開で始まり、各自がこのチームと共有するものを選びます。",
@@ -19388,6 +19391,9 @@ const japanese: TeamsTranslationRoot = {
                 outsideAnyone: "セッションを共有できる人はこのチームの外にも共有できます。",
                 outsideAdmins: "このチームの管理者だけが外部に共有できます。",
                 outsideNobody: "セッションをこのチームの外に共有することはできません。",
+                browserAllow: "チームポリシーにより、拡張機能でのキャプチャとタブ操作が許可されます。",
+                browserCaptureOnly: "チームポリシーにより、拡張機能でのキャプチャが許可されます。タブ操作はできません。",
+                browserDeny: "チームポリシーにより、拡張機能でのキャプチャとタブ操作はできません。",
                 historyFromJoining: "参加した時点からこのチームと共有されたセッション。",
                 historyEarlier: "参加前にこのチームと共有されたセッションも。",
                 groupHistoryFromJoining: "参加した時点からこのグループと共有されたセッション。",
@@ -19396,6 +19402,7 @@ const japanese: TeamsTranslationRoot = {
             externalSharingSection: "チーム外への共有",
             sharingOutsideTeam: "このチーム外への共有",
             historyDefaultSection: "新しいメンバーに見せる範囲",
+            browserExtensionSection: "個人のブラウザー",
             saved: '保存しました',
             memberDefaults: {
                 title: "メンバーの既定値",

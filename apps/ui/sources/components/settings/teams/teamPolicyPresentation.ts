@@ -1,3 +1,4 @@
+import type { BrowserUserBrowserExtensionPolicyV1 } from '@happier-dev/protocol/browser/policy/v1';
 import type {
     SessionHistoryAccessV1,
     TeamAdmissionModeV1,
@@ -78,6 +79,19 @@ export function externalSharingConsequence(policy: TeamExternalSharingPolicyV1):
             return t('teams.settings.consequence.outsideAdmins');
         case 'disabled':
             return t('teams.settings.consequence.outsideNobody');
+    }
+}
+
+export function browserExtensionPolicyOption(
+    policy: BrowserUserBrowserExtensionPolicyV1,
+): SegmentedChoiceOption<BrowserUserBrowserExtensionPolicyV1> {
+    switch (policy) {
+        case 'allow':
+            return { id: policy, label: t('teams.settings.option.browserAllow'), description: t('teams.settings.consequence.browserAllow') };
+        case 'capture_only':
+            return { id: policy, label: t('teams.settings.option.browserCaptureOnly'), description: t('teams.settings.consequence.browserCaptureOnly') };
+        case 'deny':
+            return { id: policy, label: t('teams.settings.option.browserDeny'), description: t('teams.settings.consequence.browserDeny') };
     }
 }
 

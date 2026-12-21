@@ -19377,6 +19377,9 @@ const spanish: TeamsTranslationRoot = {
                 nobody: 'Nadie',
                 fromJoining: 'Desde que entran',
                 earlierToo: 'También antes',
+                browserAllow: "Permitir",
+                browserCaptureOnly: "Solo captura",
+                browserDeny: "Bloquear",
             },
             consequence: {
                 sessionsPrivate: "Empiezan privadas; cada persona elige qué comparte con este equipo.",
@@ -19388,6 +19391,9 @@ const spanish: TeamsTranslationRoot = {
                 outsideAnyone: "Quien puede compartir una sesión también puede compartirla fuera de este equipo.",
                 outsideAdmins: "Solo los administradores de este equipo pueden compartir una sesión fuera.",
                 outsideNobody: "Las sesiones no se pueden compartir fuera de este equipo.",
+                browserAllow: "La política del equipo permite capturar y controlar pestañas con la extensión.",
+                browserCaptureOnly: "La política del equipo permite capturar con la extensión. El control de pestañas está bloqueado.",
+                browserDeny: "La política del equipo bloquea la captura y el control de pestañas con la extensión.",
                 historyFromJoining: "Sesiones compartidas con este equipo desde que entran.",
                 historyEarlier: "También sesiones compartidas con este equipo antes de que entraran.",
                 groupHistoryFromJoining: "Sesiones compartidas con este grupo desde que entran.",
@@ -19396,6 +19402,7 @@ const spanish: TeamsTranslationRoot = {
             externalSharingSection: "Compartir fuera del equipo",
             sharingOutsideTeam: "Compartir fuera de este equipo",
             historyDefaultSection: "Los miembros nuevos ven",
+            browserExtensionSection: "Navegador personal",
             saved: 'Guardado',
             memberDefaults: {
                 title: "Valores predeterminados para miembros",

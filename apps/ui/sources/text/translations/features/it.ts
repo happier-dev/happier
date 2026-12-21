@@ -19441,6 +19441,9 @@ const italian: TeamsTranslationRoot = {
                 nobody: 'Nessuno',
                 fromJoining: 'Dall’ingresso',
                 earlierToo: 'Anche prima',
+                browserAllow: "Consenti",
+                browserCaptureOnly: "Solo acquisizione",
+                browserDeny: "Blocca",
             },
             consequence: {
                 sessionsPrivate: "Partono private; ognuno sceglie cosa condividere con questo team.",
@@ -19452,6 +19455,9 @@ const italian: TeamsTranslationRoot = {
                 outsideAnyone: "Chi può condividere una sessione può condividerla anche fuori da questo team.",
                 outsideAdmins: "Solo gli admin di questo team possono condividere una sessione all’esterno.",
                 outsideNobody: "Le sessioni non possono essere condivise fuori da questo team.",
+                browserAllow: "I criteri del team consentono di acquisire contenuti e controllare le schede tramite l’estensione.",
+                browserCaptureOnly: "I criteri del team consentono l’acquisizione tramite l’estensione. Il controllo delle schede è bloccato.",
+                browserDeny: "I criteri del team bloccano l’acquisizione e il controllo delle schede tramite l’estensione.",
                 historyFromJoining: "Sessioni condivise con questo team dal loro ingresso.",
                 historyEarlier: "Anche le sessioni condivise con questo team prima del loro ingresso.",
                 groupHistoryFromJoining: "Sessioni condivise con questo gruppo dal loro ingresso.",
@@ -19460,6 +19466,7 @@ const italian: TeamsTranslationRoot = {
             externalSharingSection: "Condivisione fuori dal team",
             sharingOutsideTeam: "Condivisione fuori da questo team",
             historyDefaultSection: "I nuovi membri vedono",
+            browserExtensionSection: "Browser personale",
             saved: 'Salvato',
             memberDefaults: {
                 title: "Predefiniti per i membri",

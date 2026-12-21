@@ -19480,6 +19480,9 @@ const russian: TeamsTranslationRoot = {
                 nobody: 'Никто',
                 fromJoining: 'С вступления',
                 earlierToo: 'И раньше',
+                browserAllow: "Разрешить",
+                browserCaptureOnly: "Только захват",
+                browserDeny: "Запретить",
             },
             consequence: {
                 sessionsPrivate: "Начинаются приватными; каждый сам выбирает, чем делиться с этой командой.",
@@ -19491,6 +19494,9 @@ const russian: TeamsTranslationRoot = {
                 outsideAnyone: "Кто может поделиться сессией, может поделиться ею и вне этой команды.",
                 outsideAdmins: "Только администраторы этой команды могут делиться сессией вне команды.",
                 outsideNobody: "Сессиями нельзя делиться вне этой команды.",
+                browserAllow: "Политика команды разрешает захват и управление вкладками через расширение.",
+                browserCaptureOnly: "Политика команды разрешает захват через расширение. Управление вкладками заблокировано.",
+                browserDeny: "Политика команды запрещает захват и управление вкладками через расширение.",
                 historyFromJoining: "Сессии, открытые для этой команды с момента вступления.",
                 historyEarlier: "Также сессии, открытые для этой команды до вступления.",
                 groupHistoryFromJoining: "Сессии, открытые этой группе с момента вступления.",
@@ -19499,6 +19505,7 @@ const russian: TeamsTranslationRoot = {
             externalSharingSection: "Общий доступ вне команды",
             sharingOutsideTeam: "Общий доступ вне этой команды",
             historyDefaultSection: "Новые участники видят",
+            browserExtensionSection: "Личный браузер",
             saved: 'Сохранено',
             memberDefaults: {
                 title: "Значения по умолчанию для участников",
