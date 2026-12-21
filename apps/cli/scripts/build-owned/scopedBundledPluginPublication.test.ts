@@ -170,7 +170,7 @@ describe('scoped bundled publication', () => {
     } finally { fixture.cleanup(); }
   });
 
-  it('refuses a committed same-version Account Collection change against the approved publication baseline', async () => {
+  it('refuses a committed same-version Account Collection change against a large approved publication baseline', async () => {
     const fixture = await createScopedPublicationFixture();
     try {
       unlinkSync(fixture.uiPath);
@@ -183,21 +183,24 @@ describe('scoped bundled publication', () => {
           { lockPath: join(fixture.repoRoot, 'publication.lock') });
       const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.repoRoot, encoding: 'utf8' }).trim();
 
-      async function generateVersionOne(maxLength: number) {
+      async function generateVersionOne(maxLength: number, description: string) {
         const definition = defineAccountCollection({
           id: 'marks', schemaVersion: 1, rowIdField: 'id', serverReadable: ['id'], indexes: [],
           identityFields: [],
           schema: { type: 'object', properties: { id: { type: 'string', maxLength } }, required: ['id'], additionalProperties: false },
         });
         const collection = projectPluginAccountCollectionDeclaration(definition.id, definition);
-        writeFileSync(sourcePath, source.replace('"contributes":{',
-          `"contributes":{"accountCollections":[${JSON.stringify(collection)}],`));
+        writeFileSync(sourcePath, source
+          .replace('"description":"inspector description"', () => `"description":${JSON.stringify(description)}`)
+          .replace('"contributes":{', `"contributes":{"accountCollections":[${JSON.stringify(collection)}],`));
         await publish();
         return [readFileSync(sourcePath), readFileSync(assetPath)] as const;
       }
 
-      const approved = await generateVersionOne(64);
-      const incompatible = await generateVersionOne(128);
+      // Reproduce a declaration whose UTF-8 bytes exceed Git's default child-process output buffer.
+      const approved = await generateVersionOne(64, 'é'.repeat(550_000));
+      expect(approved[1].byteLength).toBeGreaterThan(1024 * 1024);
+      const incompatible = await generateVersionOne(128, 'inspector description');
       git('init', '-q');
       const commit = (sourceBytes: Buffer, manifestBytes: Buffer, message: string) => {
         writeFileSync(sourcePath, sourceBytes);

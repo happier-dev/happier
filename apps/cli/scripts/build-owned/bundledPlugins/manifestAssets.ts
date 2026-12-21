@@ -1,5 +1,5 @@
 import '../../../../../packages/cli-common/registerSourceRuntime.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, type ExecFileSyncOptionsWithBuffer } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { renderCompactJsonLiteral } from './literals.ts';
 import { bundledPluginManifestAssetRelativePath } from './manifestAssetPath.mjs';
@@ -17,17 +17,23 @@ type AdmittedManifest = Extract<ReturnType<typeof ingestPluginManifestV2>, { ok:
 
 const CLI_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
-function readApprovedAsset(baseline: PublishedManifestBaseline, relativePath: string): Buffer | null {
-  const path = `apps/cli/${relativePath}`;
-  const options = { cwd: baseline.repositoryDir };
-  const listed = execFileSync('git', ['ls-tree', '--name-only', baseline.revision, '--', path], options);
-  return listed.length === 0 ? null : execFileSync('git', ['cat-file', 'blob', `${baseline.revision}:${path}`], options);
+function readAssetAtRevision({ repositoryDir, revision }: PublishedManifestBaseline, path: string): Buffer | null {
+  const options: ExecFileSyncOptionsWithBuffer = { cwd: repositoryDir, stdio: ['ignore', 'pipe', 'ignore'] };
+  const listed = execFileSync('git', ['ls-tree', '-l', '-z', revision, '--', path], { ...options, encoding: 'utf8' });
+  if (listed.length === 0) return null;
+  const [, type, objectId, byteLengthText] = listed.slice(0, listed.indexOf('\t')).split(/\s+/u);
+  const byteLength = Number(byteLengthText);
+  if (type !== 'blob' || !objectId || !Number.isSafeInteger(byteLength) || byteLength < 0) {
+    throw new Error(`Invalid Git blob metadata for '${path}' at '${revision}'`);
+  }
+  // Git reports the immutable blob's byte length. Large manifests can exceed Node's default buffer.
+  return execFileSync('git', ['cat-file', 'blob', objectId], { ...options, maxBuffer: byteLength });
 }
 
 /** A local author can compare the working copy with their committed projection. */
 function readCommittedAsset(relativePath: string): Buffer | null {
   try {
-    return execFileSync('git', ['cat-file', 'blob', `HEAD:./${relativePath}`], { cwd: CLI_ROOT, stdio: ['ignore', 'pipe', 'ignore'] });
+    return readAssetAtRevision({ repositoryDir: CLI_ROOT, revision: 'HEAD' }, relativePath);
   } catch {
     return null;
   }
@@ -79,7 +85,7 @@ export function renderCliBundledPluginManifestAssets(params: Readonly<{
 }>): readonly Readonly<{ relativePath: string; out: string }>[] {
   const { publishedManifestBaseline } = params;
   const readPublishedAsset = params.readPublishedAsset ?? (publishedManifestBaseline
-    ? (relativePath: string) => readApprovedAsset(publishedManifestBaseline, relativePath)
+    ? (relativePath: string) => readAssetAtRevision(publishedManifestBaseline, `apps/cli/${relativePath}`)
     : readCommittedAsset);
   return params.pluginPackages.map((entry) => {
     const admitted = ingestPluginManifestV2(compactActionSchemas(entry.manifest));
