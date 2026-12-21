@@ -43,7 +43,8 @@ export async function assertMountedSourcePin({ page, home, sourceId, sourcePin, 
     assert.ok(sourcePinRead, 'Mounted Detail opened the real Source-scoped sealed pin');
 }
 
-export async function assertRequesterCapture({ page, open, home, selected, alternate, sealedPin, environmentArtifactId, report }) {
+export async function assertRequesterCapture({ page, open, home, selected, alternate, sealedPin, environmentArtifactId,
+    statement = /\bSELECT\s+[^\n]*?integer\s+AS\s+id\b/iu, protectedOperand, report }) {
     const visible = id => page.getByTestId(id).filter({ visible: true }).last();
     const openEnvironment = target => open('/deployments/' + target.sourceId, { deploymentEnvironment: target.environmentId });
     const readDetail = async (target, queryId, insights = false) => {
@@ -66,7 +67,8 @@ export async function assertRequesterCapture({ page, open, home, selected, alter
             throw new Error('Requester Capture Detail unavailable (' + (cause ?? 'unclassified') + ')');
         }
         assert.ok(await masked.isVisible(), 'The real SQL operands are masked in requester Capture');
-        await detail.getByText(/\bSELECT\s+[^\n]*?integer\s+AS\s+id\b/iu).first().waitFor();
+        await detail.getByText(statement).first().waitFor();
+        if (protectedOperand) assert.ok(!(await detail.innerText()).includes(protectedOperand));
         report('requester-masked-capture', { queryId, surface: insights ? 'insights' : 'detail' });
         return { detail, masked };
     };
@@ -76,7 +78,7 @@ export async function assertRequesterCapture({ page, open, home, selected, alter
     await detail.waitFor({ state: 'hidden' });
     await visible('project-deployments.telemetry.tab:queries').click();
     await masked.waitFor();
-    await detail.getByText(/\bSELECT\s+[^\n]*?integer\s+AS\s+id\b/iu).first().waitFor();
+    await detail.getByText(statement).first().waitFor();
     report('requester-restored-query-after-logs', { queryId: selected.queryId });
     const freshQuery = await selected.nextQuery();
     assert.notEqual(freshQuery, selected.queryId);

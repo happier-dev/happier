@@ -155,16 +155,18 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
         const workload = `http://${ips[0]}:3000`;
         const qualification = await fetch(new URL(hosted ? hostedKeyFlowEndpoint : '/orders?captureLog=1', workload));
         assert.equal(qualification.status, 200);
+        let initialTraceId;
         if (hosted) {
             const result = await qualification.json();
             assert.deepEqual(result.rows, [{ marker: hosted.marker }]);
             assert.equal(result.telemetry?.accepted, true);
+            initialTraceId = result.telemetry.traceId;
         } else {
             await qualification.arrayBuffer();
             assert.equal((await fetch(new URL('/flush', workload))).status, 200);
         }
         report('workload and collector qualified', { label, sourceId, environmentId });
-        await run({ sourceId, environmentId, workload });
+        await run({ sourceId, environmentId, workload, initialTraceId });
     } finally {
         if (assigned) await retire('collector', () => setCollector(null, disabled));
         if (environmentId) await retire('Environment and workload', async () => {

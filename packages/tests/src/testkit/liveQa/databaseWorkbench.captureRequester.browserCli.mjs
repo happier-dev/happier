@@ -1,25 +1,34 @@
 /**
- * Mounted Capture rows 25 and 26 with two disposable Accounts and two native Environments.
+ * Mounted Capture rows 25 and 26 with two disposable Accounts and two Environments.
  * Run one --account-mode=plain|e2ee against a matched App, Home and daemon using the
  * same --bed-url and source identity arguments as databaseWorkbench.namedConnection.browserCli.mjs.
+ * For the Supabase row, pass --supabase-reader-file with the scoped native reader.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+
+import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 
 import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth } from '../auth.ts';
 import { setUsername } from '../socialFriends.ts';
+import { waitFor } from '../timing.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { withRequesterCaptureEnvironments } from './databaseWorkbench.captureRequester.fixture.mjs';
 import { assertRequesterCapture } from './databaseWorkbench.captureRequester.mount.mjs';
+import { acceptsHostedTelemetryReader, hostedKeyFlowEndpoint, hostedTelemetryProviders, withDatabaseWorkbenchTelemetryFixture } from './databaseWorkbench.telemetryFixture.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
-const config = databaseWorkbenchConfiguration({ 'account-mode': { type: 'string' } });
+const config = databaseWorkbenchConfiguration({ 'account-mode': { type: 'string' }, 'supabase-reader-file': { type: 'string' } });
 const mode = config.values['account-mode'];
 assert.ok(mode === 'plain' || mode === 'e2ee', 'Select --account-mode=plain or --account-mode=e2ee');
+const readerFile = config.values['supabase-reader-file'];
+if (readerFile !== undefined) assert.ok(isAbsolute(readerFile) && mode === 'e2ee', 'Select an absolute Supabase reader file and E2EE');
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, mode, ...fields }));
 const authHeaders = auth => ({ Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' });
 
-async function replay(fixture, selected, alternate) {
+async function replay(fixture, selected, alternate, capture = {}) {
     const { home, homeId, accountId } = fixture;
     const peer = mode === 'plain' ? await createTestAuth(home, { allowPlain: true }) : (await createPqEnrolledTestAccount(home, homeId)).auth;
     const headers = authHeaders(peer);
@@ -97,7 +106,7 @@ async function replay(fixture, selected, alternate) {
                 assert.equal(new URL(page.url()).origin, fixture.app);
                 await page.getByTestId('navigation-sidebar').or(page.getByTestId('main-app-tabbar')).first().waitFor();
             }
-            await assertRequesterCapture({ page, open, home, selected, alternate, sealedPin, environmentArtifactId, report });
+            await assertRequesterCapture({ page, open, home, selected, alternate, sealedPin, environmentArtifactId, ...capture, report });
         }, browserOptions);
     } catch (error) {
         failed = true;
@@ -128,9 +137,72 @@ async function replay(fixture, selected, alternate) {
     }
 }
 
+async function replayWithSupabase(fixture, databaseUrl) {
+    const { action, homeId } = fixture;
+    const provider = hostedTelemetryProviders.supabase;
+    assert.ok(acceptsHostedTelemetryReader(provider, databaseUrl), 'Expected the scoped Supabase pooler reader');
+    const statement = /\bSELECT\s+label\s+AS\s+marker\s+FROM\s+public[.]dbw_invoices\b/iu;
+    const runHosted = work => withDatabaseWorkbenchTelemetryFixture(fixture, {
+        label: 'Supabase requester', hosted: { ...provider, databaseUrl }, report,
+    }, work);
+
+    async function placement({ sourceId, environmentId, workload, initialTraceId }) {
+        const address = { serverId: homeId, environmentId };
+        const source = { serverId: homeId, sourceId };
+        const account = { onMachine: false };
+        const byTrace = async traceId => {
+            assert.match(traceId, /^[a-f0-9]{32}$/u);
+            let queryId;
+            await waitFor(async () => {
+                const result = await action(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, {
+                    source: { kind: 'environment', ...address }, page: { limit: 20 },
+                });
+                queryId = result.items?.find(row => row.traceId === traceId)?.id;
+                return typeof queryId === 'string';
+            }, { context: 'signed query list settles for the exact Supabase trace', failFast: true });
+            return queryId;
+        };
+        return {
+            sourceId, environmentId, queryId: await byTrace(initialTraceId),
+            read: async () => (await action('deployments.environments.get', address)).environment,
+            updateAudience: async audience => {
+                const { source: current } = await action('projects.sources.read', source, account);
+                assert.equal(current.id, sourceId);
+                return action('projects.sources.update', { ...source, expectedRevision: current.revision, patch: { audience } },
+                    { ...account, change: true });
+            },
+            nextQuery: async () => {
+                const response = await fetch(new URL(hostedKeyFlowEndpoint, workload));
+                assert.equal(response.status, 200);
+                const result = await response.json();
+                assert.deepEqual(result.rows, [{ marker: provider.marker }]);
+                assert.equal(result.telemetry?.accepted, true);
+                return byTrace(result.telemetry.traceId);
+            },
+        };
+    }
+
+    return runHosted(async first => runHosted(async second => {
+        assert.notEqual(first.sourceId, second.sourceId);
+        assert.notEqual(first.environmentId, second.environmentId);
+        const selected = await placement(first);
+        const alternate = await placement(second);
+        assert.notEqual(selected.queryId, alternate.queryId);
+        return replay(fixture, selected, alternate, { statement, protectedOperand: 'supabase-1218-owned-marker' });
+    }));
+}
+
 if (config.values['check-config']) report('configuration-ok');
 else {
+    let databaseUrl;
+    if (readerFile !== undefined) {
+        databaseUrl = (await readFile(readerFile, 'utf8')).trim();
+        const address = URL.parse(databaseUrl);
+        assert.ok(address?.protocol === 'postgresql:' && /^[a-z0-9-]+\.pooler\.supabase\.com$/u.test(address.hostname),
+            'Use the authorized TLS-verified Supabase reader');
+    }
     await withDatabaseWorkbenchAccount(config, async fixture => {
+        if (databaseUrl !== undefined) return replayWithSupabase(fixture, databaseUrl);
         await withRequesterCaptureEnvironments(fixture, ({ selected, alternate }) => replay(fixture, selected, alternate));
     }, { accountMode: mode });
     if (!process.exitCode) report('requester-capture-passed', { revision: config.values['loaded-sha'] });
