@@ -30,7 +30,9 @@ afterEach(async () => {
 describe('runtimeFetchWithServerReachability', () => {
     it('reaches a Home at the address the person kept for the readiness probe and the request', async () => {
         const advertised = 'https://home.tailnet.example.ts.net:53443';
-        const kept = 'http://127.0.0.1:53288';
+        // This URL-only caller has no published carrier. Saved plain-HTTP Homes with an
+        // identity require carrier admission before a request can use the Account bearer.
+        const kept = 'https://kept-home.example.test:53288';
         const identity = 'srv_kept_transport';
         await adoptHomeProfile({
             descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: identity },

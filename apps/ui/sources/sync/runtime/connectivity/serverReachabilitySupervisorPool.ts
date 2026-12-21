@@ -17,7 +17,8 @@ import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarg
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { doesHomeUrlRequireSelectedTransport, resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { retireNativeRuntimeFetchConnections, runtimeFetch } from '@/utils/system/runtimeFetch';
+import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
+import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { createNotAuthenticatedError } from './authErrors';
@@ -135,7 +136,9 @@ async function probeServerReadiness(params: Readonly<{
     // remains the probe for the tokenless case, where no authenticated route can be used.
     if (!params.token) {
         try {
-            const healthResponse = await (homeCarrier ? homeCarrier.request.bind(homeCarrier) : runtimeFetch)(
+            // Public health probes retain the platform's existing redirect behavior.
+            const fetchAtIssue = createHomeTransportFetch(homeCarrier, undefined, undefined, { redirectPolicy: 'platform' });
+            const healthResponse = await fetchAtIssue(
                 `${endpoint}/health`,
                 {
                     method: 'GET',

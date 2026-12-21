@@ -1,17 +1,21 @@
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { runtimeFetch, runtimeFetchManualResponse, type RuntimeFetchAtIssue } from '@/utils/system/runtimeFetch';
 
-/** Let a bound Home request supply its bearer at the platform or carrier's physical issue boundary. */
+/**
+ * Issues a Home request on its selected carrier or the platform transport.
+ * Bearer recovery runs only at physical issue, after the platform has prepared the request.
+ */
 export function createHomeTransportFetch(
     homeCarrier: HomeCarrier | null | undefined,
     onIssued?: () => void,
     prepareBearer?: (headers: Headers) => void,
+    options?: Readonly<{ redirectPolicy: 'platform' }>,
 ): typeof fetch {
-    if (!prepareBearer) {
-        return homeCarrier
-            ? (input, init) => homeCarrier.request(String(input), init ?? {}, onIssued)
-            : (input, init) => runtimeFetchManualResponse(input, init, onIssued);
-    }
+    const issue: RuntimeFetchAtIssue = homeCarrier
+        ? (input, init, beforeIssue) => homeCarrier.request(String(input), init ?? {}, beforeIssue)
+        : !prepareBearer && options?.redirectPolicy === 'platform' ? runtimeFetch : runtimeFetchManualResponse;
+
+    if (!prepareBearer) return onIssued ? (input, init) => issue(input, init, onIssued) : issue;
 
     let initialHop = true;
     return (input, init) => {
@@ -24,8 +28,6 @@ export function createHomeTransportFetch(
             initialHop = false;
             onIssued?.();
         };
-        return homeCarrier
-            ? homeCarrier.request(String(input), request ?? {}, beforeIssue)
-            : runtimeFetchManualResponse(input, request, beforeIssue);
+        return issue(input, request, beforeIssue);
     };
 }

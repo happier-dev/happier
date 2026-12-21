@@ -1,6 +1,6 @@
 import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from '@/sync/http/requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
-import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
+import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { normalizeRequestBodyHeaders } from '@/sync/http/requestBodyHeaders';
 import { isIdempotentServerRead, withServerReadLifetime, type ServerFetchOptions } from '@/sync/http/client';
@@ -193,7 +193,7 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
         let response: Response;
         try {
             response = await fetchWithCredentialRedirectRefusal(requestUrl, { ...params.init, headers, signal },
-                (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
+                createHomeTransportFetch(null, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
         } catch (error) {
             if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken);
             throw error;

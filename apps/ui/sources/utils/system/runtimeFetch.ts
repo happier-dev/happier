@@ -133,8 +133,8 @@ export function pushRuntimeFetchOverlay(
     };
 }
 
-export function runtimeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    return activeRuntimeFetch(input, init);
+export function runtimeFetch(input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void): Promise<Response> {
+    return activeRuntimeFetch(input, init, onIssued);
 }
 
 /** Browsers follow opaque hops; native responses use the shared HTTP redirect owner. */
