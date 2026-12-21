@@ -14,7 +14,7 @@ import { inTx } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
@@ -22,9 +22,9 @@ import { registerSessionListingRoutes } from '../session/registerSessionListingR
 import { registerAccountSignInRoutes } from '../auth/registerAccountSignInRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 
-let harness: LightSqliteHarness;
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: 'restricted-session-withdrawal-', initAuth: true,
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'restricted-session-withdrawal-', initAuth: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
