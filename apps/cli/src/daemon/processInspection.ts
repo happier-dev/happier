@@ -43,7 +43,7 @@ function normalizeProcessName(name: string | undefined): string {
 }
 
 function isJavaScriptHostProcessName(name: string): boolean {
-  return isJavaScriptRuntimeExecutable(name) || name === 'mainthread';
+  return isJavaScriptRuntimeExecutable(name) || name === 'mainthread' || name === 'node-mainthread';
 }
 
 function isCliSourceSnapshotCommand(normalizedCommand: string): boolean {
