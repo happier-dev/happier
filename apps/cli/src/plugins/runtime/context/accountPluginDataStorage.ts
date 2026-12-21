@@ -1,15 +1,16 @@
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes as nodeRandomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { logger } from '@/ui/logger';
 
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import {
     COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
     packCollectionWriterManifestClaimV1,
@@ -239,7 +240,9 @@ export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Read
         binding: Parameters<StablePluginAccountStorageHost['bind']>[0],
     ): Promise<PluginCollectionPresenceResultV1 & Readonly<{ accountScopeKey: string }>>;
     /** Host declaration publication does not grant the plugin Account storage access. */
-    claimReleaseLessDeclaration(binding: Parameters<StablePluginAccountStorageHost['bind']>[0]): Promise<void>;
+    claimReleaseLessDeclaration(binding: StorageBinding): Promise<void>;
+    /** Stage a prospective development writer without replacing the Account's active writer. */
+    prepareReleaseLessCollectionMigration(binding: StorageBinding): Promise<(() => Promise<void>) | undefined>;
     /** Publish the admitted startup set through the same single-claim owner. */
     claimReleaseLessDeclarations(
         bindings: readonly StorageBinding[],
@@ -1154,6 +1157,121 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, `${input.unavailableMessage} failed`, true);
             }
         };
+        const claimCollectionWriters = async (
+            manifest: CanonicalPluginManifest,
+            credentials: StoredCredentials,
+            operationSignal?: AbortSignal,
+            prepare?: true,
+            diagnosticClaimAttemptId?: string,
+        ): Promise<unknown> => {
+            let supportsSharedSchemas = false;
+            const digestClaim = { pluginId: manifest.id, manifestDigestSha256: computePluginManifestDigestV2(manifest) };
+            const send = (body: unknown, encodedBody?: string, onClaimFormat?: (supported: boolean) => void) => post({
+                path: COLLECTION_WRITERS_CLAIM_HTTP_PATH,
+                body,
+                ...(encodedBody === undefined ? {} : { encodedBody }),
+                ...(onClaimFormat === undefined ? {} : { onClaimFormat }),
+                credentials,
+                ...(operationSignal ? { operationSignal } : {}),
+                parseError: (value, status) => {
+                    const refusal = asJsonObject(value as JsonValue);
+                    if (!refusal || typeof refusal.error !== 'string') return null;
+                    if (refusal.error === 'plugin_collection_contract_conflict' && status !== 409) return null;
+                    return writerClaimRefusal(refusal.error,
+                        typeof refusal.collectionId === 'string' ? refusal.collectionId : undefined);
+                },
+                unavailableMessage: 'Account Collection writer claim',
+                ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),
+            });
+            try {
+                return await send({ ...digestClaim, ...(prepare ? { prepare } : {}) }, undefined,
+                    supported => { supportsSharedSchemas = supported; });
+            } catch (error) {
+                if (!isPluginError(error) || error.code !== 'plugin_declaration_not_found') throw error;
+            }
+            // A miss asks for the admitted body once, through the same
+            // publisher proof and claim owner as the digest request.
+            const fallback = { manifest, ...(prepare ? { prepare } : {}) };
+            const expanded = serializeRequestBody(fallback);
+            return await send(fallback, expanded === null ? undefined
+                : encodeWriterClaimFallback(fallback, expanded, supportsSharedSchemas));
+        };
+        const prepareCollectionWriterClaim = async (
+            manifest: CanonicalPluginManifest,
+            credentials: StoredCredentials,
+            operationSignal: AbortSignal | undefined,
+            triggerKind: CandidatePreparationTriggerKind,
+            diagnosticClaimAttemptId?: string,
+            promote = false,
+        ): Promise<(() => Promise<void>) | undefined> => {
+            let preparation;
+            try {
+                preparation = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(
+                    await claimCollectionWriters(manifest, credentials, operationSignal, true, diagnosticClaimAttemptId),
+                );
+            } catch (error) {
+                if (promote || !isPluginError(error) || error.code !== 'plugin_intent_writable_collections_not_ready') throw error;
+                // The prepare route also refuses a first writer. Confirm absence at the same
+                // Account authority before treating this as an ordinary first publication.
+                const current = snapshotIntentRead(lifecycle.pluginId, PluginAvailabilityIntentReadActionOutputV1Schema.parse(await post({
+                    path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'],
+                    body: { pluginId: lifecycle.pluginId, omitDeclarations: true },
+                    kind: 'read',
+                    credentials,
+                    ...(operationSignal ? { operationSignal } : {}),
+                    parseError: () => null,
+                    unavailableMessage: 'Account Collection writer intent',
+                })));
+                if (current.intent === null) return;
+                throw error;
+            }
+            if (!preparation.preparation?.length) {
+                if (!promote) return;
+                throw dataError('plugin_intent_writable_collections_not_ready', 'Collection writer preparation is unavailable');
+            }
+            const runtime = await params.resolveReleaseLessCollectionMigrations?.(lifecycle.pluginId);
+            await assertBoundCurrent(lifecycle, operationSignal);
+            if (!runtime) throw dataError('collection_candidate_preparation_invalid', 'Declaring module migration callbacks are unavailable');
+            const stages: CollectionMigrationCandidateHandle[] = [];
+            const retireStages = async (): Promise<void> => {
+                await Promise.all(stages.map(async stage => {
+                    try {
+                        await stage.retire();
+                    } catch (error) {
+                        // Exact-stage cleanup remains retryable by the Data lifecycle owner.
+                        logger.warnLocalFile('[PLUGIN DATA] Could not retire a Collection candidate stage', {
+                            pluginId: lifecycle.pluginId,
+                            code: isPluginError(error) ? error.code : ACCOUNT_DATA_UNAVAILABLE_CODE,
+                        });
+                    }
+                }));
+            };
+            try {
+                for (const item of preparation.preparation) {
+                    const targetContract = contractsByPluginAndCollection.get(`${lifecycle.pluginId}\u0000${item.binding.target.collectionId}`)?.contract;
+                    if (!targetContract) throw dataError('collection_candidate_preparation_contract_mismatch', 'Target Collection is not admitted');
+                    const stage = host.createCollectionMigrationCandidate({
+                        binding: item.binding,
+                        triggerKind,
+                        sourceContract: normalizePluginAccountCollectionContractV1({ pluginId: lifecycle.pluginId, contribution: item.source }),
+                        targetContract,
+                        declarations: manifest.contributes.accountCollections ?? [],
+                        runtime,
+                        signal: signalFor(operationSignal),
+                        isOccurrenceCurrent: lifecycle.isOccurrenceCurrent,
+                    });
+                    stages.push(stage);
+                    await stage.prepare();
+                }
+                if (promote) await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
+                else return retireStages;
+            } catch (error) {
+                // Publication retries resume transient failures with the exact staged revisions. A
+                // rejected development occurrence loses its stage when the candidate is discarded.
+                if (!promote || !isPluginError(error) || error.retryable !== true) await retireStages();
+                throw error;
+            }
+        };
         /**
          * The release-less Availability claim for a daemon-selected plugin,
          * carrying its admitted manifest. It is best effort: the server's
@@ -1263,81 +1381,18 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     accountChanged: claim !== undefined && claim.accountLifetimeToken !== lifecycle.accountLifetimeToken,
                     availabilityChanged: claim !== undefined && claim.availabilityChangeKey !== availabilityChangeKey,
                 });
-                const claimOnce = async (prepare?: true) => {
-                    let supportsSharedSchemas = false;
-                    const send = (body: unknown, encodedBody?: string, onClaimFormat?: (supported: boolean) => void) => post({
-                        path: COLLECTION_WRITERS_CLAIM_HTTP_PATH,
-                        body,
-                        ...(encodedBody === undefined ? {} : { encodedBody }),
-                        ...(onClaimFormat === undefined ? {} : { onClaimFormat }),
-                        credentials,
-                        ...(operationSignal ? { operationSignal } : {}),
-                        parseError: (value, status) => {
-                            const refusal = asJsonObject(value as JsonValue);
-                            if (!refusal || typeof refusal.error !== 'string') return null;
-                            if (refusal.error === 'plugin_collection_contract_conflict' && status !== 409) return null;
-                            return writerClaimRefusal(refusal.error,
-                                typeof refusal.collectionId === 'string' ? refusal.collectionId : undefined);
-                        },
-                        unavailableMessage: 'Account Collection writer claim',
-                        ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),
-                    });
-                    try {
-                        return await send({ ...digestClaim, ...(prepare ? { prepare } : {}) }, undefined,
-                            supported => { supportsSharedSchemas = supported; });
-                    } catch (error) {
-                        if (!isPluginError(error) || error.code !== 'plugin_declaration_not_found') throw error;
-                    }
-                    // A miss asks for the admitted body once, through the same
-                    // publisher proof and claim owner as the digest request.
-                    const fallback = { manifest, ...(prepare ? { prepare } : {}) };
-                    const expanded = serializeRequestBody(fallback);
-                    return await send(fallback, expanded === null ? undefined
-                        : encodeWriterClaimFallback(fallback, expanded, supportsSharedSchemas));
-                };
                 const result: PendingAccountPluginWriterClaim = { ...(publication ? { prioritize: publication.prioritize } : {}),
                     promise: (async () => {
                     try {
-                        if (!await publication?.submit({ digestClaim, manifest })) await claimOnce();
+                        if (!await publication?.submit({ digestClaim, manifest })) {
+                            await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
+                        }
                         return;
                     } catch (error) {
                         if (!isPluginError(error)
                             || error.code !== 'plugin_intent_writable_collections_not_ready') throw error;
                     }
-                    const preparation = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(await claimOnce(true));
-                    if (!preparation.preparation?.length) throw dataError('plugin_intent_writable_collections_not_ready', 'Collection writer preparation is unavailable');
-                    const runtime = await params.resolveReleaseLessCollectionMigrations?.(lifecycle.pluginId);
-                    await assertBoundCurrent(lifecycle, operationSignal);
-                    if (!runtime) throw dataError('collection_candidate_preparation_invalid', 'Declaring module migration callbacks are unavailable');
-                    const stages: CollectionMigrationCandidateHandle[] = [];
-                    try {
-                        for (const item of preparation.preparation) {
-                            const targetContract = contractsByPluginAndCollection.get(`${lifecycle.pluginId}\u0000${item.binding.target.collectionId}`)?.contract;
-                            if (!targetContract) throw dataError('collection_candidate_preparation_contract_mismatch', 'Target Collection is not admitted');
-                            const stage = host.createCollectionMigrationCandidate({
-                                binding: item.binding,
-                                triggerKind,
-                                sourceContract: normalizePluginAccountCollectionContractV1({ pluginId: lifecycle.pluginId, contribution: item.source }),
-                                targetContract,
-                                declarations: manifest.contributes.accountCollections ?? [],
-                                runtime,
-                                signal: signalFor(operationSignal),
-                                isOccurrenceCurrent: lifecycle.isOccurrenceCurrent,
-                            });
-                            stages.push(stage);
-                            await stage.prepare();
-                        }
-                        await claimOnce();
-                    } catch (error) {
-                        // Committed batches survive a transient failure. The next real
-                        // demand resumes their exact revisions through alreadyStaged.
-                        if (!isPluginError(error) || error.retryable !== true) {
-                            await Promise.all(stages.map(async (stage) => {
-                                try { await stage.retire(); } catch { /* Exact-stage cleanup remains retryable by Data lifecycle retirement. */ }
-                            }));
-                        }
-                        throw error;
-                    }
+                    await prepareCollectionWriterClaim(manifest, credentials, operationSignal, triggerKind, diagnosticClaimAttemptId, true);
                 })().then(() => null, (error: unknown) => {
                     // Keep the failed attempt at its declaration owner. A bind or
                     // registry publication is not a recovery action.
@@ -1410,6 +1465,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             currentEncryption,
             createStoredCollectionRowReader,
             ensureWriterClaim,
+            prepareCollectionWriterClaim,
             post,
             request,
         });
@@ -1459,6 +1515,17 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             return Object.freeze({ ...result, accountScopeKey });
         },
         claimReleaseLessDeclaration: publishDeclaration,
+        async prepareReleaseLessCollectionMigration(binding) {
+            const manifest = resolveReleaseLessDeclaration(binding.pluginId);
+            if (binding.signal.aborted || currentAccountScopeKey() === null
+                || !manifest?.contributes.accountCollections.some(collection => collection.migrations.length > 0)) return;
+            const context = createBoundRequestContext({
+                ...binding, accountLifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+            });
+            return await context.prepareCollectionWriterClaim(
+                manifest, await context.currentCredentials(), undefined, 'explicit-candidate',
+            );
+        },
         async claimReleaseLessDeclarations(bindings, census, publication) {
             const first = bindings[0];
             if (!first || currentAccountScopeKey() === null) {

@@ -7783,6 +7783,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ? [declaration.runtimeMaterialization]
                     : []
             ))),
+        async prepareDevelopmentCollectionMigration(pluginId) {
+            const binding = resolveReleaseLessDeclarationBinding(pluginId);
+            return binding ? await accountStorageHost.prepareReleaseLessCollectionMigration(binding) : undefined;
+        },
         async claimReleaseLessDeclarations(): Promise<void> {
             daemonDeclarationTransportReady = true;
             daemonDeclarationPublication?.transportReady.resolve();

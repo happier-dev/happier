@@ -675,6 +675,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
         throw error;
       }
       let incumbentDatabaseQuiescence: PluginDaemonDatabaseQuiescence | null = null;
+      let retirePreparedCollections: (() => Promise<void>) | undefined;
       const resumeIncumbentDatabases = async (): Promise<void> => {
         const quiescence = incumbentDatabaseQuiescence;
         incumbentDatabaseQuiescence = null;
@@ -685,6 +686,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
         disposed = true;
         valid = false;
         try {
+          if (!adopted) await retirePreparedCollections?.();
           await registry.dispose();
         } finally {
           if (!adopted) await resumeIncumbentDatabases();
@@ -738,7 +740,11 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           await disposeOnce();
           return Object.freeze({ abort: async () => undefined, adopt: async () => undefined });
         }
-        await settlePluginRuntimeReadiness(registry);
+        const unavailablePluginIds = await settlePluginRuntimeReadiness(registry);
+        if (developmentCandidate && params.reloadController.readCurrentPluginOccurrenceId?.(developmentCandidate.pluginId)
+          && !unavailablePluginIds.includes(developmentCandidate.pluginId)) {
+          retirePreparedCollections = await registry.prepareDevelopmentCollectionMigration?.(developmentCandidate.pluginId);
+        }
         // Default seeding can fail. The install candidate must still be
         // discardable when it runs, before the durable registry selects it.
         if (candidate?.mutationKind === 'install' && params.beforeInstallPublish) {
@@ -791,6 +797,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
               throw new Error('Prepared plugin development runtime adoption did not publish');
             }
             adopted = true;
+            retirePreparedCollections = undefined;
             if (!record) params.onRuntimeProjectionInvalidated?.();
           },
         });

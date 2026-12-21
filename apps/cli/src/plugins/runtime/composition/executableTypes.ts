@@ -185,6 +185,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     >[];
     /** Claims admitted Account declarations through the incumbent Data host, without native activation. */
     claimReleaseLessDeclarations(): Promise<void>;
+    /** Prepares the selected development Collection migration while its incumbent can still serve. */
+    prepareDevelopmentCollectionMigration?(pluginId: string): Promise<(() => Promise<void>) | undefined>;
     /** Serving registry admission, joined after the incumbent Availability/claim publication attempt. */
     startConfiguredActivation(): Promise<void>;
     /**
