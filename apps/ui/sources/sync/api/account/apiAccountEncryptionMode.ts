@@ -724,8 +724,42 @@ async function readAccountEncryptionCurrentness(
     options: AccountEncryptionCurrentnessReadOptions,
     usage: AccountEncryptionReadUsage,
 ): Promise<AccountEncryptionCurrentnessResponse> {
+    const realInvalidationAtStart = accountEncryptionRealInvalidationRevision;
     const currentness = await readReportedAccountEncryptionCurrentness(credentials, options, usage);
     admitReportedAccountMode({ reported: currentness.mode, custody: readAccountE2eeCustody(credentials) });
+    if (
+        usage === 'fresh-authority'
+        && options.request
+        && accountEncryptionRealInvalidationRevision === realInvalidationAtStart
+    ) {
+        const scope = resolveHttpConditionalScope({
+            namespace: ACCOUNT_ENCRYPTION_CURRENTNESS_CACHE_NAMESPACE,
+            credentials,
+            accountId: tryReadAccountIdFromToken(credentials.token),
+            request: options.request,
+        });
+        const canonicalEndpoint = scope.endpointUrl ? canonicalizeServerUrl(scope.endpointUrl) : '';
+        if (
+            canonicalEndpoint
+            && !scope.homeCarrierEndpointId
+            && (!scope.runtimeOrigin || canonicalizeServerUrl(scope.runtimeOrigin) === canonicalEndpoint)
+        ) {
+            const bootKey = JSON.stringify(['home-boot-v1', canonicalEndpoint, resolveAuthCredentialsScopeKey(credentials)]);
+            const home = scope.serverId ? readAccountEncryptionHomeBinding(scope.serverId) : null;
+            const homeScopeId = home?.portableIdentity ?? home?.profileId ?? scope.serverId;
+            const connectingCtrl = connectingSocketBootControllers.get(bootKey);
+            const existingBinding = scope.serverId
+                ? sync?.getAccountEncryptionObservationBinding(credentials, scope.serverId) ?? null
+                : null;
+            if (connectingCtrl) {
+                connectingCtrl.recordBootWitness(currentness);
+            } else if (existingBinding) {
+                resolveSocketBootWitnessController(existingBinding, credentials)?.recordBootWitness(currentness);
+            } else if (homeScopeId) {
+                preSocketBootWitnesses.set(bootKey, { scope: homeScopeId, witness: currentness });
+            }
+        }
+    }
     return currentness;
 }
 

@@ -356,4 +356,70 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             invalidateAccountEncryptionModeCache();
         }
     });
+
+    it("seeds the pre-socket boot witness from a fresh-authority currentness read so subsequent socket connect and readTransport boot reads share 1 GET", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-fresh-boot-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const { bufferResponse } = await import("@/sync/http/bufferResponse");
+        const {
+            createSocketAccountEncryptionObservation,
+            fetchAccountEncryptionIdentity,
+            fetchOperationAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-fresh-boot.example.test", name: "Curr Owner Fresh Boot" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LWZyZXNoLWJvb3QifQ.sig" };
+
+        let currentnessCalls = 0;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                currentnessCalls += 1;
+                return Response.json({
+                    mode: "plain",
+                    version: 1,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: 1,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const profile = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        // 1. Pre-socket fresh-authority read via raw transport.read wrapper (exact Warm Reopen caller #1 pattern) -> 1 GET.
+        const w1 = await fetchAccountEncryptionIdentity(credentials, {
+            usage: "fresh-authority",
+            request: (path, init, options) => profile.read(path, init, options, bufferResponse),
+        });
+        expect(w1.mode).toBe("plain");
+        expect(currentnessCalls).toBe(1);
+
+        // 2. Socket observation initializes and adopts the witness from the fresh-authority read.
+        const observation = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+        });
+        try {
+            // 3. Pre-connect readTransport caller (exact Warm Reopen caller #2 pattern) must reuse adopted boot witness -> still 1 GET.
+            const w2 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+            expect(w2.mode).toBe("plain");
+            expect(currentnessCalls, "pre-connect readTransport after pre-socket fresh-authority read must share 1 GET").toBe(1);
+        } finally {
+            observation.dispose();
+            invalidateAccountEncryptionModeCache();
+        }
+    });
 });
