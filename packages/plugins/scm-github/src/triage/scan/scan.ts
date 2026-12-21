@@ -563,8 +563,11 @@ export async function runGithubTriageScan(
       kind: 'present',
       localRef: projection.localRef,
       locator: projection.locator,
-      snapshot: surface?.reviewRevision === undefined ? projection.snapshot
-        : Object.freeze({ ...projection.snapshot, reviewRevision: surface.reviewRevision }),
+      snapshot: surface?.reviewRevision === undefined && surface?.previewKey === undefined ? projection.snapshot
+        : Object.freeze({ ...projection.snapshot,
+          ...(surface.reviewRevision === undefined ? {} : { reviewRevision: surface.reviewRevision }),
+          ...(surface.previewKey === undefined ? {} : { previewKey: surface.previewKey }),
+        }),
       viewer: Object.freeze({ involvement: Object.freeze([involvement]) }),
     }));
   }

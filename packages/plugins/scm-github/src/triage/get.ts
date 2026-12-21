@@ -614,11 +614,12 @@ export async function readGithubPullRequest(
       kind: 'present' as const,
       localRef: projection.localRef,
       locator: projection.locator,
-      snapshot: facts.reviewRevision === null && branches === null
+      snapshot: facts.reviewRevision === null && branches === null && facts.pullRequestId === null
         ? projection.snapshot
         : Object.freeze({
           ...projection.snapshot,
           ...(facts.reviewRevision === null ? {} : { reviewRevision: facts.reviewRevision }),
+          ...(facts.pullRequestId === null ? {} : { previewKey: facts.pullRequestId }),
           ...(branches === null ? {} : { branches: branches.value }),
           ...(branches?.truncated === true ? { projectionTruncated: true } : {}),
         }),

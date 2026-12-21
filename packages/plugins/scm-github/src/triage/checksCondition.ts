@@ -4,7 +4,7 @@ import { readValidatedGithubFollowUpPage } from './scan/link.js';
 import { buildGithubApiUrl } from './locator.js';
 import { GITHUB_MAX_PAGE_SIZE_V1 } from './types.js';
 import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../observations/githubApiClient.js';
-import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { GITHUB_API_ORIGIN, tryReadGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from './errors.js';
 import { readGithubCheckOutcomeV1, readGithubStatusContextObservationV1 } from './checkOutcome.js';
 import { projectGithubChecksCountsSurface, projectGithubChecksSurface, type GithubChecksOutcomeTallyV1, type GithubCheckObservationV1, type GithubChecksDependenciesV1, type GithubChecksSurfaceV1, type GithubNativePullRequestFactsV1 } from './checks.js';
@@ -30,12 +30,13 @@ export type GithubChecksConditionSnapshotV1 = Readonly<{
   failure?: GithubResponseFailureV1;
 }>;
 
-// The list row needs only the head's outcome counts. GitHub states them for the whole
+// This batch carries the durable pull request ID and the head's outcome counts. GitHub states the counts for the whole
 // rollup connection, so no context page, per-context isRequired evaluation or follow-up
 // cursor request is made (measured on the owner's account: 53 PRs 281 KB / ~9.7 s as
 // context pages, 38 KB / ~4 s as counts).
 const countsFields = `
     pullRequest(number: $number) {
+    fullDatabaseId
     headRefOid
     baseRefOid
     reviewDecision
@@ -204,6 +205,7 @@ function createChecksTraversal(input: ChecksInput) {
   let headSha = input.headSha ?? null;
   let currentHeadSha: string | null = null;
   let reviewRevision: ReturnType<typeof projectGithubPullRequestReviewRevision> = null;
+  let previewKey: string | null = null;
   let reviewDecision: GithubReviewDecisionV1 | null = null;
   let nativePullRequest: GithubNativePullRequestFactsV1 | undefined;
   let partial = false;
@@ -237,6 +239,7 @@ function createChecksTraversal(input: ChecksInput) {
       ...(unknown ? { state: 'unknown' as const, failingCount: null, runningCount: null, passingCount: null, rowState: null } : {}),
       ...(nativePullRequest === undefined || selectedState === 'superseded' ? {} : { nativePullRequest }),
       ...(reviewRevision === null || selectedState === 'superseded' ? {} : { reviewRevision }),
+      ...(previewKey === null || selectedState === 'superseded' ? {} : { previewKey }),
       reviewDecision: selectedState === 'superseded' ? null : reviewDecision,
       ...(headSha === null ? {} : { observation: {
       ...input.observation, headSha, currentHeadSha,
@@ -257,7 +260,10 @@ function createChecksTraversal(input: ChecksInput) {
     currentHeadSha = pr.headRefOid;
     headSha ??= currentHeadSha;
     if (currentHeadSha !== headSha) { rows.length = 0; return finish('superseded'); }
-    if (input.depth === 'counts') reviewRevision = projectGithubPullRequestReviewRevision(pr.baseRefOid, currentHeadSha);
+    if (input.depth === 'counts') {
+      reviewRevision = projectGithubPullRequestReviewRevision(pr.baseRefOid, currentHeadSha);
+      previewKey = tryReadGithubPositiveDecimal(pr.fullDatabaseId);
+    }
     reviewDecision = decodeGithubReviewDecision(pr.reviewDecision) ?? null;
     if (cursor === null && input.includeStatus === true) nativePullRequest = decodeNativePullRequest(pr, repository);
     const commits = record(pr.commits);

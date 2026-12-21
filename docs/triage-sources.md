@@ -13,9 +13,9 @@ by the existing host envelope, not that witness. Durable mark/link display strin
 the Collection's measured plain/E2EE envelope; an oversized mutation returns its existing typed
 failure and preserves the previous row.
 
-An observed GitHub pull request can carry `previewKey` alongside the repository
-identity and review revision already on its snapshot. The scan reads the
-base and head revisions in its existing batched GitHub request. Home is read
+An observed GitHub pull request can carry its durable provider ID as `previewKey`
+alongside the repository identity and review revision already on its snapshot.
+The scan reads the ID and revisions in its existing batched GitHub request. Home is read
 by the mounted PRs & Issues list, which requests the visible page's preview
 keys together per repository through the deployment read controller. The
 same list Action can be used by Agents, Voice and MCP without reading Home.

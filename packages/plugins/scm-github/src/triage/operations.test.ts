@@ -105,10 +105,10 @@ describe('registered GitHub REST → Triage source contract', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
-  it('returns only the preview key for admitted PR rows, without a Home read', async () => {
+  it.each(['9876543210', null])('uses the durable preview key %s from the existing batch', async (fullDatabaseId) => {
     const transport = createStubGithubTransport({ respond: request => {
       const url = new URL(request.url);
-      if (url.pathname === '/graphql') return githubChecksBatchResponse(request);
+      if (url.pathname === '/graphql') return githubChecksBatchResponse(request, { fullDatabaseId });
       return { status: 200, body: githubSearchResponse({ items: [GITHUB_SEARCH_PULL_REQUEST_ITEM, GITHUB_SEARCH_ISSUE_ITEM] }) };
     } });
     const execute = vi.fn(async () => { throw new Error('Unexpected Home Action'); });
@@ -124,9 +124,9 @@ describe('registered GitHub REST → Triage source contract', () => {
     expect(execute).not.toHaveBeenCalled();
     expect(transport.requests.filter(request => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
     expect(pr).toMatchObject({ snapshot: {
-      previewKey: String(GITHUB_SEARCH_PULL_REQUEST_ITEM.number),
       reviewRevision: { baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40), nativeRevision: 'a'.repeat(40) },
     }, repository: { kind: 'github', repository: REPOSITORY_KEY } });
+    expect(pr?.kind === 'present' ? pr.snapshot.previewKey : undefined).toBe(fullDatabaseId ?? undefined);
   });
 
   it('forwards text search from the strict scan Action to GitHub for selected repositories', async () => {
