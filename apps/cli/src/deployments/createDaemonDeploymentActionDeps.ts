@@ -1,3 +1,4 @@
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { readDeploymentDefinitionSourceKindV1, readDeploymentTargetSourceCheckV1 } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { createEnvironmentTelemetrySetForHost } from './telemetry/setForHost';
@@ -450,6 +451,31 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const content = readDeploymentTargetLinkArtifactV1(targetLink, await open(targetLink.contentArtifactId, context));
         if (!content.ok) return refuse(failure(content.error, content));
         return { targetLink, content: content.content };
+    };
+    const readTargetLinks = async (targetLinks: readonly DeploymentTargetLinkHeaderV1[], context: ActionExecutorContext) => {
+        if (targetLinks.length === 0) return [];
+        if (targetLinks.length === 1 || context.externalActionExecutionAuthorization) {
+            return Promise.all(targetLinks.map(link => readTargetLink(link, context)));
+        }
+        const artifactIds = [...new Set(targetLinks.map(link => link.contentArtifactId))];
+        const documentsById = new Map<string, Awaited<ReturnType<typeof open>>>();
+        for (let offset = 0; offset < artifactIds.length; offset += ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) {
+            const pageIds = artifactIds.slice(offset, offset + ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
+            const opened = await openMany(pageIds, context);
+            context.signal?.throwIfAborted();
+            for (const [index, id] of pageIds.entries()) {
+                const result = opened[index];
+                if (!result) return refuse('deployment_content_unavailable');
+                if (result.status === 'rejected') throw result.reason;
+                documentsById.set(id, result.value);
+            }
+        }
+        await assertCurrent(context);
+        return targetLinks.map(targetLink => {
+            const content = readDeploymentTargetLinkArtifactV1(targetLink, documentsById.get(targetLink.contentArtifactId) ?? null);
+            if (!content.ok) return refuse(failure(content.error, content));
+            return { targetLink, content: content.content };
+        });
     };
     const assertEnvironmentContentOwnerCurrent = async (request: Readonly<{ environmentId: string; context: ActionExecutorContext }>,
         owner: DeploymentEnvironmentDetailV1['environment']['owner']) => {
@@ -2897,8 +2923,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const environment = await readDeploymentEnvironmentForHost({ environmentId: request.environmentId, context }, {
                             readMetadata: async () => detail, open, assertCurrent,
                         });
-                        const targetLinks = await Promise.all(environment.targetLinks.filter(isCurrentManagedDataLinkV1)
-                            .map(link => readTargetLink(link, context)));
+                        const targetLinks = await readTargetLinks(environment.targetLinks.filter(isCurrentManagedDataLinkV1), context);
                         return host.runtime.prepareBackupSourceChoices({ environment: { ...environment, targetLinks }, context });
                     }) : undefined;
                     return { ...preview,
