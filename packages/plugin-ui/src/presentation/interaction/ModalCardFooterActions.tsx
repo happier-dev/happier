@@ -48,28 +48,47 @@ export function flattenHappierModalCardFooterActions(node: React.ReactNode, keyP
 /** One short-form footer: quiet dismissal first, primary last; phone sheets keep only full-width actions. */
 export function HappierModalCardFooterActions(props: HappierModalCardFooterActionsProps) {
   const surfaceBinding = useThemeSurfaceBinding({ surface: 'dialog', part: 'footer' });
-  const actions = flattenHappierModalCardFooterActions(props.children);
+  return <FooterActionsLayout {...props} surfaceBinding={surfaceBinding}
+    actions={flattenHappierModalCardFooterActions(props.children)} />;
+}
+
+/** Shared footer geometry for dialogs and Approval decision bars. */
+export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsProps, 'children'> & Readonly<{
+  actions: readonly HappierModalCardFooterAction[];
+  surfaceBinding?: ReturnType<typeof useThemeSurfaceBinding>;
+  wrapping?: 'fit' | 'fillPair';
+  testID?: string;
+}>) {
+  const { actions, surfaceBinding, testID, gap } = props;
   if (props.phoneSheet) {
     // Phone pairs normally put the primary first. A result sheet can keep its declared reading order.
     const stacked = actions.length > 1;
     const ordered = actions.length === 2 && !props.preservePhoneActionOrder ? [...actions].reverse() : actions;
-    return <View {...{ dataSet: surfaceBinding.dataSet }} style={[stacked ? styles.phoneStack : styles.phoneRow, { gap: props.gap }, surfaceBinding.style]}>
+    return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
+      style={[stacked ? styles.phoneStack : styles.phoneRow, { gap }, surfaceBinding?.style]}>
       {ordered.map(({ key, action }) => <View key={key}
         style={stacked ? null : styles.phoneAction}>{action}</View>)}
     </View>;
   }
-  return <View {...{ dataSet: surfaceBinding.dataSet }} style={[styles.row, { gap: props.gap }, surfaceBinding.style]}>
-    <View style={styles.lead}>{props.note}</View>
+  const fillPair = props.wrapping === 'fillPair' && actions.length === 2;
+  return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
+    style={[styles.row, fillPair ? styles.wrappingPair : props.wrapping && styles.wrappingRow, { gap }, surfaceBinding?.style]}>
+    {props.note != null || !props.wrapping ? <View style={styles.lead}>{props.note}</View> : null}
     {props.cancel ? <View style={styles.fixedAction}>{props.cancel}</View> : null}
     {actions.map(({ key, action }, index) => (
-      <View key={key}
-        style={index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
+      <View key={key} style={fillPair ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
+        : index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
     ))}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
+  wrappingRow: { flexWrap: 'wrap' },
+  // Keep the primary trailing when the pair fits, and above its partner when it wraps.
+  wrappingPair: { flexWrap: 'wrap-reverse' },
+  wrappingAction: { minWidth: 0, maxWidth: '100%' },
+  fillPairAction: { flexGrow: 1, flexShrink: 0, maxWidth: '100%' },
   lead: { flex: 1, minWidth: 0 },
   fixedAction: { flexShrink: 0 },
   primaryAction: { flexShrink: 1, minWidth: 0 },
