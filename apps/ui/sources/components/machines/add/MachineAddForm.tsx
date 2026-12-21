@@ -683,7 +683,6 @@ function MachineAddPane(props: Readonly<{
     }
 }
 
-/** The CLI's certificate-file form of joining a Home (`happier server add`), with its values left to the person. */
 const styles = StyleSheet.create((theme) => ({
     pathsRow: {
         flexDirection: 'row',
