@@ -571,12 +571,13 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         };
         const keyedEnrollment = request.action.id === 'provision' && request.action.mode === 'keyed';
         if (keyedEnrollment && !needsBrowserHandoff) {
-            const expectedAudience = resolveHomeKeyChallengeExpectedAudience(request.authority.target);
+            const homeTarget = request.authority.target;
+            const expectedAudience = resolveHomeKeyChallengeExpectedAudience(homeTarget);
             if (!expectedAudience) {
                 return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             }
             const isCurrentCertificateHome = () => {
-                const current = resolveHomeAuthenticationTarget(request.authority.target);
+                const current = resolveHomeAuthenticationTarget(homeTarget);
                 return current?.serverId === resolvedTarget.serverId
                     && current.serverIdentityId === resolvedTarget.serverIdentityId
                     && current.endpointUrl === resolvedTarget.endpointUrl
