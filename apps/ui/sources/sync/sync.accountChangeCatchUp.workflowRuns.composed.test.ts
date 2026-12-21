@@ -177,6 +177,74 @@ describe('sync AccountChange catch-up projection · Workflow Runs', () => {
         }
     });
 
+    it('materializes a new Webhook occurrence while Events is the only Run reader', async () => {
+        const runtime = await prepareAccountChangeWakeSchedulingHarness();
+        const { captureActiveServerAccountScopeLifetime } = await import('./domains/scope/activeServerAccountScope');
+        const { useWorkflowActivityFeed } = await import('./domains/workflows/useWorkflowActivityFeed');
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected restored Events Account lifetime');
+        const triggerId = 'plugin-trigger';
+        const evidence = {
+            v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'example.events', localId: 'received' },
+            sourceSelectorId: '2d6d5bd7-6922-46ac-aaf1-0cd254a388ed',
+            occurrenceId: 'webhook-delivery', occurredAt: Date.now(), payload: {},
+        } as const;
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        const cause = AutomationRunCauseSchema.parse({
+            kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+            occurrenceKey, occurredAt: evidence.occurredAt,
+            evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+        });
+        const run = createWorkflowRunSummaryFixture({
+            id: 'webhook-run', ownerAccountId: ACCOUNT_ID, state: 'succeeded', revision: 7, workflowCustodyState: 'settled',
+            origin: { kind: 'automation', automationId: 'automation', cause },
+        });
+        const definition = createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'confirm', document: { text: 'Continue', references: [], attachments: [] } }],
+        });
+        const storageResponse = await createWorkflowRunListStorageFixture({ runs: [run], definition });
+        const emptyResponse = await createWorkflowRunListStorageFixture({ runs: [], definition });
+        const runReads: string[][] = [];
+        domainHttp.mockImplementation(async ({ url, init }) => {
+            if (new URL(url).pathname !== '/v3/automations/runs/workflow-storage') return Response.json({}, { status: 404 });
+            const request = JSON.parse(String(init?.body)).request;
+            if (request.projection === 'activity') return jsonResponse({ ...emptyResponse, projection: 'activity' });
+            runReads.push(request.runIds ?? []);
+            return jsonResponse(request.runIds?.includes(run.id) ? storageResponse : emptyResponse);
+        });
+        const hook = await renderHook((active: boolean) => useWorkflowActivityFeed({ lifetime, active }), { initialProps: true });
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().retained?.runs).toEqual([]));
+            changesResponse.mockResolvedValueOnce({
+                changes: [{ cursor: 1, changedAt: 1, kind: 'account', entityId: `workflow-run:${run.id}`, hint: { revision: run.revision } }],
+                nextCursor: 1,
+            });
+            await act(async () => runtime.handleUpdate(accountChangeWake('webhook-delivery')));
+            await waitForHomeGovernance(() => expect(changesResponse).toHaveBeenCalledOnce());
+            await act(async () => { await runtime.resumeInFlight; });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().getKeys()).toContain(`pluginEvent:${occurrenceKey}`));
+            expect(hook.getCurrent().getRow(`pluginEvent:${occurrenceKey}`)).toMatchObject({
+                kind: 'pluginEvent', runId: run.id, cause,
+            });
+            expect(runReads).toEqual([[run.id]]);
+
+            await hook.rerender(false);
+            changesResponse.mockResolvedValueOnce({
+                changes: [{ cursor: 2, changedAt: 2, kind: 'account', entityId: 'workflow-run:later-delivery', hint: { revision: 1 } }],
+                nextCursor: 2,
+            });
+            await act(async () => runtime.handleUpdate(accountChangeWake('later-webhook-delivery')));
+            await waitForHomeGovernance(() => expect(changesResponse).toHaveBeenCalledTimes(2));
+            await act(async () => { await runtime.resumeInFlight; });
+            expect(runReads).toEqual([[run.id]]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('keeps read demand false under the shell attention membership window and issues 0 workflow-storage POSTs on non-attention changes', async () => {
         const runtime = await prepareAccountChangeWakeSchedulingHarness();
         const { storage } = await import('./domains/state/storageStore');

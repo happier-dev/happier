@@ -16,6 +16,7 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { readWorkflowRunAccountChangeRunId } from '@/sync/runtime/orchestration/changesPlanner';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { readWorkflowRunListViewportPageLimit } from '@/sync/domains/workflows/workflowRunListActions';
+import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
 import { refreshWorkflowRunsByIds } from './refreshWorkflowRun';
 import { projectWorkflowActivityRunFact, workflowActivityTurnEvents, type WorkflowActivityLiveFact, type WorkflowActivityObserver, type WorkflowActivitySource } from '@/sync/domains/workflows/workflowActivityTypes';
 import { createSessionListPresentationSource, readSessionListPresentationPendingFlags } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -159,6 +160,7 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
         since = listeningSince;
         controller = new AbortController();
         const signal = controller.signal;
+        detach.push(retainWorkflowRunReadDemand(lifetime));
         const snapshot = storage.getState();
         const machines = new Map<string, { active: boolean; transitions: Machine['presenceTransitions'] }>();
         const projectMachine = (machine: Machine, batch: WorkflowActivityLiveFact[]) => {
