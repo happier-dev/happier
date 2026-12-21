@@ -43,6 +43,7 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedChec
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
     DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentEnvironmentListHttpResultV1Schema,
     DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema,
+    DeploymentEnvironmentGetWithArtifactsInputV1Schema, DeploymentEnvironmentGetWithArtifactsResultV1Schema,
     selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -464,13 +465,22 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     app.get('/v1/deployments/environments/:environmentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: environmentParams, querystring: z.pipe(z.looseObject({
             includeRetainedTargetLinkCleanup: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
-        }), z.union([z.omit(inputs['deployments.environments.get'], { environmentId: true }),
+            includeArtifacts: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+        }), z.union([z.omit(DeploymentEnvironmentGetWithArtifactsInputV1Schema, { environmentId: true }),
             z.omit(DeploymentApprovalEnvironmentInputV1Schema, { environmentId: true })])),
-            response: responses(z.union([outputs['deployments.environments.get'], DeploymentApprovalEnvironmentResultV1Schema])) },
+            response: responses(z.union([outputs['deployments.environments.get'],
+                DeploymentEnvironmentGetWithArtifactsResultV1Schema, DeploymentApprovalEnvironmentResultV1Schema])) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(deploymentLinkValidationFailure(
             'target_link.environment_read', request.validationError.validation, inputs['deployments.environments.get'].shape));
-        const input = { ...request.query, ...request.params };
+        const { includeArtifacts, ...query } = 'includeArtifacts' in request.query
+            ? request.query
+            : { includeArtifacts: undefined, ...request.query };
+        if (includeArtifacts && (!isPresentUserAuthTokenKind(request.authTokenKind)
+            || request.externalActionExecutionAuthorized)) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
+        const input = { ...query, ...request.params };
         if ('projection' in input) {
             const binding = request.externalActionExecutionAuthorizationBinding;
             const admittedEnvironmentId = binding && isDeploymentApprovalMetadataPreparationActionIdV1(binding.actionId)
@@ -481,7 +491,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         }
         const result = await inReadSnapshot(tx => readDeploymentEnvironmentInTx(tx, request.userId, input,
             readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
-            request.externalActionRegistryAppUpdateRead));
+            request.externalActionRegistryAppUpdateRead, includeArtifacts));
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/targets', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,

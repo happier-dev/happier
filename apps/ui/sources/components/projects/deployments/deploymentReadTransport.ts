@@ -146,6 +146,33 @@ async function readAccountArtifactContents(
     return results.map(normalizeSettledArtifact);
 }
 
+async function openOrReadAccountArtifactContents(
+    account: LazyActionAccountContext,
+    ids: readonly string[],
+    inlineArtifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined,
+    options: Parameters<LazyActionAccountContext['readArtifactContents']>[1],
+): Promise<ReadArtifactContentResult[]> {
+    if (!inlineArtifacts) return readAccountArtifactContents(account, ids, options);
+    const inlineById = new Map(inlineArtifacts.map(artifact => [artifact.id, artifact]));
+    const uniqueIds = [...new Set(ids)];
+    const inline = uniqueIds.flatMap(id => {
+        const artifact = inlineById.get(id);
+        return artifact ? [artifact] : [];
+    });
+    const missing = uniqueIds.filter(id => !inlineById.has(id));
+    const [openedInline, fetchedMissing] = await Promise.all([
+        inline.length ? account.openArtifactContents(inline, options) : Promise.resolve([]),
+        missing.length ? readAccountArtifactContents(account, missing, options) : Promise.resolve([]),
+    ]);
+    const byId = new Map<string, ReadArtifactContentResult>();
+    inline.forEach((artifact, index) => byId.set(artifact.id, normalizeSettledArtifact(openedInline[index])));
+    missing.forEach((id, index) => {
+        const result = fetchedMissing[index];
+        if (result) byId.set(id, result);
+    });
+    return ids.map(id => byId.get(id) ?? { status: 'fulfilled', value: null });
+}
+
 async function readArtifactsByRow<T>(artifactIds: readonly (string | null)[], read: (ids: string[]) => Promise<readonly T[]>): Promise<(T | undefined)[]> {
     const ids = [...new Set(artifactIds.filter((id): id is string => id !== null))];
     const results = ids.length ? await read(ids) : [];
@@ -160,10 +187,11 @@ export type DeploymentTargetLinkChoiceV1 = Readonly<{
 }>;
 
 async function openTargetLinks(account: LazyActionAccountContext,
-    targetLinks: readonly DeploymentTargetLinkChoiceV1['targetLink'][], signal: AbortSignal):
+    targetLinks: readonly DeploymentTargetLinkChoiceV1['targetLink'][], signal: AbortSignal,
+    inlineArtifacts?: Parameters<DeploymentInventoryArtifactDelivery>[0]):
     Promise<DeploymentReadResultV1<DeploymentTargetLinkChoiceV1[]>> {
     const artifacts = await readArtifactsByRow(targetLinks.map(link => link.contentArtifactId),
-        ids => readAccountArtifactContents(account, ids, { signal }));
+        ids => openOrReadAccountArtifactContents(account, ids, inlineArtifacts, { signal }));
     const rows: DeploymentTargetLinkChoiceV1[] = [];
     for (const [index, targetLink] of targetLinks.entries()) {
         const artifact = artifacts[index];
@@ -428,9 +456,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             return failure('invalid_response');
         return { ok: true as const, value: page };
     };
-    const readEnvironmentMetadata = async (scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1) => {
+    const readEnvironmentMetadata = async (scope: DeploymentReadScopeV1, environmentId: string,
+        options: DeploymentReadOptionsV1, deliverDeploymentInventoryArtifacts?: DeploymentInventoryArtifactDelivery) => {
         const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(await execute('deployments.environments.get',
-            { ...home, environmentId }, { signal: options.signal }));
+            { ...home, environmentId }, { signal: options.signal, deliverDeploymentInventoryArtifacts }));
         if (!parsed.success) return failure('invalid_response');
         const detail = parsed.data;
         if (!detail.ok) return failure(detail.error);
@@ -1245,11 +1274,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 ...(coverage === undefined ? {} : { coverage }) } };
         }),
         readEnvironment: (scope, environmentId, options) => scoped<DeploymentEnvironmentDetailV1>(scope, options, async account => {
-            const metadata = await readEnvironmentMetadata(scope, environmentId, options);
+            let inlineArtifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined;
+            const metadata = await readEnvironmentMetadata(scope, environmentId, options, admitted => { inlineArtifacts = admitted; });
             if (!metadata.ok) return metadata;
             const detail = metadata.value;
             if (detail.environment.contentRedacted === true) {
-                const openedLinks = await openTargetLinks(account, detail.targetLinks, options.signal);
+                const openedLinks = await openTargetLinks(account, detail.targetLinks, options.signal, inlineArtifacts);
                 if (!openedLinks.ok) return openedLinks;
                 const openedById = new Map(openedLinks.value.map(row => [row.targetLink.id, row]));
                 const hydratedTargetLinks: DeploymentEnvironmentDetailV1['targetLinks'] = detail.targetLinks.map(targetLink => {
@@ -1264,8 +1294,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const platformLink = runtime?.source.kind === 'plugin' ? runtime : undefined;
             // Send consumes its selected platform's authored method. Open that
             // link in the Environment batch, leaving retained link bodies closed.
-            const [artifact, linkArtifact] = await readAccountArtifactContents(account, [detail.environment.contentArtifactId,
-                ...(platformLink ? [platformLink.contentArtifactId] : [])], { signal: options.signal,
+            const [artifact, linkArtifact] = await openOrReadAccountArtifactContents(account, [detail.environment.contentArtifactId,
+                ...(platformLink ? [platformLink.contentArtifactId] : [])], inlineArtifacts, { signal: options.signal,
                 ...(detail.pendingDeploy ? { includeAssociatedContentOpener: true } : {}) });
             if (!artifact || artifact.status === 'rejected') return failure('deployment_content_unavailable');
             const environment = readDeploymentEnvironmentArtifactV1(detail.environment, artifact.value);

@@ -329,6 +329,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
     registryRead?: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'],
+    includeArtifacts?: true,
 ) {
     const registryEnvironment = registryRead?.environmentId === input.environmentId ? registryRead : undefined;
     const acceptedEnvironment = acceptedEnvironmentRead(acceptedRead, input.environmentId);
@@ -370,13 +371,27 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     // consumes the current reference through the existing mode/envelope reader.
     // A standalone Link-only Guest never gets decrypt access to the Environment
     // artifact; admit only their granted TargetLink artifacts.
+    const admittedArtifactHeaders = new Map<string, ArtifactListItemForCaller>();
+    const storedContentInputs = [
+        ...(loaded.linkGrantOnly ? [] : [{ reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const, pendingDeploy: pending.pendingDeploy }]),
+        ...targetLinks.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })),
+    ];
     const [failures, retainedTargetLinkCleanupCompleteIds, environmentMachines] = await Promise.all([
         registryEnvironment || acceptedRead?.contentCustody && acceptedEnvironment
             ? Promise.resolve([])
-            : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
-                ...(loaded.linkGrantOnly ? [] : [{ reference: loaded.row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const, pendingDeploy: pending.pendingDeploy }]),
-                ...targetLinks.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })),
-            ]),
+            : includeArtifacts
+                ? (async () => {
+                    const ids = [...new Set(storedContentInputs.map(entry => entry.reference.contentArtifactId))];
+                    const headerReads = await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: ids });
+                    const reads = new Map(headerReads.map(item => [item.artifactId, item.read]));
+                    for (const item of headerReads) {
+                        if (item.read.ok) admittedArtifactHeaders.set(item.artifactId, item.read.artifact);
+                    }
+                    return admitDeploymentStoredContentReadsInTx(tx, reads, storedContentInputs.map(entry => ({
+                        ...entry, owner: loaded.admission.owner,
+                    })));
+                })()
+                : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, storedContentInputs),
         input.includeRetainedTargetLinkCleanup && !loaded.linkGrantOnly
             ? readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
                 targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt), loaded.row.runtimeTargetLinkId, targetLinks)
@@ -477,7 +492,21 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     const visibleDatabasePolicy = loaded.linkGrantOnly && databasePolicy
         ? { ...databasePolicy, principals: [] }
         : databasePolicy;
-    return { ok: true,
+    let artifacts: ReturnType<typeof projectArtifactHttpRead>[] | undefined;
+    if (includeArtifacts) {
+        const runtimeTargetHeader = targetLinks.find(link => link.id === loaded.row.runtimeTargetLinkId);
+        const artifactIds = loaded.linkGrantOnly
+            ? targetLinks.map(link => link.contentArtifactId)
+            : [loaded.row.contentArtifactId,
+                ...(runtimeTargetHeader?.source.kind === 'plugin' ? [runtimeTargetHeader.contentArtifactId] : [])];
+        const selectedHeaders = new Map<string, ArtifactListItemForCaller>();
+        for (const artifactId of artifactIds) {
+            const header = admittedArtifactHeaders.get(artifactId);
+            if (header) selectedHeaders.set(artifactId, header);
+        }
+        artifacts = (await readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders)).map(projectArtifactHttpRead);
+    }
+    const result = { ok: true as const,
         environment: projectDeploymentEnvironmentHeader(visibleRow, input.serverId, loaded.admission,
             acceptedEnvironment ? acceptedRead?.manageBindings : undefined, visibleDatabasePolicy,
             loaded.linkGrantOnly ? { contentRedacted: true } : undefined), targetLinks,
@@ -489,6 +518,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         ...(!loaded.linkGrantOnly && pending.pendingDeploy ? { pendingDeploy: pending.pendingDeploy } : {}),
         ...(!loaded.linkGrantOnly && 'pendingAdmission' in pending && pending.pendingAdmission ? { pendingAdmission: pending.pendingAdmission } : {})
     } satisfies DeploymentEnvironmentGetResultV1;
+    return artifacts === undefined ? result : { ...result, artifacts };
 }
 
 export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,

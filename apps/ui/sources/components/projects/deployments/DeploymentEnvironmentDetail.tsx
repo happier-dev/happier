@@ -226,6 +226,7 @@ const EnvironmentLogsCompanion = React.lazy(() => import('./EnvironmentLogsCompa
 type EnvironmentTab = DeploymentEnvironmentTabV1;
 const noEnvironmentName = () => null;
 const RECENT_COUNT = 5;
+const OVERVIEW_HISTORY_LIMIT = 25;
 /** The newest log lines the deploy card's band holds (lab siaR3 Q8). */
 const RUN_LOG_LINES = 6;
 const NO_RUN_STEPS: readonly DeploymentStepV1[] = [];
@@ -383,9 +384,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
     const needsHistory = overview || settings || activeId !== null || detail?.environment.deletedAtMs !== undefined
       || !!props.readLogs || !!props.disposition || !!props.deploy;
-    // History's unfiltered page also serves the header. Other tabs read only actual attempts.
+    // History's unfiltered page also serves the header. Other tabs read only a bounded prefix of actual attempts.
     const history = useDeploymentHistory(needsHistory ? props.controller : null, props.environmentId, props.demand,
-      tab === 'history' ? undefined : { attemptsOnly: true });
+      tab === 'history' ? undefined : { attemptsOnly: true, limit: OVERVIEW_HISTORY_LIMIT });
     // The running release's addresses are read only for Variables that point at another service.
     const referencesOpen = tab === 'variables' && runtime?.targetKind === 'ownServer' && isDeploymentReadDemandActiveV1(props.demand)
       && (detail?.content?.bindings.some(binding => binding.purpose === 'variable' && binding.source.kind === 'reference') ?? false);

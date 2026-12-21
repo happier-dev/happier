@@ -1836,4 +1836,67 @@ describe('deployment scoped read transport', () => {
             expect(maxConcurrent).toBe(2);
         } finally { parseSpy.mockRestore(); }
     });
+
+    it('opens readEnvironment in 1 HTTP request when Home returns inline artifacts and falls back cleanly when omitted', async () => {
+        const serverId = await homes.addHome({ name: 'Env inline artifacts', serverUrl: 'https://env-inline.test',
+            accountId: 'account-env-inline', accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId: 'account-env-inline' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id: 'env-inline', serverId, contentArtifactId: 'artifact-env-inline' }),
+            targetLinks: [],
+        });
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await actionAccountContext.captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({
+                artifactId: detail.environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+                body: JSON.stringify(detail.content),
+            });
+        } finally { writer.dispose(); }
+        const stored = homes.artifacts(serverId).read(detail.environment.contentArtifactId);
+        if (!stored) throw new Error('expected stored environment artifact');
+        const transport = createDeploymentReadTransport(lifetime);
+        const options = { signal: new AbortController().signal };
+
+        // 1) New Home returns inline artifacts -> 1 HTTP request total, 0 /v1/artifacts/read calls.
+        homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
+            ok: true,
+            environment: detail.environment,
+            targetLinks: [],
+            artifacts: [projectArtifactBoundaryReadRow(stored)],
+        } });
+        const beforeInline = homes.requests.length;
+        const inlineResult = await transport.readEnvironment(scope, detail.environment.id, options);
+        expect(inlineResult).toEqual({ ok: true, value: {
+            environment: detail.environment,
+            content: detail.content,
+            targetLinks: [],
+        } });
+        const isDeploymentOrArtifact = (request: Readonly<{ path: string }>) =>
+            request.path.startsWith('/v1/deployments/') || request.path.startsWith('/v1/artifacts');
+        const inlineRequests = homes.requests.slice(beforeInline).filter(isDeploymentOrArtifact);
+        const envRequest = inlineRequests.find(request => request.path.startsWith(`/v1/deployments/environments/${detail.environment.id}`));
+        expect(new URL(envRequest?.path ?? '', 'https://env-inline.test').searchParams.get('includeArtifacts')).toBe('true');
+        expect(inlineRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(0);
+        expect(inlineRequests).toHaveLength(1);
+
+        // 2) Older Home omits artifacts -> falls back cleanly to /v1/artifacts/read (2 HTTP requests total).
+        homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
+            ok: true,
+            environment: detail.environment,
+            targetLinks: [],
+        } });
+        const beforeFallback = homes.requests.length;
+        const fallbackResult = await transport.readEnvironment(scope, detail.environment.id, options);
+        expect(fallbackResult).toEqual({ ok: true, value: {
+            environment: detail.environment,
+            content: detail.content,
+            targetLinks: [],
+        } });
+        const fallbackRequests = homes.requests.slice(beforeFallback).filter(isDeploymentOrArtifact);
+        expect(fallbackRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
+        expect(fallbackRequests).toHaveLength(2);
+    });
 });

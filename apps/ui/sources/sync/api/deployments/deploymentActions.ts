@@ -1,7 +1,9 @@
 import { Platform } from 'react-native';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentEnvironmentListWithArtifactsInputV1Schema,
-    DeploymentEnvironmentListWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    DeploymentEnvironmentListWithArtifactsResultV1Schema,
+    DeploymentEnvironmentGetWithArtifactsInputV1Schema,
+    DeploymentEnvironmentGetWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionPlacementV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -276,12 +278,15 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input
             && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) ? input : null;
         const hostedCredential = hostedIntent?.hostedCredential;
-        const deliverArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
+        const deliverListArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
+        const deliverGetArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
+        const deliverArtifacts = deliverListArtifacts ?? deliverGetArtifacts;
         const transportInput = { ...input, serverId: account.serverIdentityId ?? account.serverId,
             ...(deliverArtifacts ? { includeArtifacts: true as const } : {}),
             ...(hostedIntent ? { requestKey: hostedIntent.requestKey ?? context.actionRequestId } : {}) };
         const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
-            inputSchema: deliverArtifacts ? DeploymentEnvironmentListWithArtifactsInputV1Schema
+            inputSchema: deliverListArtifacts ? DeploymentEnvironmentListWithArtifactsInputV1Schema
+                : deliverGetArtifacts ? DeploymentEnvironmentGetWithArtifactsInputV1Schema
                 : 'hostedTelemetryFunnel' in input ? DeploymentEnvironmentUpdateStorageInputV1Schema
                 : isDeploymentTargetLinkActionIdV1(actionId) ? DeploymentTargetLinkStorageInputV1Schema
                 : DeploymentActionInputSchemasV1[actionId], input: transportInput });
@@ -331,14 +336,21 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             requestAuthority: { request: account.request,
                 assertCurrent: () => account.assertResultCurrent(spec.sideEffectClass) },
         };
-        const response = deliverArtifacts
+        const response = deliverListArtifacts
             ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentListWithArtifactsResultV1Schema }).then(result => {
                 if (!result.ok || !result.value.ok) return result;
                 const { artifacts, ...page } = result.value;
-                deliverArtifacts(artifacts);
+                deliverListArtifacts(artifacts);
                 return { ...result, value: page };
             })
-            : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] });
+            : deliverGetArtifacts
+                ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentGetWithArtifactsResultV1Schema }).then(result => {
+                    if (!result.ok || !result.value.ok) return result;
+                    const { artifacts, ...detail } = result.value;
+                    if (artifacts !== undefined) deliverGetArtifacts(artifacts);
+                    return { ...result, value: detail };
+                })
+                : await requestHomeDomain<DeploymentActionOutputV1, string>({ ...request, schema: DeploymentActionOutputSchemasV1[actionId] });
         if (!response.ok) return { ...failure(homeDomainFailureCode(response.failure)),
             ...(response.failure.requestId === undefined ? {} : { requestId: response.failure.requestId }),
             ...(response.failure.failureCause === undefined ? {} : { failureCause: response.failure.failureCause }),

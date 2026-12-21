@@ -889,6 +889,17 @@ export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.unio
 ]));
 export const DeploymentEnvironmentGetResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(DeploymentEnvironmentGetResultV1Schema));
 export type DeploymentEnvironmentGetResultV1 = z.infer<typeof DeploymentEnvironmentGetResultV1Schema>;
+/** Person-class Home Environment read transport. Agent Actions continue to use the metadata contract. */
+export const DeploymentEnvironmentGetWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentEnvironmentGetInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
+));
+/** The opted-in Account Environment read returns only this Environment's authorized Artifact bytes. */
+export const DeploymentEnvironmentGetWithArtifactsResultV1Schema = lazyZodSchema(() => z.union([
+  z.safeExtend(DeploymentEnvironmentGetResultV1Schema.def.options[0], {
+    artifacts: z.optional(z.array(ArtifactHttpReadV1Schema)),
+  }),
+  DeploymentActionFailureV1Schema,
+]));
 export const DeploymentPreviewHeadV1Schema = lazyZodSchema(() => z.strictObject({
   templateEnvironmentId: DeploymentIdentifierV1Schema,
   repository: ScmHostingRepositoryIdentityV1Schema,

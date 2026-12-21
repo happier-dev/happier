@@ -293,13 +293,14 @@ const NO_HISTORY_QUERY: DeploymentHistoryQueryV1 = Object.freeze({});
 
 export function useDeploymentHistory(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1,
     query: DeploymentHistoryQueryV1 = NO_HISTORY_QUERY) {
-    const { cursor, state, actorAccountId, operation, attemptsOnly } = query;
+    const { cursor, limit, state, actorAccountId, operation, attemptsOnly } = query;
     // The read owner applies the narrowing before paging; each distinct query is its own keyed page lease.
     const acquire = React.useMemo(() => controller && environmentId
         ? (initialDemand: DeploymentReadDemandV1) => controller.acquireHistory(environmentId, { ...(cursor === undefined ? {} : { cursor }),
+            ...(limit === undefined ? {} : { limit }),
             ...(state === undefined ? {} : { state }), ...(actorAccountId === undefined ? {} : { actorAccountId }),
             ...(operation === undefined ? {} : { operation }), ...(attemptsOnly ? { attemptsOnly } : {}) }, initialDemand) : null,
-    [controller, environmentId, cursor, state, actorAccountId, operation, attemptsOnly]);
+    [controller, environmentId, cursor, limit, state, actorAccountId, operation, attemptsOnly]);
     const read = useDeploymentPage(acquire, demand);
     return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? NO_TAB_ITEMS,
         read.refresh, read.snapshot.value?.coverage) };
