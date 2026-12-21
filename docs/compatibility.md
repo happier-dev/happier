@@ -14221,6 +14221,19 @@ An empty array means settlement retained no questions. No envelope, Account-mode
 server metadata, migration or wire epoch changes; strict development readers need
 matching Protocol and UI sources.
 
+Clean RoboRev Reviews use optional `extensions` in the V2 Run result and in
+each persisted `reviewerQuestionSummaries` entry. This retains the verdict and
+panel member evidence even when the reviewer has no findings. Current readers
+open earlier summaries without `extensions`. Earlier loose V2 Run result
+readers preserve the unknown field without interpreting its evidence. Earlier
+strict 0.3 Artifact readers reject the whole body with `unrecognized_keys`
+when a settled summary contains the field. Load matching Protocol, Home,
+daemon, plugin, CLI and App sources under the unpublished 0.3 direct cut.
+Rolling back only a reader after such a write can prevent reopening that Review.
+The inspected 0.2 frontier `63d8351d43f` and tagged source `df39da7b459` have
+the loose V2 Run result and no settled Review Artifact reader. The Artifact
+keeps its existing envelope and body version.
+
 Unreleased 0.3 Double-check runs read-only. Its host-admitted scope covers
 `reviews.comments.setDisposition` with `suggest_fix` or `suggest_ignore` and a
 reason in the bound Review. Detached Runs carry the scope in local admission.
