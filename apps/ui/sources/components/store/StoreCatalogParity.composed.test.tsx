@@ -681,6 +681,46 @@ it('keeps the Index’s public Like count in the byline when this viewer’s pri
     expect(screen.findByTestId('store.listing.byline')?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
 });
 
+it('retains the current viewer engagement when the same publisher refreshes the listing', async () => {
+    const { answer, serve, sourceId } = await setup('asset-engagement-same-publisher-refresh', 'asset');
+    let engagementReads = 0;
+    let listingReads = 0;
+    serve(async path => {
+        if (path !== '/v1/community-index/listings/hello/engagement') return null;
+        engagementReads += 1;
+        return Response.json({ liked: true, following: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { select: () => {
+        listingReads += 1;
+        const { body } = engagementListing(sourceId);
+        const title = listingReads === 1 ? 'Hello' : 'Renamed pack';
+        return { body: { ...body, summary: { ...body.summary, title } } };
+    } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'hello', version: '2' } as const;
+    const { storeKinds } = await import('./catalog/storeKinds');
+    const { CapabilityListingDetail } = await import('@/components/capabilities/add/CapabilityAddModal');
+    const Listing = storeKinds.asset.openListing;
+    const onClose = () => {};
+    let refresh: (() => Promise<void>) | undefined;
+    const screen = await renderScreen(<Listing reference={reference} size="details" pushed={false}
+        presented onClose={onClose}>
+        {state => {
+            if (state.kind !== 'asset' || !state.item) return null;
+            refresh = state.refresh;
+            return <CapabilityListingDetail config={state.config} item={state.item} onClose={onClose} pushed={false} />;
+        }}
+    </Listing>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+    expect(engagementReads).toBe(1);
+    expect(refresh).toEqual(expect.any(Function));
+    await act(async () => { await refresh?.(); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Renamed pack'));
+    await flushHookEffects();
+    expect(listingReads).toBe(2);
+    expect(engagementReads).toBe(1);
+    expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true);
+});
+
 it('names the Like toggle by the Index’s public count, stated once, when the engagement read answers', async () => {
     const { fourLikes, occurrences } = await fourLikesCopy();
     const { answer, serve, sourceId } = await setup('asset-likes-read', 'asset');
