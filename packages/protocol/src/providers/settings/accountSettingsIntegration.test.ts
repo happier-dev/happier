@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
   accountSettingsParse,
 } from '../../account/settings/accountSettings.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
@@ -24,9 +25,9 @@ const connection = {
 } as const;
 
 describe('provider account settings integration', () => {
-  it.each([6, 7])('preserves outer schema v%s and an absent provider subtree without provider-owned rewrites', (schemaVersion) => {
+  it.each([6, 7])('migrates Account Settings v%s while preserving an absent Provider subtree and unrelated fields', (schemaVersion) => {
     const parsed = accountSettingsParse({ schemaVersion, xFuture: { preserved: true } });
-    expect(parsed.schemaVersion).toBe(schemaVersion);
+    expect(parsed.schemaVersion).toBe(ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION);
     expect(parsed.providerSettingsV1).toBeUndefined();
     expect(parsed.xFuture).toEqual({ preserved: true });
   });
