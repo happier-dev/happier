@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import type { SpawnOptions } from 'child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerSetEnvelopeSchema } from '@happier-dev/protocol';
@@ -14,6 +16,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { createFileHomeConnectionDescriptorContinuityStore, createHomeConnectionDescriptorContentKey } from '../../../../server/sources/app/features/homeConnectionDescriptorContinuity';
 import { readHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from '../../../../server/sources/app/features/homeConnectionDescriptorPublication';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { handleServerCommand } from './server';
 
 const launches = vi.hoisted(() => [] as Array<Readonly<{ args: readonly string[]; env: NodeJS.ProcessEnv | undefined }>>);
@@ -69,6 +72,62 @@ describe('Home endpoint publication → server set → daemon launch', () => {
       }
     });
   });
+
+  it.each(['ready', 'missing', 'invalid'] as const)(
+    'counts certificate trial requests when Home features are %s', async features => {
+      await withTempDir('happier-home-certificate-trial-', async homeDir => {
+        const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+          'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+        const previousExitCode = process.exitCode;
+        const output = captureConsoleLogAndMuteStdout();
+        const fixture = await createEphemeralTlsServerFixture();
+        const defaultCAs = getCACertificates('default');
+        const requests: string[] = [];
+        const server = createHttpsServer({ key: await readFile(fixture.privateKeyPath),
+          cert: await readFile(fixture.leafCertificatePath) }, (request, response) => {
+          requests.push(request.url ?? '');
+          if (request.url === '/v1/features' && features === 'missing') {
+            response.writeHead(404).end();
+            return;
+          }
+          if (request.url === '/v1/features') {
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+              JSON.stringify(features === 'ready' ? { features: {}, capabilities: {} } : { features: 0 }),
+            );
+            return;
+          }
+          response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '0.3.0' }));
+        });
+        try {
+          scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+            HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+            NO_PROXY: 'localhost' });
+          reloadConfiguration();
+          setDefaultCACertificates([...defaultCAs, await readFile(fixture.caCertificatePath, 'utf8')]);
+          await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+          const address = server.address();
+          if (!address || typeof address === 'string') throw new Error('Missing HTTPS test address');
+          const origin = `https://localhost:${address.port}`;
+          await handleServerCommand(['add', '--name', 'Certificate Trial', '--server-url', origin,
+            '--client-certificate', fixture.leafCertificatePath, '--client-key', fixture.privateKeyPath,
+            '--no-use', '--yes', '--json']);
+          expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
+          expect(requests).toEqual(features === 'ready' ? ['/v1/features'] : ['/v1/features', '/health']);
+        } finally {
+          if (server.listening) {
+            server.closeAllConnections();
+            await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+          }
+          setDefaultCACertificates(defaultCAs);
+          output.restore();
+          process.exitCode = previousExitCode;
+          scope.restore();
+          reloadConfiguration();
+          await fixture.cleanup();
+        }
+      });
+    },
+  );
 
   it('saves the first desktop setup Home without requiring or selecting a terminal profile', async () => {
     await withTempDir('happier-first-desktop-home-', async homeDir => {

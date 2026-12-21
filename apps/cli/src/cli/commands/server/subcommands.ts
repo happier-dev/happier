@@ -380,11 +380,14 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     args.some(arg => arg === '--client-certificate' || arg.startsWith('--client-certificate=')) ? argvValue(args, '--client-certificate') : undefined,
     args.some(arg => arg === '--client-key' || arg.startsWith('--client-key=')) ? argvValue(args, '--client-key') : undefined,
   );
-  const trial = await prepareHomeCertificateTrial(localServerUrl || serverUrl, clientCertificate);
+  const discoveryUrl = localServerUrl || serverUrl;
+  const trial = await prepareHomeCertificateTrial(discoveryUrl, clientCertificate);
 
   try {
+    let verifiedCertificateTrial = false;
     try {
-      const advertised = await fetchServerAdvertisedUrls({ apiServerUrl: localServerUrl || serverUrl, timeoutMs: 1500, fetchImpl: trial?.fetch });
+      const advertised = await fetchServerAdvertisedUrls({ apiServerUrl: discoveryUrl, timeoutMs: 1500, fetchImpl: trial?.fetch });
+      verifiedCertificateTrial = Boolean(trial && advertised);
       const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
       const advertisedWebappUrl = advertised?.webappUrl ?? null;
 
@@ -408,8 +411,11 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       // Best-effort discovery when adding a profile.
     }
 
+    const probeUrl = localServerUrl || serverUrl;
     if (trial || !assumeYes) {
-      await assertRelayUrlAnswersBeforePersisting({ probeUrl: localServerUrl || serverUrl, interactive: canPrompt, fetchImpl: trial?.fetch });
+      if (!verifiedCertificateTrial || probeUrl !== discoveryUrl) {
+        await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, fetchImpl: trial?.fetch });
+      }
     } else if (interactiveOutput) {
       console.log(chalk.gray('Saving relay profile without checking whether it answers (--yes).'));
     }
