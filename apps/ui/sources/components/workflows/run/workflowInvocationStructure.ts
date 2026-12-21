@@ -6,6 +6,7 @@ import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, wo
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -253,6 +254,32 @@ export function resolveWorkflowFlowNodeIdForInvocation(params: Readonly<{
         }
     }
     return scopedBlockId(params.blockId, params.scope);
+}
+
+/**
+ * Flow node ids of the prior results a replay reused. A reused occurrence inside a loop counts only for the item
+ * the caller shows: the selected item when it knows one, otherwise only when the item itself was reused.
+ */
+export function listWorkflowReusedFlowNodeIds(
+    reused: readonly WorkflowInvocationPathV1[] | undefined,
+    selectedLoopIndex: (loopNodeId: string) => number | undefined = () => undefined,
+): ReadonlySet<string> {
+    const nodes = new Set<string>();
+    if (reused === undefined) return nodes;
+    for (const path of reused) {
+        const inShownItems = path.scope.every((marker, index) => {
+            if (marker.kind !== 'iteration') return true;
+            const loopId = resolveWorkflowFlowNodeIdForInvocation({ blockId: marker.blockId, scope: path.scope.slice(0, index), isFrame: false });
+            const selected = loopId === null ? undefined : selectedLoopIndex(loopId);
+            return selected === undefined
+                ? reused.some(candidate => candidate.blockId === marker.blockId && pluginJsonValuesEqual(candidate.scope, path.scope.slice(0, index)))
+                : selected === marker.index;
+        });
+        if (!inShownItems) continue;
+        const nodeId = resolveWorkflowFlowNodeIdForInvocation({ ...path, isFrame: true });
+        if (nodeId !== null) nodes.add(nodeId);
+    }
+    return nodes;
 }
 
 function collectWorkflowBlocksById(

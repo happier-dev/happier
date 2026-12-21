@@ -6402,6 +6402,27 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
 });
 
 describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
+  it.each(['flow', 'steps'] as const)('says Reused, never Skipped, for the prior result a completed replay reused in %s', async (view) => {
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'completed' });
+    const fresh = createWorkflowInvocationIndexFixture({ id: 'fresh', parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { kind: 'wait', id: 'prior', name: 'Prior result', document: { text: 'Prior', references: [], attachments: [] } },
+      { kind: 'wait', id: 'fresh', name: 'Repaired step', document: { text: 'Fresh', references: [], attachments: [] } },
+    ] });
+    const progress = new Map([[root.id, WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: root.id })],
+      [fresh.id, WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+        blockKind: 'wait', invocationPath: { blockId: 'fresh', scope: [] }, attempt: '0', logicalInvocationRecordId: fresh.id })]]);
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled' }),
+      definition, view, invocations: [root, fresh], invocationProgressById: progress, invocationHistoryComplete: true,
+      replay: { sourceRunId: 'original-run', reused: [{ blockId: 'prior', scope: [] }] },
+    });
+    expect(screen.getTextContent()).toContain('workflows.map.reused');
+    expect(screen.getTextContent()).not.toContain('workflows.invocationState.skipped');
+    await screen.unmount();
+  });
+
   it('marks a replayed Run and the prior result it reused without offering a nonexistent destination invocation', async () => {
     const onSelectInvocation = vi.fn();
     const onOpenSourceRun = vi.fn();

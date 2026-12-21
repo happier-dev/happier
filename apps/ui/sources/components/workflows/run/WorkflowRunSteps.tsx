@@ -3,7 +3,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
@@ -34,7 +34,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
-import { readWorkflowLoopOccurrenceItem } from './workflowInvocationStructure';
+import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 import type { WorkflowReviewerStatus } from './workflowRunReviewResult';
 
@@ -49,6 +49,7 @@ type StepPresentation = Readonly<{
     facts: readonly StepOccurrenceFact[];
     selectedInvocationId: string | null;
     notTaken: boolean;
+    reused: boolean;
     slots: WorkflowDocumentStepSlots;
 }>;
 
@@ -141,6 +142,8 @@ export function WorkflowRunSteps(props: Readonly<{
     runId: string;
     /** The Run owner's settled label for a leaf absent from complete history. */
     notStartedLabel?: string;
+    /** Prior results a replay reused from its source Run; they have no occurrence in this Run. */
+    reusedInvocations?: readonly WorkflowInvocationPathV1[];
     machineId: string | null;
     serverId?: string | null;
     definition: WorkflowDefinitionV1;
@@ -171,8 +174,10 @@ export function WorkflowRunSteps(props: Readonly<{
     const actionFieldRequests = React.useMemo(() => readWorkflowActionFieldRequests(draft), [draft]);
     const resolveActionFieldOptions = useActionFieldOptionsForMachine({ machineId: props.machineId,
         serverId: props.serverId ?? null, enabled: props.machineId !== null && actionFieldRequests.hasActionBlocks, requests: actionFieldRequests.requests });
+    const reusedNodes = React.useMemo(() => listWorkflowReusedFlowNodeIds(props.reusedInvocations), [props.reusedInvocations]);
     const notTaken = React.useMemo(() => props.flowProjection === undefined ? undefined
-        : listWorkflowFlowNotTakenNodeIds(props.flowProjection, props.flowRunStates), [props.flowProjection, props.flowRunStates]);
+        : listWorkflowFlowNotTakenNodeIds(props.flowProjection, props.flowRunStates, { reusedNodes }),
+    [props.flowProjection, props.flowRunStates, reusedNodes]);
     const acceptedByBlockId = React.useMemo(() => new Map(props.materializedLeaves
         ?.filter(leaf => leaf.sourceKey === sourceKey).map(leaf => [leaf.blockId, leaf])), [props.materializedLeaves, sourceKey]);
     const blocksById = React.useMemo(() => new Map(walkWorkflowBlocks(draft.blocks).map((block) => [block.id, block])), [draft.blocks]);
@@ -235,9 +240,10 @@ export function WorkflowRunSteps(props: Readonly<{
             const facts = factsByBlock.get(blockId) ?? NO_OCCURRENCE_FACTS;
             const selectedInvocationId = facts.some(fact => fact.invocation.id === props.selectedInvocationId) ? props.selectedInvocationId : null;
             const blockNotTaken = notTaken?.has(resolveWorkflowFlowScopedNodeId(blockId, workflowPath)) === true;
+            const blockReused = reusedNodes.has(resolveWorkflowFlowScopedNodeId(blockId, workflowPath));
             const previous = previousPresentations.current.get(blockId);
             if (previous?.context === presentationContext && previous.selectedInvocationId === selectedInvocationId
-                && previous.notTaken === blockNotTaken
+                && previous.notTaken === blockNotTaken && previous.reused === blockReused
                 && previous.facts.length === facts.length && facts.every((fact, index) => {
                     const before = previous.facts[index]!;
                     return before.invocation === fact.invocation && before.progress === fact.progress && before.label === fact.label;
@@ -335,6 +341,7 @@ export function WorkflowRunSteps(props: Readonly<{
                 state: displayedOccurrence === null
                     ? blockNotTaken
                         ? <Text style={styles.provenance}>{t('workflows.map.notTaken')}</Text>
+                        : blockReused ? <Text style={styles.provenance}>{t('workflows.map.reused')}</Text>
                         : props.notStartedLabel === undefined ? null : <Text style={styles.provenance}>{props.notStartedLabel}</Text>
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
@@ -357,7 +364,7 @@ export function WorkflowRunSteps(props: Readonly<{
                         testIDPrefix={`${props.testIDPrefix}-${blockId}`} />
                 </>,
             };
-            nextPresentations.set(blockId, { context: presentationContext, facts, selectedInvocationId, notTaken: blockNotTaken, slots });
+            nextPresentations.set(blockId, { context: presentationContext, facts, selectedInvocationId, notTaken: blockNotTaken, reused: blockReused, slots });
             return slots;
     };
     for (const blockId of blockIds) renderStep(blockId);

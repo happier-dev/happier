@@ -2238,6 +2238,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 reviewerStatuses={reviewerStatuses}
                 invocationStatusContext={invocationStatusContext}
                 notStartedLabel={notStartedLabel}
+                {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}
                 definition={props.definition} invocations={props.invocations} structure={derivedStructure}
                 flowProjection={flowProjection ?? undefined} flowRunStates={flowRunStates}
                 progressById={structureProgressById}
