@@ -148,10 +148,10 @@ describe('handoff finite payload transport', () => {
     }
   });
 
-  it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('uses V1 only after same-Account %s', async mode => {
+  it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('reports transport unavailable after same-Account %s', async mode => {
     const relay = relayFixture();
     try {
-      const transport = await acquireHandoffPayloadTransport({ request, machineTransferChannel: relay.machineTransferChannel,
+      await expect(acquireHandoffPayloadTransport({ request, machineTransferChannel: relay.machineTransferChannel,
         openCarrier: async input => {
           if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
           await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
@@ -159,10 +159,8 @@ describe('handoff finite payload transport', () => {
           throw machineCarrierUnavailableError();
         },
         prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
-      });
-      expect(transport.strategy).toBe('server_routed_stream');
-      await expectPayloads(transport);
-      expect(relay.frames.flatMap(frame => frame.envelope.kind === 'open' ? [frame.envelope.transferId] : [])).toEqual([bundleId, managedSeedId]);
+      })).rejects.toMatchObject({ code: 'transport_unavailable' });
+      expect(relay.frames).toEqual([]);
     } finally {
       relay.stop();
     }
