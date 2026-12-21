@@ -530,6 +530,7 @@ function useWorkbenchActivityRefreshInterval(
         fields,
         perActiveServerIdentityId: null,
         enabled: presented,
+        observe: 'values',
         adapter: scopedPluginSettingsAdapter,
     });
     if (!presented || !field) return 0;
