@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
     homeGovernanceProjectionFixture,
+    homeReachabilityFixture,
     homeSettingEntryFixture,
     homeSettingsProjectionFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -605,15 +607,17 @@ describe('Certificate on Sign-in platforms', () => {
     const ROW = 'home-sign-in-platform:certificate';
     const PROXIES = `${ROW}.section:gateway.body.proxies`;
 
-    it('stages the gateway in place and saves its addresses with the forwarded trust in one write', async () => {
+    it.each([false, true])('preserves saved forwarded trust (%s) when only the proxy list is edited', async (trust) => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
-        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries() }) });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source: trust ? 'home' : 'default' },
+        }) }) });
         harness.answer(serverId, '/v1/home/settings/set', {
             body: homeSettingsProjectionFixture({
                 revision: 8,
                 entries: certificateEntries({
-                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source: trust ? 'home' : 'default' },
                     HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: null, pending: true } },
                 }),
             }),
@@ -635,11 +639,43 @@ describe('Certificate on Sign-in platforms', () => {
         await waitForHomeGovernance(() => {
             expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([{
                 expectedRevision: 7,
-                values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4', [`${MTLS}TRUST_FORWARDED_HEADERS`]: true },
+                values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4' },
             }]);
             expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateRestartNeeded');
         });
         expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
+    });
+
+    it('updates the visible gateway without rendering sibling sections or the Save bar', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-count.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [], unreadableCount: 0 } });
+        harness.answer(serverId, '/v1/home/identity/connections/list', { body: { items: [], eligibleProviders: [] } });
+        harness.answer(serverId, '/v1/identity/github-apps/list', { body: { items: [] } });
+        harness.answer(serverId, '/v1/home/reachability/get', { body: homeReachabilityFixture() });
+        const counts = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const screen = await renderScreen(
+            <React.Profiler id="certificate" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+                <HomeAdministrationSignInProvidersScreen serverId={serverId} />
+            </React.Profiler>,
+        );
+        readRoot = readTestRendererRoot(screen.tree.root);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        expect(harness.requestsFor('/v1/home/reachability/get')).toHaveLength(0);
+
+        counts.start();
+        await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.section:gateway.body.iroh`)).not.toBeNull());
+        const measured = counts.read();
+        expect(harness.requestsFor('/v1/home/reachability/get')).toHaveLength(1);
+        expect(harness.requestsFor('/v1/home/settings/get')).toHaveLength(1);
+        expect(measured.commits).toBeGreaterThan(0);
+        expect(measured.renders.get('SignInProvidersContent') ?? 0).toBe(0);
+        expect(measured.renders.get('HomeCertificateSaveBar') ?? 0).toBe(0);
+        counts.stop();
     });
 
     it('cancels every staged certificate edit with no write and asks before leaving with one', async () => {

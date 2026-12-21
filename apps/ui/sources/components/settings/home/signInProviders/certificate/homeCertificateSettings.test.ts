@@ -14,7 +14,6 @@ vi.mock('@/text', async () => {
 });
 
 const {
-    buildHomeCertificateWrite,
     homeCertificateDirtySections,
     readHomeCertificateMethod,
     resolveHomeCertificateState,
@@ -100,28 +99,6 @@ describe('Certificate state line', () => {
 });
 
 describe('Certificate Save', () => {
-    it('grants forwarded trust only with a saved gateway, in the same one write', () => {
-        const { settings, entries } = certificateSettings();
-        const draft = { HAPPIER_SERVER_TRUST_PROXY: stageTrustedProxies(entries.trustedProxies!, ['10.20.0.4', '10.20.0.5'])! };
-        expect(buildHomeCertificateWrite(settings, entries, draft, { grantForwardedTrust: true })).toEqual({
-            ok: true,
-            changed: true,
-            values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4, 10.20.0.5', [`${MTLS}TRUST_FORWARDED_HEADERS`]: true },
-        });
-        expect(buildHomeCertificateWrite(settings, entries, draft, { grantForwardedTrust: false })).toEqual({
-            ok: true,
-            changed: true,
-            values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4, 10.20.0.5' },
-        });
-    });
-
-    it('never grants trust the deployment turned off', () => {
-        const { settings, entries } = certificateSettings({ [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: false, fixed: true, source: 'deployment' } });
-        const draft = { HAPPIER_SERVER_TRUST_PROXY: stageTrustedProxies(entries.trustedProxies!, ['10.20.0.4'])! };
-        const write = buildHomeCertificateWrite(settings, entries, draft, { grantForwardedTrust: true });
-        expect(write.ok && write.values).toEqual({ HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4' });
-    });
-
     it('stages nothing when the edited proxy list equals the saved one', () => {
         const { entries } = certificateSettings({ HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4, 10.20.0.5', source: 'home' } });
         expect(stageTrustedProxies(entries.trustedProxies!, ['10.20.0.4', '10.20.0.5'])).toBeNull();

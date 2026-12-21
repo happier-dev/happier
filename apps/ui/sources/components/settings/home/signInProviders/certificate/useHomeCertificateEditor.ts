@@ -5,7 +5,7 @@ import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
-import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
+import { buildHomeSettingWrite, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import { useHomeSettingsWrite } from '../../governance/useHomeSettingsWrite';
 import {
     homeCertificateDraftActions,
@@ -14,9 +14,6 @@ import {
     type HomeCertificateDraftState,
 } from './homeCertificateDraft';
 import {
-    buildHomeCertificateWrite,
-    draftTouchesGateway,
-    draftedTrustedProxies,
     homeCertificateDirtySections,
     readHomeCertificateMethod,
     resolveHomeCertificateState,
@@ -53,8 +50,7 @@ export type HomeCertificateEditor = Readonly<{
 
 /**
  * One Certificate editor over the Home's shared certificate draft: the wide card and a phone's setting page bind
- * the same store, stage into the same `HomeSettingDraft`, and Save through the one `useHomeSettingsWrite` path. A
- * saved gateway (its addresses) also grants the forwarded-details trust in that write; nothing else ever does.
+ * the same store, stage into the same `HomeSettingDraft`, and Save through the one `useHomeSettingsWrite` path.
  */
 export function useHomeCertificateEditor(context: HomeAdministrationContext, home: HomeSettingsRead): HomeCertificateEditor {
     const store = useHomeCertificateDraftStore(context.scope);
@@ -79,10 +75,9 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const stage = React.useCallback((key: string, value: HomeSettingDraftValue | null) => homeCertificateDraftActions.stage(store, key, value), [store]);
     const cancel = React.useCallback(() => homeCertificateDraftActions.clear(store), [store]);
     const save = React.useCallback(async () => {
-        if (!settings || !entries) return false;
+        if (!settings) return false;
         const draft = store.getState().values;
-        const gateway = draftTouchesGateway(entries, draft) && draftedTrustedProxies(entries, draft).kind === 'list';
-        const built = buildHomeCertificateWrite(settings, entries, draft, { grantForwardedTrust: gateway });
+        const built = buildHomeSettingWrite(settings.entries, draft);
         if (!built.ok) {
             for (const key of built.invalidKeys) homeCertificateDraftActions.setError(store, key, t('homeSettings.row.invalid'));
             return false;
@@ -96,8 +91,11 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         if (!(await write({ key: null, values: built.values }))) return false;
         homeCertificateDraftActions.clear(store);
         return true;
-    }, [entries, settings, store, write]);
+    }, [settings, store, write]);
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
-    return { store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, cancel, save };
+    return React.useMemo(
+        () => ({ store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, cancel, save }),
+        [store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, cancel, save],
+    );
 }

@@ -126,7 +126,7 @@ function sectionValue(section: HomeCertificateSectionId, facts: HomeCertificateS
     const { entries, draft, projection } = facts;
     switch (section) {
         case 'gateway':
-            return draftedTrustedProxies(entries, draft).kind === 'list' && (entries.trustForwardedHeaders?.value === true || facts.dirty)
+            return draftedTrustedProxies(entries, draft).kind === 'list' && draftedValue(entries.trustForwardedHeaders, draft) === true
                 ? t('homeGovernance.certificate.inputHeaders')
                 : t('homeGovernance.certificate.needsSetup');
         case 'recognise': {

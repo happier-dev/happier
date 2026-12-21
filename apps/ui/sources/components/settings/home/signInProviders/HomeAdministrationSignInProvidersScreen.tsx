@@ -11,7 +11,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
-import { useHomeSettingsWithCompanion } from '@/hooks/home/useHomeSettingsWithCompanion';
+import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
+import { useHomeSettings } from '@/hooks/home/useHomeSettings';
 import { homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import { t } from '@/text';
 
@@ -98,21 +99,36 @@ const SignInIgnoredBanner = React.memo(function SignInIgnoredBanner(props: Reado
     );
 });
 
+function SignInPlatformsWithGatewayReach(props: Readonly<{
+    context: HomeAdministrationContext;
+    home: HomeSettingsRead;
+}>) {
+    const { context, home } = props;
+    const certificateDraft = useHomeCertificateDraftStore(context.scope);
+    const gatewayOpen = useHomeCertificateDraft(certificateDraft, (state) => state.open === 'gateway');
+    const { snapshot, refresh, adopt } = useHomeAdministrationRead(
+        homeReachabilityRead,
+        gatewayOpen && context.projection.capabilities.viewAdministration ? context.scope : null,
+    );
+    const { reload } = home;
+    const reach = React.useMemo(() => ({
+        reach: snapshot?.data ?? null,
+        adoptReach: adopt,
+        reload: () => { refresh(); void reload(); },
+    }), [adopt, refresh, reload, snapshot?.data]);
+    return (
+        <HomeCertificateReachContext.Provider value={reach}>
+            <HomeSignInPlatformsSection context={context} home={home} />
+        </HomeCertificateReachContext.Provider>
+    );
+}
+
 const SignInProvidersContent = React.memo(function SignInProvidersContent(props: Readonly<{
     context: HomeAdministrationContext;
 }>) {
     const { context } = props;
     const services = context.projection.identityServices ?? null;
-    // Certificate's Your gateway shows Direct connections: the reachability read is this page's companion, demanded
-    // only while that setting is open (one settings read, one writer: Reach's `setHomeIrohMode` row).
-    const certificateDraft = useHomeCertificateDraftStore(context.scope);
-    const gatewayOpen = useHomeCertificateDraft(certificateDraft, (state) => state.open === 'gateway');
-    const home = useHomeSettingsWithCompanion(context.scope, context.projection.capabilities.viewAdministration, gatewayOpen ? homeReachabilityRead : null);
-    const { companion, adoptCompanion, reload } = home;
-    const reach = React.useMemo(
-        () => ({ reach: companion, adoptReach: adoptCompanion, reload: () => { void reload(); } }),
-        [adoptCompanion, companion, reload],
-    );
+    const home = useHomeSettings(context.scope, context.projection.capabilities.viewAdministration);
     const entries = home.settings?.entries ?? null;
     const fixed = React.useCallback((key: string): boolean | null => {
         if (!entries) return null;
@@ -125,9 +141,7 @@ const SignInProvidersContent = React.memo(function SignInProvidersContent(props:
         <>
             <SignInIgnoredBanner serverId={context.scope.serverId} home={home} />
             <SignInProvidersRestartBanner context={context} home={home} />
-            <HomeCertificateReachContext.Provider value={reach}>
-                <HomeSignInPlatformsSection context={context} home={home} />
-            </HomeCertificateReachContext.Provider>
+            <SignInPlatformsWithGatewayReach context={context} home={home} />
             {/* Company sign-in is one collection: the Home's OIDC providers, then what the deployment
                 declares. A Home-level WorkOS connection (AM-13, lab `hcSignin-RH`) is one more row of
                 this same collection and one more entry of its "+", inside the section below. */}

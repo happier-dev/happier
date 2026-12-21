@@ -36,6 +36,7 @@ import {
     draftedEmailDomains,
     draftedIssuers,
     draftedTrustedProxies,
+    draftedValue,
     readHomeAdmission,
     readHomeCertificateAutomatic,
     stageEmailDomains,
@@ -200,11 +201,31 @@ function GatewayTrustPart(props: SectionProps) {
                     ) : null}
                 </BodyGroup>
             ) : null}
-            {trustFixedOff ? (
-                <NoticeLine testID={`${testID}.forwarded-fixed`} iconName="lock" iconColor={theme.colors.text.secondary} title={t('homeGovernance.certificate.forwardedFixedOff')} wrap />
-            ) : (
-                <NoticeLine testID={`${testID}.forwarded-note`} iconName="info" iconColor={theme.colors.text.secondary} title={t('homeGovernance.certificate.forwardedTrustNote')} wrap />
-            )}
+            {trust ? (
+                <ItemGroup header="none">
+                    <Item
+                        title={t('homeGovernance.certificate.forwardedTrustChoice')}
+                        subtitle={trustFixedOff
+                            ? t('homeGovernance.certificate.forwardedFixedOff')
+                            : t('homeGovernance.certificate.forwardedTrustNote')}
+                        subtitleAccessory={trust.fixed && !trustFixedOff ? (
+                            <Text style={styles.hint}>{t('homeGovernance.fixedByDeploymentLead')}</Text>
+                        ) : undefined}
+                        subtitleLines={0}
+                        showChevron={false}
+                        rightElement={(
+                            <Switch
+                                testID={`${testID}.forwarded-trust`}
+                                value={draftedValue(trust, values) === true}
+                                disabled={!canWrite(editor, trust)}
+                                accessibilityLabel={t('homeGovernance.certificate.forwardedTrustChoice')}
+                                onValueChange={(next) => editor.stage(trust.key, stagedBoolean(trust, next))}
+                            />
+                        )}
+                    />
+                    <FieldErrors editor={editor} keys={[trust.key]} testID={`${testID}.forwarded-trust`} />
+                </ItemGroup>
+            ) : null}
         </>
     );
 }

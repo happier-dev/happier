@@ -56,9 +56,15 @@ function SavedSummary(props: Readonly<{ editor: HomeCertificateEditor; entries: 
     const { editor, entries, context } = props;
     const proxies = draftedTrustedProxies(entries, editor.values);
     const issuers = draftedIssuers(entries, editor.values);
+    const trust = entries.trustForwardedHeaders?.value;
     const facts = [
         { key: 'sends', label: t('homeGovernance.certificate.setupSummaryGatewaySends'), value: t('homeGovernance.certificate.inputHeaders') },
         { key: 'proxies', label: t('homeGovernance.certificate.trustedProxies'), value: proxies.kind === 'list' ? proxies.addresses.join(', ') : t('homeGovernance.certificate.needsSetup') },
+        ...(typeof trust === 'boolean' ? [{
+            key: 'forwarded-trust',
+            label: t('homeGovernance.certificate.forwardedTrustChoice'),
+            value: trust ? t('common.on') : t('common.off'),
+        }] : []),
         { key: 'issuers', label: t('homeGovernance.certificate.onlyTheseIssuers'), value: issuers.length > 0 ? issuers.join(', ') : t('homeGovernance.certificate.anyIssuer') },
         { key: 'recognise', label: t('homeGovernance.certificate.recogniseTitle'), value: homeCertificateSectionValue('recognise', { entries, draft: editor.values, projection: context.projection, dirty: false }) },
         { key: 'opening', label: t('homeGovernance.certificate.openingTitle'), value: homeCertificateSectionValue('opening', { entries, draft: editor.values, projection: context.projection, dirty: false }) },

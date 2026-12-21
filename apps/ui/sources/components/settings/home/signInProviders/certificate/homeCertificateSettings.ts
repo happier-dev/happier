@@ -16,12 +16,7 @@ import {
   type HomeTrustedProxies,
 } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
-import {
-  buildHomeSettingWrite,
-  type HomeSettingDraft,
-  type HomeSettingDraftValue,
-  type HomeSettingWrite,
-} from '../../governance/homeSettingDraft';
+import type { HomeSettingDraft, HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 
 /**
  * Certificate sign-in on Sign-in providers (Plan 2 U1, lab `certificate-sign-in-1217` final mode): which Home
@@ -206,31 +201,6 @@ export function resolveHomeCertificateState(
 export function isHomeCertificateGatewayReady(entries: HomeCertificateEntries): boolean {
   const proxies = readHomeTrustedProxies(text(entries.trustedProxies?.value));
   return proxies.kind === 'list' && entries.trustedProxies?.applied?.pending !== true && entries.trustForwardedHeaders?.value === true;
-}
-
-/**
- * The one write Save sends: every staged certificate field, plus the explicit forwarded-details trust that saving
- * a gateway grants (U1 HC2: "Include the explicit trust choice in the existing step 4 platform save"). Opening a
- * row, testing or staging alone never grants it.
- */
-export function buildHomeCertificateWrite(
-  settings: HomeSettingsProjectionV1,
-  entries: HomeCertificateEntries,
-  draft: HomeSettingDraft,
-  options: Readonly<{ grantForwardedTrust: boolean }>,
-): HomeSettingWrite {
-  const trust = entries.trustForwardedHeaders;
-  const withTrust: HomeSettingDraft =
-    options.grantForwardedTrust && trust && !trust.fixed && trust.value !== true
-      ? { ...draft, [trust.key]: { kind: 'value', value: true } }
-      : draft;
-  return buildHomeSettingWrite(settings.entries, withTrust);
-}
-
-/** Whether staging touched the gateway inputs (what it sends, issuers, proxies): those are what forwarded trust covers. */
-export function draftTouchesGateway(entries: HomeCertificateEntries, draft: HomeSettingDraft): boolean {
-  const keys = [entries.trustedProxies?.key, entries.allowedIssuers?.key, ...entries.headers.map((entry) => entry.key)];
-  return keys.some((key) => key !== undefined && draft[key] !== undefined);
 }
 
 /** Which section each staged key belongs to, for the "Not saved" subtitle on its row. */

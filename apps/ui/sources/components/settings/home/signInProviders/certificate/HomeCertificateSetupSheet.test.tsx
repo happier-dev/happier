@@ -112,6 +112,9 @@ describe('Certificate first setup', () => {
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsAddress');
         await screen.pressByTestIdAsync(`${SHEET}.trust.proxies.add`);
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
+        const trust = screen.findByTestId(`${SHEET}.trust.forwarded-trust`);
+        expect(trust?.props.value).toBe(false);
+        await act(async () => { trust?.props.onValueChange(true); });
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).not.toBe(true);
         await screen.pressByTestIdAsync(`${SHEET}.continue`);
 
@@ -132,6 +135,7 @@ describe('Certificate first setup', () => {
             }]);
             // Step 5 reads back what was saved.
             expect(screen.findByTestId(`${SHEET}.summary.proxies`)?.props.children).toBe('10.20.0.4');
+            expect(screen.findByTestId(`${SHEET}.summary.forwarded-trust`)?.props.children).toBe('common.on');
         });
         expect(screen.findByTestId(`${SHEET}.save`)).toBeNull();
         expect(screen.findByTestId(`${SHEET}.finish`)).not.toBeNull();
