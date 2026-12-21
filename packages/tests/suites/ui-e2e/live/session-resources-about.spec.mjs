@@ -7,13 +7,14 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkPartialResources, preparePartialResourcesFixture } from './fixtures/session-resources-partial.mjs';
 
 const repo = pathToFileURL(`${resolve('.')}/`);
 const fromRepo = path => import(new URL(path, repo).href);
 const { chromium, expect } = createRequire(new URL('packages/tests/package.json', repo))('@playwright/test');
 const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, 'app-revision': { type: 'string' },
-    'background-cdp-url': { type: 'string' },
+    'background-cdp-url': { type: 'string' }, 'partial-observation': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -22,9 +23,10 @@ assert.equal(home.protocol, 'https:');
 assert.match(values['app-revision'], /^[a-f0-9]{40}$/u, 'Pass the observed loaded App revision');
 const [
     { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth }, { startTestDaemon }, { runCliJson },
-    { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS },
+    { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, readFakeClaudeSessionMcpToolOutcome, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS },
     { buildAuthBootstrapStorageSnapshot }, { installAuthBootstrapStorageSnapshot },
     { observeBrowserMachineRpcCalls }, { formatRecoveryKey }, { RPC_METHODS },
+    { waitFor }, { MachineProcessesListResultV1Schema },
 ] = await Promise.all([
     fromRepo('packages/tests/src/testkit/auth.ts'), fromRepo('packages/tests/src/testkit/daemon/daemon.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/cliJson.ts'), fromRepo('packages/tests/src/testkit/fakeClaude.ts'),
@@ -32,6 +34,7 @@ const [
     fromRepo('packages/tests/src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/browserMachineRpcObservation.ts'),
     fromRepo('packages/protocol/src/auth/recoveryKey.ts'), fromRepo('packages/protocol/src/rpc/methods.ts'),
+    fromRepo('packages/tests/src/testkit/timing.ts'), fromRepo('packages/protocol/src/machines/processes/machineProcessesV1.ts'),
 ]);
 const features = await fetch(new URL('/v1/features', home));
 assert.equal(features.status, 200);
@@ -75,6 +78,11 @@ await mkdir(cliHomeDir, { mode: 0o700 });
 await writeFile(join(testDir, 'AGENTS.md'), '# Disposable Session Resources fixture\n');
 const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'provider'),
     scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile, captureEnvironmentKeys: [] });
+const partial = values['partial-observation'];
+if (partial) {
+    assert.equal(process.platform, 'linux', 'The partial observation fixture controls Linux procfs');
+    assert(!values['background-cdp-url'], 'Use a fresh Chromium context for the partial observation');
+}
 const cli = (label, args, stdin) => runCliJson({
     testDir, cliHomeDir, serverUrl: home.origin, webappUrl: app.origin, label, args: [...args, '--json'], stdin, env: process.env,
     launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
@@ -91,8 +99,9 @@ try {
         JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
     assert.ok(login.ok && typeof login.data?.machineId === 'string', 'Recovery pairing returned a Machine');
     const { machineId } = login.data;
+    const partialFixture = partial ? await preparePartialResourcesFixture(testDir, shim.executablePath) : null;
     daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env: {
-        ...process.env, CI: '1', HOME: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home.origin,
+        ...process.env, ...partialFixture?.env, CI: '1', HOME: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home.origin,
         HAPPIER_WEBAPP_URL: app.origin, HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: testDir, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
         HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_CLAUDE_PATH: shim.executablePath,
@@ -120,7 +129,7 @@ try {
     } else {
         browser = await chromium.launch();
     }
-    for (const phone of backgroundCdpUrl ? [false] : [false, true]) {
+    for (const phone of backgroundCdpUrl || partial ? [false] : [false, true]) {
         const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
         const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
         const page = backgroundCdpUrl ? context.pages()[0] : await context.newPage();
@@ -142,6 +151,14 @@ try {
         await page.getByTestId('session-info-resources').click();
         const resources = page.getByTestId('session-resources');
         const row = resources.getByTestId(/^machine-processes-row-p:[A-Za-z0-9_-]+(?::cell)?$/u).first();
+        if (partialFixture) {
+            await checkPartialResources({ page, cli, testDir, sessionId, machineId, serverId,
+                selection: partialFixture.selection, makeProvider: createIsolatedFakeClaudeControlShim,
+                readToolOutcome: readFakeClaudeSessionMcpToolOutcome, waitFor, providerTimeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
+                parseProcesses: raw => MachineProcessesListResultV1Schema.parse(raw) });
+            await context.close();
+            continue;
+        }
         if (!backgroundCdpUrl) {
             await expect(resources.getByTestId('session-resources-memory')).toContainText(/\d+(?:[.,]\d+)?\s+[KMGT]iB/u, { timeout: 90_000 });
         }
