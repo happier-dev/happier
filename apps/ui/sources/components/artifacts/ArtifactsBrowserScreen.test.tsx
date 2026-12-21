@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, pressTestInstanceAsync, renderHook, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { stubBrowserHTMLElementForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -63,6 +64,8 @@ afterEach(async () => {
         getStorage().setState(initialState, true);
     });
     vi.restoreAllMocks();
+    vi.mocked(Modal.confirm).mockReset();
+    vi.unstubAllGlobals();
     Reflect.set(ReactNative.Platform, 'OS', initialPlatform);
 });
 
@@ -147,6 +150,7 @@ describe('Artifacts browser folders view', () => {
         await hook.unmount();
     });
     it('retains one selection across grid, table and folder presentations and narrowed results', async () => {
+        stubBrowserHTMLElementForTests();
         Reflect.set(ReactNative.Platform, 'OS', 'web');
         const screen = await renderRows([artifactFixture('one'), artifactFixture('two', { title: 'Other' })]);
         await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('artifacts:row:one'), 'onKeyDown', { key: 'x', preventDefault() {} }); });
