@@ -124,6 +124,15 @@ export function createWorkflowPaidWorkSettlement(params: Readonly<{
   signal?: AbortSignal;
 }>) {
   const options = params.signal ? { signal: params.signal } : {};
+  let inFlightActionContext: Promise<ActionExecutorContext> | undefined;
+  const readActionContext = (): Promise<ActionExecutorContext> => {
+    if (!inFlightActionContext) {
+      inFlightActionContext = Promise.resolve()
+        .then(() => params.resolveActionContext())
+        .finally(() => { inFlightActionContext = undefined; });
+    }
+    return inFlightActionContext;
+  };
   const settlePaidWork = async (observation: WorkflowPaidWorkObservationV1) => await params.storage.execute({
     operation: 'usage.settle', runId: params.runId, parentAttempt: params.parentAttempt, observation,
   }, options);
@@ -140,7 +149,7 @@ export function createWorkflowPaidWorkSettlement(params: Readonly<{
     const target = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
     const statement = DatabaseStatementReadSavedQueryInputV1Schema.safeParse(input);
     if (!target || !statement.success || !params.actionExecutor) throw new Error('database_target_unavailable');
-    const context = await params.resolveActionContext();
+    const context = await readActionContext();
     const reply = await params.actionExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, {
       action: target, input: { ...statement.data, pricing: { kind: 'billing', cursor: billingPending.cursor } },
     }, { ...context, executionRunTargetMachineId: params.machineId,
@@ -159,18 +168,15 @@ export function createWorkflowPaidWorkSettlement(params: Readonly<{
     { kind: 'action' }>, output: unknown): Promise<void> => {
     const retained = WorkflowPaidWorkSourceOutputV1Schema.safeParse(privateOutput);
     if (retained.success) {
-      let pending: { cause: unknown } | undefined;
-      for (const observation of retained.data.paidWorkSourceUsage) {
-        try {
-          if ('cursor' in observation) {
-            const { statementInput, ...billingPending } = observation;
-            await settleRetainedBill(statementInput, { billingPending });
-          } else await settlePaidWork(observation);
-        } catch (cause) {
-          pending ??= { cause };
+      const settled = await Promise.allSettled(retained.data.paidWorkSourceUsage.map((observation) => {
+        if ('cursor' in observation) {
+          const { statementInput, ...billingPending } = observation;
+          return settleRetainedBill(statementInput, { billingPending });
         }
-      }
-      if (pending) throw pending.cause;
+        return settlePaidWork(observation);
+      }));
+      const firstRejected = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      if (firstRejected) throw firstRejected.reason;
       return;
     }
     const paid = readWorkflowPaidWorkAction(actionId, input);

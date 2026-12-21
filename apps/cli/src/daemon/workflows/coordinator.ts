@@ -1202,9 +1202,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (deps.reconcileRetainedUsage && deps.settleActionObservation) {
           const retained = await trackedStore.listByLifecycle({ runId,
             lifecycles: WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES });
-          for (const invocation of retained) {
-            await settleRetainedActionObservation(context, invocation);
-          }
+          await Promise.all(retained.map((invocation) => settleRetainedActionObservation(context, invocation)));
         }
         if (cancelCleanup) {
           const reason = await unwindCancelledWorkflow(root, context);
