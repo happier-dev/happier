@@ -30,7 +30,7 @@ import { buildAccountIdentitiesChangeV1, type ChangeEntry } from '@happier-dev/p
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createMachineServicesRuntime } from './machineServices';
 import type { ProjectNativeRuntimeFacts } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
-import { withMachineServiceControlTarget, withMachineServiceTarget } from './machineServiceTarget';
+import { withMachineServiceControlTarget, withMachineServiceTarget, withMachineServiceLogTarget } from './machineServiceTarget';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 import { createLocalServiceActionRoutes } from '../actions/routes';
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
@@ -45,6 +45,34 @@ import { ManagedServiceNativeLogResultV1Schema, type ManagedServiceNativeLogResu
 import { DaemonPluginUiResourceReadResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 describe('Machine managed-service summary publication', () => {
+    it.each([2, 20])('resolves one log target across %i services without repeated inventory reads', async count => {
+        const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const owner = fixture.registry.projectManagedServices;
+        const target = { serverId: 'home', machineId: 'machine' };
+        const handles: Awaited<ReturnType<typeof owner.superviseMachine>>[] = [];
+        try {
+            for (let index = 0; index < count; index++) handles.push(await owner.superviseMachine({ ...target,
+                watch: { v: 1, watchId: `watch-${index}`, name: `Service ${index}`,
+                    adapter: { pluginId: 'example.native', localId: 'systemd' }, nativeResourceId: `service-${index}`,
+                    lifecyclePurpose: 'deployment' }, isCurrent: () => true, releaseObservation: async () => {},
+                lifecycle: { async inspect() { return { phase: 'running', readiness: 'ready', endpoint: null }; } },
+            }));
+            let inventoryReads = 0;
+            const values = Map.prototype.values;
+            // Observe real semantic-inventory traversal without replacing owner logic.
+            const reads = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
+                const first = values.call(this).next().value;
+                if (first && typeof first === 'object' && 'authority' in first && first.authority === 'machine'
+                    && 'effectiveOwnerKey' in first) inventoryReads++;
+                return values.call(this);
+            });
+            const selected = handles.at(-1)!;
+            expect(await withMachineServiceLogTarget({ ...target, request: { ...target, serviceId: selected.serviceId },
+                assertCurrent: async () => {} }, async handle => handle.instanceId)).toBe(selected.instanceId);
+            expect(inventoryReads).toBe(1);
+            reads.mockRestore();
+        } finally { vi.restoreAllMocks(); await Promise.all(handles.map(handle => handle.dispose())); await fixture.dispose(); }
+    });
     it('publishes nine running native services with one failure, recovery, retirement and no foreign Machine rows', async () => {
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
         const owner = fixture.registry.projectManagedServices;

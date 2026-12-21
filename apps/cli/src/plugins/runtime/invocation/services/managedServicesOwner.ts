@@ -3029,6 +3029,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     /** Exact original generation only, including an observation still establishing. */
     readEnvironmentServiceLogRedactionLease(serverId: string, identity: MachineServiceIdentityV1,
         generation: Readonly<{ deploymentId: string; containerIds: readonly string[] }>): ReturnType<NonNullable<ProjectBuiltinNativeLifecycle['readLogRedactionLease']>>;
+    /** One inventory pass, carrying exact mounted custody through settlement. */
+    resolveMachineServiceTarget(target: Readonly<{ serverId: string; machineId: string; serviceId: string; logs?: boolean }>):
+        Promise<Readonly<{ handle: ProjectManagedServiceHandle | MachineManagedServiceHandle; isMounted(): boolean }> | null>;
     resolveProjectServiceDeclaration(targetId: string): ProjectManagedServiceHandle | null;
     listProjectServices(): readonly ProjectManagedServiceHandle[];
     listProjectServices(options: Readonly<{ requireComplete: true; workspaceRoot?: string }>): Promise<readonly ProjectManagedServiceHandle[]>;
@@ -5283,6 +5286,20 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         resolveNativeService,
         resolveProjectService(target: Extract<LocalServiceActionTargetV1, { kind: 'managed_service' }>) {
             return resolveProjectManagedService(target, listProjectServices());
+        },
+        async resolveMachineServiceTarget(target) {
+            for (const entry of semanticEntries.values()) {
+                if (!isManagedServiceSemanticEntry(entry) || (entry.authority !== 'project' && entry.authority !== 'machine')) continue;
+                const handle = entry.authority === 'project' ? entry.project.handle : entry.machine.handle;
+                if (!handle || handle.serviceId !== target.serviceId || (handle.kind === 'workspace' && !target.logs)) continue;
+                const placement = handle.kind === 'workspace' ? handle.workspace : handle;
+                if (handle.kind !== 'workspace' && (placement.machineId !== target.machineId
+                    || !await isServerProfileHomeIdentity(target.serverId, placement.serverId)
+                    || !handle.isCurrent() || handle.retirementSignal.aborted)) continue;
+                return { handle, isMounted: () => semanticEntries.get(entry.effectiveOwnerKey) === entry
+                    && serviceRowHandle(entry) === handle };
+            }
+            return null;
         },
         resolveProjectServiceDeclaration(targetId: string) {
             return listProjectServices().find(handle => handle.kind === 'workspace' && handle.serviceId === targetId) ?? null;

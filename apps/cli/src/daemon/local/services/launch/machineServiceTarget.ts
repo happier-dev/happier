@@ -38,17 +38,11 @@ export function withMachineServiceTarget<T>(input: MachineServiceTargetInput,
 export async function withMachineServiceLogTarget<T>(input: MachineServiceTargetInput & MachineServiceDisclosureRequest,
   consume: (handle: MachineServiceLogTargetHandle) => Promise<T>): Promise<T | ActionExecuteFailure> {
   try {
-    const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
-    if (lease) try {
-      const handle = lease.registry.projectManagedServices.listProjectServices().find(candidate =>
-        candidate.kind === 'workspace' && candidate.serviceId === input.request.serviceId);
-      if (handle?.kind === 'workspace') {
+    return await withSelectedMachineServiceTarget(input, consume, undefined,
+      owner => withColdNativeLogTarget(input, consume, owner), async handle => {
         const refused = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
-        if (input.machineId !== input.request.machineId || handle.workspace.machineId !== input.machineId) return refused('machine_target_mismatch');
-        if (!await isServerProfileHomeIdentity(input.serverId, input.request.serverId)
-          || !await isServerProfileHomeIdentity(input.serverId, handle.workspace.serverId)) return refused('server_target_mismatch');
-        await input.assertCurrent();
-        input.signal?.throwIfAborted();
+        if (handle.workspace.machineId !== input.machineId) return refused('machine_target_mismatch');
+        if (!await isServerProfileHomeIdentity(input.serverId, handle.workspace.serverId)) return refused('server_target_mismatch');
         if (handle.interactive && (!input.requester || !await isServerProfileHomeIdentity(input.serverId, input.requester.serverId)
           || !matchesTerminalRequesterCustody({
           serverId: handle.requester.serverId, requesterAccountId: handle.requester.accountId,
@@ -59,9 +53,7 @@ export async function withMachineServiceLogTarget<T>(input: MachineServiceTarget
         if (input.approvalScope && (input.approvalScope.kind !== 'machine' || input.approvalScope.machineId !== input.machineId)) return refused('approval_stale');
         if (input.request.expectedGeneration !== undefined && input.request.expectedGeneration !== handle.instanceId) return refused('service_generation_changed');
         return await consume(handle);
-      }
-    } finally { await lease.release(); }
-    return await withSelectedMachineServiceTarget(input, consume, undefined, owner => withColdNativeLogTarget(input, consume, owner));
+      });
   } catch (error) {
     // Preserve the native owner's typed refusal across Action/Resource dispatch;
     // generic thrown errors otherwise become action_failed at that boundary.
@@ -181,7 +173,8 @@ export function withMachineServiceCommandTarget(input: MachineServiceTargetInput
 async function withSelectedMachineServiceTarget<T>(input: MachineServiceTargetInput,
   consume: (handle: MachineServiceTargetHandle) => Promise<T>,
   retainSettlement?: 'admitted' | ((result: T) => T | ActionExecuteFailure),
-  missing?: (owner?: Pick<ReturnType<typeof createManagedServicesOwner>, 'readEnvironmentServiceLogRedactionLease'>) => Promise<T | ActionExecuteFailure>): Promise<T | ActionExecuteFailure> {
+  missing?: (owner?: Pick<ReturnType<typeof createManagedServicesOwner>, 'readEnvironmentServiceLogRedactionLease'>) => Promise<T | ActionExecuteFailure>,
+  workspace?: (handle: WorkspaceProjectManagedServiceHandle) => Promise<T | ActionExecuteFailure>): Promise<T | ActionExecuteFailure> {
   const refused = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
   if (input.machineId !== input.request.machineId) return refused('machine_target_mismatch');
   if (!await isServerProfileHomeIdentity(input.serverId, input.request.serverId)) return refused('server_target_mismatch');
@@ -191,19 +184,11 @@ async function withSelectedMachineServiceTarget<T>(input: MachineServiceTargetIn
   if (!lease) return missing ? missing() : refused('service_admission_unavailable');
   try {
     const owner = lease.registry.projectManagedServices;
-    const candidates: readonly MachineServiceTargetHandle[] = [
-      ...owner.listProjectServices().filter((candidate): candidate is EnvironmentProjectManagedServiceHandle => candidate.kind === 'environment'),
-      ...owner.listMachineServices(),
-    ];
-    let handle: MachineServiceTargetHandle | undefined;
-    for (const candidate of candidates) {
-      if (candidate.machineId !== input.machineId || candidate.serviceId !== input.request.serviceId
-        || !candidate.isCurrent() || candidate.retirementSignal.aborted
-        || !await isServerProfileHomeIdentity(input.serverId, candidate.serverId)) continue;
-      handle = candidate;
-      break;
-    }
-    if (!handle) return missing ? await missing(owner) : refused('service_unavailable');
+    const custody = await owner.resolveMachineServiceTarget({ serverId: input.serverId, machineId: input.machineId,
+      serviceId: input.request.serviceId, logs: Boolean(workspace) });
+    if (!custody) return missing ? await missing(owner) : refused('service_unavailable');
+    const { handle } = custody;
+    if (handle.kind === 'workspace') return await workspace!(handle);
     if (input.approvalScope) {
       const scope = input.approvalScope;
       const matches = handle.kind === 'adopted'
@@ -222,8 +207,7 @@ async function withSelectedMachineServiceTarget<T>(input: MachineServiceTargetIn
       input.signal?.throwIfAborted();
       // Caller authority was admitted before consume. Retain only physical
       // generation custody here; the next invocation admits its own caller.
-      const mounted = handle.kind === 'adopted' ? owner.listMachineServices().includes(handle) : owner.listProjectServices().includes(handle);
-      if (!handle.isCurrent() || handle.retirementSignal.aborted || !mounted)
+      if (!handle.isCurrent() || handle.retirementSignal.aborted || !custody.isMounted())
         return retainSettlement ? retainSettlement(result) : refused('service_unavailable');
     } catch (error) {
       if (!retainSettlement) throw error;
