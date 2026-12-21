@@ -15,7 +15,10 @@ import {
     createStablePluginHttpHost,
     type PluginHttpInvocationSeed,
 } from '@happier-dev/cli-common/plugins/http';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { projectTargetActionFailure } from '@happier-dev/cli-common/plugins/registration';
+import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { LoggerService, PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
@@ -174,6 +177,15 @@ export function createHomeCloudInvocationServices(params: Readonly<{
                         seed, sink: params.logSink, requesterAccountId: requester.accountId, secretRedactor: redactor,
                     }),
                 }, effect);
+            } catch (error) {
+                if (!isPluginError(error)) throw error;
+                const failure = readPluginActionError(error);
+                if (!failure) throw error;
+                const safe = projectTargetActionFailure({ status: 'failed', ...failure },
+                    value => redactBugReportSensitiveText(redactor.redactResult(redactionScope, value)));
+                if (safe.status !== 'failed') throw error;
+                throw new PluginError({ ...readPluginActionFailureAuthorPayload(safe.data),
+                    code: safe.code, message: safe.message, retryable: safe.retryable });
             } finally {
                 completion.abort();
             }

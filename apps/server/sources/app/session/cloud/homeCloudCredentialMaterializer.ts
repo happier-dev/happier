@@ -76,7 +76,10 @@ export function bindHomeCloudCredentialMaterializer(params: Readonly<{
                 }, { signal: input.signal });
             },
         });
-        if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
+        if (!result.ok) {
+            const data = 'pluginError' in result ? result.pluginError.data : { code: result.error };
+            throw new PluginError({ ...data, effectAttempted: false });
+        }
         return result.value;
     };
 }

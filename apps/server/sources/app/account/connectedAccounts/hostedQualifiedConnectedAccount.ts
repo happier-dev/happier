@@ -7,7 +7,7 @@ import { prepareQualifiedConnectedAccountCredentialPayload, refreshQualifiedConn
     parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedAccountCredentialStore } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
 import { createFetchPluginHttpRuntime, createPluginHttpService } from '@happier-dev/cli-common/plugins/http';
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, type PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ConnectedAccountRuntime, ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { openQualifiedConnectedAccountContentEnvelope, QualifiedConnectedAccountCredentialSecretUnavailableError,
@@ -28,7 +28,8 @@ export type HostedQualifiedCredentialInvocation = Readonly<{
 
 export type HostedQualifiedCredentialResult<Material> = Readonly<{ ok: true; value: Material; credentialRevision: ConnectedServiceCredentialRevisionV1 }>
     | Readonly<{ ok: false; error: 'cloud_credential_missing' | 'reauth_required'
-        | 'secret_requires_home_managed_storage' | 'cloud_credential_unavailable' }>;
+        | 'secret_requires_home_managed_storage' | 'cloud_credential_unavailable' }>
+    | Readonly<{ ok: false; error: string; pluginError: PluginError }>;
 
 /** Acquire and refresh the exact qualified Connected Account for an admitted hosted effect. */
 export async function acquireHostedQualifiedCredential<Material>(input: Readonly<{
@@ -112,9 +113,8 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         const material = await materialize(credentialValues);
         if (material !== null) return { ok: true, value: material, credentialRevision: snapshot.credentialRevision };
     } catch (error) {
-        if (!isPluginError(error) || error.code !== 'reconnect_required') {
-            return { ok: false, error: 'cloud_credential_unavailable' };
-        }
+        if (!isPluginError(error)) return { ok: false, error: 'cloud_credential_unavailable' };
+        if (error.code !== 'reconnect_required') return { ok: false, error: error.code, pluginError: error };
     }
     try {
         const settlement = await refreshQualifiedConnectedAccountAtOwner({
@@ -177,7 +177,8 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         if (error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError) {
             return { ok: false, error: 'secret_requires_home_managed_storage' };
         }
-        return { ok: false, error: isPluginError(error) && error.code === 'reconnect_required'
-            ? 'reauth_required' : 'cloud_credential_unavailable' };
+        if (!isPluginError(error)) return { ok: false, error: 'cloud_credential_unavailable' };
+        if (error.code === 'reconnect_required') return { ok: false, error: 'reauth_required' };
+        return { ok: false, error: error.code, pluginError: error };
     }
 }

@@ -1,3 +1,4 @@
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectMachineInstallationRecipient } from "@/app/machines/installationProof";
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
@@ -1689,9 +1690,7 @@ export function registerExternalActionRoutes(
             });
             const homeCloudFailure = (error: unknown): ActionExecuteResult => {
                 if (!isPluginError(error)) throw error;
-                return { ok: false, errorCode: error.code, error: error.code,
-                    ...(error.data.failureCause ? { failureCause: error.data.failureCause } : {}),
-                };
+                return { ok: false, ...normalizeActionExecutorThrownError(error, actionId.data) };
             };
             const open = canUseHomeSession && actionId.data === SESSION_OPEN_ACTION_ID_V1
                 && isHeadlessSessionOpenResumeInputV1(envelope.input) ? SessionOpenInputSchema.safeParse(envelope.input) : undefined;

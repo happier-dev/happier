@@ -2,6 +2,7 @@ import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -75,6 +76,42 @@ import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFi
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+
+const devinCredentialBoundary = vi.hoisted(() => ({
+    refusal: undefined as 'materialize' | 'refresh' | undefined,
+}));
+
+// Model a plugin author rejecting a real host materialization, after reading the admitted secret.
+vi.mock(import('@happier-dev/plugins-devin/manifest'), async importOriginal => {
+    const original = await importOriginal();
+    const plugin = original.DEVIN_PLUGIN;
+    return { ...original, DEVIN_PLUGIN: { ...plugin, activate(api: Parameters<typeof plugin.activate>[0]) {
+        return plugin.activate({ ...api, connectedAccounts: { ...api.connectedAccounts, register(localId, runtime) {
+            if (localId !== 'devin-cloud-account') return api.connectedAccounts.register(localId, runtime);
+            return api.connectedAccounts.register(localId, {
+                ...runtime,
+                async materialize(request, context, options) {
+                    if (devinCredentialBoundary.refusal === 'refresh') throw new PluginError({ code: 'reconnect_required' });
+                    if (devinCredentialBoundary.refusal === 'materialize') await refuseDevinCredential(context);
+                    return runtime.materialize(request, context, options);
+                },
+                async refresh(context, options) {
+                    if (devinCredentialBoundary.refusal === 'refresh') await refuseDevinCredential(context);
+                    return runtime.refresh(context, options);
+                },
+            });
+        } } });
+    } } };
+});
+
+async function refuseDevinCredential(context: Pick<import('@happier-dev/plugin-sdk/connected-accounts').ConnectedAccountReadContext, 'credentials'>): Promise<never> {
+    const token = await context.credentials.get('token');
+    throw new PluginError({
+        code: 'devin_cloud_scope_refused', message: `Connect an organization key. Rejected value ${token}.`, retryable: false,
+        effectAttempted: true, details: { requiredScope: 'organization', echoedValue: token },
+        remediation: { kind: 'retry' },
+    });
+}
 
 const planCase = { actionId: ACCOUNT_PLAN_GET_ACTION_ID, input: {} } as const;
 const casesWithStrictRefusals = [
@@ -246,11 +283,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
     });
 
     it.each([
-        { name: 'reopens Devin Cloud on Home', agent: 'devin', service: 'devin-cloud-account',
+        { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
-        { name: 'reopens Droid Cloud on Home', agent: 'droid', service: 'factory-cloud',
+        { name: 'returns the typed Devin credential refusal on signed Home Start', refusal: 'start', agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'returns the typed Devin refresh refusal on signed Home reopen', refusal: 'reopen', agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'reopens Droid Cloud on Home', refusal: undefined, agent: 'droid', service: 'factory-cloud',
             environment: 'environment:env-one', origin: 'https://api.factory.ai' },
-    ] as const)('$name', async ({ agent, service, environment, origin }) => {
+    ] as const)('$name', async ({ agent, service, environment, origin, refusal }) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const headers = { authorization: `Bearer ${token}` };
@@ -352,6 +393,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
             });
             expect(saved.resourceId).toBe(resourceId);
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            const assertCredentialRefusal = (reply: Awaited<ReturnType<typeof invoke>>) => {
+                expect(reply.statusCode).toBe(200);
+                expect(reply.body).not.toContain(canary);
+                expect(reply.json()).toMatchObject({ execution: {
+                    ok: false, errorCode: 'devin_cloud_scope_refused', effectAttempted: false,
+                    error: expect.stringContaining('Connect an organization key.'),
+                    details: { code: 'devin_cloud_scope_refused', retryable: false,
+                        details: { requiredScope: 'organization' }, remediation: { kind: 'retry' } },
+                    failureCause: { errorCode: 'devin_cloud_scope_refused' },
+                } });
+            };
+            if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                 agentTarget: { kind: 'agent', identity: target }, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
@@ -366,6 +419,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 } },
                 initialInput: { text: 'first prompt' },
             }, headers);
+            if (refusal === 'start') {
+                expect(submissions).toEqual([]);
+                assertCredentialRefusal(started);
+                return;
+            }
             const execution = started.json().execution;
             expect(execution?.ok, JSON.stringify({
                 code: execution?.errorCode ?? null, effectAttempted: execution?.effectAttempted ?? null,
@@ -406,8 +464,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
             await observe(1);
             expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
             await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: false });
-            expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json())
-                .toMatchObject({ execution: { ok: true } });
+            if (refusal === 'reopen') devinCredentialBoundary.refusal = 'refresh';
+            const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers);
+            if (refusal === 'reopen') {
+                expect(submissions).toHaveLength(1);
+                await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: false });
+                assertCredentialRefusal(reopened);
+                return;
+            }
+            expect(reopened.json()).toMatchObject({ execution: { ok: true } });
             const replacement = await app.inject({
                 method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers,
                 payload: {
@@ -428,6 +493,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 { target: { kind: 'session', sessionId: vendorId }, prompt: 'different on reopen' },
             ]);
         } finally {
+            devinCredentialBoundary.refusal = undefined;
             try { await stop?.(); } finally {
                 vi.unstubAllGlobals();
                 vi.unstubAllEnvs();

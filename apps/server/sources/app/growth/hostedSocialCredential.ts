@@ -9,9 +9,7 @@ import { acquireHostedQualifiedCredential } from '@/app/account/connectedAccount
 
 export type HostedSocialCredentialResult =
     | Readonly<{ ok: true; value: Readonly<{ grant: string }> }>
-    | Readonly<{ ok: false; error: 'cloud_credential_missing' | 'reauth_required' | 'secret_requires_home_managed_storage'
-        | 'resource_changed' | 'hosted_worker_use_not_allowed' | 'admission_expired' | 'resource_not_found'
-        | 'invalid_usage_context' | 'external_secret_unsupported' | 'binding_not_found' | 'cloud_credential_unavailable' }>;
+    | Readonly<{ ok: false; error: string }>;
 
 /** The claimed requester and exact selected resource revision are the only Cloud credential operands. */
 export async function acquireHostedSocialCredential(input: Readonly<{
@@ -84,5 +82,5 @@ async function acquireQualifiedHostedSocialCredential(input: Readonly<{
             return result;
         },
     });
-    return result.ok ? { ok: true, value: { grant: result.value } } : result;
+    return result.ok ? { ok: true, value: { grant: result.value } } : { ok: false, error: result.error };
 }
