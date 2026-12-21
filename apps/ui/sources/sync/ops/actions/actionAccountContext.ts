@@ -579,8 +579,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     throwIfAborted(cancellation.signal);
                     const currentObservation = refreshAccountEncryptionObservation();
                     const endpointRequest = createServerFetchAtEndpoint({
+                        ...transport,
                         endpointUrl: transport.canonicalServerUrl,
-                        runtimeOrigin: transport.runtimeOrigin,
                         serverId,
                         credentials: requestCredentials,
                         ...(!options?.retainCapturedCredential ? credentialBinding : {}),
@@ -590,7 +590,6 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                             : (recovered, issuedToken) => adoptRecoveredCredentials(recovered, issuedToken, requestProfile, cancellation.signal),
                         signal: issuedAnswer?.signal ?? (effectReceipt ? controller.signal : cancellation.signal),
                         isCurrent: isTransportCurrent,
-                        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                     });
                     adoptRequestObservation(endpointRequest, currentObservation);
                     if (effectReceipt && consumeReceipt) {
@@ -640,8 +639,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 throwIfAborted(cancellation.signal);
                 const currentObservation = refreshAccountEncryptionObservation();
                 const endpointRequest = createServerFetchAtEndpoint({
+                    ...transport,
                     endpointUrl: transport.canonicalServerUrl,
-                    runtimeOrigin: transport.runtimeOrigin,
                     serverId,
                     credentials: requestCredentials,
                     ...credentialBinding,
@@ -653,7 +652,6 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     // instead of re-requesting at the retry cadence.
                     superviseReachability,
                     isCurrent: accountLifetime.isCurrent,
-                    ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                 });
                 adoptRequestObservation(endpointRequest, currentObservation);
                 const scopedRequest: ServerFetch = lendAccountEncryptionObservation(
@@ -683,10 +681,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     if (!readTransport || !readServerUnreachableFetchCode(error)) throw error;
                     // The shared currentness attempt settles before this Action waits for its Home.
                     const token = currentCredentials.token;
-                    reportServerUnreachable(transport.canonicalServerUrl, error, token);
-                    await waitForServerReachable({ serverUrl: transport.canonicalServerUrl, token,
+                    reportServerUnreachable(transport.canonicalServerUrl, error, token, transport.certificateEndpoint);
+                    await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
+                        homeCarrier: transport.homeCarrier,
                         ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}), signal: modeSignal,
-                        acceptAuthFailed: true, runtimeOrigin: transport.runtimeOrigin, homeCarrier: transport.homeCarrier });
+                        acceptAuthFailed: true });
                     return await readMode();
                 }
             });
