@@ -1903,6 +1903,23 @@ test('commit publication refuses a validly indexed stale asset until the packet 
   assert.equal(git('show', 'HEAD:' + asset), fresh.trim());
 });
 
+for (const [file, rule, stale] of [
+  ['actionApprovalPolicy.ts', "    : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true", '    : args.requiredByPolicy === true ? true'],
+  ['approvalProfiles.ts', '    ...(credentialRequiresApproval ? { credentialRequiresApproval: true } : {})', '    ...{}'],
+]) test(`credential Ask-first survives publication of ${file}`, async t => {
+  const path = 'packages/protocol/src/actions/' + file;
+  const source = line => file === 'actionApprovalPolicy.ts'
+    ? `export function route(args, credentialRequiresApproval) { return args.skip ? false\n${line}\n    : false; }\n`
+    : `export function profile(credentialRequiresApproval) { return {\n${line}\n}; }\n`;
+  const { repo, base, git, commit } = fixture(t, { [path]: source(rule) });
+  const control = commit(path, 'export const updated = true;\n' + source(rule.trim()));
+  const accepted = await finalizeFrozenCommit({ repo, candidate: control, dry: true });
+  assert.equal(accepted.commit, control, JSON.stringify(accepted));
+  const result = await finalizeFrozenCommit({ repo, candidate: commit(path, source(stale)) });
+  assert.equal(result.gate?.check, 'credential Ask-first', JSON.stringify(result));
+  assert.equal(git('rev-parse', 'HEAD'), base);
+});
+
 test('existing migrations are immutable, including adding a sibling file in an existing directory', t => {
   const { base, git, migration, commit, publish } = fixture(t);
   const result = publish(commit(dirname(migration) + '/extra.sql', 'SELECT 2;\n'));

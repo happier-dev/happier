@@ -136,6 +136,21 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     const manifests = await changedBundledManifestFindings({ repo, tree, paths });
     if (manifests.length) return refusal('bundled plugin declaration assets', manifests);
   }
+  for (const { path } of paths) {
+    if (path !== 'packages/protocol/src/actions/actionApprovalPolicy.ts'
+      && path !== 'packages/protocol/src/actions/approvalProfiles.ts') continue;
+    // A moved or reindented Ask-first rule survives. A stale copy drops it.
+    const diff = git(['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--text', '-U0', base, tree, '--', path]);
+    const changes = new Map();
+    for (const line of diff.split('\n')) {
+      if (!/^[+-].*\bcredentialRequiresApproval\b/u.test(line)) continue;
+      const rule = line.slice(1).replace(/\s+/gu, '');
+      changes.set(rule, (changes.get(rule) ?? 0) + (line[0] === '+' ? 1 : -1));
+    }
+    if ([...changes.values()].some(delta => delta < 0)) {
+      return refusal('credential Ask-first', [`${path}: removed credentialRequiresApproval. Reapply your edits on the current policy.`]);
+    }
+  }
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
