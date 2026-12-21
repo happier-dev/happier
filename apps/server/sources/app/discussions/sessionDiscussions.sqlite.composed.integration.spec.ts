@@ -1,7 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import Fastify, { type FastifyRequest } from 'fastify';
@@ -34,8 +32,8 @@ import { createSessionInputReplyProgressInTx, projectSessionInputRepliesFromTurn
 import { deriveSessionMessageReplyReturnLocalIdV1, SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema,
     SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { decodeBase64 } from 'privacy-kit';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -876,14 +874,19 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await publish(origin, run.revision + 1)).toMatchObject({ ok: false });
     });
     it('settles an opaque E2EE Workflow answer through the same original and fails closed when the Discussion key becomes unavailable', async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        // A current E2EE client seals the Discussion key to the owner's enrolled Account recipient.
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await inTx(tx => readAccountSealRecipientInTx(tx, owner.id));
+        if (recipient.kind !== 'other') throw new Error('Expected the enrolled owner to have a current resource recipient');
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: recipient.recipient, purpose: 'discussion', dataKey: tweetnacl.randomBytes(32),
+            kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
+        });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted', c: 'opaque-title' },
             creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes })),
-            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            dataEncryptionKey: encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: recipientContentPublicKeyFingerprint,
             firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted', c: 'opaque-question' }, mentionedAccountIds: [],
                 requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) } },
         } });
