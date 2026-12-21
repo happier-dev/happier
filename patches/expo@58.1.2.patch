@@ -14,56 +14,97 @@ index 5450570..9a7829e 100644
        Constructor {
          return@Constructor NativeResponse(appContext, moduleCoroutineScope)
 diff --git a/ios/Expo/Fetch/ExpoFetchModule.swift b/ios/Expo/Fetch/ExpoFetchModule.swift
-index 137068c..322805b 100644
 --- a/ios/Expo/Fetch/ExpoFetchModule.swift
 +++ b/ios/Expo/Fetch/ExpoFetchModule.swift
-@@ -9,7 +9,8 @@ private let fetchRequestQueue = DispatchQueue(label: "expo.modules.fetch.Request
+@@ -9,7 +9,9 @@
  nonisolated(unsafe) internal var urlSessionConfigurationProvider: URLSessionConfigurationProvider?
  
  public final class ExpoFetchModule: Module {
 -  private lazy var urlSession = createURLSession()
 +  private var urlSession: URLSession?
++  private var privateHomeSession: URLSession?
 +  private let retiringSessions = NSHashTable<URLSession>.weakObjects()
    private let urlSessionDelegate: URLSessionSessionDelegateProxy
  
    public required init(appContext: AppContext) {
-@@ -21,9 +22,22 @@ public final class ExpoFetchModule: Module {
+@@ -21,8 +23,25 @@
      Name("ExpoFetchModule")
  
      OnDestroy {
 -      urlSession.invalidateAndCancel()
 +      fetchRequestQueue.async {
 +        self.urlSession?.invalidateAndCancel()
++        self.privateHomeSession?.invalidateAndCancel()
 +        for session in self.retiringSessions.allObjects {
 +          session.invalidateAndCancel()
 +        }
 +      }
      }
- 
-+    AsyncFunction("retireConnections") {
-+      guard let session = self.urlSession else { return }
-+      self.urlSession = nil
-+      self.retiringSessions.add(session)
-+      // The next request gets a fresh connection pool. Issued tasks finish on their original session.
-+      session.finishTasksAndInvalidate()
-+    }.runOnQueue(fetchRequestQueue)
 +
++    AsyncFunction("retireConnections") {
++      let sessions = [self.urlSession, self.privateHomeSession]
++      self.urlSession = nil
++      self.privateHomeSession = nil
++      for session in sessions.compactMap({ $0 }) {
++        self.retiringSessions.add(session)
++        // The next request gets a fresh connection pool. Issued tasks finish on their original session.
++        session.finishTasksAndInvalidate()
++      }
++    }.runOnQueue(fetchRequestQueue)
+ 
      // TODO(kudo,20260706): remove this when we install expo-blob as globalThis.Blob
      AsyncFunction("unstable_createBlobData") { (data: Data) -> String in
-       guard let blobManager: NSObject = self.appContext?.nativeModule(named: "BlobModule") else {
-@@ -101,8 +115,10 @@ public final class ExpoFetchModule: Module {
+@@ -101,11 +120,23 @@
        }
  
        AsyncFunction("start") { (request: NativeRequest, url: URL, requestInit: NativeRequestInit, requestBody: Data?, promise: Promise) in
-+        let session = urlSession ?? createURLSession()
-+        urlSession = session
++        let session: URLSession
++        var issueInit = requestInit
++        if Self.isPrivateHomeLoopback(url, headers: requestInit.headers) {
++          session = privateHomeSession ?? createPrivateHomeSession()
++          privateHomeSession = session
++          issueInit.credentials = .omit
++          issueInit.redirect = requestInit.redirect == .follow ? .manual : requestInit.redirect
++          issueInit.headers.removeAll { $0.first?.caseInsensitiveCompare("Cookie") == .orderedSame }
++        } else {
++          session = urlSession ?? createURLSession()
++          urlSession = session
++        }
          request.start(
 -          urlSession: urlSession,
 +          urlSession: session,
            urlSessionDelegate: urlSessionDelegate,
            url: url,
-           requestInit: requestInit,
-@@ -128,7 +144,12 @@ public final class ExpoFetchModule: Module {
+-          requestInit: requestInit,
++          requestInit: issueInit,
+           requestBody: requestBody
+         )
+         request.response.waitFor(states: [.responseReceived, .errorReceived]) { state in
+@@ -123,12 +154,36 @@
+     }
+   }
+ 
++  private static func isPrivateHomeLoopback(_ url: URL, headers: [[String]]) -> Bool {
++    guard url.scheme == "http", url.host == "127.0.0.1", let port = url.port, port > 0,
++          url.user == nil, url.password == nil, url.fragment == nil else { return false }
++    return headers.contains {
++      $0.count == 2 && $0[0].caseInsensitiveCompare("x-happier-home-client-certificate-admission") == .orderedSame
++        && !$0[1].isEmpty
++    }
++  }
++
++  private func createPrivateHomeSession() -> URLSession {
++    let config = URLSessionConfiguration.ephemeral
++    config.connectionProxyDictionary = [:]
++    config.httpCookieStorage = nil
++    config.httpShouldSetCookies = false
++    config.urlCredentialStorage = nil
++    config.urlCache = nil
++    return URLSession(configuration: config, delegate: urlSessionDelegate, delegateQueue: nil)
++  }
++
+   private func createURLSession() -> URLSession {
+     let config: URLSessionConfiguration
      if let urlSessionConfigurationProvider, let concreteConfig = urlSessionConfigurationProvider() {
        config = concreteConfig
      } else {
@@ -77,3 +118,48 @@ index 137068c..322805b 100644
        config.httpShouldSetCookies = true
        config.httpCookieAcceptPolicy = .always
        config.httpCookieStorage = HTTPCookieStorage.shared
+diff --git a/android/src/main/java/expo/modules/fetch/NativeRequest.kt b/android/src/main/java/expo/modules/fetch/NativeRequest.kt
+--- a/android/src/main/java/expo/modules/fetch/NativeRequest.kt
++++ b/android/src/main/java/expo/modules/fetch/NativeRequest.kt
+@@ -2,6 +2,7 @@
+ 
+ package expo.modules.fetch
+ 
++import com.facebook.react.modules.network.OkHttpClientProvider
+ import expo.modules.kotlin.AppContext
+ import expo.modules.kotlin.sharedobjects.SharedObject
+ import okhttp3.Call
+@@ -38,6 +39,15 @@
+ 
+   fun start(client: OkHttpClient, url: URL, requestInit: NativeRequestInit, requestBody: ByteArray?) {
+     val clientBuilder = client.newBuilder()
++    val headers = requestInit.headers.toHeaders()
++    val requestBuilder = Request.Builder().url(OkHttpFileUrlInterceptor.handleFileUrl(url))
++    val privateHomeLoopback = OkHttpClientProvider.isPrivateHomeCertificateLoopback(
++      requestBuilder.build().url,
++      headers[OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER]
++    )
++    if (privateHomeLoopback) {
++      OkHttpClientProvider.configureHomeCertificateLoopback(clientBuilder)
++    }
+     if (requestInit.credentials != NativeRequestCredentials.INCLUDE) {
+       clientBuilder.cookieJar(CookieJar.NO_COOKIES)
+     }
+@@ -49,14 +59,11 @@
+     val newClient = clientBuilder.build()
+     response.redirectMode = requestInit.redirect
+ 
+-    val headers = requestInit.headers.toHeaders()
+     val mediaType = headers["Content-Type"]?.toMediaTypeOrNull()
+     val reqBody = buildRequestBody(requestInit.method, requestBody, mediaType)
+-    val request = Request.Builder()
+-      .headers(headers)
+-      .method(requestInit.method, reqBody)
+-      .url(OkHttpFileUrlInterceptor.handleFileUrl(url))
+-      .build()
++    requestBuilder.headers(headers).method(requestInit.method, reqBody)
++    if (privateHomeLoopback) requestBuilder.removeHeader("Cookie")
++    val request = requestBuilder.build()
+     this.requestHolder.request = request
+ 
+     this.task = newClient.newCall(request)
