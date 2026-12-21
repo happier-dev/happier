@@ -10,6 +10,7 @@ import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations
 import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { describeAccountWorkflowName } from '../library/workflowLibraryCollection';
+import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 
 type WorkflowLabelReader = {
     ids: ReadonlySet<string>;
@@ -29,13 +30,17 @@ type WorkflowLabelRead = {
 const NO_LABELS: ReadonlyMap<string, string> = new Map();
 const NO_LABEL_IDS: ReadonlySet<string> = new Set();
 const NO_HELD_SETS: ReadonlyMap<string, WorkflowTriggerSetV1> = new Map();
+const ACCOUNT_ALL = { scope: 'account_all' } as const;
 
 /**
- * The opened trigger sets this Account already holds for these ids, keyed by automationId. A pure store
- * selection: it starts no read, and an id whose set no surface has opened is absent.
+ * The opened trigger sets this Account holds for these ids, keyed by automationId. While ids are demanded it
+ * requests the Account's existing `account_all` trigger read (the Library's query, shared and settled once per
+ * Account), so a surface opened first still names its Workflows; an id that read does not return stays absent.
  */
-export function useHeldWorkflowTriggerSets(automationIds: readonly string[], lifetime: ServerAccountScopeLifetime | null | undefined): ReadonlyMap<string, WorkflowTriggerSetV1> {
+export function useHeldWorkflowTriggerSets(automationIds: readonly string[], lifetime: ServerAccountScopeLifetime | null | undefined,
+    demanded = true): ReadonlyMap<string, WorkflowTriggerSetV1> {
     const idsKey = lifetime ? [...new Set(automationIds)].sort().join('\n') : '';
+    useWorkflowTriggerSets(idsKey && demanded ? ACCOUNT_ALL : null, lifetime ?? null, { demanded: Boolean(idsKey) && demanded });
     const scope = React.useMemo<StorageSubscriptionScope>(() => idsKey
         ? { profileScope: true, workflowTriggerSetsById: idsKey.split('\n') } : EMPTY_STORAGE_SCOPE, [idsKey]);
     const selector = React.useMemo(() => {
@@ -208,7 +213,7 @@ export function useWorkflowInlineLabelsById(automationIds: readonly string[], op
         owner?.observe(reader, options.demanded ? ids : reader.ids, options.demanded);
     }, [owner, reader, ids, options.demanded]);
 
-    const heldSets = useHeldWorkflowTriggerSets(automationIds, lifetime);
+    const heldSets = useHeldWorkflowTriggerSets(automationIds, lifetime, options.demanded);
     return React.useMemo(() => {
         const labels = owner?.snapshot(ids) ?? NO_LABELS;
         if (heldSets.size === 0) return labels;

@@ -30,7 +30,7 @@ import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflo
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 import { useWorkflowReferenceTitles } from '../presentation/workflowReferenceOptions';
-import { useWorkflowInlineLabelsById } from '../triggers/useWorkflowTriggerSets';
+import { useWorkflowInlineLabelsById } from '../triggers/useWorkflowTriggerSetsById';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 import { resolveEditedByLabel } from '../run/workflowEditedBy';
 import { readQuietWorkflowRunRowSubtitle } from '../run/workflowRunDetailPresentation';

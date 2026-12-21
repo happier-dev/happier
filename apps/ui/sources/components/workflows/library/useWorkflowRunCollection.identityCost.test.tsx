@@ -65,8 +65,7 @@ vi.mock('../presentation/workflowReferenceOptions', () => ({
     useWorkflowReferenceTitles: () => () => 'Saved Workflow',
 }));
 
-vi.mock('../triggers/useWorkflowTriggerSets', () => ({
-    useWorkflowTriggerSetsById: () => new Map(),
+vi.mock('../triggers/useWorkflowTriggerSetsById', () => ({
     useWorkflowInlineLabelsById: () => mockState.inlineTitles,
 }));
 
