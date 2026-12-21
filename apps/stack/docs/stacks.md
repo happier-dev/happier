@@ -210,10 +210,13 @@ closure is unchanged. Changed runtime dependencies and unfinished or failed
 dependency publications still require recovery through the dependency owner.
 
 `hstack stack dev <stack> --restart` prepares the current daemon source before
-replacing it through the daemon lifecycle owner. A restart of the build
-authority refuses with a busy publication lease while a source-bundle build
-holds that lease. Retry after the build completes. Ordinary startup and
-recovery continue to use the retained source generation.
+replacing it through the daemon lifecycle owner. When restarting the build
+authority, the command waits for the active source producer to release its
+publication lease before retiring the running stack. On Linux, a source build
+can release its compute reservation while it still holds the lease to finish
+publishing. A `publication-blocked` waiter can therefore appear alongside
+zero active reservations. Ordinary startup and recovery continue to use the
+retained source generation.
 
 In 0.3 development, the repository development daemon captures the checkout
 once per source build. Its build holds the installed checkout inputs through
