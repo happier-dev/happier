@@ -974,37 +974,41 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 actionPolicy: { "session.list": { approvalRequiredSurfaces: ["api", "mcp"] } },
                 targets: { sessions: [], machines: ["mcp-oauth-machine"] },
             });
-            const { codeVerifier, codeChallenge } = createPkcePair();
             const resource = "https://home.happier.example/mcp";
-            const request = { response_type: "code", client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
-                code_challenge: codeChallenge, code_challenge_method: "S256", state: "limited", scope: "mcp:tools", resource };
-            const approved = await app.inject({ method: "POST", url: "/oauth/mcp/authorize", headers: { authorization: `Bearer ${person}` },
-                payload: { decision: "approve", ...request, grant: chosen } });
-            expect(approved.statusCode, approved.body).toBe(200);
-            const issued = await app.inject({ method: "POST", url: "/oauth/mcp/token",
-                headers: { "content-type": "application/x-www-form-urlencoded" },
-                payload: new URLSearchParams({ grant_type: "authorization_code", code: approved.json().code, redirect_uri: VALID_REDIRECT_URI,
-                    client_id: VALID_CLIENT_ID, code_verifier: codeVerifier, resource }).toString() });
-            expect(issued.statusCode, issued.body).toBe(200);
+            const issueRoot = async (state: string) => {
+                const { codeVerifier, codeChallenge } = createPkcePair();
+                const request = { response_type: "code", client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge, code_challenge_method: "S256", state, scope: "mcp:tools", resource };
+                const approved = await app.inject({ method: "POST", url: "/oauth/mcp/authorize", headers: { authorization: `Bearer ${person}` },
+                    payload: { decision: "approve", ...request, grant: chosen } });
+                expect(approved.statusCode, approved.statusCode === 200 ? undefined : approved.body).toBe(200);
+                const issued = await app.inject({ method: "POST", url: "/oauth/mcp/token",
+                    headers: { "content-type": "application/x-www-form-urlencoded" },
+                    payload: new URLSearchParams({ grant_type: "authorization_code", code: approved.json().code, redirect_uri: VALID_REDIRECT_URI,
+                        client_id: VALID_CLIENT_ID, code_verifier: codeVerifier, resource }).toString() });
+                expect(issued.statusCode, issued.statusCode === 200 ? undefined : issued.body).toBe(200);
+                return issued.json<{ token_id: string; access_token: string }>();
+            };
+            const issued = await issueRoot("limited");
             const stored = ApiTokenGrantV1Schema.parse((await db.accountApiToken.findUniqueOrThrow({
-                where: { id: issued.json().token_id }, select: { accessGrant: true } })).accessGrant);
+                where: { id: issued.token_id }, select: { accessGrant: true } })).accessGrant);
             const { oauth, ...rest } = stored;
             expect(oauth).toMatchObject({ resource });
             expect(rest).toEqual(chosen);
 
-            const bearer = issued.json().access_token as string;
+            const bearer = issued.access_token;
             const mint = async (grant: object) => app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
                 headers: { authorization: `Bearer ${bearer}` },
                 payload: { tokenId: crypto.randomUUID(), grant, label: await preparePlainAccountApiTokenLabel(account.id, "Child"),
                     expiresAt: new Date(Date.now() + 60_000).toISOString() } });
             const child = await mint(stored);
             expect(child.statusCode, child.statusCode === 200 ? undefined : child.body).toBe(200);
-            expect(child.json().apiToken).toMatchObject({ parentTokenId: issued.json().token_id, grant: stored, embedConfig: null });
+            expect(child.json().apiToken).toMatchObject({ parentTokenId: issued.token_id, grant: stored, embedConfig: null });
 
             const self = await app.inject({ method: "GET", url: ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
                 headers: { authorization: `Bearer ${bearer}` } });
             expect(self.statusCode).toBe(200);
-            expect(self.json()).toMatchObject({ accountEncryptionMode: "plain", credentialId: issued.json().token_id, grant: stored });
+            expect(self.json()).toMatchObject({ accountEncryptionMode: "plain", credentialId: issued.token_id, grant: stored });
 
             for (const grant of [rest, { ...stored, actionPolicy: {} }, { ...stored, targets: null }]) {
                 const refused = await mint(grant);
@@ -1029,14 +1033,29 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(await call(ACCOUNT_PLAN_GET_ACTION_ID)).toMatchObject({
                 isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
             });
-            expect(await call(ACCOUNT_PLAN_GET_ACTION_ID, child.json().token)).toMatchObject({
-                isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
-            });
-            const revoked = await app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1,
-                headers: { authorization: `Bearer ${bearer}` }, payload: { tokenId: child.json().apiToken.tokenId } });
+            const { token: childBearer, apiToken: { tokenId: childTokenId } } =
+                child.json<{ token: string; apiToken: { tokenId: string } }>();
+            const revokeChild = (credential: string) => app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${credential}` }, payload: { tokenId: childTokenId } });
+            const stillScoped = { isError: true, payload: { errorCode: "credential_scope_denied", reason: "action_not_granted" } };
+            expect(await call(ACCOUNT_PLAN_GET_ACTION_ID, childBearer)).toMatchObject(stillScoped);
+
+            const otherRoot = await issueRoot("other-limited-root");
+            expect(otherRoot.token_id).not.toBe(issued.token_id);
+            const unrelated = await revokeChild(otherRoot.access_token);
+            expect(unrelated.statusCode, unrelated.body).toBe(200);
+            expect(unrelated.json()).toEqual({ revoked: false });
+            expect(await call(ACCOUNT_PLAN_GET_ACTION_ID, childBearer)).toMatchObject(stillScoped);
+
+            const childRevoke = await revokeChild(childBearer);
+            expect(childRevoke.statusCode, childRevoke.body).toBe(403);
+            expect(childRevoke.json()).toEqual({ error: "api_token_child_forbidden" });
+            expect(await call(ACCOUNT_PLAN_GET_ACTION_ID, childBearer)).toMatchObject(stillScoped);
+
+            const revoked = await revokeChild(bearer);
             expect(revoked.statusCode, revoked.body).toBe(200);
             expect(revoked.json()).toEqual({ revoked: true });
-            expect((await sendCall(ACCOUNT_PLAN_GET_ACTION_ID, child.json().token)).statusCode).toBe(401);
+            expect((await sendCall(ACCOUNT_PLAN_GET_ACTION_ID, childBearer)).statusCode).toBe(401);
             expect(dispatch).not.toHaveBeenCalled();
         } finally {
             await app.close();
