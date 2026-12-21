@@ -102,6 +102,11 @@ Use an HTTP(S) origin with an optional port. The launcher still reports the
 seat's Tailscale Serve address for connectivity checks. To reuse an existing
 Home's data and port, coordinate a retained Stack restart with the seat owner.
 
+In 0.3 development, the Linux QA seat worker uses Python 3 to watch its SSH
+output channel during startup. When the channel closes, the startup grant is
+released after any admitted startup process exits. A seat that has already
+finished startup stays available until its owner stops it.
+
 ## Development Iroh relay
 
 In current unreleased **0.3 development source**, a fresh `hstack start` or

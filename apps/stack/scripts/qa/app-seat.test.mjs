@@ -110,7 +110,6 @@ test('seat placement leaves 10 GB of live host memory after the measured peak fo
     git: 'if [ "$1" = ls-remote ]; then printf "%040d refs/heads/v0.3\\n" 1; else exec "$TEST_GIT" "$@"; fi',
     ssh: [
       'for arg; do last=$arg; done',
-      'case "$last" in "node --input-type=module -e "*) echo HSTACK_SEAT_ADMITTED;; esac',
       'case "$last" in',
       '  *"/proc/meminfo"*) case "$last" in *MemoryHigh*|*MemoryMax*|*memory-current*) exit 85;; esac; printf "linux\\n%s\\nnl4.test\\n%s\\n1.2\\n" "$MEM_AVAILABLE" "$CONTROLLER_HOST";;',
       '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
@@ -627,7 +626,6 @@ test('one command starts a paired bed at the revision acquired by the worker and
     ],
     ssh: [
       'for arg; do case "$arg" in nl1|nl3|nl4) host=$arg;; -n) no_stdin=yes;; esac; last=$arg; done',
-      'case "$last" in "node --input-type=module -e "*) echo HSTACK_SEAT_ADMITTED;; esac',
       'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
       '  *"/proc/meminfo"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n%s\\n%s.test\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -35,19 +36,51 @@ if (program === '--check') {
   ]);
   const [, mode, label] = args;
   const appSeatUnit = `app-seat-${label}-${mode === 'app' ? 'metro' : 'server'}.service`;
+  // SSH's output reader disappears with the session. Observe that write end
+  // without writing to it or consuming the bundle / Home-cut reply on stdin.
+  // The observer's private stdin also closes when this Node process exits.
+  const watcher = spawn('python3', ['-I', '-c', `
+import select
+import sys
+
+poller = select.poll()
+poller.register(0, 0)
+poller.register(3, 0)
+events = dict(poller.poll())
+if 0 in events:
+    sys.exit(2)
+sys.exit(0 if events[3] & (select.POLLERR | select.POLLHUP) else 1)
+`], { stdio: ['pipe', 'ignore', 'inherit', 1] });
   const controller = new AbortController();
-  const disconnect = () => controller.abort(new Error('App seat controller disconnected during admission'));
-  process.stdin.once('end', disconnect);
-  process.stdin.resume();
-  const result = await runHostAdmittedTask({
-    ...diskRequest, appSeatUnit, env, signal: controller.signal,
-  }, (admittedEnv, signal) => {
-    process.stdin.pause();
-    process.stdin.off('end', disconnect);
-    process.stdout.write('HSTACK_SEAT_ADMITTED\n');
-    return runCommand('bash', ['-c', program, 'app-seat', 'start', targetHome, ...args], {
-      env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
-    });
+  const disconnected = Object.assign(new Error('App seat SSH output channel closed'), {
+    code: 'HSTACK_SEAT_CONTROLLER_DISCONNECTED',
   });
-  exitWithCommandResult(result);
+  const watchFailed = cause => controller.abort(Object.assign(new Error('App seat SSH connection watcher failed', { cause }), {
+    code: 'HSTACK_SEAT_CONNECTION_WATCH_FAILED',
+  }));
+  watcher.once('error', watchFailed);
+  watcher.once('exit', (status, signal) => {
+    if (status === 0) controller.abort(disconnected);
+    else if (status !== 2) watchFailed(signal ?? status);
+  });
+  const watcherClosed = new Promise(resolve => watcher.once('close', resolve));
+
+  let result;
+  try {
+    result = await runHostAdmittedTask({
+      ...diskRequest, appSeatUnit, env, signal: controller.signal,
+    }, (admittedEnv, signal) => runCommand('bash', ['-c', program, 'app-seat', 'start', targetHome, ...args], {
+      env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
+    }));
+    if (result.error) throw result.error;
+  } catch (error) {
+    const reason = controller.signal.reason;
+    if (!reason || (error !== reason && error.cause !== reason)) throw error;
+    console.error(`[app-seat] ${reason.code}: ${reason.message}`);
+    process.exitCode = reason === disconnected ? 130 : 1;
+  } finally {
+    watcher.stdin.destroy();
+    await watcherClosed;
+  }
+  if (result && !result.error) exitWithCommandResult(result);
 }
