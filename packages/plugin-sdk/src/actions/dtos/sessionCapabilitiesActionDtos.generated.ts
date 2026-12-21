@@ -10,7 +10,7 @@ export type SessionCapabilitiesActionInputById = {
         agentId: string;
         directory?: string | undefined;
         projectKey?: string | undefined;
-        profileId?: string | undefined;
+        presetId?: string | undefined;
         sessionPlacement?: undefined | ActionDtoShape_e76dc4d0ce5e9f5f;
         capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
     };

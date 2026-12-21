@@ -67,7 +67,6 @@ export type { IdentityProvidersActionInputById, IdentityProvidersActionResultByI
 export type { IntentStartActionInputById, IntentStartActionResultById } from './intentStartActionDtos.generated.js';
 export type { InternalTasksActionInputById, InternalTasksActionResultById } from './internalTasksActionDtos.generated.js';
 export type { InventoryActionInputById, InventoryActionResultById } from './inventoryActionDtos.generated.js';
-export type { LaunchProfilesActionInputById, LaunchProfilesActionResultById } from './launchProfilesActionDtos.generated.js';
 export type { ListReorderActionInputById, ListReorderActionResultById } from './listReorderActionDtos.generated.js';
 export type { LocalDaemonServicesActionInputById, LocalDaemonServicesActionResultById } from './localDaemonServicesActionDtos.generated.js';
 export type { LocalServicesActionsActionInputById, LocalServicesActionsActionResultById } from './localServicesActionsActionDtos.generated.js';
@@ -151,6 +150,7 @@ export type { SessionMessagePinsActionInputById, SessionMessagePinsActionResultB
 export type { SessionOrganizationMoveActionInputById, SessionOrganizationMoveActionResultById } from './sessionOrganizationMoveActionDtos.generated.js';
 export type { SessionOrganizationResourcesActionInputById, SessionOrganizationResourcesActionResultById } from './sessionOrganizationResourcesActionDtos.generated.js';
 export type { SessionPermissionsActionInputById, SessionPermissionsActionResultById } from './sessionPermissionsActionDtos.generated.js';
+export type { SessionPresetsActionInputById, SessionPresetsActionResultById } from './sessionPresetsActionDtos.generated.js';
 export type { SessionReadStateActionInputById, SessionReadStateActionResultById } from './sessionReadStateActionDtos.generated.js';
 export type { SessionTargetingActionInputById, SessionTargetingActionResultById } from './sessionTargetingActionDtos.generated.js';
 export type { SessionTerminalsActionInputById, SessionTerminalsActionResultById } from './sessionTerminalsActionDtos.generated.js';
