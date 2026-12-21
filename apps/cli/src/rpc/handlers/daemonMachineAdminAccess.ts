@@ -67,10 +67,11 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           ?? operation?.actionRequestId ?? context?.transportRequestId;
         const previousPolicy = captured.previousPolicy;
         const observed = options.observer.read();
-        const hasUnsettledRevoke = unsettledRevoke
-          || (observed !== null && (observed.managedDropIn !== 'absent' || observed.reasonCode === 'observationFailed'));
+        // A restarted daemon has no observation proving the previous grant is gone.
+        const withdrawalConfirmed = !unsettledRevoke && observed?.managedDropIn === 'absent'
+          && observed.reasonCode !== 'observationFailed';
         if (initializeIfAbsent && result.status !== 'applied'
-          || previousPolicy?.mode === 'none' && 'policy' in result && result.policy?.mode === 'none' && !hasUnsettledRevoke) {
+          || previousPolicy?.mode === 'none' && 'policy' in result && result.policy?.mode === 'none' && withdrawalConfirmed) {
           return MachineAdminAccessMutationResultV1Schema.parse(result);
         }
         if (target && previousPolicy && operationId

@@ -153,11 +153,13 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
         await writeFile(MANAGED_SUDOERS_PATH, existingGrant, { mode: 0o440 });
         f.allowRoot();
         let authorityReads = 0;
-        expect(await createMachineAdminAccessHost(f.dependencies).reconcile({ ...f.input,
+        const readPolicy = vi.fn(f.dependencies.readPolicy);
+        expect(await createMachineAdminAccessHost({ ...f.dependencies, readPolicy }).reconcile({ ...f.input,
             verifyCurrent: async () => { authorityReads++; return await f.input.verifyCurrent(); },
         })).toMatchObject({ outcome: 'applied' });
         expect(f.nativeFailures).toEqual([]);
         expect(authorityReads).toBe(1);
+        expect(readPolicy).not.toHaveBeenCalled();
         expect(await readFile(resolveManagedSudoersPath('alice'), 'utf8')).toBe(policy.mode === 'preauthorized'
             ? 'alice ALL=(ALL:ALL) NOPASSWD: ALL\n'
             : 'Defaults:alice targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
@@ -282,7 +284,8 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
 
     it('rejects changed desired policy before authentication and retains a lost terminal as unknown', async () => {
         const stale = await fixture(preauthorized, ask);
-        expect(await createMachineAdminAccessHost({ ...stale.dependencies, readPolicy: async () => none }).reconcile(stale.input))
+        stale.retire();
+        expect(await createMachineAdminAccessHost(stale.dependencies).reconcile(stale.input))
             .toMatchObject({ outcome: 'not_applied', reasonCode: 'plan_stale' });
         expect(stale.launches).toEqual([]);
         const lost = await fixture(preauthorized, ask); lost.loseResult(true);
