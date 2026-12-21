@@ -1,4 +1,4 @@
-import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlPageRows, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
+import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, transferPrefix, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
@@ -514,12 +514,16 @@ function cloudNumber(value: unknown): number {
     return value;
 }
 
-function cloudSearchCrawls(crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>): Array<DeployRow & { state: string }> {
-    return crawlHeaders.map(({ row }) => ({
+function projectDeployHeader(row: DeployCrawlHeader): DeployRow {
+    return {
         crawlId: row.id, deploymentId: row.deployment_id ?? '', startedAt: row.started_at,
         deploymentObservedAt: row.deployment_observed_at, commitSha: row.commit_sha,
-        finishedAt: row.finished_at, state: row.state,
-    }));
+        finishedAt: row.finished_at,
+    };
+}
+
+function cloudSearchCrawls(crawlHeaders: Awaited<ReturnType<typeof cloudCrawlHeaders>>): Array<DeployRow & { state: string }> {
+    return crawlHeaders.map(({ row }) => ({ ...projectDeployHeader(row), state: row.state }));
 }
 
 function projectCloudSearchCrawls(dimensions: Awaited<ReturnType<typeof readCloudSearchHistory>>['dimensions'],
@@ -548,22 +552,27 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     if (start && end && start > end) throw new PluginError({ code: 'gsc_invalid_date' });
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
-    const [history, crawlHeaders] = await Promise.all([
-        readCloudSearchHistory(service, site, 'gsc', context.signal, input.comparisonOnly ? 'daily' : 'full'),
-        cloudCrawlHeaders(service, site.id, context.signal),
-    ]);
-    const latestFinalDate = history.daily.at(-1)?.date ?? null;
     const filters = reportFilters(input.device, input.country);
     let client: ReturnType<typeof searchClient> | undefined;
     const search = async (groupBy: Dimension[], window: Window) => {
         client ??= searchClient(site, input.connectedAccount, context);
         return (await client)(groupBy, window, filters);
     };
-    const crawls = cloudSearchCrawls(crawlHeaders);
     if (input.comparisonOnly) {
-        const deploy = crawls.find(crawl => crawl.deploymentId && crawl.crawlId === input.compareDeployCrawlId);
-        return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
+        const [history, selected] = await Promise.all([
+            readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily'),
+            input.compareDeployCrawlId === undefined ? undefined
+                : readCloudCrawlHeader(service, site.id, input.compareDeployCrawlId, context.signal),
+        ]);
+        const deploy = selected?.row.deployment_id ? projectDeployHeader(selected.row) : undefined;
+        return { deployComparison: await projectDeployComparison(deploy, history.daily.at(-1)?.date ?? null, search) };
     }
+    const [history, crawlHeaders] = await Promise.all([
+        readCloudSearchHistory(service, site, 'gsc', context.signal),
+        cloudCrawlHeaders(service, site.id, context.signal),
+    ]);
+    const latestFinalDate = history.daily.at(-1)?.date ?? null;
+    const crawls = cloudSearchCrawls(crawlHeaders);
     const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
     const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
@@ -605,12 +614,14 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     };
     const property = await gscStorageProperty(db, site.id, site.gscProperty ?? '', signal);
     const latestFinalDate = await getLatestFinalDate(db, site.id, property, signal);
-    const readDeploys = () => collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL,
-        [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
     if (input.comparisonOnly) {
-        const deploy = (await readDeploys()).find(row => row.crawlId === input.compareDeployCrawlId);
+        const row = input.compareDeployCrawlId === undefined ? undefined
+            : await readMachineDeployCrawlHeader(db, site.id, input.compareDeployCrawlId, signal);
+        const deploy = row ? projectDeployHeader(row) : undefined;
         return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
     }
+    const readDeploys = () => collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL,
+        [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
     let dailyPromise: Promise<DailyRow[]>;
     if (filters.length) {
         const endDate = end ?? latestFinalDate ?? californiaDate(Date.now());

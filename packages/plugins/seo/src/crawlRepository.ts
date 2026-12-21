@@ -302,6 +302,17 @@ export async function listCloudCrawls(service: CloudHistoryReader, siteId: strin
         searchSyncedAt: null };
 }
 
+export type DeployCrawlHeader = Pick<Crawl,
+    'id' | 'deployment_id' | 'started_at' | 'deployment_observed_at' | 'commit_sha' | 'finished_at'>;
+
+export async function readMachineDeployCrawlHeader(db: DaemonDatabase, siteId: string, crawlId: string, signal: AbortSignal) {
+    const [row] = await db.query<DeployCrawlHeader>(`
+        SELECT id, deployment_id, started_at, deployment_observed_at, commit_sha, finished_at
+        FROM crawls WHERE site_id=? AND id=? AND deployment_id IS NOT NULL
+    `, [siteId, crawlId], { signal });
+    return row;
+}
+
 export function previousSuccessfulCloudCrawl(
     headers: readonly CloudCrawlSelection[], crawlId: string, startedAt: number,
 ) {

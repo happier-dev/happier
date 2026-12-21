@@ -1726,7 +1726,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(sqlite.statements.length).toBe(before);
     });
 
-    it('reads a Cloud GSC report from Home with no selected Machine', async () => {
+    it('reads a Cloud GSC report and compares the chosen deploy without unrelated header pages', async () => {
         const { baseUrl } = await siteFixture();
         const cloudHistoryReads: Array<{ kind: GrowthRow['kind']; idPrefix?: string }> = [];
         const page = (url: string) => ({ url, statusCode: 200, fetchError: null, redirectUrl: null,
@@ -1789,6 +1789,18 @@ describe('SEO backend with SQLite and HTTP', () => {
             connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } },
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
             .resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
+        expect(sqlite.statements.length).toBe(before);
+        await sqlite.db.execute(`INSERT INTO crawls
+            (id, site_id, trigger, deployment_id, deployment_observed_at, serving_url, state, started_at)
+            VALUES ('imported-deploy-crawl', ?, 'manual', 'imported-deploy', ?, ?, 'succeeded', ?),
+              ('cloud-deploy-crawl', ?, 'manual', 'duplicate-deploy', ?, ?, 'succeeded', ?)`, [
+            site.id, Date.parse('2026-11-19T12:00:00Z'), baseUrl, Date.parse('2026-11-19T12:00:00Z'),
+            site.id, Date.parse('2026-12-05T12:00:00Z'), baseUrl, Date.parse('2026-12-05T12:00:00Z'),
+        ]);
+        const imported = await exportSiteHistoryPage(sqlite.db, site.id, 'crawls', null, new AbortController().signal);
+        cloudRows.push(...imported.rows, ...Array.from({ length: limits.maximumResultRows + 1 },
+            (_, index) => crawl(`aaa-unrelated-${index}`, '2026-11-01T12:00:00Z', 1, `unrelated-${index}`)));
+        const beforeCompact = sqlite.statements.length;
         const beforeFilteredDetail = searchRequests.length;
         cloudHistoryReads.length = 0;
         searchDimensionsUnavailable = true;
@@ -1796,14 +1808,24 @@ describe('SEO backend with SQLite and HTTP', () => {
         const detail = (compareDeployCrawlId: string) => host.invokeAction(SEO_ACTION_IDS.gscReport, {
             siteId: site.id, compareDeployCrawlId, comparisonOnly: true, device: 'mobile', connectedAccount,
         }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
-        await expect(detail('cloud-deploy-crawl')).resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
+        await expect(detail('cloud-deploy-crawl')).resolves.toMatchObject({ deployComparison: {
+            status: 'comparable', after: { startDate: '2026-11-20' },
+        } });
         expect.soft(searchRequests.slice(beforeFilteredDetail).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        await expect(detail('imported-deploy-crawl')).resolves.toMatchObject({ deployComparison: {
+            status: 'comparable', after: { startDate: '2026-11-19' },
+        } });
+        await expect(detail('old-crawl')).rejects.toMatchObject({ code: 'gsc_deploy_not_found' });
+        await expect(detail('missing-crawl')).rejects.toMatchObject({ code: 'gsc_deploy_not_found' });
         cloudRows.push(crawl('recent-deploy-crawl', '2026-12-04T12:00:00Z', 0, 'deploy-2'));
         const beforePending = searchRequests.length;
         await expect(detail('recent-deploy-crawl')).resolves.toMatchObject({ deployComparison: { status: 'awaiting_final_data' } });
         expect(searchRequests).toHaveLength(beforePending);
         expect(cloudHistoryReads.filter(read => isDimensionRead(read.kind, read.idPrefix))).toEqual([]);
-        expect(sqlite.statements.length).toBe(before);
+        expect(cloudHistoryReads.filter(read => read.kind === 'crawl'
+            || (read.kind === 'seoHistory' && read.idPrefix === transferPrefix('crawls'))),
+        'A chosen Cloud deploy must not read unrelated native or imported crawl header pages').toEqual([]);
+        expect(sqlite.statements.length).toBe(beforeCompact);
     });
 
     it('pages Cloud crawl details and diffs from the requested cursor', async () => {
@@ -2196,7 +2218,7 @@ describe('SEO daemon Actions', () => {
         expect(web.requests.filter(path => path === '/robots.txt')).toHaveLength(2);
     });
 
-    it('syncs final search totals and reports persisted totals and reads filtered dates, query-page rows, and deploy windows on demand', async () => {
+    it('reads filtered Search windows and compares the chosen Machine deploy without unrelated header pages', async () => {
         const web = await siteFixture();
         const { site, action, sqlite, searchRequests } = await hostFixture(web.baseUrl);
         const deploymentObservedAt = Date.parse('2025-11-20T12:00:00Z');
@@ -2215,13 +2237,20 @@ describe('SEO daemon Actions', () => {
             ]) },
         });
         expect(searchRequests.slice(3).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        await sqlite.db.execute(`WITH RECURSIVE unrelated(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM unrelated WHERE n < ?)
+            INSERT INTO crawls(id, site_id, trigger, deployment_id, serving_url, state, started_at)
+            SELECT 'unrelated-' || n, ?, 'manual', 'other-' || n, ?, 'succeeded', n FROM unrelated`,
+        [limits.maximumResultRows + 1, site.id, web.baseUrl]);
         const beforeDetail = searchRequests.length;
+        const beforeCompactRows = sqlite.queryRows.length;
         await expect(action(SEO_ACTION_IDS.gscReport, { siteId: site.id, compareDeployCrawlId: crawlId,
             comparisonOnly: true, device: 'mobile', connectedAccount: {
                 service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search',
             },
         })).resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
         expect.soft(searchRequests.slice(beforeDetail).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        expect(sqlite.queryRows.slice(beforeCompactRows).every(rows => rows <= 1),
+            'A chosen Machine deploy must not return unrelated crawl header rows').toBe(true);
         const { crawlId: pendingCrawl } = await action(SEO_ACTION_IDS.crawlRun, {
             siteId: site.id, deploymentId: 'recent-deploy', receiptRevision: 1,
             deploymentObservedAt: Date.now(),
