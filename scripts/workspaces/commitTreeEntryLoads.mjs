@@ -1414,11 +1414,13 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
   };
 }
 
+const isAppSource = path => path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/')
+  || path.startsWith('apps/cli/src/');
+
 // A consumer can land with its Protocol producer. The writer selection still
 // covers the whole packet, including App paths that select their own outputs.
 const isProtocolSourcePacket = paths => paths.some(path => path.startsWith('packages/protocol/src/'))
-  && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/')
-    || path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/') || path.startsWith('apps/cli/src/'));
+  && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/') || isAppSource(path));
 
 function runtimeGenerationScope(selected, standalone, paths) {
   // The router, approval metadata and SDK methods read the Action catalog
@@ -1430,11 +1432,11 @@ function runtimeGenerationScope(selected, standalone, paths) {
   if (!standalone.length) return 'none';
   if (standalone.length === 1 && standalone[0].entry === websiteSliceEntry
     && paths.every(path => path.startsWith(websiteOverlayRoot) || standalone[0].outputs.includes(path))) return 'scoped';
-  // UI and server source can travel with their docs and the regenerated copy. A second producer
+  // App sources can travel with their docs and the regenerated copy. A second producer
   // (including schema sync or font coverage) still needs full preparation.
   return standalone.length === 1 && standalone[0].scoped
     && paths.every(path => standalone[0].outputs.includes(path)
-      || path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/') || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
+      || isAppSource(path) || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
 }
 
 const isPluginSource = path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path);

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUNDLED_MANIFEST_GRAPH } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { TEST_OR_DOC } from './actionDtoCommitInputs.mjs';
-import { gitIn } from './commitProducerClosure.mjs';
+import { COMMIT_SOURCE_PATH, gitIn } from './commitProducerClosure.mjs';
 
 const MANIFESTS = 'apps/cli/assets/bundled-plugin-manifests/';
 export const BUNDLED_MANIFEST_ASSET = /^apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json$/u;
@@ -34,7 +34,8 @@ export function selectBundledManifestChecks(paths, { includeOutputChanges = true
   for (const path of changedPaths) {
     // CLI runtime modules can be imported by the writer or a plugin. Resolve
     // those edges like shared workspace source, keeping projections explicit.
-    if (path.startsWith('apps/cli/src/plugins/runtime/')) {
+    if (path.startsWith('apps/cli/src/plugins/runtime/')
+      || (path.startsWith('apps/cli/src/plugins/daemon/') && COMMIT_SOURCE_PATH.test(path))) {
       sharedRoots.add('apps/cli');
       continue;
     }

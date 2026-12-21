@@ -928,6 +928,7 @@ test('a UI source change shares quick preparation only for one standalone projec
   const tree = git('rev-parse', base + '^{tree}');
   const scope = paths => publicationRenderScope({ repo, base, tree, paths });
   assert.equal(await scope([page, locale]), 'scoped');
+  assert.equal(await scope([page, locale, 'apps/cli/src/deployments/targets/managedPostgresBackup.ts']), 'scoped');
   assert.equal(await scope([page, locale, 'apps/docs/content/docs/organize/session-organization.mdx']), 'scoped');
   assert.equal(await scope([page, locale, 'apps/server/sources/app/billing/registerSupporterRoutes.ts']), 'scoped');
   assert.equal(await scope([locale, 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts']), 'full');

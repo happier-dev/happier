@@ -105,6 +105,8 @@ test('shared source only selects plugins whose imports reach it, including remov
   }));
   write('apps/cli/package.json', JSON.stringify({ name: '@happier-dev/cli', dependencies: { [sharedSpecifier]: 'workspace:*' } }));
   const activation = 'apps/cli/src/plugins/runtime/activation.ts';
+  const daemon = 'apps/cli/src/plugins/daemon/runtimeOwner.ts';
+  write(daemon, 'export const start = () => true;');
   const reader = 'apps/cli/src/plugins/runtime/reader.ts';
   write(activation, 'export const active = true;');
   write(reader, 'export const decode = Boolean;');
@@ -129,6 +131,10 @@ test('shared source only selects plugins whose imports reach it, including remov
   assert.deepEqual(await selected(base, unused), []);
   assert.deepEqual(await selected(base, global), ['plugins-one', 'plugins-two']);
   assert.deepEqual(await selected(base, activation), []);
+  assert.deepEqual(await selected(base, daemon), []);
+  write(reader, "export { start } from '../daemon/runtimeOwner.js';");
+  git('commit', '-qam', 'generator now depends on daemon');
+  assert.deepEqual(await selected(git('rev-parse', 'HEAD'), daemon), ['plugins-one', 'plugins-two']);
   assert.deepEqual(await selected(base, reader), ['plugins-one', 'plugins-two']);
   const plugin = 'packages/plugins/one/src/manifest.ts';
   const selectMixed = async (value, statement) => {
