@@ -313,6 +313,24 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
     ]) {
       await t.test(mode + ' keeps the writer', () => withPayload(args, refusesWriter));
     }
+    await t.test('direct package scripts yield only for a finite Vitest without lifecycle work', async () => {
+      const component = 'packages/plugins/example';
+      await mkdir(join(fixture.root, component), { recursive: true });
+      const scripts = {
+        'test:local': 'vitest run', 'vitest:local': 'vitest',
+        composite: 'vitest run && node build.mjs', hooked: 'vitest run', posthooked: 'node build.mjs',
+      };
+      await writeFile(join(fixture.root, component, 'package.json'), JSON.stringify({ scripts }));
+      const yields = async () => assert.equal((await probe()).activeCount, 2);
+      const run = (args, check) => withPayload([pnpm, ...args], check, { component, className: 'focused-validation' });
+      await run(['run', '--silent', 'test:local', 'example.test.ts'], yields);
+      await run(['--dir', component, 'run', 'vitest:local', 'run', 'example.test.ts'], yields);
+      await run(['run', 'test:local', '--update'], refusesWriter);
+      await run(['run', 'vitest:local', 'watch'], refusesWriter);
+      await run(['run', 'composite'], refusesWriter);
+      await run(['run', 'hooked'], refusesWriter);
+      await run(['--dir', 'apps/cli', 'run', 'test:local'], refusesWriter);
+    });
     await t.test('a nested Vitest cannot yield its parent writer', () => admissionClient.runAdmittedTask({
       ...options, className: 'focused-validation-ui',
     }, payloadEnv => withPayload(vitestArgs('exec', 'vitest', 'run'), refusesWriter, { payloadEnv })));

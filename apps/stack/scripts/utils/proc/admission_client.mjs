@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { lstat, readFile, realpath, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { constants, tmpdir, userInfo } from 'node:os';
@@ -961,7 +961,7 @@ function admissionExecutableName(token) {
   return String(token ?? '').split(/[/\\]/u).at(-1).replace(/\.(?:cmd|exe)$/iu, '');
 }
 
-function admissionPayloadArgv(commandArgs, { localOnly = false } = {}) {
+function admissionPayloadArgv(commandArgs, prepared) {
   let tokens = commandArgs;
   // Environment and package-manager launchers only start the admitted payload.
   for (;;) {
@@ -970,14 +970,33 @@ function admissionPayloadArgv(commandArgs, { localOnly = false } = {}) {
       tokens = tokens.slice(1);
       while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[0] ?? '')) tokens = tokens.slice(1);
     } else if (['corepack', 'npx', 'bunx'].includes(executable)) {
-      if (localOnly) return tokens;
+      if (prepared) return tokens;
       tokens = tokens.slice(1);
     } else if (['pnpm', 'npm', 'yarn'].includes(executable)) {
       let index = 1;
       while (/^(?:--(?:dir|cwd|filter|prefix)|-[CF])(?:=|$)/u.test(tokens[index] ?? '')) {
         index += tokens[index].includes('=') ? 1 : 2;
       }
-      if (localOnly ? executable !== 'pnpm' || tokens[index] !== 'exec'
+      if (prepared && executable === 'pnpm' && tokens[index] === 'run') {
+        // Only a literal Vitest script in the prepared package can hand off here.
+        // A selector, lifecycle hook or composite script can still write after setup.
+        const { repoDir, componentRelativeDir } = prepared;
+        if (!repoDir || !componentRelativeDir || (index !== 1
+          && !(index === 3 && tokens[1] === '--dir' && tokens[2] === componentRelativeDir))) return tokens;
+        const script = index + (tokens[index + 1] === '--silent' ? 2 : 1);
+        const name = tokens[script];
+        if (!name || name.startsWith('-')) return tokens;
+        try {
+          const { scripts } = JSON.parse(readFileSync(join(repoDir, componentRelativeDir, 'package.json'), 'utf8'));
+          if (!scripts || Object.hasOwn(scripts, 'pre' + name) || Object.hasOwn(scripts, 'post' + name)) return tokens;
+          const body = scripts[name];
+          if (body === 'vitest' || body === 'vitest run') return [...body.split(' '), ...tokens.slice(script + 1)];
+        } catch {
+          // Leave diagnosis of a missing or invalid manifest to pnpm.
+        }
+        return tokens;
+      }
+      if (prepared ? executable !== 'pnpm' || tokens[index] !== 'exec'
         : !['exec', 'x', 'dlx'].includes(tokens[index])) return tokens;
       tokens = tokens.slice(index + 1);
     } else {
@@ -986,8 +1005,8 @@ function admissionPayloadArgv(commandArgs, { localOnly = false } = {}) {
   }
 }
 
-function isFiniteDirectVitestCommand(commandArgs, { forDiskHandoff = false } = {}) {
-  const [executable, ...args] = admissionPayloadArgv(commandArgs, { localOnly: forDiskHandoff });
+function isFiniteDirectVitestCommand(commandArgs, prepared) {
+  const [executable, ...args] = admissionPayloadArgv(commandArgs, prepared);
   const program = admissionExecutableName(executable);
   let vitestArgs = args;
   if (program !== 'vitest') {
@@ -995,7 +1014,7 @@ function isFiniteDirectVitestCommand(commandArgs, { forDiskHandoff = false } = {
     if (!['node', 'nodejs'].includes(program) || admissionExecutableName(args[0]) !== 'vitest.mjs') return false;
     vitestArgs = args.slice(1);
   }
-  return finiteVitestArgs(vitestArgs, forDiskHandoff);
+  return finiteVitestArgs(vitestArgs, Boolean(prepared));
 }
 
 function finiteVitestArgs(vitestArgs, forDiskHandoff) {
@@ -1255,7 +1274,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       }
       if (ownsPreparedValidation && env.HAPPIER_ADMISSION_DISK_SLOT
         && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT) {
-        if (localVitest || isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
+        if (localVitest || isFiniteDirectVitestCommand(authoredArgs, validationPreparation)) {
           await setCommitAdmissionDiskIdle(env, true);
         } else {
           const program = admissionExecutableName(authoredArgs[0]);
