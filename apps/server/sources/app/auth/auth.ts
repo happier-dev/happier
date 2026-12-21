@@ -753,7 +753,7 @@ class AuthModule {
     }
 
     private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
-        const { signing: signingKeys } = readServerKeyrings(process.env, masterSecret);
+        const { signing: signingKeys, acceptLegacyAccountTokens } = readServerKeyrings(process.env, masterSecret);
         const generator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
             seed: signingKeys?.active.secret ?? masterSecret,
@@ -769,12 +769,16 @@ class AuthModule {
                 service: 'handy', publicKey: Uint8Array.from(previousGenerator.publicKey),
             })] as const;
         })));
-        const legacyGenerator = signingKeys
-            ? await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret })
-            : generator;
-        const legacyPrimaryVerifier = signingKeys
-            ? await privacyKit.createPersistentTokenVerifier({ service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey) })
-            : primaryVerifier;
+        let legacyPrimaryVerifier: TokenVerifierLike | null = null;
+        if (acceptLegacyAccountTokens) {
+            legacyPrimaryVerifier = primaryVerifier;
+            if (signingKeys) {
+                const legacyGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret });
+                legacyPrimaryVerifier = await privacyKit.createPersistentTokenVerifier({
+                    service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey),
+                });
+            }
+        }
 
         let legacyVerifierPromise: Promise<TokenVerifierLike | null> | null = null;
         const getLegacyVerifier = (): Promise<TokenVerifierLike | null> => {
@@ -824,6 +828,7 @@ class AuthModule {
                         const verifier = keyId === signingKeys.active.id ? primaryVerifier : previousVerifiers.get(keyId);
                         return verifier ? verifier.verify(token, options) : null;
                     }
+                    if (!legacyPrimaryVerifier) return null;
                     const verified = await legacyPrimaryVerifier.verify(token, options);
                     if (verified !== null) return verified;
                     const legacyVerifier = await getLegacyVerifier();

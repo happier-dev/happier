@@ -8839,6 +8839,11 @@ const zhHans: typeof en = {
         hostedHere: ({ home }: { home: string }) => `这台机器托管着 ${home}`,
         hostedHereSubtitle: '在它的 Home 控制台中更新、重启、备份和迁移。',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 项更改将在重启后生效' : `${count} 项更改将在重启后生效`),
+        sampleSecretTitle: '此 Home 使用示例主密钥',
+        sampleSecretBody: '它的服务器使用的是公开示例中的主密钥，因此该密钥无法保护登录和已封存的数据。',
+        sampleSecretGuide: '轮换指南',
+        sampleSecretStays: '只要仍配置着该密钥，此警告就会一直显示。',
+        sampleSecretRotationScope: '生成的密钥会在旧令牌停用后保护登录，并保护此后封存的数据。请保留当前密钥：之前封存的数据仍需要它。',
     },
     billing: {
         title: '账单',

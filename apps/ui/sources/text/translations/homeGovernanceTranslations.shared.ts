@@ -724,6 +724,11 @@ export const en = {
         hostedHere: ({ home }: { home: string }) => `This machine hosts ${home}`,
         hostedHereSubtitle: 'Update, restart, back up and move it from its Home console.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 change applies after restart' : `${count} changes apply after restart`),
+        sampleSecretTitle: 'This Home uses the sample master secret',
+        sampleSecretBody: 'Its server runs on the master secret from a published example, so that secret doesn’t protect sign-ins or sealed data.',
+        sampleSecretGuide: 'Rotation guide',
+        sampleSecretStays: 'This warning stays while that secret is configured.',
+        sampleSecretRotationScope: 'Generated keys protect sign-ins once old tokens are retired, and data sealed from then on. Keep the current secret: data sealed earlier still needs it.',
     },
     billing: {
         title: 'Billing',

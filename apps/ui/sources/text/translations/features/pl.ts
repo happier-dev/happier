@@ -8970,6 +8970,11 @@ const pl: typeof en = {
         hostedHere: ({ home }: { home: string }) => `Ta maszyna hostuje ${home}`,
         hostedHereSubtitle: 'Aktualizuj, uruchamiaj ponownie, twórz kopie i przenoś go w konsoli Home.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 zmiana zadziała po ponownym uruchomieniu' : `Zmiany (${count}) zadziałają po ponownym uruchomieniu`),
+        sampleSecretTitle: 'Ten Home używa przykładowego sekretu głównego',
+        sampleSecretBody: 'Jego serwer działa na sekrecie głównym z opublikowanego przykładu, więc ten sekret nie chroni logowań ani zapieczętowanych danych.',
+        sampleSecretGuide: 'Przewodnik rotacji',
+        sampleSecretStays: 'To ostrzeżenie pozostanie, dopóki ten sekret jest skonfigurowany.',
+        sampleSecretRotationScope: 'Wygenerowane klucze chronią logowania po wycofaniu starych tokenów oraz dane zapieczętowane od tego momentu. Zachowaj obecny sekret: wcześniej zapieczętowane dane nadal go potrzebują.',
     },
     billing: {
         title: 'Rozliczenia',

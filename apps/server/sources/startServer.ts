@@ -3,6 +3,11 @@ import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/
 import { activityCache } from '@/app/presence/sessionCache';
 import { initEncrypt } from '@/modules/encrypt';
 import { readServerKeyrings } from '@/modules/serverKeyring';
+import {
+    assertSampleMasterSecretHasAccounts,
+    SERVER_SAMPLE_MASTER_SECRET_CODE,
+    usesPublishedSampleMasterSecret,
+} from '@/modules/serverMasterSecretSetup';
 import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { loadFiles, initFilesLocalFromEnv, initFilesS3FromEnv } from '@/storage/blob/files';
 import {
@@ -314,6 +319,14 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Storage
         await db.$connect();
         dbConnected = true;
+
+        if (usesPublishedSampleMasterSecret(process.env)) {
+            await assertSampleMasterSecretHasAccounts(db);
+            log(
+                { module: 'server-keyring', level: 'warn', code: SERVER_SAMPLE_MASTER_SECRET_CODE },
+                'HANDY_MASTER_SECRET uses the published sample. Follow Server key rotation in the self-hosting environment reference to secure this Home and preserve stored data.',
+            );
+        }
 
         // Home settings startup overlay (plan 2026-09-26-home-owner-console §3.14): stored
         // `apply: 'restart'` values fill the keys the deployment left unset, once, before any reader

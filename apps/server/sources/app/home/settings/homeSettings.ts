@@ -19,6 +19,7 @@ import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { encryptString } from "@/modules/encrypt";
+import { SERVER_SAMPLE_MASTER_SECRET_CODE, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -243,6 +244,7 @@ async function projectRecordInTx(
     tx: Tx,
     record: HomeSettingsRecord,
     registry: ServerConfigRegistry,
+    canViewConfigurationWarning = false,
 ): Promise<HomeSettingsProjectionV1> {
     const policyValues = await readHomeAuthenticationPolicyValues(tx);
     const startup = readStartupHomeEnv();
@@ -260,12 +262,15 @@ async function projectRecordInTx(
     const featureDecisions = resolveFeatureDecisionsFromEnv(runtimeEnv);
     // What the owner registers on the GitHub OAuth app: the address its callback route answers at.
     const publicServerUrl = resolveConfiguredPublicServerUrl(runtimeEnv);
+    const usesSampleSecret = canViewConfigurationWarning
+        && usesPublishedSampleMasterSecret(readRuntimeHomeBaseEnv() ?? process.env);
     return {
         revision: record.revision,
         startedAt: startup?.snapshot.appliedAt ?? null,
         entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key)),
         featureDecisions,
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
+        ...(usesSampleSecret ? { configurationWarning: SERVER_SAMPLE_MASTER_SECRET_CODE } : {}),
     };
 }
 
@@ -283,7 +288,10 @@ export async function readHomeSettingsProjectionInTx(
         request: { operation: "view" },
     });
     if (authorization.status === "rejected") return { status: "forbidden" };
-    return { status: "ok", projection: await projectRecordInTx(tx, await readHomeSettingsInTx(tx), input.registry ?? SERVER_CONFIG_REGISTRY) };
+    const projection = await projectRecordInTx(
+        tx, await readHomeSettingsInTx(tx), input.registry ?? SERVER_CONFIG_REGISTRY, authorization.authority.manageHomeSettings,
+    );
+    return { status: "ok", projection };
 }
 
 /**
@@ -458,7 +466,8 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
 
     if (changes.length === 0) {
         afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
-        return { status: "applied", projection: await projectRecordInTx(tx, current, registry) };
+        const projection = await projectRecordInTx(tx, current, registry, authorization.authority.manageHomeSettings);
+        return { status: "applied", projection };
     }
 
     // The retention reader is strict (a deleting mode needs its days): refuse a write that would
@@ -508,7 +517,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         values: nextValues,
         sealedSecrets: sealed,
     };
-    const projection = await projectRecordInTx(tx, nextRecord, registry);
+    const projection = await projectRecordInTx(tx, nextRecord, registry, authorization.authority.manageHomeSettings);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
     afterTx(tx, () => applyCommittedDiagnosticsFlags(nextRecord));
     return { status: "applied", projection };

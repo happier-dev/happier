@@ -8899,6 +8899,11 @@ const ja: typeof en = {
         hostedHere: ({ home }: { home: string }) => `このマシンは ${home} をホストしています`,
         hostedHereSubtitle: 'Home コンソールから更新、再起動、バックアップ、移動ができます。',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 件の変更は再起動後に適用されます' : `${count} 件の変更は再起動後に適用されます`),
+        sampleSecretTitle: 'この Home はサンプルのマスターシークレットを使用しています',
+        sampleSecretBody: 'サーバーが公開済みの例のマスターシークレットで動作しているため、そのシークレットではサインインや封印されたデータを保護できません。',
+        sampleSecretGuide: 'ローテーションガイド',
+        sampleSecretStays: 'このシークレットが設定されている間、この警告は表示され続けます。',
+        sampleSecretRotationScope: '生成したキーは、古いトークンを無効化した後のサインインと、それ以降に封印されるデータを保護します。以前に封印されたデータには現在のシークレットが引き続き必要なため、残しておいてください。',
     },
     billing: {
         title: '請求',

@@ -8943,6 +8943,11 @@ const ca: typeof en = {
         hostedHere: ({ home }: { home: string }) => `Aquesta màquina allotja ${home}`,
         hostedHereSubtitle: 'Actualitza’l, reinicia’l, fes-ne còpies i mou-lo des de la consola del Home.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 canvi s’aplica després de reiniciar' : `${count} canvis s’apliquen després de reiniciar`),
+        sampleSecretTitle: 'Aquest Home fa servir el secret mestre d’exemple',
+        sampleSecretBody: 'El seu servidor funciona amb el secret mestre d’un exemple publicat, de manera que aquest secret no protegeix els inicis de sessió ni les dades segellades.',
+        sampleSecretGuide: 'Guia de rotació',
+        sampleSecretStays: 'Aquest avís es manté mentre aquest secret estigui configurat.',
+        sampleSecretRotationScope: 'Les claus generades protegeixen els inicis de sessió un cop retirats els tokens antics, i les dades segellades a partir d’aleshores. Conserva el secret actual: les dades segellades abans encara el necessiten.',
     },
     billing: {
         title: 'Facturació',

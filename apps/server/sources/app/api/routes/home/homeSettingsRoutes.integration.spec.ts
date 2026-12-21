@@ -152,6 +152,46 @@ describe("Home settings routes", () => {
         }
     });
 
+    it('projects the runtime configuration warning only to the owner on read and apply', async () => {
+        const app = createTestApp();
+        const owner = await createAccount('owner');
+        const admin = await createAccount('admin');
+        const getPath = homeDomainActionPathForMethod('home.settings.get', 'POST');
+        const applyPath = homeDomainActionPathForMethod('home.settings.set', 'POST');
+        const sample = 'change-me-to-a-long-random-string';
+        const request = async (url: string, token: string, payload: object) => {
+            const response = await app.inject({
+                method: 'POST', url, payload,
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.body.includes(sample)).toBe(false);
+            return response.json();
+        };
+
+        vi.stubEnv('HANDY_MASTER_SECRET', sample);
+        try {
+            expect((await request(getPath, admin.token, {})).configurationWarning).toBeUndefined();
+            const read = await request(getPath, owner.token, {});
+            expect.soft(read.configurationWarning).toBe('server_sample_master_secret');
+
+            const applied = await request(applyPath, owner.token, {
+                expectedRevision: read.revision, values: { HAPPIER_HOME_DISPLAY_NAME: 'A8 fixture' },
+            });
+            expect.soft(applied.configurationWarning).toBe('server_sample_master_secret');
+            expect.soft((await request(applyPath, owner.token, {
+                expectedRevision: applied.revision, values: {},
+            })).configurationWarning).toBe('server_sample_master_secret');
+        } finally {
+            vi.unstubAllEnvs();
+        }
+        const normal = await request(getPath, owner.token, {});
+        expect(normal.configurationWarning).toBeUndefined();
+        expect((await request(applyPath, owner.token, {
+            expectedRevision: normal.revision, values: {},
+        })).configurationWarning).toBeUndefined();
+    });
+
     it('pairs the Plans editor values with their captured revision even when another Apply commits mid-request', async () => {
         vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
         try {

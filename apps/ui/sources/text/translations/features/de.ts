@@ -8954,6 +8954,11 @@ const de: typeof en = {
         hostedHere: ({ home }: { home: string }) => `Dieser Rechner hostet ${home}`,
         hostedHereSubtitle: 'Aktualisiere, starte neu, sichere und verschiebe es in seiner Home-Konsole.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 Änderung gilt nach dem Neustart' : `${count} Änderungen gelten nach dem Neustart`),
+        sampleSecretTitle: 'Dieses Home nutzt das Beispiel-Master-Secret',
+        sampleSecretBody: 'Sein Server läuft mit dem Master-Secret aus einem veröffentlichten Beispiel, daher schützt dieses Secret weder Anmeldungen noch versiegelte Daten.',
+        sampleSecretGuide: 'Anleitung zur Rotation',
+        sampleSecretStays: 'Diese Warnung bleibt, solange dieses Secret konfiguriert ist.',
+        sampleSecretRotationScope: 'Generierte Schlüssel schützen Anmeldungen, sobald alte Tokens zurückgezogen sind, und Daten, die ab dann versiegelt werden. Behalte das aktuelle Secret: Früher versiegelte Daten brauchen es weiterhin.',
     },
     billing: {
         title: 'Abrechnung',

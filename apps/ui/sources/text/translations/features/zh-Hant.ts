@@ -8859,6 +8859,11 @@ const zhHant: typeof en = {
         hostedHere: ({ home }: { home: string }) => `這台機器託管著 ${home}`,
         hostedHereSubtitle: '在它的 Home 主控台中更新、重新啟動、備份和搬移。',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 項變更將在重新啟動後生效' : `${count} 項變更將在重新啟動後生效`),
+        sampleSecretTitle: '此 Home 使用範例主密鑰',
+        sampleSecretBody: '它的伺服器使用的是公開範例中的主密鑰，因此該密鑰無法保護登入和已封存的資料。',
+        sampleSecretGuide: '輪替指南',
+        sampleSecretStays: '只要仍設定著該密鑰，此警告就會持續顯示。',
+        sampleSecretRotationScope: '產生的金鑰會在舊權杖停用後保護登入，並保護此後封存的資料。請保留目前的密鑰：先前封存的資料仍需要它。',
     },
     billing: {
         title: '帳單',

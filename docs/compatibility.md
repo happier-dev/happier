@@ -13476,6 +13476,15 @@ listing. UI and daemon Registry V1 readers use matching development builds.
 Readers accept summaries that omit the optional fact, with no change to stored
 sources, install inputs, or released 0.2 contracts.
 
+In unreleased 0.3, the closed Home Settings read and apply projection can carry
+`configurationWarning: 'server_sample_master_secret'` for an admitted Home
+owner when the running server uses the former sample. The field carries no
+configuration value and derives from runtime configuration. Requests and
+persisted settings keep their existing shapes. Load matching 0.3 Protocol,
+Home, and App readers because an earlier strict development reader rejects the
+new field. The released 0.2 App, CLI, and server at `df39da7b4599` have no
+corresponding Home Settings route or projection. Updated readers accept omission.
+
 In unreleased 0.3, Home's signed Action HTTP refusal can carry the existing
 Provider error `provider_authorization_changed` for a forced refresh on a
 shared Machine. The 409 refusal carries the existing request ID and typed

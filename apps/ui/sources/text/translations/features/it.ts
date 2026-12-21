@@ -8950,6 +8950,11 @@ const it: typeof en = {
         hostedHere: ({ home }: { home: string }) => `Questa macchina ospita ${home}`,
         hostedHereSubtitle: 'Aggiornalo, riavvialo, esegui backup e spostalo dalla sua console Home.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 modifica si applica dopo il riavvio' : `${count} modifiche si applicano dopo il riavvio`),
+        sampleSecretTitle: 'Questo Home usa il segreto principale di esempio',
+        sampleSecretBody: 'Il suo server usa il segreto principale di un esempio pubblicato, quindi quel segreto non protegge gli accessi né i dati sigillati.',
+        sampleSecretGuide: 'Guida alla rotazione',
+        sampleSecretStays: 'Questo avviso resta finché quel segreto è configurato.',
+        sampleSecretRotationScope: 'Le chiavi generate proteggono gli accessi dopo il ritiro dei vecchi token e i dati sigillati da quel momento in poi. Mantieni il segreto attuale: i dati sigillati prima ne hanno ancora bisogno.',
     },
     billing: {
         title: 'Fatturazione',

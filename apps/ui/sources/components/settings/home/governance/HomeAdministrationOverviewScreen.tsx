@@ -100,6 +100,19 @@ export function resolveHomeOverviewAttention(input: Readonly<{
 }>): AttentionItem[] {
     const { serverId, settings, mail, reach } = input;
     const items: AttentionItem[] = [];
+    // The owner-only warning about the running server leads: until it is rotated, sign-ins and sealed
+    // data are unprotected. Runtime carries what to do and how far rotating keys reaches.
+    if (settings?.configurationWarning === 'server_sample_master_secret') {
+        items.push({
+            id: 'sampleSecret',
+            icon: 'key',
+            tone: 'warning',
+            title: t('homeGovernance.runtime.sampleSecretTitle'),
+            body: t('homeGovernance.runtime.sampleSecretBody'),
+            actionLabel: t('homeGovernance.overviewPage.review'),
+            path: homeAdministrationRuntimePath(serverId),
+        });
+    }
     const ignored = settings?.entries.filter((entry) => entry.applied?.ignoredReason) ?? [];
     const firstIgnored = ignored[0];
     if (firstIgnored?.applied?.ignoredReason) {

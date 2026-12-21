@@ -107,6 +107,8 @@ export const HomeSettingsProjectionV1Schema = lazyZodSchema(() => z.strictObject
    * the Home has no public server URL to derive it from.
    */
   githubOAuthCallbackUrl: z.optional(z.string().check(z.minLength(1))),
+  /** Running configuration warning shown only to the Home owner. */
+  configurationWarning: z.optional(z.literal('server_sample_master_secret')),
 }));
 
 export type HomeSettingsProjectionV1 = z.infer<typeof HomeSettingsProjectionV1Schema>;

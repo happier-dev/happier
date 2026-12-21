@@ -8978,6 +8978,11 @@ const fr: typeof en = {
         hostedHere: ({ home }: { home: string }) => `Cette machine héberge ${home}`,
         hostedHereSubtitle: 'Mets-le à jour, redémarre-le, sauvegarde-le et déplace-le depuis sa console Home.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 modification s’applique après redémarrage' : `${count} modifications s’appliquent après redémarrage`),
+        sampleSecretTitle: 'Ce Home utilise le secret maître d’exemple',
+        sampleSecretBody: 'Son serveur tourne avec le secret maître d’un exemple publié, donc ce secret ne protège ni les connexions ni les données scellées.',
+        sampleSecretGuide: 'Guide de rotation',
+        sampleSecretStays: 'Cet avertissement reste affiché tant que ce secret est configuré.',
+        sampleSecretRotationScope: 'Les clés générées protègent les connexions une fois les anciens jetons retirés, ainsi que les données scellées à partir de ce moment. Garde le secret actuel : les données scellées auparavant en ont encore besoin.',
     },
     billing: {
         title: 'Facturation',

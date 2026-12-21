@@ -8838,6 +8838,11 @@ const es: typeof en = {
         hostedHere: ({ home }: { home: string }) => `Esta máquina aloja ${home}`,
         hostedHereSubtitle: 'Actualízalo, reinícialo, haz copias y muévelo desde su consola del Home.',
         pendingRestart: ({ count }: { count: number }) => (count === 1 ? '1 cambio se aplica tras reiniciar' : `${count} cambios se aplican tras reiniciar`),
+        sampleSecretTitle: 'Este Home usa el secreto maestro de ejemplo',
+        sampleSecretBody: 'Su servidor funciona con el secreto maestro de un ejemplo publicado, así que ese secreto no protege los inicios de sesión ni los datos sellados.',
+        sampleSecretGuide: 'Guía de rotación',
+        sampleSecretStays: 'Este aviso se mantiene mientras ese secreto esté configurado.',
+        sampleSecretRotationScope: 'Las claves generadas protegen los inicios de sesión una vez retirados los tokens antiguos, y los datos sellados a partir de entonces. Conserva el secreto actual: los datos sellados antes todavía lo necesitan.',
     },
     billing: {
         title: 'Facturación',
