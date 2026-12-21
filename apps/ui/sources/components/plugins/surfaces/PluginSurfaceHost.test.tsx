@@ -13396,9 +13396,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             expect((reactNativeSurfaceProps.at(-1) as { interactionEnabled: boolean }).interactionEnabled).toBe(false);
             expect(screen.findHostByTestId('current-ui-lifecycle-probe')).toBe(retainedButton);
             expect(retainedContext.signal.aborted).toBe(false);
-            // The same offline content retains its public active snapshot; current private
-            // presentation eligibility must still pause its invisible busy indicator.
-            expect(observedActivities.at(-1)).toBe(true);
+            // Keep the content and its mount while withdrawing activity during the outage.
+            expect(observedActivities.at(-1)).toBe(false);
             expect(spinnerStrip().props.style.animationName).toBeUndefined();
 
             pluginSurfaceConnectivity.endpointStatus = 'online';
