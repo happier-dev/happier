@@ -100,6 +100,36 @@ describe('Voice Action reference catalog', () => {
     await home.setActionPolicy(serverId, 'session.folders.list', 'voice', 'off');
     expect(JSON.parse(await readFolders())).toMatchObject({ ok: false, errorCode: 'action_disabled' });
   });
+  it.each(['session.folders.delete', 'session.folders.archive'] as const)(
+    'reads %s back on a spoken turn and changes nothing when the person cancels', async actionId => {
+      const serverId = await home.addHome({ name: 'Folder readback', serverUrl: 'https://folder-readback.test',
+        accountId: 'alice', currentAccount: true });
+      const features = createRootLayoutFeaturesResponse();
+      tryWriteServerEnabledBitInPlace(features, 'voice', true);
+      answerHomeFeatures(serverId, features);
+      home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
+        t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: true } },
+      } } });
+      home.answer(serverId, 'GET /v2/session-organization', { body: { snapshot: {
+        schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1,
+        folders: [{ folderId: 'release', folderKey: 'release', parentFolderId: null, parentFolderKey: null, sortKey: null,
+          display: { t: 'plain', v: { name: 'Release', icon: null } }, archivedAt: null, createdAt: 1, updatedAt: 1 }],
+        pins: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+      } } });
+      const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+      setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'folder-call', status: 'connected', mode: 'listening', canStop: true });
+      const readBacks: string[] = [];
+      const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId,
+        playHostText: async ({ text }) => { readBacks.push(text); return { status: 'cancelled' as const }; } });
+      try {
+        const toolName = getActionSpec(actionId).bindings!.voiceClientToolName!;
+        const outcome = JSON.parse(await handlers[toolName]!({ folderId: 'release' },
+          { serverId, effectId: `folder-${actionId}`, turnOrigin: 'person' }));
+        expect(readBacks, JSON.stringify(outcome)).toHaveLength(1);
+        expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(home.requests.filter(request => request.method !== 'GET')).toEqual([]);
+      } finally { resetVoiceSessionStoreForTests(); }
+    });
   it('returns canonical generic results without decoding them again and retains current policy', async () => {
     const serverId = await home.addHome({ name: 'Voice result processing', serverUrl: 'https://voice-result-processing.test',
       accountId: 'alice', currentAccount: true });

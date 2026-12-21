@@ -33,6 +33,7 @@ function row<
   // those are not authored by these resource rows.
   return { id: spec.id, approval: spec.approval, title: declared.title, description: declared.description,
     ...(spec.irreversible === undefined ? {} : { irreversible: spec.irreversible }),
+    ...(spec.approvalPolicy ? { approvalPolicy: spec.approvalPolicy } : {}),
     safety: spec.safety, sideEffectClass: spec.sideEffectClass,
     cli: declared.cli, placements: declared.placements, inputHints: declared.inputHints,
     serverTransport: declared.serverTransport, inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
@@ -67,10 +68,14 @@ function createSessionOrganizationResourceActionSpecs() {
     inputHints: { description: 'Move a folder before a sibling. Use null to append among siblings.', fields: [], },
     safety: 'safe', sideEffectClass: 'external', path: '/v2/session-organization/folders', cliPath: ['session', 'folders', 'reorder'], requesterAccountContentDemandForInput: () => true,
     inputSchema: lazyZodSchema(() => SessionSectionsReorderInputV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsReorderResultV1Schema) }),
-  row({ id: 'session.folders.delete', approval: {result: 'none'}, title: 'Remove Session folder', description: 'Remove the folder and move its direct child folders and assignments up one level.',
+  // Remove and Archive all cannot be taken back (the Folder is gone; active Sessions stop), so Voice reads
+  // them back before running. The Sessions list asks with its own counted confirmation (F5, Q2, Q3).
+  row({ id: 'session.folders.delete', approval: {result: 'none'}, irreversible: true, approvalPolicy: { uiConfirmation: 'direct' },
+    title: 'Remove Session folder', description: 'Remove the folder and move its direct child folders and assignments up one level.',
     inputHints: { description: 'Remove the folder and move its direct child folders and assignments up one level.', fields: [{ path: 'folderId', title: 'Folder ID', prompt: 'Use session.folders.list on the selected Home to find the folder.', widget: 'text', required: true }] },
     safety: 'safe', sideEffectClass: 'external', method: 'DELETE', path: '/v2/session-organization/folders/:folderId', cliPath: ['session', 'folders', 'delete'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsDeleteResultV1Schema) }),
-  row({ id: 'session.folders.archive', approval: {result: 'none'}, title: 'Archive Sessions in folder', description: 'Archive sessions in this folder and its descendants, including unloaded sessions.',
+  row({ id: 'session.folders.archive', approval: {result: 'none'}, irreversible: true, approvalPolicy: { uiConfirmation: 'direct' },
+    title: 'Archive Sessions in folder', description: 'Archive sessions in this folder and its descendants, including unloaded sessions.',
     inputHints: { description: 'Archive sessions in this folder and its descendants, including unloaded sessions.', fields: [], },
     safety: 'safe', sideEffectClass: 'external', method: 'GET', path: '/v2/session-organization', cliPath: ['session', 'folders', 'archive'], inputSchema: lazyZodSchema(() => SessionSectionRefV1Schema), outputSchema: lazyZodSchema(() => SessionSectionsArchiveResultV1Schema) }),
   row({ id: 'session.tags.list', approval: {result: 'required'}, title: 'List Session tags', description: 'Read the existing organization snapshot, including tag and folder identities and display envelopes.',
