@@ -259,6 +259,31 @@ describe('Over SSH', () => {
     expect(byId(screen, `${PANE}.facts.runsAs`).length).toBeGreaterThan(0);
     await typeHost('build-box');
     expect(byId(screen, `${PANE}.command`).length).toBeGreaterThan(0);
+    expect(byId(screen, `${PANE}.certificateFiles`)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('in a browser, says the new computer needs certificate files when the Home offers certificate sign-in', async () => {
+    const serverId = await harness.addHome({ name: 'Gateway', serverUrl: 'https://gateway-ssh.example',
+      serverIdentityId: 'srv_gateway_ssh', accountId: 'owner' });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const base = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: 'srv_gateway_ssh' },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+    } });
+    const features = { ...base, capabilities: { ...base.capabilities, auth: { ...base.capabilities.auth,
+      methods: [{ id: 'mtls', actions: [{ id: 'login', enabled: true, mode: 'keyless' as const }] }] } } };
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { MachineAddForm } = await import('./MachineAddForm');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<MachineAddForm layout="page" initialPath="ssh" testID="form"
+      onClose={() => {}} onStartSession={() => {}} />);
+    await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.certificateFiles`).length).toBeGreaterThan(0));
+    expect(screen.getTextContent()).toContain(t('addFlows.certificateFilesNeeded'));
+    expect(screen.getTextContent()).toContain('--client-key');
     await screen.unmount();
   });
 });

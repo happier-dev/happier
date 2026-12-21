@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { projectAuthenticationMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { useServerFeaturesSnapshotForServerId, type ServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
@@ -12,6 +13,8 @@ function projectMachineAddHomeTarget(profile: ServerProfile | null, snapshot: Se
     return { descriptor: profile ? buildHomeConnectionDescriptorForProfile(profile) : null,
         guestCli: profile && snapshot.status === 'ready' ? snapshot.features.capabilities.guestCli : undefined,
         homeFeatures: snapshot.status === 'loading' ? 'loading' : snapshot.status === 'ready' ? 'ready' : 'unreadable',
+        certificateSignIn: profile !== null && snapshot.status === 'ready'
+            && projectAuthenticationMethodCapabilities(snapshot.features).authenticationActions.some(({ execution }) => execution.kind === 'mtls'),
         fallbackHomeUrl: profile?.serverUrl ?? fallbackHomeUrl };
 }
 

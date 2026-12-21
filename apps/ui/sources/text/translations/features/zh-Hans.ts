@@ -3534,6 +3534,7 @@ const addFlowsTranslations = { 'zh-Hans': {
         hostKeyChangedTitle: ({ host }) => `${host} 的主机密钥已更改`,
         hostKeyChangedBody: '如果你没有重建这台服务器，可能有人正在拦截连接。信任之前，请先与提供商显示的新指纹进行比对。',
         anotherLead: ({ home }) => `在那台机器的终端里运行它。它会安装 Happier 并加入 ${home}。`,
+        certificateFilesNeeded: '如果此 Home 要求证书，新电脑需要证书文件：',
         anotherTerminalAction: '改用终端命令',
         machineWatching: ({ subject }) => `正在等待 ${subject} 加入 `,
         subjectThisComputer: '这台机器',

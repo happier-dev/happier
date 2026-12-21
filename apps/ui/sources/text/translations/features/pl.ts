@@ -3643,6 +3643,7 @@ const addFlowsTranslations = { pl: {
         hostKeyChangedTitle: ({ host }) => `${host} ma inny klucz hosta`,
         hostKeyChangedBody: 'Jeśli nie odbudowywano tego serwera, ktoś może przechwytywać połączenie. Porównaj nowy odcisk z dostawcą, zanim mu zaufasz.',
         anotherLead: ({ home }) => `Uruchom to w terminalu na tamtej maszynie. Zainstaluje Happier i dołączy do ${home}.`,
+        certificateFilesNeeded: 'Jeśli ten Home prosi o certyfikat, nowy komputer potrzebuje plików certyfikatu:',
         anotherTerminalAction: 'Użyj zamiast tego polecenia terminala',
         machineWatching: ({ subject }) => `Czekamy na ${subject} w `,
         subjectThisComputer: 'tę maszynę',

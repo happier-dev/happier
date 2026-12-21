@@ -55,6 +55,8 @@ export type MachineAddHomeTarget = Readonly<{
     fallbackHomeUrl: string | null;
     /** Another computer and SSH targets cannot use this computer's loopback route. */
     remote?: boolean;
+    /** The Home offers certificate sign-in, so its gateway may ask a joining computer for a certificate. */
+    certificateSignIn?: boolean;
 }>;
 
 /** Resolve the carrier and the installer for the selected operating system. */

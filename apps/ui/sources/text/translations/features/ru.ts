@@ -3642,6 +3642,7 @@ const addFlowsTranslations = { ru: {
         hostKeyChangedTitle: ({ host }) => `У ${host} другой ключ хоста`,
         hostKeyChangedBody: 'Если вы не пересоздавали этот сервер, кто-то может перехватывать соединение. Сравните новый отпечаток с данными провайдера, прежде чем доверять ему.',
         anotherLead: ({ home }) => `Выполните это в терминале той машины. Команда установит Happier и присоединит её к ${home}.`,
+        certificateFilesNeeded: 'Если этот Home запрашивает сертификат, новому компьютеру нужны файлы сертификата:',
         anotherTerminalAction: 'Использовать команду терминала',
         machineWatching: ({ subject }) => `Ждём ${subject} в `,
         subjectThisComputer: 'эту машину',

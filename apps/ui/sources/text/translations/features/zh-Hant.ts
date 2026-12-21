@@ -3555,6 +3555,7 @@ const addFlowsTranslations = { 'zh-Hant': {
         hostKeyChangedTitle: ({ host }) => `${host} 的主機金鑰已變更`,
         hostKeyChangedBody: '如果你沒有重建這台伺服器，可能有人正在攔截連線。信任之前，請先與供應商顯示的新指紋進行比對。',
         anotherLead: ({ home }) => `在那台機器的終端機中執行。它會安裝 Happier 並加入 ${home}。`,
+        certificateFilesNeeded: '如果此 Home 要求憑證，新電腦需要憑證檔案：',
         anotherTerminalAction: '改用終端機指令',
         machineWatching: ({ subject }) => `正在等待 ${subject} 加入 `,
         subjectThisComputer: '這台機器',

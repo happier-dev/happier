@@ -20,6 +20,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MachineDataDisclosureSection } from './MachineDataDisclosureSection';
 import { SetupPathPanel, type SetupPath } from '@/components/ui/setupBlocks/SetupPathPanel';
 import { Text } from '@/components/ui/text/Text';
+import { InlineCode } from '@/components/ui/text/InlineCode';
 import { HAPPIER_DESKTOP_DOWNLOAD_URL } from '@/constants/downloadUrls';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -393,6 +394,13 @@ function MachineAddPane(props: Readonly<{
     ) : null;
 
     const run = flow.run && flow.run.kind === (pathId === 'ssh' ? 'ssh' : 'thisComputer') ? flow.run : null;
+    // A remote computer's CLI cannot use this device's certificate: it joins with its own files (MTLS M3).
+    const certificateFiles = flow.certificateFilesNeeded ? (
+        <Text testID={`${testID}.certificateFiles`} style={styles.note}>
+            {t('addFlows.certificateFilesNeeded')}{' '}
+            <InlineCode>{CERTIFICATE_FILES_COMMAND}</InlineCode>
+        </Text>
+    ) : null;
 
     switch (pathId) {
         case 'thisComputer': {
@@ -492,6 +500,7 @@ function MachineAddPane(props: Readonly<{
                         {/* The phone runs the SSH session itself, so leaving the app would stop it (58d AF4). */}
                         <MachineAddPaneHeader title={t('addFlows.sshRunningTitle', { host })}
                             lead={onPhone ? t('addFlows.sshRunningLeadPhone') : t('addFlows.sshRunningLead')} />
+                        {certificateFiles}
                         {run.failure ? <MachineAddFailureNotice testID={`${testID}.failure`} failure={run.failure} onRetry={flow.retry} /> : null}
                         {run.prompt && !hostKeyPrompt ? (
                             <View style={styles.prompt}>
@@ -539,6 +548,7 @@ function MachineAddPane(props: Readonly<{
                         title={t('addFlows.pathSshTitle')}
                         lead={runsCommand ? t('addFlows.sshLeadCommand', { home: flow.homeName }) : t('addFlows.sshLeadTask', { home: flow.homeName })}
                     />
+                    {certificateFiles}
                     {!host && flow.ssh.suggestions.length > 0 ? (
                         <View style={styles.suggestions}>
                             <Text style={styles.suggestionsTitle}>{t('addFlows.sshSuggestionsTitle')}</Text>
@@ -646,6 +656,7 @@ function MachineAddPane(props: Readonly<{
                     targetProfileId={flow.serverId}
                 />
                 <PaneSection onPage={onPage}>
+                    {certificateFiles}
                     <View style={styles.actions}>
                         <RoundButton
                             testID={`${testID}.terminal`}
@@ -669,6 +680,9 @@ function MachineAddPane(props: Readonly<{
             );
     }
 }
+
+/** The CLI's certificate-file form of joining a Home (`happier server add`), with its values left to the person. */
+const CERTIFICATE_FILES_COMMAND = 'happier server add … --client-certificate … --client-key …';
 
 const styles = StyleSheet.create((theme) => ({
     pathsRow: {

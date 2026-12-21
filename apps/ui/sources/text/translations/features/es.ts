@@ -3526,6 +3526,7 @@ const addFlowsTranslations = { es: {
         hostKeyChangedTitle: ({ host }) => `${host} tiene una clave de host diferente`,
         hostKeyChangedBody: 'Si no has reconstruido este servidor, alguien podría estar interceptando la conexión. Compara la huella nueva con tu proveedor antes de confiar en ella.',
         anotherLead: ({ home }) => `Ejecuta esto en un terminal de esa máquina. Instala Happier y se une a ${home}.`,
+        certificateFilesNeeded: 'Si este Home pide un certificado, el ordenador nuevo necesita archivos de certificado:',
         anotherTerminalAction: 'Usar un comando de terminal en su lugar',
         machineWatching: ({ subject }) => `Esperando ${subject} en `,
         subjectThisComputer: 'esta máquina',

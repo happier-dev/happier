@@ -3668,6 +3668,7 @@ const addFlowsTranslations = { fr: {
         hostKeyChangedTitle: ({ host }) => `${host} a une clé d’hôte différente`,
         hostKeyChangedBody: 'Si tu n’as pas reconstruit ce serveur, quelqu’un intercepte peut-être la connexion. Compare la nouvelle empreinte avec ton fournisseur avant de lui faire confiance.',
         anotherLead: ({ home }) => `Exécute ceci dans un terminal de cette autre machine. Happier s’installe et rejoint ${home}.`,
+        certificateFilesNeeded: 'Si ce Home demande un certificat, le nouvel ordinateur a besoin de fichiers de certificat :',
         anotherTerminalAction: 'Utiliser plutôt une commande de terminal',
         machineWatching: ({ subject }) => `En attente de ${subject} sur `,
         subjectThisComputer: 'cette machine',
