@@ -1,3 +1,4 @@
+import type { ReviewAttentionV1 } from '@happier-dev/protocol/reviews/reviewAttentionV1';
 import type { ReviewMetadataV1, ReviewSubjectKindV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ScmComparisonSource } from '@happier-dev/protocol/scm/comparison';
 
@@ -14,6 +15,12 @@ export function reviewSubjectLabel(kind: ReviewSubjectKindV1): string {
         ? 'reviewWalkthrough.collection.subjectRepository'
         : 'reviewWalkthrough.collection.subjectComparison',
   );
+}
+
+/** The notice's decision and subject are the same in every attention list. */
+export function reviewAttentionByline(review: ReviewAttentionV1): string {
+  const decision = t(review.requestedVerdict ? 'reviewWalkthrough.detail.requestedFromYou' : 'reviewWalkthrough.collection.needsYourDecision');
+  return `${decision} · ${reviewSubjectLabel(review.subjectKind)}`;
 }
 
 /** The list knows the Review's metadata. An opened record can identify its exact comparison. */

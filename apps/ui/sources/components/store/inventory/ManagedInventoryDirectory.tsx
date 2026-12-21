@@ -15,6 +15,7 @@ import {
 } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { SkillMark } from '@/components/settings/skills/SkillKindGlyph';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
+import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
 import { skillDisplayName } from '@/components/settings/skills/skillsCollectionModel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -720,13 +721,14 @@ function AttentionRow(
       fix = presentCapabilityStatus(status, 'row').fixLabel ?? undefined;
     }
   }
-  const where = inventoryWhereWords(presentation, props.input, props.names);
+  const review = entry.kind === 'notice' ? entry.native.header.reviewAttention : undefined;
+  const byline = review ? reviewAttentionByline(review) : inventoryWhereWords(presentation, props.input, props.names);
   return (
     <CapabilityRow
       testID={props.testID}
       title={title}
-      qualifier={row ? inventoryKindWord(row.kind) : undefined}
-      description={[where, description].filter(Boolean).join(' · ') || null}
+      qualifier={row && !review ? inventoryKindWord(row.kind) : undefined}
+      description={[byline, description].filter(Boolean).join(' · ') || null}
       status={status}
       mark={
         row ? (

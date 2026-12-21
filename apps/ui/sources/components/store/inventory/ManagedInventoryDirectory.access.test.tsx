@@ -4,6 +4,13 @@ import { Pressable, Text } from 'react-native';
 import { afterEach, expect, it } from 'vitest';
 import { DOCKER_ENGINE_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { patchInboxArtifactOrder, projectInboxArtifactItems, readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
+import { collectManagedInventoryAttention } from './inventoryAttention';
+import { inventoryKindWord } from './inventoryRows';
+import type { InstalledPluginRow } from '../catalog/storeKinds';
+import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSkillsSurfaceItem } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { DestinationInstanceContext, type DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -22,6 +29,58 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 afterEach(() => standardCleanup());
+
+it('names Review attention by its decision and subject in Installed Needs you', async () => {
+  const scope = { serverId: 'inventory-home', accountId: 'viewer' };
+  const input = { scope, machine: null, projectKey: null };
+  const installed = createPluginAccountAvailabilityReader({ scope, snapshot: {
+    availabilityCursor: 1, intentReads: [], snapshots: [], materializations: [{
+      serverIdentityId: scope.serverId, machineId: 'desktop', materializationId: 'local-review',
+      pluginId: 'acme.review', version: '1.0.0', sourceClass: 'localPath', portableRelease: false,
+      enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [],
+    }], inventoryComplete: true,
+  } }).readInstalledPlugins();
+  if (installed.kind !== 'available' || !installed.plugins[0]) throw new Error('Expected the installed plugin');
+  const plugin = installed.plugins[0];
+  const rows: readonly InstalledPluginRow[] = [{ kind: 'plugin', key: 'plugin:review', scope,
+    native: plugin, installations: plugin.installations }];
+  const artifacts = [
+    createAccountNoticeArtifactFixture({ id: 'review', ownerAccountId: scope.accountId, sourceServerId: scope.serverId,
+      header: { title: 'Review the totals', type: 'decision', reviewAttention: { requestedVerdict: true, subjectKind: 'pull_request' } } }),
+    createAccountNoticeArtifactFixture({ id: 'decision', ownerAccountId: scope.accountId, sourceServerId: scope.serverId,
+      header: { title: 'Choose a revision', type: 'decision', reviewAttention: { requestedVerdict: false, subjectKind: 'comparison' } } }),
+    createAccountNoticeArtifactFixture({ id: 'plugin', ownerAccountId: scope.accountId, sourceServerId: scope.serverId,
+      header: { title: 'Check the source', type: 'blocked', body: 'Check the connection' } }),
+  ];
+  const noticeEntries = artifacts.map(artifact => ({ next: readInboxArtifactEntry(artifact)! }));
+  const { openAccountNotices } = projectInboxArtifactItems(patchInboxArtifactOrder([], noticeEntries), scope.accountId);
+  const attention = collectManagedInventoryAttention({ query: input, rows, notices: openAccountNotices, machines: [], capabilities: [] });
+  const empty = { rows: [], coverage: 'available' } as const;
+  const navigation: InstalledAppsResult['navigation'] = { hasNextPage: false, hasPreviousPage: false,
+    nextPage() {}, previousPage() {}, refresh: async () => {} };
+  const inventory: ManagedInventoryView = {
+    rows, attention, coverage: 'complete', loading: false, noticeSource: null,
+    families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
+      asset: { ...empty, appliesToScope: true }, browserExtension: empty, mcpServer: empty, skill: empty,
+      agent: empty, provider: empty, plugin: { ...empty, rows }, software: empty },
+    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty,
+      configuredBackup: { ...empty, navigation } },
+  };
+  const screen = await renderScreen(
+    <ManagedInventorySections inventory={inventory} input={input} groupBy="kind" openKey={null} onOpenChange={() => {}}>
+      {state => <ItemList><ManagedInventoryDirectory state={state} input={input} groupBy="kind"
+        columns={1} preview={4} testIDPrefix="installed" /></ItemList>}
+    </ManagedInventorySections>,
+  );
+  const notice = (id: string) => screen.findAllByTestId(`installed.needs.notice:${scope.serverId}:${id}`)
+    .find(node => 'qualifier' in node.props)?.props;
+  expect(notice('review')).toMatchObject({ title: 'Review the totals', qualifier: undefined,
+    description: `${t('reviewWalkthrough.detail.requestedFromYou')} · ${t('reviewWalkthrough.collection.subjectPullRequest')}` });
+  expect(notice('decision')).toMatchObject({ title: 'Choose a revision', qualifier: undefined,
+    description: `${t('reviewWalkthrough.collection.needsYourDecision')} · ${t('reviewWalkthrough.collection.subjectComparison')}` });
+  expect(notice('plugin')).toMatchObject({ title: 'Check the source', qualifier: inventoryKindWord('plugin'),
+    description: 'Check the connection' });
+});
 
 it('returns from a Skill detail to the expanded Installed row after releasing hidden inventory', async () => {
   const scope = { serverId: 'inventory-home', accountId: 'viewer' };
