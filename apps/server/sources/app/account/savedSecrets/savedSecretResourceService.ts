@@ -111,7 +111,7 @@ import {
 } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
@@ -1780,8 +1780,12 @@ export async function admitSavedSecretResourceManagementInTx(tx: Tx, input: Read
 
 /** One metadata owner serves both the catalog census and replacement admission. */
 async function readDeploymentSavedSecretUsesInTx(tx: Tx) {
-    const environments = await tx.deploymentEnvironment.findMany({ where: { deletedAt: null },
-        select: { id: true, projectSourceId: true, referencedSavedSecretRevisions: true } });
+    // Only the canonical empty capture array proves this Environment has no uses.
+    // Legacy null and malformed rows still reach the decoder and preserve unknown census facts.
+    const environments = await tx.deploymentEnvironment.findMany({ where: { deletedAt: null, OR: [
+        { referencedSavedSecretRevisions: { equals: getActivePrismaRuntime().DbNull } },
+        { referencedSavedSecretRevisions: { not: [] } },
+    ] }, select: { id: true, projectSourceId: true, referencedSavedSecretRevisions: true } });
     return environments.map(environment => ({ environmentId: environment.id, projectSourceId: environment.projectSourceId,
         captures: readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) }));
 }

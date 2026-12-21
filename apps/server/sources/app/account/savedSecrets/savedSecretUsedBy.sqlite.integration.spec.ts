@@ -1,19 +1,23 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
-    MACHINE_PLAIN_DATA_KEY_MARKER, formatSharedSavedSecretRefV1, sealEncryptedDataKeyEnvelopeV1,
-    sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1, signAccountContentKeyBindingV1, verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+    MACHINE_PLAIN_DATA_KEY_MARKER, formatSharedSavedSecretRefV1,
+    sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
-import { db } from '@/storage/db';
+import { db, getActivePrismaRuntime } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createProjectSourceInTx, readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createSavedSecretResourceInTx, listSavedSecretResourcesForAccountInTx,
     listSavedSecretResourceMaterialsForAccountInTx, updateSavedSecretResourceInTx, migrateSavedSecretResourcesForAccountModeInTx } from './savedSecretResourceService';
 
@@ -47,12 +51,13 @@ describe('Saved Secret Environment Used-by census', () => {
                 contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
                 ...(deleted ? { deletedAt: new Date() } : {}),
                 // Real stored metadata boundary: legacy/malformed retained captures must remain unknown.
-                referencedSavedSecretRevisions: JSON.parse(JSON.stringify(captures)),
+                referencedSavedSecretRevisions: captures === undefined ? getActivePrismaRuntime().DbNull : JSON.parse(JSON.stringify(captures)),
             } });
         };
         const first = await environment(ids.slice(0, 2).map(resourceId => ({ resourceId, revision: 1 })));
         await environment([{ resourceId: ids[0], revision: 1 }]);
         await environment([{ resourceId: ids[2], revision: 1 }], true);
+        for (let index = 0; index < 20; index++) await environment([]);
         let sweeps = 0, visited = 0, bindings = 0;
         const stop = observeSqliteRequests({ after(request, result) {
             if (request.model === 'DeploymentEnvironment' && request.action === 'findMany' && Array.isArray(result)) {
@@ -78,6 +83,11 @@ describe('Saved Secret Environment Used-by census', () => {
             .toMatchObject({ deploymentReferenceState: 'referenced' });
         expect(await inReadSnapshot(tx => listSavedSecretResourcesForAccountInTx(tx, foreign.id))).toEqual([]);
         await db.deploymentEnvironment.update({ where: { id: malformed.id }, data: { deletedAt: new Date() } });
+        const legacy = await environment(undefined);
+        const unknownLegacy = await inReadSnapshot(tx => listSavedSecretResourceMaterialsForAccountInTx(tx, owner.id, undefined, undefined, true));
+        expect(unknownLegacy.find(row => 'resourceId' in row && row.resourceId === ids[2])?.entry)
+            .toMatchObject({ deploymentReferenceState: 'unavailable' });
+        await db.deploymentEnvironment.update({ where: { id: legacy.id }, data: { deletedAt: new Date() } });
     });
 
 
@@ -120,21 +130,22 @@ describe('Saved Secret Environment Used-by census', () => {
             contentEnvelope: 'fixture-sealed',
         } });
         if (migration) {
-            const signing = tweetnacl.sign.keyPair(), content = tweetnacl.box.keyPair();
-            const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey });
-            const binding = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: signing.publicKey,
-                contentPublicKey: content.publicKey, signature });
-            if (!binding) throw new Error('Expected verified target Account key');
+            const { retiredContent } = await createRotatedE2eeAccount({ existingAccountId: owner.id });
+            const current = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, owner.id));
+            if (!current) throw new Error('Expected an enrolled Account');
+            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+            const target = await inReadSnapshot(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, current.proof));
+            if (!target) throw new Error('Expected the verified target Account binding');
+            const targetRecipient = projectVerifiedOtherResourceRecipientV1(target.binding);
+            const ownerContentPublicKeyFingerprint = computeContentPublicKeyFingerprint(retiredContent.publicKey);
             const dataKey = new Uint8Array(32).fill(7);
+            const ownerKeyEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: targetRecipient },
+                purpose: 'saved-secret', dataKey, randomBytes: tweetnacl.randomBytes });
             const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey,
                 content: { v: 1, name: 'Repository credential', kind: 'token', value: 'fixture-old' }, randomBytes: tweetnacl.randomBytes });
             const result = await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, { accountId: owner.id,
-                fromMode: 'plain', toMode: 'e2ee', ownerContentPublicKeyFingerprint: binding.contentPublicKeyFingerprint,
-                directive: { items: [{ resourceId, expectedRevision: 1, storedContent, ownerKeyEnvelope: {
-                    recipientAccountId: owner.id, recipientContentPublicKeyFingerprint: binding.contentPublicKeyFingerprint,
-                    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: content.publicKey,
-                        randomBytes: tweetnacl.randomBytes })),
-                } }] } }));
+                fromMode: 'plain', toMode: 'e2ee', ownerContentPublicKeyFingerprint, targetRecipient,
+                directive: { items: [{ resourceId, expectedRevision: 1, storedContent, ownerKeyEnvelope }] } }));
             expect(result).toEqual({ status: 'applied' });
             expect(await db.savedSecretResource.findUnique({ where: { id: resourceId }, select: { revision: true, encryptionMode: true } }))
                 .toEqual({ revision: 2, encryptionMode: 'e2ee' });
