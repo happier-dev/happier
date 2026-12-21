@@ -413,12 +413,14 @@ describe('Machine service shared log viewer', () => {
             if (resourceFailure) return reply({ ok: false, code: 'service_transport_unavailable', reason: 'unavailable' });
             return reply({ ok: true, resource: continuation.params.resource, ...content() });
         } });
+        let completeWatch: (() => void) | undefined;
         const socket = installHostResourceWatchSocket({ actionId, digest: () => content().digest,
             onOpen(watch) {
                 watchOpens++;
                 deliver = () => watch.invalidate(resourceFailure ? `sha256:${'0'.repeat(64)}` : content().digest);
+                completeWatch = () => watch.complete();
             },
-            onDisconnect() { watchCloses++; deliver = undefined; },
+            onDisconnect() { watchCloses++; deliver = undefined; completeWatch = undefined; },
         });
         const service: MachineServiceRowV1 = { serviceId: 'service', name: 'Worker', authority: 'machine',
             lifecyclePurpose: 'deployment', generation: 'generation-a', state: 'running', watchId: 'watch', watchRevision: 'watch-revision',
@@ -521,6 +523,17 @@ describe('Machine service shared log viewer', () => {
             await emit();
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('resumed 🌍'));
             expect(firstReads).toBe(1);
+            // Daemon restart ends the active log watch without an error frame: keep lines,
+            // surface stale + Retry, and re-read + re-attach on Retry.
+            await act(async () => { completeWatch?.(); });
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-logs-stale')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('resumed 🌍');
+            current = { kind: 'page', page: { ...first.page, text: 'first [REDACTED]\nresumed 🌍\nafter-restart\n' } };
+            await screen.pressByTestIdAsync('machine-service-logs-stale-action');
+            await vi.waitFor(() => expect(firstReads).toBe(2));
+            await vi.waitFor(() => expect(watchOpens).toBe(3));
+            await emit();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('after-restart'));
             resourceFailure = true;
             await emit();
             await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-logs-stale')).not.toBeNull());
