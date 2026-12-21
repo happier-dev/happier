@@ -33,7 +33,7 @@ import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifact
 import {
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
     DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, designLayerEditUsesMode, editDesignWorkLayers, restoreDesignWork,
-    setDesignWorkModeTokens, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
+    setDesignWorkModeTokens, setDesignWorkViewports, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
@@ -789,12 +789,7 @@ export const designActions = {
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
-        const previous = new Map(basis.work.viewports.map(viewport => [viewport.id, viewport]));
-        const changed = new Set(input.viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
-            .map(viewport => viewport.id));
-        return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
-            frame => frame.viewportId !== undefined && changed.has(frame.viewportId)),
-            viewports: input.viewports });
+        return save(context, basis, setDesignWorkViewports(basis.work, input.viewports, nextWorkRevision(basis)));
     }, { invokingUi: true }),
     [ids.modes]: action(ids.modes, 'Update Design modes', z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,

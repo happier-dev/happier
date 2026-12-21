@@ -2407,7 +2407,7 @@ describe('Studio tools on a brand-new Work', () => {
             }
         };
         const tool = () => host.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
-        return { host, calls, executeAction, settle, button, pressCanvas, tool, head: () => head };
+        return { host, calls, executeAction, reopen, settle, button, pressCanvas, tool, head: () => head };
     }
 
     it('seeds the observed Work revision without inventing a Project for an unlinked Work', async () => {
@@ -2626,9 +2626,16 @@ describe('Studio tools on a brand-new Work', () => {
         await studio.settle();
         const banner = { id: 'vp-1500x500', name: 'Launch banner', width: 1500, height: 500 };
         const poster = { id: 'vp-1000x1500', name: 'Poster', width: 1000, height: 1500 };
-        expect(studio.calls.filter(([id]) => id !== 'projects.list').map(([, input]) => input.viewports)).toEqual([
-            [banner], [banner, poster], [{ ...banner, width: 1600 }, poster], [{ ...banner, width: 1600 }],
+        const writes = studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.viewports);
+        expect(writes.map(([, input]) => [input.expectedRevision, input.viewports])).toEqual([
+            [{ headerVersion: 1, bodyVersion: 1 }, [banner]],
+            [{ headerVersion: 1, bodyVersion: 2 }, [banner, poster]],
+            [{ headerVersion: 1, bodyVersion: 3 }, [{ ...banner, width: 1600 }, poster]],
+            [{ headerVersion: 1, bodyVersion: 4 }, [{ ...banner, width: 1600 }]],
         ]);
+        expect(studio.button('Edit Launch banner')).toBeDefined();
+        expect(studio.button('Edit Poster')).toBeUndefined();
+        expect(studio.reopen, 'confirmed edits must not fetch the Work package again').not.toHaveBeenCalled();
     });
 
     it.each([undefined, 'session-1'])('Start a Design panel uses the pinned frame and selected models with Session %s', async sessionId => {

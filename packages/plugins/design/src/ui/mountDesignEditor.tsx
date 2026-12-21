@@ -63,6 +63,7 @@ import {
   DesignWorkV1Schema,
   designLayerEditChangesBrandLock,
   editDesignWorkLayers,
+  setDesignWorkViewports,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
   type DesignWorkV1,
@@ -1276,12 +1277,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function addViewport() {
-    enqueue(async (snapshot, refuse) => {
-      // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
-      const viewports = designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] });
-      const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      await adoptMutation(result, 'viewport', refuse);
-    });
+    // The same next-width decision the editor's Add viewport label reads; the personal overlay is never persisted.
+    updateViewports(snapshot => designNextViewports(snapshot, breakpointProjection && { ...breakpointProjection, personalBreakpoints: [] }));
   }
 
   /**
@@ -2379,12 +2376,26 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Viewports: one `viewports/update` per change (a preset on or off, a size added, renamed, resized or deleted). */
-  function updateViewports(change: DesignViewportsChange) {
+  function updateViewports(change: (work: DesignWorkV1) => ReturnType<DesignViewportsChange>) {
     enqueue(async (snapshot, refuse) => {
       const viewports = change(snapshot);
       if (!viewports) return;
       const result = await input.executeAction(DESIGN_ACTION_IDS.viewports, { ...mutationBasis(), viewports }, options);
-      await adoptMutation(result, 'viewport', refuse);
+      if (!root || input.signal.aborted) return;
+      if (repo || viewports.length === 0) {
+        // Empty explicit viewports return to inherited widths. Reopen to read that external projection.
+        await adoptMutation(result, 'viewport', refuse);
+        return;
+      }
+      if (awaitingApproval(result, 'viewport', 'adding', refuse)) {
+        await reopen();
+        return;
+      }
+      const revision = readRevision(result);
+      const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
+      layerHistory.invalidate(entry => 'checkoutRefresh' in entry || designHistoryOverlaps(entry, snapshot, next));
+      committed = next;
+      artifactBasis().revision = revision;
     });
   }
 

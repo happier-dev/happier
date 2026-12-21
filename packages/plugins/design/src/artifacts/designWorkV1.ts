@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
@@ -89,6 +90,16 @@ export type DesignPreviewV1 = z.infer<typeof DesignPreviewV1Schema>;
 export function advanceDesignFrameRevisions(work: DesignWorkV1, bodyVersion: number, affected: (frame: DesignFrameV1) => boolean): DesignWorkV1 {
     return { ...work, frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, affected(frame) ? { ...frame, frameRevision: Math.max(frame.frameRevision, bodyVersion) } : frame])) };
+}
+
+export function setDesignWorkViewports(work: DesignWorkV1, viewports: DesignWorkV1['viewports'], bodyVersion: number): DesignWorkV1 {
+    const previous = new Map(work.viewports.map(viewport => [viewport.id, viewport]));
+    const changed = new Set(viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
+        .map(viewport => viewport.id));
+    return {
+        ...advanceDesignFrameRevisions(work, bodyVersion, frame => frame.viewportId !== undefined && changed.has(frame.viewportId)),
+        viewports,
+    };
 }
 
 /** Projections of an accepted token write use the same scene revision rules as the writer. */
