@@ -121,7 +121,7 @@ import type { CollectionFilter } from './CollectionConditionEditor.js';
 import { CollectionDrawsSelectionBarContext, ListDefaultSelectionBar, ListMultiSelectionProvider, useListMultiSelectionStoreSnapshot } from './ListMultiSelection.js';
 import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
-import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, useDetailsPaneHostInstalled, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
+import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
 import { CollectionRowNeedsYouHighlightInViewport } from './CollectionRowNeedsYouHighlight.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import type { NavigationListDestination } from './NavigationList.js';
@@ -2868,7 +2868,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   });
   // Choose the container on open and retain it across resizing. A fresh phone open pushes in-page;
   // an already-open app pane fills the viewport without reparenting the detail's local owners.
-  const paneHost = useDetailsPaneHostInstalled() && detail === 'auto' && props.renderDetail !== undefined;
+  const detailsPaneHost = useOptionalPluginUiPresentationHost()?.detailsPane ?? null;
+  const paneHost = detailsPaneHost !== null && detail === 'auto' && props.renderDetail !== undefined;
   const openKey = props.detailOpenIntent === 'landing' && (geometry?.mode !== 'split' || paneHost) ? null : model.openKey;
   const openRowReveal = useMemo(() => openKey === null ? undefined : { key: openKey }, [openKey]);
   const panePlacement = useDetailsPanePlacement(paneHost && openKey !== null);
@@ -3833,19 +3834,21 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     return () => { document.removeEventListener('keydown', onKeyDown); };
   }, [close, hasOpen]);
 
-  const paneOpenKeyRef = useRef(openKey);
+  const paneSelectionRef = useRef({ key: openKey, hosted: pane });
   useEffect(() => {
-    const previous = paneOpenKeyRef.current;
-    paneOpenKeyRef.current = openKey;
+    const previous = paneSelectionRef.current.key;
+    const wasHosted = paneSelectionRef.current.hosted;
+    paneSelectionRef.current.key = openKey;
+    paneSelectionRef.current.hosted = pane;
     if (previous === null || openKey !== null) return;
     if (navigationKeyIndexByKey.has(previous)) {
       model.actions.requestFocus(previous);
     } else if (tabStopKey !== null && Platform.OS === 'web' && typeof document !== 'undefined'
-      && document.activeElement === document.body) {
-      // The detail had focus and its opener is hidden. Resume at the collection's current tab stop.
+      && (document.activeElement === document.body || (wasHosted && detailsPaneHost?.isFocusWithin?.() === true))) {
+      // The app can retain the exiting detail after its selection clears. Move focus before it disappears.
       model.actions.requestFocus(tabStopKey);
     }
-  }, [model.actions, navigationKeyIndexByKey, openKey, tabStopKey]);
+  }, [detailsPaneHost, model.actions, navigationKeyIndexByKey, openKey, pane, tabStopKey]);
   const authorFocusRequest = props.selection?.focusRequest;
   useEffect(() => {
     if (authorFocusRequest !== undefined) model.actions.requestFocus(authorFocusRequest.key);

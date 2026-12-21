@@ -357,20 +357,24 @@ function createManualMotion() {
  * The page's app details pane as the app binds it: a publisher rendered in place and a pane slot mounted beside
  * the plugin tree (outside its providers), reading the published pane.
  */
-function createPaneHost(useAvailable = () => true) {
+function createPaneHost(useAvailable = () => true, retainOnClose = false) {
   let published: PluginUiDetailsPanePresentation | null = null;
+  let retained: PluginUiDetailsPanePresentation | null = null;
+  let paneNode: React.ElementRef<typeof View> | null = null;
   const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach((listener) => listener());
+  const setPaneNode = (node: React.ElementRef<typeof View> | null) => { paneNode = node; };
   function Publisher(
     props: Readonly<{ input: PluginUiDetailsPanePresentation }>,
   ) {
     published = props.input;
-    React.useLayoutEffect(() => {
-      listeners.forEach((listener) => listener());
-    });
+    if (retainOnClose && props.input.open) retained = props.input;
+    React.useLayoutEffect(notify);
     return null;
   }
   const binding: PluginUiDetailsPaneHost = {
     useAvailable,
+    isFocusWithin: () => paneNode instanceof HTMLElement && paneNode.contains(document.activeElement),
     renderDetailsPane: (input) => <Publisher input={input} />,
   };
   function Slot(): ReactElement | null {
@@ -381,10 +385,10 @@ function createPaneHost(useAvailable = () => true) {
           listeners.delete(listener);
         };
       },
-      () => published,
+      () => published?.open ? published : retained,
     );
-    return input?.open ? (
-      <View testID="host-pane">
+    return input ? (
+      <View ref={setPaneNode} testID="host-pane">
         <HappierText
           accessibilityRole="header"
           ref={input.headingRef}
@@ -400,7 +404,11 @@ function createPaneHost(useAvailable = () => true) {
       </View>
     ) : null;
   }
-  return { binding, Slot, close: () => published?.onClose() };
+  return {
+    binding, Slot,
+    close: () => published?.onClose(),
+    finishClose() { retained = null; notify(); },
+  };
 }
 
 function presentationHost(
@@ -6239,6 +6247,30 @@ describe('a page-sized collection (scroll page)', () => {
 });
 
 describe('collapsed groups', () => {
+  it('returns detail focus when the host still presents the focused control during close', async () => {
+    const pane = createPaneHost(undefined, true);
+    const view = mount({
+      pane,
+      renderDetail: (key) => <button data-testid={`detail:${key}`}>Inspect detail</button>,
+    });
+    view.measure(1440);
+    await view.setOpen('c');
+    await view.update({ collapsedGroups: new Set(['rest']) });
+    expect(view.query('row:c')).toBeNull();
+    const detail = view.query('detail:c')!;
+    act(() => detail.focus());
+    expect(document.activeElement).toBe(detail);
+
+    act(() => pane.close());
+    expect(view.openChanges.at(-1)).toBeNull();
+    await view.setOpen(null);
+    expect(detail.isConnected).toBe(true);
+    act(() => pane.finishClose());
+
+    expect(document.activeElement).toBe(view.query('row:a'));
+    view.unmount();
+  });
+
   it('returns lost detail focus to the visible collection tab stop when its opener is collapsed', async () => {
     const pane = createPaneHost();
     const view = mount({

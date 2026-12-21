@@ -208,6 +208,8 @@ export type PluginUiDetailsPaneHost = Readonly<{
    * the detail is then pushed inside the page. A hook: call it unconditionally from a component.
    */
   useAvailable(): boolean;
+  /** Whether the mounted pane still contains web focus, including while its content is leaving. */
+  isFocusWithin?(): boolean;
   /** Publishes the pane from where the detail is declared; renders nothing in place. */
   renderDetailsPane(input: PluginUiDetailsPanePresentation): ReactNode;
 }>;

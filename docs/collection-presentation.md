@@ -72,8 +72,9 @@ near-viewport window to this lifecycle rather than retaining a separate DOM
 focus bridge.
 
 When a web Collection detail closes with its opener hidden, the Collection
-restores lost focus to its current row tab stop. Any control that still has
-focus keeps it.
+restores focus to its current row tab stop if focus fell to the document body
+or still sits in the departing hosted pane. Controls outside the pane keep
+their focus.
 
 Fleet's Wide and Full row groups share one page window across both columns.
 Web Tab order runs down the leading column and continues at the top of the

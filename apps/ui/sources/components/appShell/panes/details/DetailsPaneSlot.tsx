@@ -55,6 +55,8 @@ type DetailsPaneSlotStore = Readonly<{
     publish(owner: object, input: DetailsPaneSlotPublication): void;
     retract(owner: object): void;
     close(): void;
+    setFocusRoot(node: React.ElementRef<typeof View> | null): void;
+    isFocusWithin(): boolean;
     getFrame(): DetailsPaneSlotFrame | null;
     getBody(): DetailsPaneSlotBody | null;
     subscribeFrame(listener: () => void): () => void;
@@ -89,6 +91,7 @@ function createDetailsPaneSlotStore(): DetailsPaneSlotStore {
     let frame: DetailsPaneSlotFrame | null = null;
     let body: DetailsPaneSlotBody | null = null;
     let onClose: (() => void) | null = null;
+    let focusRoot: React.ElementRef<typeof View> | null = null;
     const frameListeners = new Set<() => void>();
     const bodyListeners = new Set<() => void>();
     const setFrame = (next: DetailsPaneSlotFrame | null) => {
@@ -138,6 +141,13 @@ function createDetailsPaneSlotStore(): DetailsPaneSlotStore {
         close() {
             onClose?.();
         },
+        setFocusRoot(node) {
+            focusRoot = node;
+        },
+        isFocusWithin() {
+            return typeof HTMLElement !== 'undefined' && focusRoot instanceof HTMLElement
+                && focusRoot.contains(document.activeElement);
+        },
         getFrame: () => frame,
         getBody: () => body,
         subscribeFrame(listener) {
@@ -179,7 +189,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
     const actions = routeActions == null ? body?.actions : <>{body?.actions}{routeActions}</>;
     const testID = props.frame.testID ?? 'details-pane';
     return (
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+        <View ref={props.store.setFocusRoot} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <PaneHeaderScrollScope>
             {props.frame.title ? (
                 <PaneHeader
@@ -263,6 +273,7 @@ export function useDetailsPaneSlotBinding(): DetailsPaneSlotBinding | null {
     const store = React.useContext(DetailsPaneSlotContext);
     return React.useMemo(() => store === null ? null : {
         useAvailable: useDetailsPaneAvailable,
+        isFocusWithin: store.isFocusWithin,
         renderDetailsPane: (input: DetailsPaneSlotPresentation) => <DetailsPanePublisher store={store}
             input={{ ...input, hostsPluginNavigation: true }} />,
     }, [store]);

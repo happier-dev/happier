@@ -77,11 +77,6 @@ export function useDetailsPanePlacement(open: boolean) {
   return useBindingPlacement(binding, open);
 }
 
-/** @internal Whether the host placed this surface in a pane host at all, its pane beside the page or not. */
-export function useDetailsPaneHostInstalled(): boolean {
-  return (useOptionalPluginUiPresentationHost()?.detailsPane ?? NO_PANE_HOST) !== null;
-}
-
 /**
  * The host binding is installed once per mount, so the same hook runs on every render of a given
  * surface; where there is none a constant stands in.
