@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -25,7 +25,7 @@ const pinnedCommit = '43a06ff1738935ad5c3d9b0437b5373aaf45cdc3';
 function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
-        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' },
+        'app-sha': { type: 'string' }, frames: { type: 'string' }, 'directory-only': { type: 'boolean' }, 'desktop-light-only': { type: 'boolean' }, 'check-config': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -38,7 +38,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        checkOnly: values['check-config'] === true };
+        frames: values.frames, directoryOnly: values['directory-only'] === true, desktopLightOnly: values['desktop-light-only'] === true, checkOnly: values['check-config'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -72,12 +72,13 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert(accountId);
 
         step = 'enroll two independent signed Machines';
-        const machineHomeDirs = [cliHomeDir, join(testDir, 'other-cli')];
+        const machineHomeDirs = config.frames ? [cliHomeDir] : [cliHomeDir, join(testDir, 'other-cli')];
         const machineIds: string[] = [];
         for (const [index, homeDir] of machineHomeDirs.entries()) {
             const login = await cli(['auth', 'login', '--secrets-json-stdin', '--json'],
                 JSON.stringify({ v: 1, secrets: { recoveryKey: recovery } }), homeDir);
             assert(login.ok);
+            if (config.frames) break;
             daemons.push(await startTestDaemon({
                 testDir: join(testDir, `daemon-${index}`), happyHomeDir: homeDir, requireMachineControlReady: true, env,
             }));
@@ -118,7 +119,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         const open = (path: string) => {
             const url = new URL(path, config.app);
             url.searchParams.set('happier_hmr', '0');
-            return page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+            return page.goto(url.href, { waitUntil: 'commit', timeout: 90_000 });
         };
         const reads = (response: Response, path: string, method: string) => {
             const url = new URL(response.url());
@@ -153,6 +154,56 @@ async function replay(config: ReturnType<typeof configuration>) {
         await consent.waitFor();
         assert.match(await consent.innerText(), /figma\/mcp-server-guide/);
         assert.match(await consent.innerText(), new RegExp(pinnedCommit.slice(0, 7)));
+
+        if (config.frames) {
+            await mkdir(config.frames, { recursive: true });
+            const directoryId = 'settings.plugins.marketplace.discover';
+            const discoverRows = visible(directoryId).locator('[data-testid^="settings.plugins.marketplace.entry."]').filter({ visible: true });
+            const sizes = config.desktopLightOnly ? [[1440, 900]] : [[1440, 900], [390, 844]];
+            const themes = config.desktopLightOnly ? ['light'] as const : ['light', 'dark'] as const;
+            const viewOrder = config.directoryOnly ? ['directory'] as const : ['listing', 'directory'] as const;
+            for (const view of viewOrder) {
+                step = `mount the native Plugin ${view}`;
+                if (view === 'directory') {
+                    await visible('settings.plugins.listing.crumb.browse').click();
+                    await page.waitForURL(url => url.pathname === '/plugins' && url.searchParams.get('view') === 'browse');
+                    await visible(directoryId).waitFor();
+                    await discoverRows.first().waitFor().catch(async error => {
+                        const status = page.getByTestId(`${directoryId}.status`).first();
+                        console.log(JSON.stringify({ transition: 'plugin-browse-state',
+                            directory: await visible(directoryId).isVisible(), rows: await discoverRows.count(),
+                            status: await status.isVisible() ? await status.innerText() : null }));
+                        throw error;
+                    });
+                }
+                const landmark = view === 'listing' ? header : visible(directoryId);
+                for (const [width, height] of sizes) {
+                    await page.setViewportSize({ width, height });
+                    for (const theme of themes) {
+                        step = `capture the native Plugin ${view} at ${width} in ${theme}`;
+                        await page.emulateMedia({ colorScheme: theme });
+                        await landmark.waitFor();
+                        if (view === 'directory') {
+                            await discoverRows.first().waitFor();
+                            if (width === 1440) {
+                                await page.getByText('Store', { exact: true }).filter({ visible: true }).first().waitFor();
+                                await page.getByText('Discover', { exact: true }).filter({ visible: true }).first().waitFor();
+                                await page.getByText('Updates', { exact: true }).filter({ visible: true }).first().waitFor();
+                            }
+                        }
+                        await page.mouse.move(0, 0);
+                        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+                        assert.equal(await page.locator('[data-testid^="settings.plugins.marketplace.entry."]:hover').count(), 0);
+                        const frame = `plugin-${view}-${width}-${theme}.png`;
+                        await page.screenshot({ path: join(config.frames, frame), animations: 'disabled' });
+                        console.log(JSON.stringify({ transition: 'plugin-family-frame', frame, width, height, theme, view,
+                            appSha: config.appSha, sourceId, itemId, pin: pinnedCommit }));
+                    }
+                }
+            }
+            assert.equal(installWrites, 0);
+            return;
+        }
 
         step = 'open the mounted Install on Machine picker';
         const picker = visible('settings.plugins.listing.installOn.chip');
