@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { PassThrough } from 'node:stream';
 
 import { chromium } from '@playwright/test';
 
@@ -14,6 +15,7 @@ import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from 
 import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scripts/runtime/shared/source_bundle_record.mjs';
 import { assertCanonicalManagedStackName } from '../../../../../apps/stack/scripts/utils/stack/names.mjs';
+import { runQaBrowserWorker } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
 import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from '../auth.ts';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
@@ -158,9 +160,17 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
             return response.data;
         }
         let storage;
-        const browserStep = async (operation, { restoreAccount = false, bootstrapAccount } = {}) => {
-            const browser = await chromium.launch({ args: ['--renderer-process-limit=3'] });
+        const browserStep = async (operation, { restoreAccount = false, bootstrapAccount, managedSession } = {}) => {
+            const input = managedSession ? new PassThrough() : undefined;
+            const ready = Promise.withResolvers();
+            const managed = input && runQaBrowserWorker({ sessionName: managedSession, input,
+                writeReady: ({ port }) => ready.resolve(`http://127.0.0.1:${port}`),
+            });
+            let browser;
             try {
+                browser = managed ? await chromium.connectOverCDP(await Promise.race([ready.promise,
+                    managed.then(() => { throw new Error('Managed browser closed before announcing its endpoint'); }),
+                ])) : await chromium.launch({ args: ['--renderer-process-limit=3'] });
                 const useStoredBrowserState = storage && !restoreAccount && !bootstrapAccount;
                 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US',
                     ...(useStoredBrowserState ? { storageState: storage } : {}) });
@@ -181,7 +191,12 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                 await operation(page, open);
                 if (!bootstrapAccount) storage = await context.storageState();
             } finally {
-                await browser.close();
+                try { await browser?.close(); }
+                catch { cleanupFailures.push('close disposable browser'); }
+                if (managed) {
+                    input.end('close\n');
+                    await managed.catch(() => cleanupFailures.push('stop managed browser'));
+                }
             }
         };
         const actionArgs = (id, input, { onMachine = true, change = false, wait = false } = {}) => [

@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1,
-    databaseActionLocalIdV1,
+    DATABASE_STATS_READ_ACTION_ID_V1, databaseActionLocalIdV1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deploymentBackupPolicyV1, DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -23,6 +23,8 @@ const exec = promisify(execFile);
 const config = databaseWorkbenchConfiguration({
     'policy-save-only': { type: 'boolean' },
     'own-console-backup-only': { type: 'boolean' },
+    'database-index-performance': { type: 'boolean' },
+    'expect-index-projections': { type: 'string' },
 });
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const report = step => console.log(JSON.stringify({ step }));
@@ -175,6 +177,65 @@ async function replayOwnConsoleBackup(resources, { action, address, projectSourc
     report('Own Server exact Backup receipt and Console reader passed');
 }
 
+async function replayDatabaseIndexPerformance({ browserStep }, { action, container, projectSourceId, sql, target }) {
+    const schema = 'public';
+    const relation = 'dbw_perf_items';
+    const names = Array.from({ length: 60 }, (_, index) => `dbw_perf_index_${String(index + 10).padStart(2, '0')}`);
+    const database = '"' + target.database.replaceAll('"', '""') + '"';
+    const nativeLog = async () => (await exec('docker', ['logs', container])).stderr;
+
+    await sql(`CREATE TABLE ${relation} (id bigint, value text);
+        ${names.map(name => `CREATE INDEX ${name} ON ${relation} (value)`).join('; ')};
+        ANALYZE;
+        ALTER DATABASE ${database} SET session_preload_libraries = 'auto_explain';
+        ALTER DATABASE ${database} SET auto_explain.log_min_duration = 0;
+        ALTER DATABASE ${database} SET auto_explain.log_analyze = on;
+        ALTER DATABASE ${database} SET auto_explain.log_verbose = on;
+        ALTER DATABASE ${database} SET auto_explain.log_timing = off;
+        ALTER DATABASE ${database} SET auto_explain.log_format = json;`);
+    const countExpansions = plan => (plan['Function Name'] === 'unnest' ? plan['Actual Loops'] : 0)
+        + (plan.Plans ?? []).reduce((count, child) => count + countExpansions(child), 0);
+    const offset = 12;
+    const read = async expected => {
+        const start = (await nativeLog()).length;
+        const result = await action(DATABASE_STATS_READ_ACTION_ID_V1, { operation: 'stats.read', target,
+            request: { kind: 'stats.read', group: 'indexes', selection: { schema, search: relation,
+                page: { rows: 4, offset } } } });
+        assert.equal(result?.ok, true);
+        assert.equal(result.observation?.status, 'available');
+        assert.deepEqual(result.observation.data.map(row => ({ name: row.name, columns: row.columns })),
+            expected.map(name => ({ name, columns: ['value'] })));
+        const log = (await nativeLog()).slice(start);
+        // PostgreSQL prefixes continuation lines in its stderr log with a tab.
+        const plans = [...log.matchAll(/plan:\s*(\{[\s\S]*?^\t?\})/gmu)].map(match => JSON.parse(match[1]));
+        const indexPlan = plans.find(plan => plan['Query Text'].includes('pg_get_indexdef'));
+        assert.ok(indexPlan, 'The signed stats Action must execute the native index query');
+        return countExpansions(indexPlan.Plan);
+    };
+    const first = await read(names.slice(offset, offset + 4));
+    const unchanged = await read(names.slice(offset, offset + 4));
+    await sql(`CREATE INDEX dbw_perf_index_00 ON ${relation} (value)`);
+    const changed = await read(names.slice(offset - 1, offset + 3));
+
+    await browserStep(async (page, open) => {
+        const control = name => page.getByRole('button', { name, exact: true })
+            .or(page.getByRole('tab', { name, exact: true })).or(page.getByRole('radio', { name, exact: true }))
+            .filter({ visible: true }).last();
+        await open('/deployments/' + encodeURIComponent(projectSourceId), {
+            deploymentEnvironment: target.environment.environmentId, deploymentService: target.serviceId,
+        });
+        await page.getByTestId('project-deployments.database.query').filter({ visible: true }).last().click();
+        await control('Insights').click();
+        await control('Findings').click();
+        await control('Indexes').click();
+        await page.getByTestId('database-insights-findings').getByText('dbw_perf_index_00', { exact: true }).last().waitFor();
+    }, { managedSession: `dbw-perf-${randomUUID()}` });
+    const indexProjections = [first, unchanged, changed];
+    console.log(JSON.stringify({ operation: 'own-postgresql-indexes', indexProjections }));
+    const expected = config.values['expect-index-projections'];
+    if (expected !== undefined) assert.deepEqual(indexProjections, Array(3).fill(Number(expected)));
+}
+
 async function replay(resources) {
     const { accountId, home, homeId: serverId, signed, installationId, reviewed, browserStep, cli } = resources;
     const { machineId } = signed;
@@ -271,6 +332,12 @@ async function replay(resources) {
         });
         assert.equal(initialRead.ok, true);
         assert(JSON.stringify(initialRead.results).includes('before-authorization'));
+
+        if (config.values['database-index-performance']) {
+            await replayDatabaseIndexPerformance(resources, { action, container, projectSourceId, sql, target: selected.target });
+            phaseFailed = false;
+            return;
+        }
 
         await browserStep(async (page, open) => {
             const id = name => page.getByTestId(name).filter({ visible: true }).last();
