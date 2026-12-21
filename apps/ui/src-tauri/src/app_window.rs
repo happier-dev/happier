@@ -529,7 +529,11 @@ pub fn desktop_app_window_open(
         .map_err(|error| error.to_string())
         .and_then(|window| {
             if let Err(error) = crate::desktop_panel::prepare_first_paint(&window)
-                .and_then(|_| crate::window_sizing::configure_app_window(&window, frame))
+                .and_then(|_| crate::window_sizing::configure_app_window(
+                    &window,
+                    frame,
+                    record.chrome == Some(AppWindowChrome::Full),
+                ))
             {
                 let _ = window.destroy();
                 return Err(error);
