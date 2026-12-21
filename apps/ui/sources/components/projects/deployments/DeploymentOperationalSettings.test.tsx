@@ -88,19 +88,25 @@ it('saves Environment database editing and agent access in one reviewed revision
   try {
     const screen = await renderScreen(element());
     expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
-    await screen.pressByTestIdAsync(`${section}.editors:managers`);
-    // Agents is the same titled field select the workbench access sheet uses: the four levels, the saved one chosen.
-    const agents = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${section}.agents`)!;
+    const field = (name: 'editors' | 'agents') => screen.findAllByType(DropdownMenu)
+      .find(node => node.props.testID === `${section}.${name}`)!;
+    expect(field('editors').props.selectedId).toBe('off');
+    await act(async () => { field('editors').props.onSelect('managers'); });
+    expect(field('editors').props.selectedId).toBe('managers');
+    const agents = () => field('agents');
     expect((agents().props.items as readonly { id: string }[]).map(item => item.id))
       .toEqual(['none', 'read', 'readWriteAsk', 'readWriteNoApproval']);
     expect(agents().props.selectedId).toBe('read');
     await act(async () => { agents().props.onSelect('none'); });
     expect(agents().props.selectedId).toBe('none');
     expect(writes).toHaveLength(0);
-    await screen.pressByTestIdAsync(`${section}.save`);
+    expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(false);
+    await act(async () => { screen.pressByTestId(`${section}.save`); });
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(writes).toEqual([{ expectedRevision: revision, patch: { dataEditorMode: 'managers', dataAgentAccess: 'none' } }]);
-    await act(async () => screen.update(element()));
+    await screen.update(element());
+    expect(field('editors').props.selectedId).toBe('managers');
+    expect(agents().props.selectedId).toBe('none');
     expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
   } finally { controller.retire(); context.dispose(); }
 });
