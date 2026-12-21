@@ -699,31 +699,39 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string, sequences: readonly number[] | undefined, signal: AbortSignal) {
+  async function refreshLinkReviewComments(link: DesignLinkReviewLink, discussionId: string | undefined, sequences: readonly number[] | undefined, signal: AbortSignal) {
     try {
       let comments: readonly DesignLinkReviewComment[];
       if (sequences === undefined) {
         // A whole-Discussion invalidation can remove a message, so replace this link's retained comments.
         const review = await readLinkReviewComments(link, signal);
-        if (review.discussionId !== discussionId) return;
+        if (discussionId !== undefined && review.discussionId !== discussionId) return;
         comments = review.comments;
       } else {
         const pages = await Promise.all([...new Set(sequences)].map(async messageSeq => PublicShareReviewOwnerOpenedCommentsV1Schema.parse(
           await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
         const changes = pages.flatMap(page => page.discussionId === discussionId ? page.comments : []);
         if (!changes.length) return;
-        const retained = linkReview.find(review => review.link.shareId === link.shareId);
+        const retained = linkReview.find(review => pluginJsonValuesEqual(review.link, link));
         const byId = new Map((retained?.comments ?? []).map(comment => [comment.id, comment]));
         for (const comment of changes) byId.set(comment.id, comment);
         comments = [...byId.values()];
       }
       if (!root || signal.aborted) return;
-      linkReview = [...linkReview.filter(review => review.link.shareId !== link.shareId), { link, discussionId, comments }];
+      const currentIndex = linkReview.findIndex(review => pluginJsonValuesEqual(review.link, link));
+      const next = { link, discussionId, comments };
+      linkReview = currentIndex < 0 ? [...linkReview, next]
+        : linkReview.map((review, index) => index === currentIndex ? next : review);
       projected = undefined;
       render();
     } catch (error) {
-      if (root && !signal.aborted) input.onStatus(errorMessage(error, 'Comments on the preview link could not be refreshed.'));
+      if (root && !signal.aborted) await presentActionFailure(error, 'Comments on the preview link could not be refreshed.');
     }
+  }
+  function refreshChangedLinkReview({ artifactId, shareId, cloudDestination }: DesignLinkReviewLink) {
+    const target = { artifactId, shareId, ...(cloudDestination ? { cloudDestination } : {}) };
+    const review = linkReview.find(({ link }) => pluginJsonValuesEqual(link, target));
+    if (review) void refreshLinkReviewComments(review.link, review.discussionId, undefined, observationSignal);
   }
   async function loadPreviousLinkReviewsPage(append: boolean) {
     const fetchHistory = input.fetchPublicReviewDiscussions;
@@ -839,7 +847,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       preparedLinkReply = undefined;
       input.onStatus('');
-      openLinkReview();
+      refreshChangedLinkReview(parent);
       return { accepted: true };
     } catch (error) {
       await presentActionFailure(error, 'The reply was not posted.');
@@ -853,7 +861,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     void input.executeAction(change === 'delete' ? 'artifact.public_link.comments.delete' : 'artifact.public_link.comments.set_hidden',
       change === 'delete' ? target : { ...target, hidden: change === 'hide' }, options).then(result => {
       if (isPluginActionApprovalRequestCreated(result) || !root || input.signal.aborted) return;
-      openLinkReview();
+      refreshChangedLinkReview(parent);
     }).catch((error: unknown) => {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment could not be changed.');
     });

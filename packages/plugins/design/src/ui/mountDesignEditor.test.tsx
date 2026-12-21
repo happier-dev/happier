@@ -1625,6 +1625,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(composer.value).toBe('Adding a toggle. ');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
         expect(composer.disabled).toBe(true);
+        const callsBeforeReplySettled = executeAction.mock.calls.length;
         await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
             artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
@@ -1634,10 +1635,17 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.commentsReply)).toBe(false);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Adding a toggle.');
+        expect(executeAction.mock.calls.slice(callsBeforeReplySettled).map(([id]) => id)).toEqual([
+            'artifact.public_link.comments.list',
+        ]);
+        const callsBeforeModeration = executeAction.mock.calls.length;
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.set_hidden',
             { artifactId: 'preview-1', shareId: 'share-1', commentId: 'c1', hidden: true }, expect.anything());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+        expect(executeAction.mock.calls.slice(callsBeforeModeration).map(([id]) => id)).toEqual([
+            'artifact.public_link.comments.set_hidden', 'artifact.public_link.comments.list',
+        ]);
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Delete comment"]')!.click());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Show the yearly price?');
         const callsBeforeApproval = executeAction.mock.calls.length;
