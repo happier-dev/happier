@@ -15,17 +15,8 @@ await replayReviewJourney('P02-F7', async owner => {
   assert.equal(controlRun.state, 'succeeded');
   assert.notEqual(reviewId, control.reviewId);
   async function openReviews(page) {
-    await open(page, '/');
-    const tab = visible(page, 'tabbar-tab-reviews');
-    const more = visible(page, 'phone-launcher-button');
-    await tab.or(more).first().waitFor();
-    if (await tab.isVisible()) {
-      await tab.click();
-    } else {
-      await more.click();
-      await visible(page, 'compact-app-destination:reviews').click();
-    }
-    await page.waitForURL(url => url.pathname === '/reviews');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await open(page, '/reviews', { activeHome: true });
   }
   async function chooseRowAction(page, label) {
     const row = reviewRow(page, reviewId);
