@@ -1062,7 +1062,40 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('defers the first Storage summary when its eligible plan arrives behind a retained page', async () => {
+    it('starts the first official Cloud Storage summary on reveal while the plan is pending', async () => {
+        const scope = await activateStorageAccountScope({
+            accountId: 'cloud-storage-account', serverId: getActiveServerSnapshot().serverId,
+        });
+        const plan = createDeferred<Response>();
+        respond = () => plan.promise;
+        let summaryReads = 0;
+        summary = () => {
+            summaryReads += 1;
+            return Response.json({ rule: null, windowDays: 90, sessions: 173, ticks: [], pinnedOlderThanCutoff: 0 });
+        };
+
+        const screen = await renderScreen(retainedStorage(false));
+        try {
+            await flush();
+            expect({ planReads, summaryReads }).toEqual({ planReads: 0, summaryReads: 0 });
+
+            await screen.update(retainedStorage(true));
+            await vi.waitFor(() => expect(planReads).toBe(1));
+            await flush();
+            const whilePlanPending = summaryReads;
+            expect(screen.findHostByTestId('plan-history-stats')).toBeNull();
+
+            await act(async () => plan.resolve(Response.json(freeOnCloud([]))));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('173'));
+            expect({ whilePlanPending, summaryReads }).toEqual({ whilePlanPending: 1, summaryReads: 1 });
+        } finally {
+            await screen.unmount();
+            scope.dispose();
+        }
+    });
+
+    it('defers the first self-hosted Storage summary when its eligible plan arrives behind a retained page', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         const scope = await activateStorageAccountScope({
             accountId: 'retained-storage-account', serverId: getActiveServerSnapshot().serverId,
         });

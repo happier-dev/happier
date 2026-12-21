@@ -143,7 +143,7 @@ export function PlanHistoryBody() {
     const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const compact = useDeviceType() === 'phone';
     const showRetention = data !== null && (isOfficialCloud || data.limits.sessionRetentionDays !== null);
-    const summaryState = useRetentionSummaryOnOpen(showRetention, serverId);
+    const summaryState = useRetentionSummaryOnOpen(isOfficialCloud || showRetention, serverId);
     // The server's history heading leads while the plan reads, so the common case (a card) never retitles on arrival.
     const serverTitle = t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle');
     if (!data) return <YourHistoryGroup title={settledWithoutPlan ? t('planSurface.yourHistoryTitle') : serverTitle} totalSessions={null} />;
