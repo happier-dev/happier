@@ -7,12 +7,11 @@ import { type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/p
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
-import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
+import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { projectHomeGovernancePolicyRow, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
@@ -319,9 +318,9 @@ export type HomeSettingsSetResult =
     /** The write asked for a discard together with values or secrets (the route answers `invalid_home_input`). */
     | Readonly<{ status: "invalid_input" }>;
 
-/** A settings composition must roll back before translating either refusal into its result. */
+/** A first write that loses the create race rolls back before its caller reports the conflict. */
 export class HomeSettingsMutationAbortError extends Error {
-    constructor(readonly status: "forbidden" | "revision_conflict") {
+    constructor(readonly status: "revision_conflict") {
         super(`home_settings_${status}`);
         this.name = "HomeSettingsMutationAbortError";
     }
@@ -365,6 +364,20 @@ function discardPendingRestartWrite(
 }
 
 /**
+ * Locks the existing settings row for this write. A Home without a row has nothing to lock: its
+ * first writers serialize on their shared administrator admission and settle through the CAS.
+ * SQLite's single writer already serializes every write transaction.
+ */
+async function lockHomeSettingsRowInTx(tx: Tx): Promise<void> {
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+    if (dialect === "postgres") {
+        await tx.$queryRawUnsafe('SELECT "id" FROM "HomeSettings" WHERE "id" = $1 FOR UPDATE', HOME_SETTINGS_ID);
+    } else if (dialect === "mysql") {
+        await tx.$queryRawUnsafe("SELECT `id` FROM `HomeSettings` WHERE `id` = ? FOR UPDATE", HOME_SETTINGS_ID);
+    }
+}
+
+/**
  * Applies one partial write under compare-and-set on `revision` (owners only, `manageHomeSettings`).
  * Every key is validated against the registry before anything is written; the first failing key is
  * reported. Each changed key is recorded in the audit trail in this transaction (`{key, from, to}`;
@@ -375,7 +388,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        /** Domain-specific preparation runs after the settings owner admits the caller. */
+        /** Domain-specific preparation runs after the settings owner admits and authorizes the caller. */
         write: HomeSettingsSetInputV1 | (() => HomeSettingsSetInputV1 | Refusal);
         registry?: ServerConfigRegistry;
         /** Set only by a domain owner that applies these routed keys itself. */
@@ -385,6 +398,12 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
+    // One admission before any domain work. The settings row comes first, keeping the Home-wide
+    // HomeSettings → Account order of the Session manager fence. The actor and the administrator
+    // audience this write publishes to are then locked together and authority is decided once:
+    // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
+    await lockHomeSettingsRowInTx(tx);
+    await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [input.actorAccountId], intent: "serializing" });
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId: input.actorAccountId,
         request: { operation: "manage_home_settings" },
@@ -439,19 +458,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
-    // Settings CAS owns concurrent merges. Current owner authority is decided again only after
-    // the existing ordered Account publication locks; the recheck acquires no resource locks.
-    beforeAccountChangePublication(tx, [input.actorAccountId], async transaction => {
-        const currentAuthorization = await authorizeHomeGovernanceMutationInTx(transaction, {
-            actorAccountId: input.actorAccountId,
-            request: { operation: "manage_home_settings" },
-        });
-        if (currentAuthorization.status === "rejected") throw new HomeSettingsMutationAbortError("forbidden");
-    });
-
     if (changes.length === 0) {
-        // The final owner check still needs the actor's publication lock when there is no wake.
-        await acquireAccountChangePublicationLocksInTx(tx, [input.actorAccountId], { intent: "serializing" });
         afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
         return { status: "applied", projection: await projectRecordInTx(tx, current, registry) };
     }
@@ -510,21 +517,14 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
 }
 
 /**
- * The transport entry: revision CAS and final owner authorization protect one transaction that
- * writes, audits and wakes every Home administrator. A concurrent first write that loses the create
- * race is settled by rereading the winning revision in a fresh transaction for the normal CAS conflict.
+ * The transport entry: one admission and revision CAS protect one transaction that writes, audits
+ * and wakes every Home administrator. A concurrent first write that loses the create race is
+ * settled by rereading the winning revision in a fresh transaction for the normal CAS conflict.
  */
 export async function setHomeSettings(
     input: Readonly<{ actorAccountId: string; write: HomeSettingsSetInputV1; registry?: ServerConfigRegistry }>,
 ): Promise<HomeSettingsSetResult> {
-    const attempt = async (): Promise<HomeSettingsSetResult> => {
-        try {
-            return await inTx((tx) => setHomeSettingsInTx(tx, input), { isolationLevel: "ReadCommitted" });
-        } catch (error) {
-            if (error instanceof HomeSettingsMutationAbortError && error.status === "forbidden") return { status: "forbidden" };
-            throw error;
-        }
-    };
+    const attempt = () => inTx((tx) => setHomeSettingsInTx(tx, input), { isolationLevel: "ReadCommitted" });
     try {
         return await attempt();
     } catch (error) {

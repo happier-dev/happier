@@ -4,7 +4,6 @@ import { type HomeIrohModeV1, type HomeReachabilityV1 } from '@happier-dev/proto
 import { getRelayAccessProviderDescriptor } from "@happier-dev/cli-common/relayAccess";
 
 import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
-import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
 import {
     HomeSettingsMutationAbortError,
@@ -141,22 +140,21 @@ export async function setHomeIrohMode(params: Readonly<{
 }>): Promise<HomeIrohModeSetResult> {
     const composition = readHomeIrohComposition();
     const written = await inTx(async (tx) => {
-        const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
-            actorAccountId: params.actorAccountId,
-            request: { operation: "manage_home_settings" },
-        });
-        if (authorization.status === "rejected") return { status: "forbidden" } as const;
-        if (!composition || readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment") {
-            return { status: "not_available" } as const;
-        }
-        if (params.mode === "disabled" && !hasHttpsPublicAddress(params.env)) return { status: "needs_public_address" } as const;
         const current = await readHomeSettingsInTx(tx);
-        const result = await setHomeSettingsInTx(tx, {
+        const refuse = (reason: "not_available" | "needs_public_address") => ({ status: "preparation_refused" as const, reason });
+        // The settings owner admits and authorizes the actor once, then runs this preparation.
+        const result = await setHomeSettingsInTx<ReturnType<typeof refuse>>(tx, {
             actorAccountId: params.actorAccountId,
-            write: { expectedRevision: current.revision, values: { [IROH_MODE_KEY]: params.mode } },
+            write: () => {
+                if (!composition || readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment") return refuse("not_available");
+                if (params.mode === "disabled" && !hasHttpsPublicAddress(params.env)) return refuse("needs_public_address");
+                return { expectedRevision: current.revision, values: { [IROH_MODE_KEY]: params.mode } };
+            },
             routedKeys: REACHABILITY_ROUTED_SETTING_KEYS,
         });
         switch (result.status) {
+            case "preparation_refused":
+                return { status: result.reason } as const;
             case "applied":
                 return { status: "applied" } as const;
             case "forbidden":
