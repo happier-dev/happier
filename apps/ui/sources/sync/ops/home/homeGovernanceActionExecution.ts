@@ -1,13 +1,12 @@
 import type { HomeGovernanceActionIdV1 } from '@happier-dev/protocol/home/governance';
-import type { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { CommunityIndexOperatorActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { classifyHomeActionOutcome, type HomeActionFailure, type HomeActionOutcome } from './homeActionOutcome';
 
 /** The Community Index operator Actions are Home governance too: the Home authorizes and audits them. */
-type CommunityIndexOperatorActionId = (typeof COMMUNITY_INDEX_ACTION_IDS_V1)['reports' | 'restrict' | 'restore' | 'dismiss'];
-export type HomeOperatorActionId = HomeGovernanceActionIdV1 | CommunityIndexOperatorActionId;
+export type HomeOperatorActionId = HomeGovernanceActionIdV1 | CommunityIndexOperatorActionIdV1;
 
 export type HomeGovernanceQueryOutcome<TValue> =
     | Readonly<{ kind: 'succeeded'; value: TValue }>

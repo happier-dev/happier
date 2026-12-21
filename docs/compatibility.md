@@ -19857,6 +19857,32 @@ does not own it. The unfiltered inventory retains its existing behavior.
 An earlier 0.3 Home may ignore the selector and return the full owned
 inventory. The App still selects the addressed listing from that response.
 
+## Community Index operator Purge (unreleased 0.3)
+
+Operator Purge clears the Community Index's published bytes and content
+metadata, with an optional exact-version scope. Existing version rows retain
+only immutable identity with zero bytes, preventing replacement uploads at a
+purged address. The canonical version reader omits these rows; messages keep
+their stored expression and display the existing `:label:` fallback when its
+exact asset is unavailable. Whole-listing purge leaves a `purged` listing
+tombstone so reports and appeals remain linked. A whole-listing purge marks active
+reports `resolved`; a partial purge keeps reports open for the surviving versions.
+The existing Home audit records the reason and optional version as
+`community_index.listing.purged`. No database migration or second audit table is
+needed. Matching development readers load together for the new Action and strict
+Home audit event. Withdrawal and Account erasure continue to retain pack bytes.
+
+## Community Index operator reports (unreleased 0.3)
+
+The operator report Action carries `listingOperation` from the listing's current
+state. The operator can restore a restricted listing from any open report for
+that listing. Withdrawn listings have no listing operation. The report can still
+be dismissed. The same Home owner admits each mutation and records its reason.
+
+New readers accept omission of this field. Use matching 0.3 Protocol and SDK
+readers with a Home that emits it in the closed reply. The 0.2 source has no
+Community Index. Stored listings, reports and audit events retain their schemas.
+
 ## Store Bot template lineage (unreleased 0.3)
 
 Store-imported Bot Artifact copies retain their existing `storeCopy.lineage`

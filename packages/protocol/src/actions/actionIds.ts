@@ -98,8 +98,13 @@ export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
   reports: 'operator.community_index.reports.list',
   restrict: 'operator.community_index.listing.restrict',
   restore: 'operator.community_index.listing.restore',
+  purge: 'operator.community_index.listing.purge',
   dismiss: 'operator.community_index.report.dismiss',
 } as const;
+export type CommunityIndexOperatorActionIdV1 = Extract<
+  (typeof COMMUNITY_INDEX_ACTION_IDS_V1)[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1],
+  `operator.community_index.${string}`
+>;
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
 export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
 export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;

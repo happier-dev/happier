@@ -142,6 +142,19 @@ listings** and can submit an appeal. Existing copies stay with their recipients.
 Use **Restore** to lift a restriction or **Dismiss** to close a report without
 changing the listing. The Home records each decision in **Activity**.
 
+For a court order, copyright takedown, illegal content or malware, **Purge**
+permanently deletes the listing's metadata and published pack bytes from this
+Community Index. Confirm the consequence and give the removal reason. Reports
+and appeals remain recorded, and messages referencing removed assets display
+their `:label:` fallback. Purge cannot delete copies already downloaded elsewhere.
+Ordinary withdrawal and Account erasure retain published pack bytes.
+
+The same operator Purge Action is available to the CLI, agents and MCP, with
+Home operator admission and approval. Its optional `version` input removes only
+that version; other versions remain available. A purged version cannot be
+replaced at its old address.
+If an operator erases their Account, Home Activity loses their Purge entries and recorded reasons. Purged addresses stay reserved.
+
 ## Policies
 
 **Policies** contains sign-in, admission and encryption. Owners change

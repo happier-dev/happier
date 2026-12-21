@@ -48,7 +48,7 @@ type ReportsRow = Readonly<{ key: string; render: () => React.ReactElement }>;
 
 const REPORTS_CHUNK_SIZE = 12;
 
-/** Legal notices and the creators' answers to them have their own clock, so they lead the queue. */
+/** Show copyright notices and publisher appeals first in the queue. */
 function isNotice(kind: ReportKind): boolean {
   return kind === 'copyright_dmca' || kind === 'appeal_counter_notice';
 }
@@ -59,6 +59,8 @@ function decisionLabel(operation: DecisionOperation): string {
       return t('homeGovernance.communityReports.restrictAction');
     case 'restore':
       return t('homeGovernance.communityReports.restoreAction');
+    case 'purge':
+      return t('homeGovernance.communityReports.purgeAction');
     case 'dismiss':
       return t('homeGovernance.communityReports.dismissAction');
   }
@@ -113,7 +115,7 @@ function CommunityReportPane(
   const canDecide =
     context.mutationsAvailable &&
     context.projection.capabilities.manageAccounts;
-  const appeal = report.kind === 'appeal_counter_notice';
+  const listingOperation = report.listingOperation;
 
   /** Asks for the audited reason first; a cancelled or blank reason sends nothing. */
   const decide = React.useCallback(
@@ -135,6 +137,11 @@ function CommunityReportPane(
                 }),
                 body: t('homeGovernance.communityReports.restoreBody'),
               }
+            : operation === 'purge'
+              ? {
+                  title: t('homeGovernance.communityReports.purgeTitle', { listing }),
+                  body: t('homeGovernance.communityReports.purgeBody'),
+                }
             : {
                 title: t('homeGovernance.communityReports.dismissTitle'),
                 body: t('homeGovernance.communityReports.dismissBody'),
@@ -217,12 +224,14 @@ function CommunityReportPane(
         {canDecide ? (
           <SectionButtonRow
             footnote={
-              appeal
+              listingOperation === 'restore'
                 ? t('homeGovernance.communityReports.restoreConsequence')
-                : t('homeGovernance.communityReports.restrictConsequence')
+                : listingOperation === 'restrict'
+                  ? t('homeGovernance.communityReports.restrictConsequence')
+                  : undefined
             }
           >
-            {appeal ? (
+            {listingOperation === 'restore' ? (
               <RoundButton
                 testID="home-community-report-restore"
                 size="small"
@@ -238,7 +247,7 @@ function CommunityReportPane(
                       }
                 }
               />
-            ) : (
+            ) : listingOperation === 'restrict' ? (
               <RoundButton
                 testID="home-community-report-restrict"
                 size="small"
@@ -254,7 +263,16 @@ function CommunityReportPane(
                       }
                 }
               />
-            )}
+            ) : null}
+            <RoundButton
+              testID="home-community-report-purge"
+              size="small"
+              display="quietDestructive"
+              title={t('homeGovernance.communityReports.purge')}
+              disabled={busy}
+              loading={pending === 'purge'}
+              onPress={busy ? undefined : () => { void decide('purge'); }}
+            />
             <RoundButton
               testID="home-community-report-dismiss"
               size="small"

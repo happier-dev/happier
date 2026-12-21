@@ -390,6 +390,36 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
+    it("asks before an operator's MCP purge and leaves published bytes intact while waiting", async () => {
+        const operator = await db.account.create({ data: { encryptionMode: "plain", homeRole: "owner" } });
+        const token = await auth.createToken(operator.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        const headers = { authorization: `Bearer ${token}` };
+        const slug = `purge-ask-${crypto.randomUUID()}`;
+        const app = createComposedParityApp();
+        try {
+            const published = await app.inject({ method: "POST", url: "/v1/community-index/listings", headers, payload: {
+                slug, version: "1", kind: "asset", title: "Wave", summary: "", markdownDescription: "", galleryKeys: [], tags: [],
+                cover: null, category: null, license: "CC0-1.0", publisherByline: "Operator",
+                payload: { kind: "asset", version: "1", itemType: "sticker", items: [{ id: "wave", label: "Wave", mediaType: "image/png",
+                    contentBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=" }] },
+            } });
+            expect(published.statusCode, published.body).toBe(201);
+            const before = await db.communityIndexVersion.findFirstOrThrow({ where: { listing: { slug } } });
+            const asked = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers,
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "action_execute", arguments: {
+                    actionId: COMMUNITY_INDEX_ACTION_IDS_V1.purge, input: { slug, reason: "legal removal" },
+                } } },
+            }));
+            expect(asked.statusCode, asked.body).toBe(200);
+            expect(asked.json().result.isError).toBe(true);
+            expect(JSON.parse(asked.json().result.content[0].text)).toMatchObject({ errorCode: "approval_required" });
+            const unchanged = await db.communityIndexVersion.findUniqueOrThrow({ where: { id: before.id } });
+            expect(Buffer.from(unchanged.payloadBytes)).toEqual(Buffer.from(before.payloadBytes));
+            expect(unchanged.byteSize).toBe(before.byteSize);
+            expect((await db.communityIndexListing.findUniqueOrThrow({ where: { slug } })).status).toBe("live");
+        } finally { await app.close(); }
+    });
+
     describe("Community Store Following admission", () => {
         const actionId = COMMUNITY_INDEX_ACTION_IDS_V1.following;
         const slug = "following-parity-listing";

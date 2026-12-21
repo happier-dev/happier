@@ -136,9 +136,14 @@ export const CommunityIndexReportV1Schema = z.strictObject({
   id: z.string(), slug: CommunityIndexSlugV1Schema,
   kind: CommunityIndexReportKindV1Schema, details: z.string(),
   status: z.enum(['open', 'triaged', 'resolved', 'dismissed']), createdAt: count,
+  listingOperation: z.optional(z.nullable(z.enum(['restrict', 'restore']))),
 });
 export const CommunityIndexReportsV1Schema = z.strictObject({ reports: z.array(CommunityIndexReportV1Schema) });
 export const CommunityIndexModerateInputV1Schema = z.strictObject({ reason: nonemptyText });
+export const CommunityIndexPurgeInputV1Schema = z.strictObject({
+  ...CommunityIndexModerateInputV1Schema.shape,
+  version: z.optional(CommunityIndexVersionV1Schema),
+});
 export const CommunityIndexReportReceiptV1Schema = z.strictObject({ id: z.string() });
 export const CommunityIndexAdoptionReceiptV1Schema = z.strictObject({ recorded: z.boolean() });
 export const CommunityIndexListingUpdateReceiptV1Schema = CommunityIndexSlugParamsV1Schema;

@@ -391,6 +391,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"operator.community_index.reports.list","path":["operator","community-index","reports","list"],"visibility":"canonical","pattern":["operator","community-index","reports","list"]},
   {"actionId":"operator.community_index.listing.restrict","path":["operator","community-index","listing","restrict"],"visibility":"canonical","pattern":["operator","community-index","listing","restrict"]},
   {"actionId":"operator.community_index.listing.restore","path":["operator","community-index","listing","restore"],"visibility":"canonical","pattern":["operator","community-index","listing","restore"]},
+  {"actionId":"operator.community_index.listing.purge","path":["operator","community-index","listing","purge"],"visibility":"canonical","pattern":["operator","community-index","listing","purge"]},
   {"actionId":"operator.community_index.report.dismiss","path":["operator","community-index","report","dismiss"],"visibility":"canonical","pattern":["operator","community-index","report","dismiss"]},
   {"actionId":"account.profile.get","path":["account","profile","get"],"visibility":"canonical","pattern":["account","profile","get"]},
   {"actionId":"account.name.set","path":["account","name","set"],"visibility":"canonical","pattern":["account","name","set"]},

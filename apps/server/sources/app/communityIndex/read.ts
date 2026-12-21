@@ -25,6 +25,8 @@ const versionSummaryFields = {
 const versionFields = {
     ...versionSummaryFields, id: true, changelog: true, createdAt: true,
 } satisfies Prisma.CommunityIndexVersionSelect;
+// Purged versions retain their immutable address, with no payload bytes or metadata.
+export const publishedVersionWhere = { byteSize: { gt: 0 } } satisfies Prisma.CommunityIndexVersionWhereInput;
 export const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
 const listingFields = {
     slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true,
@@ -89,7 +91,7 @@ async function readLiveListingSummaries(tx: Tx, filter?: Prisma.CommunityIndexLi
     const listings = await tx.communityIndexListing.findMany({
         where: { ...filter, ...liveListing },
         orderBy: { slug: 'asc' },
-        select: { ...listingFields, versions: { select: versionSummaryFields, take: 1, orderBy: versionOrder } },
+        select: { ...listingFields, versions: { where: publishedVersionWhere, select: versionSummaryFields, take: 1, orderBy: versionOrder } },
     });
     return listings.flatMap(listing => listing.versions.map(version => summaryForVersion(listing, version)));
 }
@@ -140,7 +142,7 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
             select: {
                 ...listingFields, markdownDescription: true, ...listingGallerySelectionFields,
                 status: true, restrictionReason: true,
-                versions: { select: versionFields, orderBy: versionOrder },
+                versions: { where: publishedVersionWhere, select: versionFields, orderBy: versionOrder },
             },
         });
         const unavailable = availability(listing);
@@ -179,7 +181,7 @@ export async function readCommunityIndexVersion(
             where: { slug },
             select: { ...listingFields, status: true, restrictionReason: true,
                 versions: {
-                    where: { version },
+                    where: { ...publishedVersionWhere, version },
                     select: eagerPayload ? { ...versionFields, payloadBytes: true } : versionFields,
                     orderBy: versionOrder,
                     take: 1,
@@ -217,7 +219,7 @@ export async function readPublishedCommunityAssetPackInTx(
         select: {
             id: true, slug: true, kind: true, status: true, restrictionReason: true,
             versions: {
-                where: { version: input.version },
+                where: { ...publishedVersionWhere, version: input.version },
                 select: { version: true, payloadBytes: true },
                 take: 1,
             },
@@ -286,7 +288,7 @@ export async function readPublishedCommunityAssetMemberInTx(
         select: {
             id: true, slug: true, kind: true, status: true, restrictionReason: true,
             versions: {
-                where: { version: input.version },
+                where: { ...publishedVersionWhere, version: input.version },
                 select: eagerPayload
                     ? { id: true, version: true, payloadBytes: true }
                     : { id: true, version: true },

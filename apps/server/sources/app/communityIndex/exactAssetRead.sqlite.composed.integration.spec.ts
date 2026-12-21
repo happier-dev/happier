@@ -5,11 +5,13 @@ import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/art
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, CommunityIndexMineV1Schema,
     CommunityIndexPublishReceiptV1Schema, CommunityIndexListingUpdateReceiptV1Schema,
-    type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
+    makeRegistryAssetMessageReferenceV1, type CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+import { DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerCommunityIndexRoutes } from '@/app/api/routes/communityIndex/registerCommunityIndexRoutes';
+import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { auth } from '@/app/auth/auth';
@@ -24,6 +26,7 @@ const registerRoutes: Parameters<typeof withAuthenticatedTestApp>[0] = app => {
     app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
     artifactsRoutes(app);
     registerCommunityIndexRoutes(app);
+    registerDiscussionRoutes(app);
 };
 
 const listings = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
@@ -310,14 +313,110 @@ describe('exact pack assets through the server API', () => {
             expect(restored.statusCode, restored.body).toBe(200);
             expect((await app.inject({ url, headers: validators })).statusCode).toBe(304);
 
-            // Model a completed legal purge at the persistence boundary.
-            await db.communityIndexVersion.deleteMany({ where: { listing: { slug: pinned.slug }, version: pinned.version } });
+            const remainingReport = await app.inject({ method: 'POST', url: `${listings}/${pinned.slug}/report`,
+                payload: { kind: 'malware', details: 'Also investigate version 2' } });
+            expect(remainingReport.statusCode, remainingReport.body).toBe(201);
+            const purged = await app.inject({ method: 'POST', url: `${moderation}/purge`, headers,
+                payload: { reason: 'legal removal', version: pinned.version } });
+            expect(purged.statusCode, purged.body).toBe(200);
+            expect(purged.json()).toEqual({ ok: true });
             for (const purged of [url, messageUrl]) expectUnavailable(await app.inject({ url: purged, headers: validators }));
+            expect((await app.inject(storeAsset(pinned.slug, next.version, 'only-in-v2'))).statusCode).toBe(200);
+            const replacement = await app.inject({ method: 'POST', url: `${listings}/${pinned.slug}/versions`, headers,
+                payload: { version: pinned.version, payload: pinned.payload } });
+            expect(replacement.statusCode, replacement.body).toBe(409);
+            const listing = await app.inject(`${listings}/${pinned.slug}`);
+            expect(listing.json().versions.map((row: { version: string }) => row.version)).toEqual([next.version]);
+            expect((await db.communityIndexReport.findUniqueOrThrow({ where: { id: remainingReport.json().id } })).status).toBe('open');
             const withdrawn = await app.inject({ method: 'DELETE', url: `${listings}/${sibling.slug}/withdraw`, headers });
             expect(withdrawn.statusCode, withdrawn.body).toBe(200);
             for (const refused of [storeAsset(sibling.slug, sibling.version, 'other'), messageAsset(sibling.slug, sibling.version, 'other')]) {
                 expectUnavailable(await app.inject({ url: refused, headers: validators }));
             }
+        }, { authentication: 'real' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('purges published %s bytes through Home governance and keeps reports and appeals', async encryptionMode => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true', HAPPIER_FEATURE_SESSIONS__ENABLED: 'true', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: 'true' });
+        const operator = await db.account.create({ data: { publicKey: `purge-operator-${encryptionMode}`, homeRole: 'owner', encryptionMode: 'plain' } });
+        const publisher = await db.account.create({ data: { publicKey: `purge-publisher-${encryptionMode}`, encryptionMode } });
+        const outsider = await db.account.create({ data: { publicKey: `purge-outsider-${encryptionMode}` } });
+        const operatorHeaders = bearer(await createToken(operator.id));
+        const publisherHeaders = bearer(await createToken(publisher.id));
+        const publication = pack(`purge-${encryptionMode}`);
+        const cover = createHash('sha256').update(wave).digest('hex');
+        publication.galleryKeys = [cover];
+        publication.cover = cover;
+        publication.galleryMedia = [{ key: cover, mediaType: 'image/png', contentBase64: wave.toString('base64') }];
+        const galleryUrl = `${listings}/${publication.slug}/assets/${cover}`;
+        const url = messageAsset(publication.slug, publication.version, 'wave');
+        const moderation = `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${publication.slug}`;
+        const usage = () => inReadSnapshot(async tx => (await readArtifactStorageUsageInTx(tx, publisher.id)).usedBytes);
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const before = await usage();
+            const published = await app.inject({ method: 'POST', url: listings, headers: publisherHeaders, payload: publication });
+            expect(published.statusCode, published.body).toBe(201);
+            const stored = await db.communityIndexVersion.findFirstOrThrow({ where: { listing: { slug: publication.slug } } });
+            expect((await usage()) - before, 'Publishing charges the exact version and gallery bytes').toBe(Number(stored.byteSize) + wave.length);
+            const gallery = await app.inject(galleryUrl);
+            expect(gallery.statusCode, gallery.body).toBe(200);
+            expect(gallery.rawPayload.equals(wave)).toBe(true);
+            const readable = await app.inject(url);
+            expect(readable.statusCode, readable.body).toBe(200);
+            expect(readable.rawPayload.equals(wave)).toBe(true);
+            const validators = { 'if-none-match': readable.headers.etag! };
+            const reference = makeRegistryAssetMessageReferenceV1({
+                packId: publication.slug, assetId: 'wave', version: publication.version, label: 'Wave',
+            });
+            const content = { t: 'plain', v: { v: 1, parts: [{ t: 'reference', reference }] } };
+            const posted = await app.inject({ method: 'POST', url: '/v1/discussions', headers: operatorHeaders, payload: {
+                creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Published sticker' } },
+                firstMessage: { localId: randomUUID(), content, mentionedAccountIds: [] },
+            } });
+            expect(posted.statusCode, posted.body).toBe(200);
+            const discussion = DiscussionCreateResponseV1Schema.parse(posted.json());
+            expect(discussion.firstMessage.content).toEqual(content);
+            const report = await app.inject({ method: 'POST', url: `${listings}/${publication.slug}/report`,
+                payload: { kind: 'malware', details: 'Malicious published bytes' } });
+            expect(report.statusCode, report.body).toBe(201);
+            expect((await app.inject({ method: 'POST', url: `${moderation}/restrict`, headers: operatorHeaders,
+                payload: { reason: 'investigation' } })).statusCode).toBe(200);
+            const appeal = await app.inject({ method: 'POST', url: `${listings}/${publication.slug}/appeal`, headers: publisherHeaders,
+                payload: { details: 'Publisher counter-notice' } });
+            expect(appeal.statusCode, appeal.body).toBe(201);
+            const refused = await app.inject({ method: 'POST', url: `${moderation}/purge`, headers: bearer(await createToken(outsider.id)),
+                payload: { reason: 'not an operator' } });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: 'home_governance_forbidden' });
+            expect(await db.communityIndexVersion.findUnique({ where: { id: stored.id } })).not.toBeNull();
+            const purged = await app.inject({ method: 'POST', url: `${moderation}/purge`, headers: operatorHeaders,
+                payload: { reason: 'legal and abuse removal' } });
+            expect(purged.statusCode, purged.body).toBe(200);
+            expect(purged.json()).toEqual({ ok: true });
+            expectUnavailable(await app.inject({ url, headers: validators }));
+            expectUnavailable(await app.inject(storeAsset(publication.slug, publication.version, 'wave')));
+            const reopened = await app.inject({ url: `/v1/discussions/${discussion.discussion.id}/messages`, headers: operatorHeaders });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(DiscussionMessagesResponseV1Schema.parse(reopened.json()).messages[0]?.content).toEqual(content);
+            const purgedVersion = await db.communityIndexVersion.findUniqueOrThrow({ where: { id: stored.id } });
+            expect(purgedVersion.payloadBytes.byteLength).toBe(0);
+            expect(purgedVersion).toMatchObject({ byteSize: 0n, changelog: '', assetPackMetadata: null });
+            expect((await app.inject({ url: galleryUrl, headers: { 'if-none-match': gallery.headers.etag! } })).statusCode).toBe(404);
+            expect(await usage()).toBe(before);
+            const tombstone = await db.communityIndexListing.findUniqueOrThrow({ where: { slug: publication.slug } });
+            expect(tombstone).toMatchObject({ title: '', summary: '', markdownDescription: '', publisherByline: '', publisherAccountId: null,
+                galleryKeys: [], tags: [], cover: null, category: null, license: '' });
+            expect(await db.communityIndexListingMedia.count({ where: { listingId: tombstone.id } })).toBe(0);
+            const records = await db.communityIndexReport.findMany({ where: { listingId: tombstone.id }, orderBy: { createdAt: 'asc' } });
+            expect(records.map(row => ({ id: row.id, details: row.details, status: row.status }))).toEqual([
+                { id: report.json().id, details: 'Malicious published bytes', status: 'resolved' },
+                { id: appeal.json().id, details: 'Publisher counter-notice', status: 'resolved' },
+            ]);
+            const audit = await db.homeAdministrationEvent.findFirstOrThrow({ where: { targetId: tombstone.id, action: 'community_index.listing.purged' } });
+            expect(audit.actorAccountId).toBe(operator.id);
+            expect(audit.summary).toMatchObject({ slug: publication.slug, reason: 'legal and abuse removal' });
+            expect((await app.inject({ method: 'POST', url: `${moderation}/restore`, headers: operatorHeaders,
+                payload: { reason: 'cannot restore deleted bytes' } })).statusCode).toBe(404);
         }, { authentication: 'real' });
     });
 

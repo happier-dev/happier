@@ -24,7 +24,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
-import { versionOrder } from './read';
+import { publishedVersionWhere, versionOrder } from './read';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;
@@ -64,6 +64,7 @@ export async function readOwnedCommunityIndexVersionPreview(accountId: string, s
             where: { slug, publisherAccountId: accountId },
             select: {
                 kind: true, title: true, summary: true, license: true, publisherByline: true,
+                // The next Workflow publish follows the latest reserved identity, including a purged version.
                 versions: { select: { version: true }, orderBy: versionOrder, take: 1 },
             },
         });
@@ -324,7 +325,7 @@ export async function readOwnedCommunityIndexListings(accountId: string, slug?: 
             select: {
                 id: true, slug: true, kind: true, status: true, restrictionReason: true, title: true, summary: true,
                 markdownDescription: true, tags: true, category: true, license: true, publisherByline: true, ...listingGallerySelectionFields,
-                versions: { select: { version: true, changelog: true, createdAt: true }, orderBy: versionOrder },
+                versions: { where: publishedVersionWhere, select: { version: true, changelog: true, createdAt: true }, orderBy: versionOrder },
                 _count: { select: { reports: true } },
             },
         });

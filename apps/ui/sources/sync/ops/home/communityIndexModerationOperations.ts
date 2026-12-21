@@ -16,7 +16,7 @@ export type CommunityIndexReportsV1 = ReturnType<
 export type CommunityIndexReportV1 = CommunityIndexReportsV1['reports'][number];
 
 /**
- * The Home's Community Index moderation, as its operators reach it: the open queue and the three
+ * The Home's Community Index moderation, as its operators reach it: the open queue and its
  * decisions. Each is the canonical Action, run by the one exact-Home executor, so admission,
  * approval, authorization and the audit record stay with the Action and the Home; the Home's typed
  * refusal comes back unchanged for the page to explain.
@@ -38,9 +38,10 @@ export function listCommunityIndexReports(
 
 export type CommunityIndexModerationDecision =
   | Readonly<{
-      operation: 'restrict' | 'restore';
+      operation: 'restrict' | 'restore' | 'purge';
       slug: string;
       reason: string;
+      version?: string;
     }>
   | Readonly<{ operation: 'dismiss'; reportId: string; reason: string }>;
 
@@ -60,11 +61,9 @@ export async function moderateCommunityIndex(
           input: { reportId: decision.reportId, reason: decision.reason },
         }
       : {
-          actionId:
-            decision.operation === 'restrict'
-              ? COMMUNITY_INDEX_ACTION_IDS_V1.restrict
-              : COMMUNITY_INDEX_ACTION_IDS_V1.restore,
-          input: { slug: decision.slug, reason: decision.reason },
+          actionId: COMMUNITY_INDEX_ACTION_IDS_V1[decision.operation],
+          input: { slug: decision.slug, reason: decision.reason,
+            ...(decision.operation === 'purge' && decision.version ? { version: decision.version } : {}) },
         }),
   });
   if (outcome.kind === 'completed') return { kind: 'succeeded' };

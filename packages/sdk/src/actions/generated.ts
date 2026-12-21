@@ -577,6 +577,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "notifications.webhooks.signingSecret.set",
   "notifications.webhooks.test",
   "notifications.webhooks.update",
+  "operator.community_index.listing.purge",
   "operator.community_index.listing.restore",
   "operator.community_index.listing.restrict",
   "operator.community_index.report.dismiss",
@@ -2963,6 +2964,7 @@ export type GeneratedActions = Readonly<{
   readonly operator: Readonly<{
     readonly communityIndex: Readonly<{
       readonly listing: Readonly<{
+        readonly purge: (input: PublicActionInputById["operator.community_index.listing.purge"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.purge">>;
         readonly restore: (input: PublicActionInputById["operator.community_index.listing.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.restore">>;
         readonly restrict: (input: PublicActionInputById["operator.community_index.listing.restrict"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.restrict">>;
       }> ;
@@ -6642,6 +6644,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       return (namespaces["operator"] ??= {
         communityIndex: {
           listing: {
+            purge: (input: PublicActionInputById["operator.community_index.listing.purge"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.purge", input, options),
             restore: (input: PublicActionInputById["operator.community_index.listing.restore"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restore", input, options),
             restrict: (input: PublicActionInputById["operator.community_index.listing.restrict"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restrict", input, options),
           },

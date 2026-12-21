@@ -19,6 +19,7 @@ import {
     CommunityIndexMineV1Schema,
     CommunityIndexModerateInputV1Schema,
     CommunityIndexModerationReceiptV1Schema,
+    CommunityIndexPurgeInputV1Schema,
     CommunityIndexNotFoundV1Schema,
     CommunityIndexPresentUserReportInputV1Schema,
     CommunityIndexPublicReportInputV1Schema,
@@ -255,5 +256,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
             response: { 200: CommunityIndexModerationReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
         operation: 'dismiss', reportId: request.params.reportId, reason: request.body.reason,
+    })));
+    app.post(homeDomainActionPathForMethod(action.purge, 'POST'), {
+        ...native, schema: { params, body: CommunityIndexPurgeInputV1Schema,
+            response: { 200: CommunityIndexModerationReceiptV1Schema } },
+    }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
+        operation: 'purge', slug: request.params.slug, ...request.body,
     })));
 }
