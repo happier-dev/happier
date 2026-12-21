@@ -1135,8 +1135,10 @@ as `accountXWingPublicKey` (`encodeRequesterCredentials`). On the receiving Mach
 `readOwnAccountXWingPublicKey` returns that carried key, and the same
 `requireOwnAccountSealRecipientV1` check applies: an Ask the Machine creates in the
 requester's Account is sealed only when the Home's signed proof names that exact key.
-A requester whose credentials don't carry the key gets `approvals_not_supported`
-before any Artifact is written. The carried key is public. Trusting it adds no trust
+An older admission carrying a predecessor key without the public key gets
+`requester_account_material_unavailable` with reason `requester_readmission_required`.
+That requester can ask again from their own device. A token-only E2EE requester
+still gets `approvals_not_supported`. Both refusals occur before any Artifact is written. The carried key is public. Trusting it adds no trust
 beyond the predecessor key the same sealed credentials already carry.
 
 Session birth in 0.3 development preserves a failed currentness observation as

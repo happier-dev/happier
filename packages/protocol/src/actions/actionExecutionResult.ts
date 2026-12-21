@@ -20,6 +20,9 @@ export { ActionFailureCauseV1ProtocolSchema, ActionFailureCauseV1Schema, readAct
 export { readActionErrorCodeV1 } from './actionErrorClassV1.js';
 export { readActionFailurePresentationV1, projectActionFailureForAgentV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
+/** An older requester admission needs to be issued again before it can create an Ask. */
+export const REQUESTER_READMISSION_REQUIRED_REASON_V1 = 'requester_readmission_required';
+
 /** Approval conflicts expose only the compared subject's fixed field names. */
 export const ApprovalRequestConflictFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   mismatches: z.array(z.enum(['v', 'actionId', 'requestInputDigest', 'actionArgs',

@@ -8323,6 +8323,7 @@ export const ru: TranslationStructure = {
     machineSuspendedNamed: ({ machine }: { machine: string }) => `Машина ${machine} приостановлена. Повторите, когда она снова заработает.`,
     requesterCredentialDisclosureRequired: "Настройка синхронизации на машину другого человека или перенос туда сервиса пока недоступны. Ничего не отправлено.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Для этого нужен ключ вашего аккаунта, а ${machine} для вас ограничена, поэтому Happier его не отправил. Ничего не запущено. Запустите это на своём компьютере или начните Session на ${machine}.`,
+    requesterReadmissionRequired: "Запросите одобрение ещё раз со своего устройства, чтобы обновить данные для входа в аккаунт.",
     requesterSettingsChanged: "Ваши настройки изменились во время отправки, поэтому ничего не запущено. Отправьте ещё раз, чтобы применить текущие правила подтверждения.",
     heartbeatPluginWebhooksDisabled: "Вебхуки плагинов отключены на этом Home. Владелец Home может включить их в разделе «Функции» в настройках Home.",
     sessionHeldByPerson: "Человек остановил этот сеанс. Сообщение ждёт, пока кто-нибудь его не возобновит.",

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
@@ -349,9 +349,16 @@ export function createCliActionExecutorHarness(
           error: 'requester_context_unavailable', effectAttempted: false });
       }
       const mode = binding.accountEncryptionMode;
-      // A new Ask is sealed to the requester's own Account. Credentials from a requester that
-      // carries no own X-Wing key can't name it, so nothing is created.
       if (!('artifactId' in args) && mode === 'e2ee' && !hasOwnAccountXWingPublicKey(requester.credentials)) {
+        if (requester.credentials.encryption?.type === 'dataKey') {
+          const errorCode = 'requester_account_material_unavailable';
+          throw createActionExecuteFailureError({ ok: false, errorCode, effectAttempted: false,
+            error: 'Request approval again from the requester’s device to refresh its Account credentials.',
+            failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode, httpStatus: null,
+              nativeErrorReason: REQUESTER_READMISSION_REQUIRED_REASON_V1 },
+          });
+        }
+        // Token-only requesters cannot seal an Ask on this Machine.
         throw createActionExecuteFailureError({ ok: false, errorCode: 'approvals_not_supported',
           error: 'approvals_not_supported', effectAttempted: false });
       }

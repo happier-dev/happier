@@ -212,6 +212,9 @@ describe('Action failure presentation', () => {
         expect(say({ ...restricted, failureCause: { phase: 'execution_authorization', errorClass: 'Error',
             errorCode: 'requester_account_material_unavailable', httpStatus: null, nativeErrorReason: 'requester_settings_changed' } }))
             .toBe(t('errors.requesterSettingsChanged'));
+        expect(say({ ...restricted, failureCause: { phase: 'approval.artifact_create', errorClass: 'Error',
+            errorCode: 'requester_account_material_unavailable', httpStatus: null, nativeErrorReason: 'requester_readmission_required' } }))
+            .toBe(t('errors.requesterReadmissionRequired'));
         // A Send held by a person's Stop: the sender's receipt carries the hold as its cause.
         expect(say({ errorCode: 'held_by_person' })).toBe(t('errors.sessionHeldByPerson'));
         expect(say({ errorCode: 'session_input_target_unavailable', failureCause: { phase: 'session.message.send',

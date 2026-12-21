@@ -86,6 +86,7 @@ it.each([
   ['providers.models.load', 'switched E2EE Agent Session Load and Cancel'],
   ['providers.models.load', 'Agent Session Load Ask sealed to the requester Account'],
   ['providers.models.load', 'Agent Session Load Ask from a requester without its own seal key'],
+  ['providers.models.load', 'Agent Session Load Ask from a rotated requester on a shared Machine'],
   ['providers.models.load', 'Agent Session Load Ask when the Home proof names another key'],
   ['providers.models.load', 'Agent Session Load Ask carrying an outsider Account sign-in'],
   ['providers.models.cancel_load', 'agent Session requester'],
@@ -107,7 +108,8 @@ it.each([
   const saved = scopedDescribe || unavailableToRequester || catalogOwner === 'saved Machine connection'
     || catalogOwner === 'saved Machine connection with withheld Settings';
   // Without the Session's own Allow, the shared outward Load asks in the requester's Account.
-  const loadAsk = catalogOwner === 'Agent Session Load Ask sealed to the requester Account'
+  const rotatedSharedRequester = catalogOwner === 'Agent Session Load Ask from a rotated requester on a shared Machine';
+  const loadAsk = rotatedSharedRequester || catalogOwner === 'Agent Session Load Ask sealed to the requester Account'
     || catalogOwner === 'Agent Session Load Ask from a requester without its own seal key'
     || catalogOwner === 'Agent Session Load Ask when the Home proof names another key'
     || catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in';
@@ -540,10 +542,11 @@ it.each([
       const selectedProviderConnection = projectSelectedProviderConnectionV1({ machineId: fixture.machineId,
         connectionId: 'run-gateway', snapshot: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } });
       if (!selectedProviderConnection) throw new Error('Expected selected requester connection');
-      const dispatch = async (operation: 'load' | 'cancel') => {
+      const dispatch = async (operation: 'load' | 'cancel',
+        requesterCredentials = sealedRequesterCredentials!, requestSuffix = '') => {
         const actionId = operation === 'load' ? 'providers.models.load' : 'providers.models.cancel_load';
         const input = { action: operation, machineId: fixture.machineId, connectionId: 'run-gateway', modelId: 'model-a' };
-        const requestId = `agent-model-${operation}`;
+        const requestId = `agent-model-${operation}${requestSuffix}`;
         const binding = { serverIdentityId: homeId, accountId: 'requester-a', authentication, actionId, requestId, target } as const;
         const envelope = sealExternalActionRequestV2({ binding, input, ...transport, randomBytes,
           projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -566,7 +569,7 @@ it.each([
         expect(invocation.requesterPolicy).toMatchObject({ approvalRequired: false });
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
-          credentials: sealedRequesterCredentials!,
+          credentials: requesterCredentials,
           invocation: operation === 'load' ? { ...invocation, selectedProviderConnection } : invocation,
           transportMaterial: transport.material,
         });
@@ -618,7 +621,11 @@ it.each([
       });
       const materialsBeforeLoad = requesterSecretMaterialReads;
       if (loadAsk) {
-        const outcome = await dispatch('load');
+        const rotatedCredentials = rotatedSharedRequester ? await encodeRequesterCredentials({ token: requesterToken,
+          encryption: { type: 'rotatedContent', contentRoot: randomBytes(32), recoveryLocator: randomBytes(32) },
+        }, { requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b' }) : undefined;
+        if (rotatedSharedRequester) expect(rotatedCredentials).toEqual({ token: requesterToken });
+        const outcome = await dispatch('load', rotatedCredentials);
         // Nothing reaches the Provider before the Ask is answered.
         expect(providerTransportVisits.filter(visit => visit.startsWith('POST'))).toEqual([]);
         expect(providerDispatches).toBe(0);
@@ -631,6 +638,18 @@ it.each([
             dataEncryptionKey: String(ask?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
           expect(outcome).toMatchObject({ ok: false });
         } else if (catalogOwner === 'Agent Session Load Ask from a requester without its own seal key') {
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
+            failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'requester_readmission_required' },
+            effectAttempted: false });
+          await dispatch('load', await encodeRequesterCredentials(encryptedRequester, {
+            requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b',
+          }), '-readmitted');
+          expect(createdAsks).toHaveLength(1);
+          expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
+            dataEncryptionKey: String(createdAsks[0]?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
+          expect(providerDispatches).toBe(0);
+        } else if (rotatedSharedRequester) {
           expect(createdAsks).toEqual([]);
           expect(outcome).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false });
         } else if (outsider) {

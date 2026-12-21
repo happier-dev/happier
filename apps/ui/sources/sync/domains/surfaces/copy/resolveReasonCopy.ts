@@ -13,6 +13,7 @@ import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDae
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
+import { REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
@@ -1044,7 +1045,10 @@ export function resolveRequesterAccountMaterialCauseCopy(
     }
     // Another person's Machine holds no key for this Account yet: an older Account upgrades first, then the owner's Happier delivers it.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
-    if (!cause || 'kind' in cause || cause.phase !== 'execution_authorization') return null;
+    if (!cause || 'kind' in cause) return null;
+    if (code === 'requester_account_material_unavailable'
+        && cause.nativeErrorReason === REQUESTER_READMISSION_REQUIRED_REASON_V1) return t('errors.requesterReadmissionRequired');
+    if (cause.phase !== 'execution_authorization') return null;
     if ((code === 'requester_account_material_unavailable' || code === 'requester_session_custody_unavailable')
         && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return t('errors.sessionOnOthersMachineUnavailable');
     if (code !== 'requester_account_material_unavailable') return null;

@@ -209,8 +209,11 @@ withdrawal receipt stay the same.
 Installation-sealed requester credentials can carry `accountXWingPublicKey`, the
 requester Account's own X-Wing public key. It is optional and additive. A receiving
 Machine uses it to seal the requester's Ask once the Home's signed seal proof names
-it. If the field is missing, an Ask that needs it is refused with
-`approvals_not_supported` before anything is created. The credential schema is
+it. An older admission carrying a predecessor key without this public key gets
+`requester_account_material_unavailable` with reason `requester_readmission_required`.
+A fresh admission from the requester’s device supplies the public key. An
+E2EE requester projected as token-only still gets `approvals_not_supported`.
+Both are refused before any Ask is created. The credential schema is
 closed, so a 0.3 Machine from before this field refuses credentials that carry it.
 Both sides must load together. No stored format changes beyond the same optional
 field in private Session custody.

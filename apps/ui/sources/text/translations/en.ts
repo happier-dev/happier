@@ -9105,6 +9105,7 @@ const enErrors = {
   machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} is suspended. Try again once it’s running.`,
   requesterCredentialDisclosureRequired: "Setting up a Sync to, or moving a Service to, a machine that belongs to another person isn’t available yet. Nothing was sent.",
   requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `This needs your Account key, and ${machine} is Restricted for you, so Happier didn't send it. Nothing ran. Run it on your own computer, or start a Session on ${machine} instead.`,
+  requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
   requesterSettingsChanged: "Your Settings changed while this was being sent, so nothing ran. Send it again to use your current approval rules.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
   sessionHeldByPerson: "A person stopped this Session. The message waits until someone resumes it.",
