@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentReadAdmissionV1Schema, isSessionDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1 } from './deploymentReadAdmissionV1';
+import { DeploymentReadAdmissionV1Schema, isEnvironmentIssuesReadAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1,
+    isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1 } from './deploymentReadAdmissionV1';
 import { DeploymentLogsReadInputV1Schema, DeploymentLogsReadSuccessV1Schema, DeploymentHealthReadInputV1Schema } from './deploymentReadsV1';
 import { PluginUiDeploymentStageLogsReadReferenceV1Schema } from '../daemon/machineServiceLogsResource';
 import { FileSaveInputSchema } from '../actions/fileSaveActionFamily';
@@ -7,7 +8,7 @@ import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
-    TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
+    TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId';
 
 describe('target-shaped deployment logs', () => {
@@ -180,6 +181,30 @@ describe('deployment current-health read admission', () => {
         expect(DeploymentReadAdmissionV1Schema.safeParse({ actionId: 'action.invoke', action,
             environmentId: native.environmentId, targetLinkId: input.targetLinkId, expectedRevision: 4,
             expectedTargetLinkRevision: 3 }).success).toBe(false);
+    });
+});
+
+describe('Terminal Environment issue reads', () => {
+    const action = parseQualifiedPluginActionId(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1)!;
+    const serverId = 'home';
+    const environmentId = 'admitted-environment';
+
+    it('uses the App collector admission for exact and page issue reads of one Environment', () => {
+        for (const selection of [{ selection: 'exact', issueId: 'issue-1' }, { selection: 'page', limit: 10 }]) {
+            const admission = projectDeploymentReadAdmissionV1('action.invoke', { action, input: { serverId, environmentId, ...selection } });
+            expect(isEnvironmentIssuesReadAdmissionV1(admission)).toBe(true);
+            expect(isTerminalDeploymentTelemetryReadAdmissionV1(admission)).toBe(true);
+        }
+    });
+
+    it('keeps multi-Environment operands and collector writes out of the finite Terminal carrier', () => {
+        const crossEnvironment = DeploymentReadAdmissionV1Schema.parse({ actionId: 'action.invoke', action,
+            telemetryCollector: { serverId, environmentIds: [environmentId, 'other-environment'] } });
+        const write = projectDeploymentReadAdmissionV1('action.invoke', { action: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_SET_ACTION_ID_V1),
+            input: { serverId, environmentId } });
+        expect(write).toHaveProperty('telemetryCollector.environmentIds', [environmentId]);
+        expect(isTerminalDeploymentTelemetryReadAdmissionV1(crossEnvironment)).toBe(false);
+        expect(isTerminalDeploymentTelemetryReadAdmissionV1(write)).toBe(false);
     });
 });
 

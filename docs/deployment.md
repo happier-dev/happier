@@ -3954,6 +3954,11 @@ ownership is separate from that read authority. The Environment's R16 access
 list authorizes telemetry reads once; database agent access settings govern
 database operations and add no telemetry read gate.
 
+Triage in the App and a paired Terminal use this admission for both a page of
+Environment issues and an exact issue. Home binds the selected collector to
+the requesting Account's Environment access. An unrelated Account receives
+the typed refusal before the collector is called.
+
 OTLP header values follow the [exporter configuration specification](https://opentelemetry.io/docs/specs/otel/protocol/exporter/);
 resource attribute separators follow the [Resource SDK encoding specification](https://opentelemetry.io/docs/specs/otel/resource/sdk/).
 

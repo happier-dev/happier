@@ -102,6 +102,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -9434,6 +9435,74 @@ describe("external Action execution authorization", () => {
                 } });
             expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
             expect(refused.json()).not.toHaveProperty('token');
+        } finally { await app.close(); }
+    });
+
+    it('mints finite Terminal issue reads for the Environment member without Machine Manage', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const serverId = await getOrCreateServerIdentityId();
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Environment issues' } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: fixture.account.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' }] });
+        const createEnvironment = async (teamId?: string) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, fixture.account.id, {
+                serverId, requestKey: crypto.randomUUID(), name: 'Issue source',
+                ...(teamId ? { owner: { kind: 'team', teamId } } : {}),
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const artifact = await createArtifact({ actorUserId: fixture.account.id, artifactId: crypto.randomUUID(),
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Issues' })),
+                body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) })),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return await db.deploymentEnvironment.create({ data: {
+                contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+                projectSourceId: source.source.id, createdByAccountId: fixture.account.id,
+                controllerMachineId: fixture.machine.id, telemetryMachineId: fixture.machine.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', referencedSavedSecretRevisions: [],
+            } });
+        };
+        const selected = await createEnvironment(team.id);
+        const foreign = await createEnvironment();
+        const { TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const action = parseQualifiedPluginActionId(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1)!;
+        const actionId = 'action.invoke';
+        const { app, dispatchedPrincipals } = await createApp(team.id);
+        const mintRead = async (accountId: string, environmentId: string, authenticationKind: 'account' | 'terminal', selection: object) => {
+            const bearer = await auth.createToken(accountId, undefined, { signIn: 'new', kind: authenticationKind,
+                authority: AUTH_TOKEN_KIND_AUTHORITIES[authenticationKind] });
+            const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding: { serverIdentityId: serverId, accountId, authentication: { kind: authenticationKind, tokenEpoch: 0 },
+                    actionId, requestId: crypto.randomUUID(), target: fixture.envelope.target },
+                material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, randomBytes: tweetnacl.randomBytes,
+                input: { action, input: { serverId, environmentId, ...selection } },
+            });
+            return await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { ...envelope, telemetryCollectorCodec: true } } });
+        };
+        try {
+            const exact = { selection: 'exact', issueId: 'incident-1' };
+            const account = await mintRead(member.id, selected.id, 'account', exact);
+            expect(account.statusCode, account.body).toBe(200);
+            for (const [actor, environment] of [[outsider, selected], [member, foreign]] as const) {
+                const refused = await mintRead(actor.id, environment.id, 'terminal', exact);
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+            }
+            expect(dispatchedPrincipals).toEqual([]);
+            for (const selection of [exact, { selection: 'page', limit: 10 }]) {
+                const response = await mintRead(member.id, selected.id, 'terminal', selection);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(response.json()).binding).toMatchObject({
+                    authentication: { kind: 'terminal' }, accountId: member.id, custodianAccountId: fixture.account.id,
+                    machineId: fixture.machine.id, telemetryCollectorCodec: true,
+                    deploymentReadAdmission: { action, telemetryCollector: { serverId, environmentIds: [selected.id] } },
+                });
+            }
         } finally { await app.close(); }
     });
 

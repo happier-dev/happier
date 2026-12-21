@@ -118,10 +118,11 @@ export function isEnvironmentIssuesReadAdmissionV1(admission: DeploymentReadAdmi
     && formatQualifiedPluginActionId(admission.action) === TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1;
 }
 
-/** Terminal saved checks read only their selected Environment's metrics or spend. */
+/** Terminal finite telemetry reads are scoped to one selected Environment. */
 export function isTerminalDeploymentTelemetryReadAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
   if (!admission || !('telemetryCollector' in admission) || admission.telemetryCollector.environmentIds.length !== 1) return false;
-  return isTelemetrySavedCheckReadActionIdV1(formatQualifiedPluginActionId(admission.action));
+  return isEnvironmentIssuesReadAdmissionV1(admission)
+    || isTelemetrySavedCheckReadActionIdV1(formatQualifiedPluginActionId(admission.action));
 }
 
 /** An Agent Session reaches an Environment's collector only for an Action declared read-only. Writes keep their own path. */
