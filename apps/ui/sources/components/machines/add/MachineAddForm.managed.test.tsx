@@ -140,10 +140,11 @@ describe('Add machine Connect and Create entry', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } =
             await import('@/sync/domains/machines/administration/selectionPreferences');
-        storage.setState(state => ({ settingsScope: { serverId: 'srv_resize_add', accountId: 'owner' },
+        const adminScope = { serverId: 'srv_resize_add', accountId: 'owner' };
+        storage.setState(state => ({ settingsScope: adminScope,
             settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture(setMachineAdministrationTargetPreferenceFixture(
-                readMachineAdministrationTargetPreferencesFixture(), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
-                { serverIdentityId: 'srv_resize_add', machineId: 'first' }))} }));
+                readMachineAdministrationTargetPreferencesFixture(adminScope), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
+                { serverIdentityId: 'srv_resize_add', machineId: 'first' }), adminScope)} }));
         routeBoundary.params = { path: 'create', serverId };
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');

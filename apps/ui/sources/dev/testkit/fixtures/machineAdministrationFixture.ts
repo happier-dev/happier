@@ -37,7 +37,7 @@ export function replaceMachineAdministrationTargetPreferencesFixture(
  */
 export function machineAdministrationTargetPreferencesFixture(
     targets: Readonly<Record<string, MachineAdministrationTargetV1>>,
-    scope: ServerAccountScope | null = storage.getState().settingsScope,
+    scope: ServerAccountScope | null = storage.getState().settingsScope ?? storage.getState().profileScope,
 ): Record<never, never> {
     if (!scope) throw new Error('Administration fixture requires a settings scope');
     replaceMachineAdministrationTargetPreferencesFixture(scope, targets);
@@ -105,7 +105,7 @@ export function readPluginMachineExecutionTargetPreferenceFixture(
 }
 
 export function readMachineAdministrationTargetPreferencesFixture(
-    scope: ServerAccountScope | null = storage.getState().settingsScope,
+    scope: ServerAccountScope | null = storage.getState().settingsScope ?? storage.getState().profileScope,
 ): Readonly<Record<string, MachineAdministrationTargetV1>> {
     if (!scope) return {};
     const targets = machineAdministrationTargetPreferencesState.observe(serverAccountScopeKeySuffix(scope)).read();
