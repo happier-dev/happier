@@ -357,7 +357,7 @@ export type PendingPluginChangeDecision =
     | Readonly<{ kind: 'projectTrust'; projectTrustReview: PendingPluginDevelopmentProjectTrustReview }>
     | Readonly<{ kind: 'installation'; installationReview: PendingPluginChangeReview }>;
 
-function projectPendingInstallationReview(change: Extract<PluginChangePendingReviewResult, { reviewKind: 'installation' }>): PendingPluginChangeReview {
+export function projectPendingInstallationReview(change: Extract<PluginChangePendingReviewResult, { reviewKind: 'installation' }>): PendingPluginChangeReview {
     return {
         pendingChangeId: change.pendingChangeId,
         reason: change.reason,

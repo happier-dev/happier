@@ -14617,6 +14617,11 @@ const localizedTechnicalReviewVocabulary = { de: { source: ({ kind, locator }: {
 
 const localizedReviewVocabulary = { de: {
         installReviewSections: {
+            daemonRightsTitle: "Berechtigungen auf dem Rechner",
+            daemonRightsDisclosure: "Plugins werden auf diesem Rechner mit den Rechten des Happier-Dienstes ausgeführt.",
+            daemonAdministratorLastObserved: "Der Dienst meldete zuletzt Administratorrechte.",
+            daemonAdministratorUnknown: "Die Administratorrechte des Dienstes sind unbekannt.",
+            daemonTailscaleLastObserved: "Der Dienst meldete zuletzt Tailscale-Operatorzugriff, einschließlich SSH und Routenankündigung.",
             ...localizedTechnicalReviewVocabulary.de,
             archiveUrlRetention: 'Happier speichert die vollständige Archiv-URL einschließlich möglicher Zugangsdaten auf dem ausgewählten Rechner für spätere Updates. Abgelaufene oder widerrufene URLs können Updates verhindern.',
             trustedCodeTitle: 'Vertrauenswürdiger Code', trustedCodeDisclosure: 'Plugins laufen als vertrauenswürdiger Code in Happier, nicht in einer Sandbox. Ein Plugin kann die Rechte dieser App direkt nutzen – Dateien, Netzwerk, Umgebung und Prozesse – über die unten aufgeführten, von Happier vermittelten Dienste hinaus. Diese Liste ist das, was das Plugin deklariert hat und was du später abschalten kannst, keine Grenze für das, was sein Code erreichen kann.',
