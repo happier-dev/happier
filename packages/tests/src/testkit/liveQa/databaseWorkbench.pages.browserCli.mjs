@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import { stopDaemonFromHomeDir } from '../daemon/daemon.ts';
+import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
-import { replayPagesConsole } from './databaseWorkbenchPages.ts';
+import { replayPagesConsole, replayPagesUnavailable } from './databaseWorkbenchPages.ts';
 
-const config = databaseWorkbenchConfiguration();
+const config = databaseWorkbenchConfiguration({ journey: { type: 'string', default: 'pages-console' } });
+const journey = config.values.journey;
+assert(['pages-console', 'pages-unavailable'].includes(journey), 'Unknown Pages journey');
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
 
 async function replay(resources) {
@@ -13,6 +17,23 @@ async function replay(resources) {
         resources.action(id, input, { change: true, wait: true }),
         args => args != null && Object.entries(input).every(([key, value]) => isDeepStrictEqual(args[key], value)),
     );
+    if (journey === 'pages-unavailable') {
+        const mounted = exercise => resources.browserStep(async (page, open) => {
+            await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+            await exercise(page, async (path, params) => {
+                const navigation = await open(path, params);
+                assert(navigation?.ok(), 'The Workbench page loaded');
+            });
+        }, { restoreAccount: true });
+        report('bed', { app: config.app, homeId, sha: config.values['loaded-sha'], journey });
+        const fixture = {
+            serverId: homeId, machineId: signed.machineId, accountId, installationId, testDir, reviewed, mounted, report,
+        };
+        const daemonHome = resources.env.HAPPIER_HOME_DIR;
+        assert(daemonHome);
+        await replayPagesUnavailable(fixture, () => stopDaemonFromHomeDir(daemonHome));
+        return;
+    }
     const mounted = exercise => resources.browserStep(async (page, open) => {
         await exercise(page, async path => {
             const [profile, navigation] = await Promise.all([

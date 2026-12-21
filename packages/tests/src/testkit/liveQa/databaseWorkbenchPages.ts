@@ -3,15 +3,16 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
-import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseWorktreeTargetV1Schema, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath';
+import { buildPluginAppPageRoutePath } from '../../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath';
+import { encodeWorkbenchPageSubPath, encodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor';
 
-export async function replayPagesConsole(fixture: {
+type PagesFixture = {
     serverId: string;
     machineId: string;
     accountId: string;
@@ -20,21 +21,31 @@ export async function replayPagesConsole(fixture: {
     reviewed: (id: ActionId, input: object) => Promise<unknown>;
     mounted: (exercise: (page: Page, open: (path: string) => Promise<void>) => Promise<void>) => Promise<void>;
     report: (step: string, fields?: object) => void;
-}) {
+};
+
+async function openPagesWorkbench(fixture: PagesFixture, seed?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void) {
     const checkout = join(fixture.testDir, 'pages-console');
     await mkdir(checkout);
     const databasePath = join(checkout, 'workbench.sqlite');
     const sqlite = openSqliteDatabaseSync(databasePath);
-    sqlite.close();
+    try {
+        seed?.(sqlite);
+    } finally {
+        sqlite.close();
+    }
     const opened = OpenProjectResultV1Schema.parse(await fixture.reviewed('projects.open', {
         serverId: fixture.serverId, machineId: fixture.machineId,
         source: { kind: 'folder', path: checkout }, materialization: { kind: 'attach' },
     }));
     assert(opened.kind === 'opened' && opened.facts, 'Signed Project Open did not return workspace facts');
-    const target = DatabaseWorktreeTargetV1Schema.parse({
+    return DatabaseWorktreeTargetV1Schema.parse({
         kind: 'worktree', accountId: fixture.accountId, installationId: fixture.installationId, projectKey: opened.facts.projectKey,
         workspace: opened.workspace, source: { kind: 'sqlite_file', path: databasePath },
     });
+}
+
+export async function replayPagesConsole(fixture: PagesFixture) {
+    const target = await openPagesWorkbench(fixture);
     await fixture.mounted(async (page, open) => {
         const subPath = encodeWorkbenchPageSubPath(target, { mode: 'console' });
         await open(`/plugins/${DATABASE_PLUGIN_ID_V1}/${WORKBENCH_PAGE_VIEW_ID}/${subPath}`);
@@ -72,6 +83,36 @@ export async function replayPagesConsole(fixture: {
                     aligned.push({ number, gutterY, codeY });
                 }
                 fixture.report('pages-monaco-gutter', { viewport, colorScheme, aligned });
+            }
+        }
+    });
+}
+
+function invoicePath(fixture: PagesFixture, target: DatabaseWorktreeTargetV1) {
+    const subPath = encodeWorkbenchSubPath({ mode: 'data', relation: { schema: 'main', name: 'qa_invoice' } }, target);
+    return buildPluginAppPageRoutePath({
+        pluginId: DATABASE_PLUGIN_ID_V1, localId: WORKBENCH_PAGE_VIEW_ID, subPath,
+        machine: { serverId: fixture.serverId, machineId: fixture.machineId, installationId: fixture.installationId },
+    });
+}
+
+export async function replayPagesUnavailable(fixture: PagesFixture, stopMachine: () => Promise<void>) {
+    const target = await openPagesWorkbench(fixture, database => {
+        database.exec('CREATE TABLE qa_invoice (id integer PRIMARY KEY, title text NOT NULL)');
+    });
+    const path = invoicePath(fixture, target);
+    await stopMachine();
+    await fixture.mounted(async (page, open) => {
+        for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+            await page.setViewportSize(viewport);
+            for (const colorScheme of ['light', 'dark'] as const) {
+                await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+                await open(path);
+                const offline = page.getByText('Offline · nothing cached yet', { exact: true }).filter({ visible: true });
+                await expect(offline).toBeVisible({ timeout: 65_000 });
+                await expect(page.getByRole('button', { name: 'Retry', exact: true }).filter({ visible: true })).toBeVisible();
+                assert.equal(new URL(page.url()).pathname, path);
+                fixture.report('pages-machine-offline', { viewport, colorScheme });
             }
         }
     });
