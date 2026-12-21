@@ -49,6 +49,43 @@ export function describeWidgetGroup(
 
 export type WidgetGroupCopyPosition = Readonly<{ index: number; total: number }>;
 
+type WidgetGroupCopyEntry = Readonly<{ name: string; copy: WidgetGroupCopyPosition | null }>;
+
+/**
+ * Single linear O(G) copy-position projection shared by every widget-group ordinal and naming helper.
+ * Groups that share a base name receive their 1-based `{ index, total }` in order; unique names get `null`.
+ */
+function projectWidgetGroupCopyEntries<Group extends Readonly<{ id: string }>>(
+  groups: readonly Group[],
+  nameOf: (group: Group) => string,
+): ReadonlyMap<string, WidgetGroupCopyEntry> {
+  const names = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    const name = nameOf(group);
+    names.set(group.id, name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const entries = new Map<string, WidgetGroupCopyEntry>();
+  for (const group of groups) {
+    const name = names.get(group.id)!;
+    const total = counts.get(name) ?? 0;
+    if (total > 1) {
+      const index = (seen.get(name) ?? 0) + 1;
+      seen.set(name, index);
+      entries.set(group.id, { name, copy: { index, total } });
+    } else {
+      entries.set(group.id, { name, copy: null });
+    }
+  }
+  return entries;
+}
+
+function formatWidgetGroupCopyName(entry: WidgetGroupCopyEntry): string {
+  return entry.copy ? t('widgetFrame.groupNameCopyOf', { name: entry.name, ...entry.copy }) : entry.name;
+}
+
 /**
  * Which copy a group is among the groups that share its name (in the order given), or null when its name is its
  * own. One rule for Customize's rows and for every place a group is named beside others.
@@ -58,11 +95,7 @@ export function widgetGroupCopyPosition<Group extends Readonly<{ id: string }>>(
   group: Group,
   nameOf: (group: Group) => string,
 ): WidgetGroupCopyPosition | null {
-  const name = nameOf(group);
-  const same = groups.filter((other) => nameOf(other) === name);
-  return same.length > 1
-    ? { index: same.findIndex((other) => other.id === group.id) + 1, total: same.length }
-    : null;
+  return projectWidgetGroupCopyEntries(groups, nameOf).get(group.id)?.copy ?? null;
 }
 
 /**
@@ -73,25 +106,9 @@ export function resolveWidgetGroupCopyPositions<Group extends Readonly<{ id: str
   groups: readonly Group[],
   nameOf: (group: Group) => string,
 ): ReadonlyMap<string, WidgetGroupCopyPosition | null> {
-  const names = new Map<string, string>();
-  const counts = new Map<string, number>();
-  for (const group of groups) {
-    const name = nameOf(group);
-    names.set(group.id, name);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  const seen = new Map<string, number>();
   const positions = new Map<string, WidgetGroupCopyPosition | null>();
-  for (const group of groups) {
-    const name = names.get(group.id)!;
-    const total = counts.get(name) ?? 0;
-    if (total > 1) {
-      const index = (seen.get(name) ?? 0) + 1;
-      seen.set(name, index);
-      positions.set(group.id, { index, total });
-    } else {
-      positions.set(group.id, null);
-    }
+  for (const [id, entry] of projectWidgetGroupCopyEntries(groups, nameOf)) {
+    positions.set(id, entry.copy);
   }
   return positions;
 }
@@ -105,25 +122,9 @@ export function resolveWidgetGroupNamesAmong(
   childTitle: (instanceId: string) => string,
 ): ReadonlyMap<string, string> {
   const groups = items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group');
-  const baseNames = new Map<string, string>();
-  const counts = new Map<string, number>();
-  for (const group of groups) {
-    const name = describeWidgetGroup(group, childTitle);
-    baseNames.set(group.id, name);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  const seen = new Map<string, number>();
   const resolved = new Map<string, string>();
-  for (const group of groups) {
-    const name = baseNames.get(group.id)!;
-    const total = counts.get(name) ?? 0;
-    if (total > 1) {
-      const index = (seen.get(name) ?? 0) + 1;
-      seen.set(name, index);
-      resolved.set(group.id, t('widgetFrame.groupNameCopyOf', { name, index, total }));
-    } else {
-      resolved.set(group.id, name);
-    }
+  for (const [id, entry] of projectWidgetGroupCopyEntries(groups, (group) => describeWidgetGroup(group, childTitle))) {
+    resolved.set(id, formatWidgetGroupCopyName(entry));
   }
   return resolved;
 }
@@ -137,13 +138,7 @@ export function describeWidgetGroupAmong(
   group: WidgetLayoutGroupV1,
   childTitle: (instanceId: string) => string,
 ): string {
-  const name = describeWidgetGroup(group, childTitle);
-  const copy = widgetGroupCopyPosition(
-    items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group'),
-    group,
-    (other) => describeWidgetGroup(other, childTitle),
-  );
-  return copy ? t('widgetFrame.groupNameCopyOf', { name, ...copy }) : name;
+  return resolveWidgetGroupNamesAmong(items, childTitle).get(group.id) ?? describeWidgetGroup(group, childTitle);
 }
 
 /** The widths a group can take, each unavailable one naming the widget that prevents it. */

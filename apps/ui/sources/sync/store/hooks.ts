@@ -1769,6 +1769,27 @@ function mergeRetainedSessionArchiveRowsIntoIndex(params: Readonly<{
   return result;
 }
 
+function selectMissingRetainedSessionArchiveOperations(
+  state: StorageState,
+  source: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>,
+  selectedServerIds: ReadonlyArray<string> | null,
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+) {
+  return readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId).filter(operation => {
+    const key = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId);
+    return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
+  });
+}
+
+function readRetainedSessionArchiveRows(
+  state: StorageState,
+  retained: readonly Readonly<{ serverId: string; sessionId: string }>[],
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): (SessionListRenderableSession | null)[] {
+  return retained.map(operation => readSessionListRowForServerId(
+    state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
+}
+
 /**
  * Project the selected Homes' session list index including any retained pending
  * archive/restore rows that the list still displays. Shared by the list hook and
@@ -1785,13 +1806,9 @@ export function selectSessionListIndexByServerId(
     selectedServerIds,
     resolveScopeId,
   );
-  const retained = readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId).filter(operation => {
-    const key = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId);
-    return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
-  });
+  const retained = selectMissingRetainedSessionArchiveOperations(state, source, selectedServerIds, resolveScopeId);
   if (retained.length === 0) return source;
-  const retainedRows = retained.map(operation => readSessionListRowForServerId(
-    state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
+  const retainedRows = readRetainedSessionArchiveRows(state, retained, resolveScopeId);
   return mergeRetainedSessionArchiveRowsIntoIndex({
     state,
     source,
@@ -1817,20 +1834,12 @@ export function useSessionListIndexByServerId(
     hasExplicitServerSelection ? selectedServerIds : null,
     captureServerProfileScopeResolver(),
   )));
-  const retained = useStorage(useShallow(state => {
-    const resolveScopeId = captureServerProfileScopeResolver();
-    return readSessionArchiveOperationsForServers(
-      state, hasExplicitServerSelection ? selectedServerIds : null, resolveScopeId,
-    ).filter(operation => {
-      const key = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId);
-      return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
-    });
-  }));
-  const retainedRows = useStorage(useShallow(state => {
-    const resolveScopeId = captureServerProfileScopeResolver();
-    return retained.map(operation => readSessionListRowForServerId(
-      state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
-  }));
+  const retained = useStorage(useShallow(state => selectMissingRetainedSessionArchiveOperations(
+    state, source, hasExplicitServerSelection ? selectedServerIds : null, captureServerProfileScopeResolver(),
+  )));
+  const retainedRows = useStorage(useShallow(state => readRetainedSessionArchiveRows(
+    state, retained, captureServerProfileScopeResolver(),
+  )));
   const retainedMachines = useStorage(useShallow(state => {
     const resolveScopeId = captureServerProfileScopeResolver();
     return retained.map(operation => {
