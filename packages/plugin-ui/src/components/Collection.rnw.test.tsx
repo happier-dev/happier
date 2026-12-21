@@ -4838,6 +4838,46 @@ describe('board loading', () => {
 });
 
 describe('a phone list', () => {
+  it('aligns marked and unmarked names on the same text edge in a list', async () => {
+    const view = mount({ presentation: 'list', grouped: false, anatomy: {
+      ...anatomy,
+      glyph: (entry) => entry.id === 'a' ? <Text testID="only-mark">•</Text> : null,
+    } });
+    try {
+      const pixels = (value: string) => Number.parseFloat(value || '0');
+      const rowGap = (node: HTMLElement) => node.style.columnGap || node.style.gap;
+      const nameOffset = (entry: Entry, rowContent: HTMLElement) => {
+        const row = view.query(`row:${entry.id}`)!;
+        const title = [...row.querySelectorAll<HTMLElement>('[dir="auto"]')].find(node => node.textContent === entry.title)!;
+        let column = title;
+        let layout = column.parentElement;
+        while (layout && layout !== row && (layout.style.flexDirection !== 'row'
+          || layout.style.paddingLeft !== rowContent.style.paddingLeft || rowGap(layout) !== rowGap(rowContent))) {
+          column = layout;
+          layout = column.parentElement;
+        }
+        expect(layout).not.toBe(row);
+        expect(layout).not.toBeNull();
+        let offset = pixels(layout!.style.paddingLeft);
+        for (let before = column.previousElementSibling as HTMLElement | null; before; before = before.previousElementSibling as HTMLElement | null) {
+          offset += pixels(before.style.width) + pixels(before.style.marginRight) + pixels(rowGap(layout!));
+        }
+        return offset;
+      };
+      for (const width of [390, 1440]) {
+        view.measure(width);
+        const rowContent = view.query('only-mark')!.parentElement!.parentElement!;
+        expect(nameOffset(entries[1]!, rowContent)).toBe(nameOffset(entries[0]!, rowContent));
+      }
+      const rowContent = view.query('only-mark')!.parentElement!.parentElement!;
+      const mixedOffset = nameOffset(entries[1]!, rowContent);
+      await view.update({ items: entries.slice(1) });
+      expect(nameOffset(entries[1]!, rowContent)).toBeLessThan(mixedOffset);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('lets a long authored title wrap whole instead of truncating it (lab phone list, FIN-QA-LARGETEXT T1)', () => {
     const view = mount();
     view.measure(360);

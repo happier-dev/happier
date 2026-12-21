@@ -260,7 +260,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    * Destination-only decorators use `destination` instead.
    */
   wrapItem?: (item: Item, content: ReactNode) => ReactNode;
-  /** The item's mark; `null` when the kind has none (skills): the list then draws no glyph column for the row. */
+  /** The item's mark. A list shares the leading column when any of its rows supplies a mark or leading control. */
   glyph: (item: Item) => ReactNode;
   /** `false`: this kind's rows draw no glyph column, so its loading rows draw none either (no item exists yet to ask). */
   loadingGlyph?: boolean;
@@ -947,6 +947,7 @@ type CollectionStage<Item> = Readonly<{
   metrics: RowMetrics;
   anatomy: HostCollectionAnatomy<Item>;
   rowRole: HappierCollectionRowRole;
+  listHasLeading: boolean;
   /**
    * The two model facts a row reads. Never the model itself: it is a new object on every Collection render
    * (focus, the open item), and every mounted row reads the stage, so carrying it re-rendered them all.
@@ -1987,6 +1988,7 @@ function ListCells<Item>(props: Readonly<{
   anatomy: CollectionAnatomy<Item>;
   leading: TreeLeading | null;
   rowRole: HappierCollectionRowRole;
+  listHasLeading: boolean;
   height: number;
   secondLine: Readonly<{ value: HappierCollectionMotionValue; tracks: HappierCollectionMotionTracks }>;
   listDetail: string | null;
@@ -2036,9 +2038,9 @@ function ListCells<Item>(props: Readonly<{
   const titleMeta = props.bylineLayout.fieldColumns && anatomy.titleMetaAlign === 'row' ? null : anatomy.titleMeta?.(item);
   const meta = titleMeta === undefined || titleMeta === null || titleMeta === false ? null : titleMeta;
   const badge = anatomy.glyphBadge?.(item) ?? null;
-  // An item with no mark (a skill) draws no glyph column in the list; its text starts at the row's inset.
   const leadingControl = anatomy.leadingControl?.(item) ?? null;
-  const glyph = leadingControl === null ? (anatomy.glyph(item) ?? null) : null;
+  const mark = leadingControl ?? anatomy.glyph(item);
+  const hasMark = !isEmptySlot(mark);
   // ST-5: on a narrow row a speaking status and its fix (the row's action) replace the visible description.
   const [narrow, setNarrow] = useState(false);
   const onCatalogRowLayout = useCallback((event: HappierLayoutChangeEvent) => {
@@ -2141,27 +2143,18 @@ function ListCells<Item>(props: Readonly<{
         <View pointerEvents={props.leading.content === null ? 'none' : layer?.control}
           style={[treeLeadingStyle, { width: props.leading.width }]}>{props.leading.content}</View>
       )}
-      {leadingControl === null ? null : (
-        <View pointerEvents={layer?.control} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle]}>
-          {/* A control in the glyph's place wears the glyph's badge; a second leading column would push the title off its edge. */}
-          {badge === null ? leadingControl : (
+      {props.listHasLeading || hasMark || badge !== null ? (
+        <View pointerEvents={leadingControl === null ? layer?.leaf : layer?.control}
+          style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle]}>
+          {badge !== null ? (
             <View style={glyphWithBadgeStyle}>
-              {leadingControl}
+              {mark}
               <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
             </View>
-          )}
+          ) : leadingControl !== null || catalog || page || restingFlat || !hasMark ? mark
+            : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}
         </View>
-      )}
-      {leadingControl !== null || (glyph === null && badge === null) ? null : (
-        <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle]}>
-          {badge === null ? catalog || page || restingFlat ? glyph : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{glyph}</MarkSlotGlyphPx> : (
-            <View style={glyphWithBadgeStyle}>
-              {glyph}
-              <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
-            </View>
-          )}
-        </View>
-      )}
+      ) : null}
       <View
         pointerEvents={layer?.content}
         // The name and its lines stand on the row's centre with its mark and columns: a second line that has nothing to
@@ -2263,18 +2256,16 @@ function ListCells<Item>(props: Readonly<{
 }
 
 /**
- * Where a page list row's line runs, and the open peek under it: from the row's name (past its mark's column when it has
- * one) to where its values end. A sheet's and a flat list's rows keep their section's edges; a list resting on a table's
+ * Where a page list row's line runs, and the open peek under it: from the row's name (past the list's leading column)
+ * to where its values end. A sheet's and a flat list's rows keep their section's edges; a list resting on a table's
  * sheet keeps its own text inset at both ends.
  */
-function listRowRuleInset<Item>(stage: CollectionStage<Item>, item: Item, section: ReturnType<typeof useHappierPageSection>) {
-  const { anatomy } = stage;
-  const marked = anatomy.leadingControl?.(item) != null || anatomy.glyph(item) != null || anatomy.glyphBadge?.(item) != null;
+function listRowRuleInset<Item>(stage: CollectionStage<Item>, section: ReturnType<typeof useHappierPageSection>) {
   const pageColumn = stage.pageSections || stage.ruledInsetPx === null;
   return happierPageRowDividerInset({
     rowInsetPx: stage.pageSections ? section?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
       : stage.ruledInsetPx ?? stage.restingTextInsetPx,
-    leadingPx: !marked ? 0
+    leadingPx: !stage.listHasLeading ? 0
       : pageColumn ? (stage.rowRole === 'catalogRow' ? CATALOG_ROW.markBox : HAPPIER_PAGE_METRICS.rowLeadingColumnPx) + HAPPIER_PAGE_METRICS.rowLeadingGapPx
       : TABLE.glyphBox + TABLE.glyphGap,
     framed: stage.pageSections ? section?.framed : false,
@@ -2421,6 +2412,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         anatomy={anatomy}
         leading={leading}
         rowRole={stage.rowRole}
+        listHasLeading={stage.listHasLeading}
         height={height}
         secondLine={{ value: progress, tracks: travel === null ? NO_TRACKS : HAPPIER_COLLECTION_TRANSITION_TRACKS.secondLine }}
         listDetail={listDetail}
@@ -2496,8 +2488,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // Page rows and virtualizer overscan stay mounted offscreen; the highlight reads physical visibility.
   const needsYou = anatomy.needsYou?.(item) ?? null;
   const rule = !divided || geometry !== 'list' ? null
-    : stage.directoryRow === null ? listRowRuleInset(stage, item, pageSection)
-    : stage.anatomy.leadingControl?.(item) != null || stage.anatomy.glyph(item) != null ? DIRECTORY_ROW_RULE : DIRECTORY_UNMARKED_ROW_RULE;
+    : stage.directoryRow === null ? listRowRuleInset(stage, pageSection)
+    : stage.listHasLeading ? DIRECTORY_ROW_RULE : DIRECTORY_UNMARKED_ROW_RULE;
   const ruleStartPx = rule?.marginStart;
   const ruleEndPx = rule?.marginEnd;
   const tableRowContextValue = useMemo<HappierCollectionTableRowFacts>(() => {
@@ -2586,7 +2578,7 @@ function CollectionPeek<Item>(props: Readonly<{ item: Item; itemKey: string }>):
   const pageSection = useHappierPageSection();
   const pageRow = stage.geometry === 'list' && stage.pageSections;
   const pageRowInsetPx = pageSection?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
-  const pageRule = pageRow ? listRowRuleInset(stage, item, pageSection) : null;
+  const pageRule = pageRow ? listRowRuleInset(stage, pageSection) : null;
   const ruled = !pageRow || stage.dividedKeys?.has(props.itemKey) === true;
   // While the rows travel the peek is a ghost: it takes no room in the list geometry, fades with the other table
   // columns and travels with its row from where the table had it. One structure in both modes, so the disclosure
@@ -3483,6 +3475,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const treeStage = useMemo<CollectionTreeStage | null>(() => (tree === null || (!nestedRows && presentation !== 'table') ? null
     : { showRows: nestedRows, nodes: tree, openBranches, setBranchOpen }), [nestedRows, openBranches, presentation, setBranchOpen, tree]);
 
+  const { glyph, glyphBadge, leadingControl } = anatomy;
+  // Keep the text edge while a group or branch is closed. Only the list's item set determines its columns.
+  const listHasLeading = useMemo(() => rowGeometry === 'list' && model.sections.some(section => section.items.some(item =>
+    leadingControl?.(item) != null || !isEmptySlot(glyph(item)) || glyphBadge?.(item) != null,
+  )), [glyph, glyphBadge, leadingControl, model.sections, rowGeometry]);
+
   const stage = useMemo<CollectionStage<Item>>(() => ({
     composition,
     geometry: rowGeometry,
@@ -3491,6 +3489,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     metrics,
     anatomy,
     rowRole,
+    listHasLeading,
     useExpanded: model.useExpanded,
     toggleExpanded: model.actions.toggleExpanded,
     tree: treeStage,
@@ -3519,7 +3518,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, listHasLeading, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
