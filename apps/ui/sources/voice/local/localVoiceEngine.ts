@@ -591,11 +591,17 @@ async function ensureLocalConversationBindingForSession(
       onAgentSelection,
       signal: preparationController.signal,
     });
-    await voiceAgentSessions.prepareAgentSelection(
-      controlSessionId,
-      preparationController.signal,
-      binding?.carrierPreparation,
-    );
+    // The Run's prompt preparation reads the carrier binding, and the Run starts
+    // after this returns: overlap the binding write with Agent selection, then
+    // finish only once that write has committed.
+    await Promise.all([
+      voiceAgentSessions.prepareAgentSelection(
+        controlSessionId,
+        preparationController.signal,
+        binding?.carrierPreparation,
+      ),
+      binding?.persistence,
+    ]);
   } catch (error) {
     if (!localVoicePreparationAttemptGuard.isCurrent(attempt)) {
       return false;

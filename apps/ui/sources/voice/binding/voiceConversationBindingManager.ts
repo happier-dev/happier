@@ -121,7 +121,11 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         requestedTargetServerId?: string | null;
         signal?: AbortSignal;
         deferPersistence?: boolean;
-    }>): Promise<(VoiceSessionBinding & { carrierPreparation?: VoiceCarrierPreparation }) | null> => {
+    }>): Promise<(VoiceSessionBinding & {
+        carrierPreparation?: VoiceCarrierPreparation;
+        /** Deferred admissions only: settles when the carrier metadata holds this binding. */
+        persistence?: Promise<void>;
+    }) | null> => {
         const adapterId = normalizeNonEmptyString(params.adapterId);
         const controlSessionId = normalizeNonEmptyString(params.controlSessionId);
         const requestedTargetSessionId = normalizeTargetSessionId(params.requestedTargetSessionId);
@@ -154,13 +158,18 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             const admitted = store.getState().getByControlSessionId(controlSessionId);
             const preparation = resolution.carrierPreparation;
             if (admitted && preparation) Object.assign(admitted, { carrierPreparation: preparation });
-            if (params.deferPersistence && !matchingWrite) {
-                // Metadata persistence owns conflict retries. A later Start can
-                // retry a terminal failure while the local admission stays usable.
-                fireAndForget(persistInOrder(binding), { tag: 'VoiceConversation.persistBinding', logError: false });
+            let persistence: Promise<void> | undefined;
+            if (params.deferPersistence) {
+                // Metadata persistence owns conflict retries. The caller overlaps this
+                // write with its own preparation and must await it before starting a
+                // Run that reads the carrier binding; a later Start retries a failure.
+                persistence = matchingWrite ? pending?.completion ?? Promise.resolve() : persistInOrder(binding);
+                fireAndForget(persistence, { tag: 'VoiceConversation.persistBinding', logError: false });
             }
             params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: binding.conversationSessionAddress });
-            return preparation ? { ...binding, carrierPreparation: preparation } : binding;
+            return preparation || persistence
+                ? { ...binding, ...(preparation ? { carrierPreparation: preparation } : {}), ...(persistence ? { persistence } : {}) }
+                : binding;
         };
         const previous = store.getState().getByConversationSessionId(resolution.conversationSessionId);
         const matchingLocal = existing && hasSameBindingSemantics(existing, adapterId, resolution) ? existing : null;

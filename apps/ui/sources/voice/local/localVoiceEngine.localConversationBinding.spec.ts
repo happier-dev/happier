@@ -20,7 +20,7 @@ import type { PartialOptions as ElevenLabsStartOptions } from '@elevenlabs/clien
 import {
     getStorage, loadLocalVoiceEngineWithCompatState, registerLocalVoiceEngineHarnessHooks,
     machineRpcWithServerScope, localVoiceHomeId, localVoiceSpeechOutputBoundary, replaceLocalVoiceSessionHttpSeed,
-    setLocalVoiceHttpResponder,
+    setLocalVoiceHttpResponder, localVoiceMetadataHttpObserver,
     waitForLocalVoiceBoundaryEvent,
     waitForLocalVoiceState,
     emitSpeechRecEvent, expoSpeechSpeak, localVoiceAgentRpc, localVoicePendingEnqueue,
@@ -111,6 +111,29 @@ async function configureAgentMode(): Promise<void> {
     for (const id of [...previousServerSeedIds, 'session-1']) replaceLocalVoiceSessionHttpSeed(id);
 }
 
+/**
+ * A synced Voice Home carrier the person continues. Its continuation recipe
+ * carries no birth binding, so Start must commit this target's binding itself.
+ */
+async function seedRetainedVoiceHomeCarrier() {
+    const storage = await getStorage();
+    const config = readLocalConversationVoiceSettings(storage.getState().settings.voice);
+    const carrier = createSessionFixture({ id: 'retained-voice-carrier', serverId: localVoiceHomeId,
+        active: true, presence: 'online', metadata: {
+            ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }),
+            voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+            machineId: 'machine-1', path: '/daemon/managed/carrier', host: 'voice.test', flavor: 'claude',
+            permissionMode: config.agent.permissionIntent,
+            agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
+        } });
+    storage.__setState({ sessions: { ...storage.getState().sessions, [carrier.id]: carrier } });
+    replaceLocalVoiceSessionHttpSeed(carrier.id);
+    return { serverId: localVoiceHomeId, sessionId: carrier.id };
+}
+
+const isRunStart = (method: string) => method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+    || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1;
+
 type MachineRequest = Readonly<{ method: string; payload: unknown; machineId: string; serverId: string }>;
 function interceptVoiceSpawn(beforeReply: (request: MachineRequest) => Promise<void>) {
     const incumbent = machineRpcWithServerScope.getMockImplementation();
@@ -180,6 +203,71 @@ describe('local voice engine local conversation binding', () => {
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
         } finally {
             await lifecycle.dispose();
+        }
+    }, 60_000);
+
+    it('commits the continued carrier binding before its Run starts, so the first Send of a Home-qualified Agent text Start reaches the Run', async () => {
+        await configureAgentMode();
+        const carrier = await seedRetainedVoiceHomeCarrier();
+        const target = { serverId: localVoiceHomeId, sessionId: 'session-1' };
+        // The daemon's prompt preparation reads the carrier binding from the Home
+        // when the Run starts; record which of the two reached the Home first.
+        const order: string[] = [];
+        localVoiceMetadataHttpObserver.mockImplementation(observation => {
+            if (observation.method === 'PATCH' && observation.path === `/v2/sessions/${carrier.sessionId}` && observation.status === 200) {
+                order.push('binding-committed');
+            }
+        });
+        const incumbent = sessionRpcWithServerScope.getMockImplementation();
+        if (!incumbent) throw new Error('Missing canonical Session RPC boundary');
+        sessionRpcWithServerScope.mockImplementation(request => {
+            if (isRunStart(request.method)) order.push('run-start');
+            return incumbent(request);
+        });
+        const runStarted = waitForLocalVoiceBoundaryEvent('agent-start');
+
+        await localVoiceEngine.toggleLocalVoiceTurn('session-1', undefined, target,
+            { kind: 'continue', conversationSessionAddress: carrier });
+        await runStarted;
+
+        const runStartIndex = order.indexOf('run-start');
+        expect(runStartIndex).toBeGreaterThan(0);
+        expect(order.slice(0, runStartIndex)).toContain('binding-committed');
+        const storage = await getStorage();
+        expect(storage.getState().sessions[carrier.sessionId]?.metadata?.voiceConversationBindingV1).toMatchObject({
+            adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            targetSessionId: target.sessionId, targetServerId: target.serverId,
+        });
+        // The first Send resolves the same binding rather than voice_session_binding_required.
+        const { ensureDefaultLocalVoiceQaBinding } = await import('@/voice/qa/ensureDefaultLocalVoiceQaBinding');
+        expect(await ensureDefaultLocalVoiceQaBinding({ controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            requestedTargetSessionAddress: target })).toMatchObject({
+            conversationSessionId: carrier.sessionId, targetSessionAddress: target,
+        });
+        await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'File the Session'))
+            .resolves.toBeUndefined();
+        expect(localVoiceAgentRpc.readRetainedRun()).toMatchObject({ status: 'running' });
+    }, 60_000);
+
+    it('refuses a Home-qualified Agent text Start before any Run when the continued carrier binding cannot be committed', async () => {
+        await configureAgentMode();
+        const carrier = await seedRetainedVoiceHomeCarrier();
+        const target = { serverId: localVoiceHomeId, sessionId: 'session-1' };
+        let rejectedBindingWrites = 0;
+        setLocalVoiceHttpResponder(request => {
+            if (request.method !== 'PATCH' || request.path !== `/v2/sessions/${carrier.sessionId}` || rejectedBindingWrites > 0) return undefined;
+            rejectedBindingWrites += 1;
+            return Response.json({ error: 'Failed to update session' }, { status: 500 });
+        });
+        try {
+            await expect(localVoiceEngine.toggleLocalVoiceTurn('session-1', undefined, target,
+                { kind: 'continue', conversationSessionAddress: carrier })).rejects.toMatchObject({ status: 500 });
+            expect(rejectedBindingWrites).toBe(1);
+            // A Run started now would prepare its prompt without the binding (voice_target_binding_missing).
+            expect(localVoiceAgentRpc.requests.filter(request => isRunStart(request.method))).toEqual([]);
+            expect(localVoiceAgentRpc.readRetainedRun()).toBeNull();
+        } finally {
+            setLocalVoiceHttpResponder(null);
         }
     }, 60_000);
 
