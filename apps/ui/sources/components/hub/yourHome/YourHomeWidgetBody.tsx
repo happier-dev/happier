@@ -7,7 +7,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAtmosphereMoment } from '@/components/atmosphere/atmosphereMoments';
-import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -68,7 +68,7 @@ export function YourHomeWidgetBody(props: Readonly<{ testID: string }>) {
 
 function YourHomeWidget(props: Readonly<{ testID: string }>) {
   const model = useYourHomeModel();
-  const homeName = useActiveHomeName();
+  const homeName = useActiveHomeLabel();
   return <YourHomeWidgetView model={model} homeName={homeName} testID={props.testID} />;
 }
 
@@ -131,10 +131,10 @@ export function YourHomeWidgetView(props: Readonly<{
   );
 }
 
-function useActiveHomeName(): string | null {
+function useActiveHomeLabel(): string {
   const active = useActiveServerSnapshot();
   useServerProfilesGeneration();
-  return resolveHomeDisplayName(getServerProfileById(active.serverId));
+  return useHomeDisplayLabel(getServerProfileById(active.serverId));
 }
 
 /**

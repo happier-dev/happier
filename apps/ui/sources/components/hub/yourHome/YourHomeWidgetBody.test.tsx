@@ -7,7 +7,8 @@ import { act, createMachineFixture, createSessionFixture, renderScreen, standard
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -30,6 +31,29 @@ afterEach(async () => {
   network.resetRequests();
 });
 afterAll(() => network.dispose());
+
+it('names the current unnamed Home in the full-width card', async () => {
+  const home = await network.addHome('https://unnamed-your-home.test', 'unnamed-your-home.test');
+  setActiveServerId(home.id);
+
+  function Card() {
+    const [caption, setCaption] = React.useState<string | null>(null);
+    return (
+      <WidgetFrameBodyCaptionContext.Provider value={setCaption}>
+        <WidgetFrame testID="your-home-frame" frameStyle="card" placement="home" title="Your Home"
+          source={caption ?? 'Built in'}
+          widgetPresentation={{ size: 'full', footprint: getWidgetSizeFootprintV1('home', 'full')! }}
+          body={{ kind: 'content', children: <YourHomeWidgetBody testID="your-home" /> }} />
+      </WidgetFrameBodyCaptionContext.Provider>
+    );
+  }
+
+  const screen = await renderScreen(<Card />);
+  try {
+    expect(screen.getTextContent()).toContain('This Home');
+    expect(screen.getTextContent()).not.toContain('Built in');
+  } finally { await screen.unmount(); }
+});
 
 it('keeps an unanswered roster distinct from an empty Home and shows its offline Machine when it arrives', async () => {
   const home = await network.addHome('https://your-home-cold-roster.test', 'account-home');
