@@ -20,7 +20,13 @@ async function readProtocolPublicSources(packageRoot) {
   // Compiler roots also include declaration inputs and support for tests.
   // They have no public executable module contract.
   const privateSuffix = /(?:\.d|\.test|\.spec|\.testkit|\.test-d)$/;
-  const isPublic = source => !privateSuffix.test(source)
+  // These modules are compiled, but the schema compiler selects the engine internally.
+  const privateSources = new Set([
+    'plugins/actions/jsonSchemaEngine',
+    'plugins/actions/jsonSchemaEngine.browser',
+    'plugins/actions/jsonSchemaKeywords',
+  ]);
+  const isPublic = source => !privateSources.has(source) && !privateSuffix.test(source)
     && !/(?:^|\/)(?:test|tests|__tests__|fixtures|__fixtures__)(?:\/|$)/.test(source);
   const publicSources = new Set();
   for (const file of inputs.fileNames) {

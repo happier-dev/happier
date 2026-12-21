@@ -1922,7 +1922,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plugins/actions/invocationBindingV1': () => import('../../plugins/actions/invocationBindingV1.js'),
     '@happier-dev/protocol/plugins/actions/json-schema-validation': () => import('../../plugins/actions/jsonSchemaValidation.js'),
     '@happier-dev/protocol/plugins/actions/jsonSchemaCompiler': () => import('../../plugins/actions/jsonSchemaCompiler.js'),
-    '@happier-dev/protocol/plugins/actions/jsonSchemaKeywords': () => import('../../plugins/actions/jsonSchemaKeywords.js'),
     '@happier-dev/protocol/plugins/actions/jsonSchemaValidation': () => import('../../plugins/actions/jsonSchemaValidation.js'),
     '@happier-dev/protocol/plugins/actions/jsonSchemaValidationIssue': () => import('../../plugins/actions/jsonSchemaValidationIssue.js'),
     '@happier-dev/protocol/plugins/actions/policy': () => import('../../plugins/actions/policy.js'),

@@ -278,6 +278,9 @@
       "types": "./dist/plugins/actions/jsonSchemaValidation.d.ts",
       "default": "./dist/plugins/actions/jsonSchemaValidation.js"
     },
+    "./plugins/actions/jsonSchemaEngine": null,
+    "./plugins/actions/jsonSchemaEngine.browser": null,
+    "./plugins/actions/jsonSchemaKeywords": null,
     "./plugins/actions/protocol-composable-schema": {
       "happier-source": "./src/plugins/actions/protocolComposableSchema.ts",
       "types": "./dist/plugins/actions/protocolComposableSchema.d.ts",
