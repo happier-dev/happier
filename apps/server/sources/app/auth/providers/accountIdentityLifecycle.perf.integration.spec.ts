@@ -116,6 +116,13 @@ describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', 
             expect.arrayContaining(rows.map(({ id }) => ({ id }))),
         );
 
+        const eligibility = {
+            eligibilityStatus: 'ineligible' as const,
+            eligibilityReason: 'directory_membership_required',
+            eligibilityCheckedAt: new Date('2026-01-01T00:00:00Z'),
+            eligibilityNextCheckAt: new Date('2026-01-02T00:00:00Z'),
+        };
+        await db.accountIdentity.update({ where: { id: first.id }, data: eligibility });
         const next = forwardedIdentity(0, 'replacement', 'san_email');
         await expect(inTx((tx) => lifecycle.applyMtlsIdentityChangesInTx(tx, [
             { current: first, next },
@@ -124,6 +131,7 @@ describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', 
         expect(await db.accountIdentity.findMany({ where: { provider: 'mtls' } })).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 accountId: first.accountId, providerUserId: next.providerUserId, providerLogin: next.providerLogin, profile: next.profile,
+                ...eligibility,
             }),
             expect.objectContaining({ id: second.id }),
             expect.objectContaining({ id: third.id }),

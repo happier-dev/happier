@@ -232,6 +232,20 @@ export class MtlsIdentitySnapshotStaleError extends Error {
     }
 }
 
+const mtlsIdentitySnapshotSelect = {
+    id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true,
+} as const;
+
+const mtlsMappingIdentitySelect = {
+    ...mtlsIdentitySnapshotSelect,
+    eligibilityStatus: true,
+    eligibilityReason: true,
+    eligibilityCheckedAt: true,
+    eligibilityNextCheckAt: true,
+} as const;
+
+export const MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW = 12;
+
 function sameMtlsIdentityEvidence(current: MtlsIdentityChange['current'], next: MtlsIdentityChange['next']): boolean {
     return current.providerUserId === next.providerUserId && current.providerLogin === next.providerLogin
         && isDeepStrictEqual(current.profile, next.profile);
@@ -274,24 +288,30 @@ export async function applyMtlsIdentityChangesInTx(
     if (accountIds.length !== changes.length) throw new MtlsIdentitySnapshotStaleError();
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, 'exclusive');
 
-    const byId = new Map<string, MtlsIdentityChange['current']>();
+    const byId = new Map<string, Prisma.AccountIdentityGetPayload<{ select: typeof mtlsMappingIdentitySelect }>>();
     for (const ids of portableQueryChunks({ values: changes.map(({ current }) => current.id), bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.accountIdentity.findMany({
             where: { provider: 'mtls', id: { in: [...ids] } },
-            select: { id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true },
+            select: mtlsMappingIdentitySelect,
         });
         for (const row of rows) byId.set(row.id, row);
     }
-    for (const { current } of changes) {
+    const rebinding: Array<MtlsIdentityChange & { eligibility: NonNullable<IdentityLinkIntent['eligibility']> }> = [];
+    for (const { current, next } of changes) {
         const actual = byId.get(current.id);
         if (!actual || actual.accountId !== current.accountId
             || actual.providerUserId !== current.providerUserId || actual.providerLogin !== current.providerLogin
             || !isDeepStrictEqual(actual.profile, current.profile)) {
             throw new MtlsIdentitySnapshotStaleError();
         }
+        if (current.providerUserId !== next.providerUserId) {
+            const { eligibilityStatus, eligibilityReason, eligibilityCheckedAt, eligibilityNextCheckAt } = actual;
+            rebinding.push({ current, next, eligibility: {
+                eligibilityStatus, eligibilityReason, eligibilityCheckedAt, eligibilityNextCheckAt,
+            } });
+        }
     }
 
-    const rebinding = changed.filter(({ current, next }) => current.providerUserId !== next.providerUserId);
     for (const chunk of portableQueryChunks({ values: rebinding, bindingsPerValue: 2, fixedBindings: 2 })) {
         const collision = await tx.accountIdentity.findFirst({
             where: {
@@ -310,9 +330,9 @@ export async function applyMtlsIdentityChangesInTx(
         if (count !== ids.length) throw new MtlsIdentitySnapshotStaleError();
     }
     try {
-        for (const chunk of portableQueryChunks({ values: rebinding, bindingsPerValue: 8 })) {
-            await tx.accountIdentity.createMany({ data: chunk.map(({ current, next }) => ({
-                accountId: current.accountId, provider: 'mtls', ...next, showOnProfile: false,
+        for (const chunk of portableQueryChunks({ values: rebinding, bindingsPerValue: MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW })) {
+            await tx.accountIdentity.createMany({ data: chunk.map(({ current, next, eligibility }) => ({
+                accountId: current.accountId, provider: 'mtls', ...next, showOnProfile: false, ...eligibility,
             })) });
         }
     } catch (error) {
