@@ -45,9 +45,10 @@ const unusedFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 7
 const fontFaces = [{ family: 'Review Sans', assetId: font.assetId }, { family: 'Sans', assetId: unusedFont.assetId }];
 
 type RepoTransport = (id: string, value: JsonValue) => Promise<JsonValue>;
-async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud }: {
+async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport, refreshCloud, onArtifactRead }: {
     packaged?: boolean; denied?: boolean; access?: string; repo?: boolean; repoTransport?: RepoTransport;
     refreshCloud?: (input: JsonValue) => Promise<JsonValue>;
+    onArtifactRead?: (artifactId: string) => Promise<void> | undefined;
 } = {}) {
     const snapshot = JSON.stringify(DesignWorkV1Schema.parse({
         v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Review', children: [] } },
@@ -129,6 +130,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
             }
             if (id === 'artifact.get') {
                 const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+                const pending = onArtifactRead?.(artifactId);
+                if (pending) await pending;
                 const preview = created.get(artifactId);
                 if (preview) {
                     if (typeof preview.body !== 'string') options?.artifactBinaryTransfer?.opened?.(artifactId, preview.body);
@@ -689,9 +692,21 @@ it('keeps readable Previews when another selected Artifact header has no kind', 
 });
 
 it('keeps a Cloud publication bound to its destination Account alongside existing Home previews', async () => {
+    const previewReadStarted = Promise.withResolvers<void>();
+    const releasePreview = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let heldPreview: string | undefined;
     const { kit, created, associations, nextVersion } = await setup({ packaged: true,
         refreshCloud: async () => ({ publicShare: { id: 'captured-share' },
             publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 } }),
+        onArtifactRead(artifactId) {
+            reads.push(artifactId);
+            if (artifactId === heldPreview) {
+                previewReadStarted.resolve();
+                return releasePreview.promise;
+            }
+            return undefined;
+        },
     });
     const caller = { accountScope, surface: 'ui' } as const;
     const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
@@ -705,16 +720,26 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
 
         const basis = { existingPreviewRef: cloud.ref };
         nextVersion();
+        reads.length = 0;
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, basis, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
             ...basis, cloudDestination: { ...cloudDestination, accountId: 'different-account' },
         }, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
         expect(created.get(cloud.ref.artifactId)).toEqual(beforeCloud);
+        expect(reads).toEqual([]);
 
-        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ...basis, cloudDestination, cloudShareId: 'captured-share' }, caller)).resolves.toEqual({
+        heldPreview = cloud.ref.artifactId;
+        const refresh = kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ...basis, cloudDestination, cloudShareId: 'captured-share' }, caller);
+        const finished = expect(refresh).resolves.toEqual({
             ref: cloud.ref, revision: { headerVersion: 2, bodyVersion: 2 },
             publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 },
         });
+        await Promise.race([previewReadStarted.promise, finished]);
+        const readsWhilePreviewWasHeld = [...reads];
+        releasePreview.resolve();
+        await finished;
+        expect(readsWhilePreviewWasHeld.sort()).toEqual([cloud.ref.artifactId, ref.artifactId].sort());
+        expect(reads).toHaveLength(2);
         const updated = created.get(cloud.ref.artifactId)!.body;
         expect(JSON.parse(typeof updated === 'string' ? updated : decodeDesignPackageV1(updated).snapshot))
             .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
@@ -723,7 +748,10 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
             previews: [{ artifactId: home.ref.artifactId, frozenAt: 1 }],
             cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination }],
         });
-    } finally { await kit.dispose(); }
+    } finally {
+        releasePreview.resolve();
+        await kit.dispose();
+    }
 });
 
 it.each(['plugin', 'executor'] as const)('preserves the %s refusal when retrying the captured Cloud refresh after a Home save', async failureType => {

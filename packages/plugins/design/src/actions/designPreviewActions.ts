@@ -109,7 +109,6 @@ export const designPreviewActions = {
             const sources = requireAccountStorage(context, {
                 code: 'design_preview_source_unavailable', message: 'Preview sources need Account storage.',
             }).collection(designPreviewSources);
-            let preview;
             let sourceRef = 'ref' in input ? input.ref : undefined;
             if (existingPreviewRef) {
                 if (existingPreviewRef.serverId !== serverId) unavailableSource();
@@ -119,16 +118,21 @@ export const designPreviewActions = {
                 const associatedRef = associatedWork(association.value, serverId);
                 if (!associatedRef || (sourceRef && !sameSource(sourceRef, associatedRef))) unavailableSource();
                 sourceRef = associatedRef;
-                preview = await openDesignArtifact(context, existingPreviewRef.artifactId);
+            }
+            if (!sourceRef) unavailableSource();
+            const previewRead = existingPreviewRef ? openDesignArtifact(context, existingPreviewRef.artifactId) : undefined;
+            const readOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
+            const basisRead = 'ref' in input ? readMutation(context, input, readOptions) : openWork(context, sourceRef, readOptions);
+            // Both reads use the verified association. Preserve the existing preview's refusal if both fail.
+            void basisRead.catch(() => undefined);
+            const preview = previewRead && await previewRead;
+            if (preview) {
                 if (preview.artifact.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) unavailableSource();
                 if (preview.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden' });
             }
-            if (!sourceRef) unavailableSource();
             const preferences = readDesignSettings(context);
             void preferences.catch(() => undefined);
-            const readOptions = { verifyAllObserved: true, includeAssets: true, repoAssetDemand: 'scene' } as const;
-            const basis = 'ref' in input ? await readMutation(context, input, readOptions)
-                : await openWork(context, sourceRef, readOptions);
+            const basis = await basisRead;
             const { work } = basis;
             // Anonymous Artifact publishing belongs to the source owner. Copying a Team grant must not confer it.
             if ('artifact' in basis && basis.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });
