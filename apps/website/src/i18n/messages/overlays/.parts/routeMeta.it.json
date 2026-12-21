@@ -136,7 +136,7 @@
     "title": "Happier self-hosted per team — SSO, mTLS, i tuoi dati",
     "description": "Ospita tu il relay Happier: accesso per org GitHub e gruppi OIDC, mTLS inoltrato, offboarding, archiviazione, conservazione, Docker con Postgres.",
     "ogTitle": "Self-hosting del relay Happier dietro il tuo SSO",
-    "ogDescription": "Un relay che ospiti tu, vincolato alla tua organizzazione GitHub o ai tuoi gruppi OIDC, con certificati client, ricontrolli di offboarding e una policy di archiviazione che scegli tu. Tutto con licenza MIT.",
+    "ogDescription": "Un relay che ospiti tu, vincolato alla tua organizzazione GitHub o ai tuoi gruppi OIDC, con certificati client, ricontrolli di offboarding e una policy di archiviazione che scegli tu. Il codice del relay è pubblico con licenza FSL.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
   },
   "/plans": {

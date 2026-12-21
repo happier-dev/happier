@@ -136,7 +136,7 @@
     "title": "Happier selbst hosten — SSO, mTLS, deine Daten",
     "description": "Betreib das Happier-Relay selbst: GitHub-Org- und OIDC-Gruppen-Gating, mTLS, Offboarding-Prüfungen, Storage-Policy, Aufbewahrung, Docker mit Postgres.",
     "ogTitle": "Host das Happier-Relay hinter deinem eigenen SSO",
-    "ogDescription": "Ein Relay, das du hostest, gebunden an deine GitHub-Org oder OIDC-Gruppen, mit Client-Zertifikaten, Offboarding-Prüfungen und einer Storage-Policy deiner Wahl. Alles MIT-lizenziert.",
+    "ogDescription": "Ein Relay, das du hostest, gebunden an deine GitHub-Org oder OIDC-Gruppen, mit Client-Zertifikaten, Offboarding-Prüfungen und einer Storage-Policy deiner Wahl. Der Quellcode des Relays ist unter der FSL öffentlich.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
   },
   "/plans": {

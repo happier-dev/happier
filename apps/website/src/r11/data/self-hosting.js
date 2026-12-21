@@ -1068,7 +1068,7 @@ export default {
         ],
         [
           'What license is the server under?',
-          'MIT, across the server, CLI, and apps. Inspect it, fork it, and self-host it commercially.',
+          'The server source is public under the Functional Source License (FSL) and free to self-host for your team or business. The Happier apps, CLI, and daemon use the MIT license.',
         ],
       ],
     },

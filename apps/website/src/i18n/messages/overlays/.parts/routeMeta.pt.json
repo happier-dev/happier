@@ -136,7 +136,7 @@
     "title": "Happier auto-alojado para equipas — SSO, mTLS, dados seus",
     "description": "Aloje o relay do Happier: restrição por organização GitHub e grupos OIDC, mTLS reencaminhado, reverificação de saídas, retenção e Docker com Postgres.",
     "ogTitle": "Aloje o relay do Happier você mesmo, atrás do seu próprio SSO",
-    "ogDescription": "Um relay que você aloja, restrito à sua organização GitHub ou aos seus grupos OIDC, com certificados de cliente, reverificação de saídas e a política de armazenamento que escolher. Tudo com licença MIT.",
+    "ogDescription": "Um relay que você aloja, restrito à sua organização GitHub ou aos seus grupos OIDC, com certificados de cliente, reverificação de saídas e a política de armazenamento que escolher. O código do relay é público sob a licença FSL.",
     "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."
   },
   "/plans": {

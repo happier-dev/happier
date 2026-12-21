@@ -136,7 +136,7 @@
     "title": "面向团队的自托管 Happier：SSO、mTLS",
     "description": "自托管 Happier relay：GitHub 组织与 OIDC 群组门禁、mTLS、离职重新校验、存储策略、留存期、Docker/Postgres。",
     "ogTitle": "自托管 Happier 的 relay，放在你自己的 SSO 之后",
-    "ogDescription": "一个由你托管的 relay，锁定到你的 GitHub 组织或 OIDC 群组，带客户端证书、离职重新校验，以及由你选择的存储策略。全部 MIT 许可。",
+    "ogDescription": "一个由你托管的 relay，锁定到你的 GitHub 组织或 OIDC 群组，带客户端证书、离职重新校验，以及由你选择的存储策略。relay 的源代码按 FSL 许可公开。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
   "/plans": {

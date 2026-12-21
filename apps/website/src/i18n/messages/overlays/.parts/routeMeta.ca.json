@@ -136,7 +136,7 @@
     "title": "Happier per a equips: relay autoallotjat amb SSO i mTLS",
     "description": "Executa tu mateix el relay de Happier: organitzacions de GitHub i grups d’OIDC, mTLS reenviat, recomprovacions de baixa, retenció i Docker amb Postgres.",
     "ogTitle": "Autoallotja el relay de Happier darrere el teu propi SSO",
-    "ogDescription": "Un relay que allotges tu, restringit a la teva organització de GitHub o als teus grups d’OIDC, amb certificats de client, recomprovacions de baixa i una política d’emmagatzematge que tries tu. Tot amb llicència MIT.",
+    "ogDescription": "Un relay que allotges tu, restringit a la teva organització de GitHub o als teus grups d’OIDC, amb certificats de client, recomprovacions de baixa i una política d’emmagatzematge que tries tu. El codi del relay és públic sota l’FSL.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/plans": {

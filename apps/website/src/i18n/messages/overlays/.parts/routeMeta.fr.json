@@ -136,7 +136,7 @@
     "title": "Happier auto-hébergé pour les équipes — SSO, mTLS",
     "description": "Héberge le relay Happier toi-même : filtrage par org GitHub et groupes OIDC, mTLS transmis, re-vérifs d’offboarding, rétention, Docker avec Postgres.",
     "ogTitle": "Auto-héberge le relay Happier derrière ton propre SSO",
-    "ogDescription": "Un relay que tu héberges, verrouillé sur ton org GitHub ou tes groupes OIDC, avec certificats clients, re-vérifications d’offboarding et une politique de stockage que tu choisis. Licence MIT, intégralement.",
+    "ogDescription": "Un relay que tu héberges, verrouillé sur ton org GitHub ou tes groupes OIDC, avec certificats clients, re-vérifications d’offboarding et une politique de stockage que tu choisis. Le code du relay est public sous licence FSL.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/plans": {
