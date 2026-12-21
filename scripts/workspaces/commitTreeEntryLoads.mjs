@@ -1415,9 +1415,10 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
 }
 
 function runtimeGenerationScope(selected, standalone, paths) {
-  // The bundled Action router and approval metadata run together on a
-  // Protocol edit. Neither runs the SDK declaration compiler.
-  if (!standalone.length && selected.metadata && !selected.translations && !selected.api && !selected.toolchain
+  // The router, approval metadata and SDK methods read the Action catalog
+  // without running the SDK declaration compiler.
+  if (standalone.every(({ entry }) => entry === sdkActionsEntry)
+    && selected.metadata && !selected.translations && !selected.api && !selected.toolchain
     && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/'))) return 'scoped';
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';

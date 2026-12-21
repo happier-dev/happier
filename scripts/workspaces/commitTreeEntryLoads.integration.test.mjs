@@ -825,6 +825,9 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
 
 test('Protocol and plugin UI edits render scoped exports but escalate multi-plugin work before rendering', async t => {
   const protocol = 'packages/protocol/src/usage/coach.ts';
+  const action = 'packages/protocol/src/actions/executor/workflowAccountActions.ts';
+  const sdkEntry = 'packages/sdk/scripts/generateActions.ts';
+  const sdkOutput = 'packages/sdk/src/actions/generated.ts';
   const markdown = 'packages/protocol/src/messages/markdownPlainText.ts';
   const routes = ['actionSpecFamilies', 'actionSpecFamiliesAsync', 'actionRpcRegistrations']
     .map(name => 'packages/protocol/src/actions/' + name + '.generated.ts');
@@ -862,6 +865,9 @@ test('Protocol and plugin UI edits render scoped exports but escalate multi-plug
       }`,
     ...Object.fromEntries(routes.map(path => [path, 'old'])),
     [approval]: 'old',
+    [action]: props,
+    [sdkEntry]: `import { copyFileSync } from 'node:fs'; copyFileSync('${action}', '${sdkOutput}');`,
+    [sdkOutput]: 'old',
     [protocol]: props,
     [markdown]: 'export const limit = 1;',
     [ui]: props + component,
@@ -875,6 +881,13 @@ test('Protocol and plugin UI edits render scoped exports but escalate multi-plug
     git('add', path);
     return { repo, base, tree: git('write-tree'), paths: [path], env: process.env, rollingOwnsOutputs: true };
   };
+  const revised = props.replace('string', 'string | number');
+  const actionPacket = change(action, revised);
+  assert.equal(await publicationRenderScope(actionPacket), 'scoped');
+  const actionRender = await renderRuntimeGeneratedOutputs({ ...actionPacket, scopedOnly: true });
+  assert.deepEqual(actionRender.files, [...routes.map(key => [key, 'route']), [approval, 'approved'], [sdkOutput, revised]]);
+  assert.equal(await publicationRenderScope({ ...actionPacket, paths: [action, sdkEntry] }), 'full');
+  change(action, props);
   const isolated = change(markdown, 'export const limit = 2;');
   assert.equal(await publicationRenderScope(isolated), 'scoped');
   assert.deepEqual((await renderBundledProductOutputs({ ...isolated, scopedOnly: true })).files, []);
