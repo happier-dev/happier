@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Page, Response } from '@playwright/test';
 
 export { normalizeLoopbackBaseUrl } from '../network/loopbackBaseUrl';
 import { expandLoopbackBaseUrlCandidates } from '../network/loopbackBaseUrl';
@@ -19,11 +19,11 @@ export async function gotoDomContentLoadedWithRetries(page: GotoPage, url: strin
   await gotoWithRetries(page, url, timeoutMs, 'domcontentloaded');
 }
 
-export async function gotoCommittedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<void> {
-  await gotoWithRetries(page, url, timeoutMs, 'commit');
+export async function gotoCommittedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<Response | null> {
+  return gotoWithRetries(page, url, timeoutMs, 'commit');
 }
 
-async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded'): Promise<void> {
+async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded'): Promise<Response | null> {
   const normalizeUrl = (value: string): string => value.replace(/\/+$/, '');
   const normalizeLoopbackUrl = (value: string): string => normalizeUrl(normalizeLoopbackBaseUrl(value));
   const isChromeWebDataErrorNavigation = (error: unknown): boolean => {
@@ -78,10 +78,9 @@ async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, w
     for (const candidateUrl of candidateUrls) {
       try {
         const remaining = Math.max(5_000, timeoutMs - (Date.now() - start));
-        await page.goto(candidateUrl, { waitUntil, timeout: remaining });
-        return;
+        return await page.goto(candidateUrl, { waitUntil, timeout: remaining });
       } catch (error) {
-        if (isCommittedTimeout(error, candidateUrl)) return;
+        if (isCommittedTimeout(error, candidateUrl)) return null;
         if (!retryable(error)) throw error;
         lastRetryableError = error;
         if (!shouldTryNextCandidateImmediately(error)) break;
@@ -104,6 +103,7 @@ async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, w
       ? lastRetryableError
       : new Error(String(lastRetryableError ?? 'Navigation failed.'));
   }
+  return null;
 }
 
 function normalizePathname(value: string): string {
