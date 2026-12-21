@@ -1,0 +1,6 @@
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+  <restriction
+    android:key="organizationPolicyJson"
+    android:restrictionType="string"
+    android:title="@string/happier_home_organization_policy_title" />
+</restrictions>

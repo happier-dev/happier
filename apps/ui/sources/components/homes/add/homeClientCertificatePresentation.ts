@@ -8,7 +8,11 @@ type CertificateCopy = Readonly<{ title: string; body: string }>;
  * What a certificate failure says (lab Plan 1 "It doesn't connect" / "Adding it fails"). An unclear answer (a bare
  * 400) names no cause: the address step keeps its ordinary notice and its "Use a client certificate" phrase.
  */
-export function describeHomeCertificateFailure(code: HomeClientCertificateFailureCode): CertificateCopy | null {
+export function describeHomeCertificateFailure(code: HomeClientCertificateFailureCode, locked = false): CertificateCopy | null {
+    if (locked && (code === 'client_certificate_unavailable' || code === 'client_certificate_unsupported'
+        || code === 'client_certificate_expired' || code === 'client_certificate_rejected' || code === 'client_certificate_required')) {
+        return { title: t('homesJourneys.certificate.unavailableTitle'), body: t('homesJourneys.certificate.managedUnavailableBody') };
+    }
     switch (code) {
         case 'client_certificate_required':
             return { title: t('homesJourneys.certificate.requiredTitle'), body: t('homesJourneys.certificate.requiredBody') };
@@ -18,6 +22,10 @@ export function describeHomeCertificateFailure(code: HomeClientCertificateFailur
             return { title: t('homesJourneys.certificate.expiredTitle'), body: t('homesJourneys.certificate.expiredBody') };
         case 'client_certificate_unavailable':
             return { title: t('homesJourneys.certificate.unavailableTitle'), body: t('homesJourneys.certificate.unavailableBody') };
+        case 'client_certificate_locked':
+            return { title: t('homesJourneys.certificate.lockedTitle'), body: t('homesJourneys.certificate.lockedBody') };
+        case 'client_certificate_revoked':
+            return { title: t('homesJourneys.certificate.revokedTitle'), body: t('homesJourneys.certificate.revokedBody') };
         case 'client_certificate_unsupported':
             return { title: t('homesJourneys.certificate.unsupportedTitle'), body: t('homesJourneys.certificate.unsupportedBody') };
         case 'client_certificate_import_invalid':
@@ -43,7 +51,7 @@ export type HomeCertificateProblem = CertificateCopy & Readonly<{
 /** A connect failure the address step becomes: its words and its one button, from the canonical remedy. */
 export function describeHomeCertificateProblem(remedy: HomeCertificateRemedy | null): HomeCertificateProblem | null {
     if (!remedy) return null;
-    const copy = describeHomeCertificateFailure(remedy.code);
+    const copy = describeHomeCertificateFailure(remedy.code, remedy.locked);
     if (!copy) return null;
     switch (remedy.action) {
         case 'choose_certificate':
@@ -52,7 +60,8 @@ export function describeHomeCertificateProblem(remedy: HomeCertificateRemedy | n
             return { ...copy, action: 'replace' };
         case 'certificate_guidance':
             // A certificate this device cannot add here: the cause, then where the certificate goes instead.
-            return remedy.code === 'client_certificate_unsupported'
+            return remedy.locked || remedy.code === 'client_certificate_unsupported' || remedy.code === 'client_certificate_locked'
+                || remedy.code === 'client_certificate_revoked'
                 ? { ...copy, action: null }
                 : { title: copy.title, body: t('homesJourneys.certificate.installBody'), action: null };
         case 'retry_password':

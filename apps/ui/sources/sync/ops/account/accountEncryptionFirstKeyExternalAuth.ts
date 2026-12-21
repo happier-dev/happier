@@ -171,7 +171,7 @@ async function acquireFirstKeyTargetRequest(
     signal?: AbortSignal,
 ) {
     const serverIdentityId = getServerProfileById(target.serverId)?.serverIdentityId?.trim() ?? target.serverId;
-    const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId, canonicalServerUrl: target.serverUrl });
+    const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId, canonicalServerUrl: target.serverUrl, certificateScope: 'home' });
     const request = createServerFetchAtEndpoint({
         endpointUrl: target.serverUrl,
         serverId: target.serverId,

@@ -7,7 +7,7 @@ import { resolveHomeConnectionAddress, resolveRetainedHomeAddresses } from '@/sy
 import { getServerProfilesGeneration, listServerProfiles, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
-import { supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
+import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding, supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
     createHomeClientCertificateSelection,
     EMPTY_HOME_CERTIFICATE_SELECTION,
@@ -28,6 +28,7 @@ export type HomeClientCertificateControl = HomeClientCertificateSelectionSnapsho
     availability: 'native' | 'browser' | 'unavailable';
     otherUses: readonly Readonly<{ label: string; address: string }>[];
     remedy: HomeCertificateRemedy | null;
+    locked: boolean;
     choose: () => ReturnType<Selection['choose']>;
     cancel: () => void;
     remove: () => Promise<void>;
@@ -75,7 +76,10 @@ export function useHomeClientCertificate(input: Readonly<{
         const owner = mode === 'saved' ? savedSelections : null;
         const current = owner?.get(origin);
         if (current) return current;
-        const next = createHomeClientCertificateSelection({ origin, native, mode, nextAttemptId: randomUUID });
+        const next = createHomeClientCertificateSelection({
+            origin, native, mode, nextAttemptId: randomUUID,
+            readBinding: readHomeClientCertificateBinding, isLocked: isManagedHomeClientCertificateLocked,
+        });
         owner?.set(origin, next);
         return next;
     }, [origin, mode, native, savedSelections]);
@@ -144,9 +148,10 @@ export function useHomeClientCertificate(input: Readonly<{
     }, [currentAddress, origin, showUses]);
     const otherUses = useSyncExternalStore(showUses ? subscribeServerProfiles : subscribeEmpty, readOtherUses, readNoUses);
     const availability = !origin ? 'unavailable' : native ? 'native' : Platform.OS === 'web' ? 'browser' : 'unavailable';
+    const locked = state.binding?.locked === true || (origin !== null && isManagedHomeClientCertificateLocked(origin));
     const remedy = useMemo(
-        () => resolveHomeCertificateRemedy(state.failure, availability, state.binding?.locked),
-        [state.failure, availability, state.binding?.locked],
+        () => resolveHomeCertificateRemedy(state.failure, availability, locked),
+        [state.failure, availability, locked],
     );
     const readCertificateAttempt = useCallback(() => selection?.getSnapshot().certificateAttempt ?? null, [selection]);
 
@@ -156,13 +161,14 @@ export function useHomeClientCertificate(input: Readonly<{
         origin,
         availability,
         remedy,
+        locked,
         choose,
         cancel: selection?.cancel ?? ignore,
         remove,
         readCertificateAttempt,
         registerImportPasswordInput,
         submitImportPassword,
-    }), [state, otherUses, origin, availability, remedy, choose, selection, remove,
+    }), [state, otherUses, origin, availability, remedy, locked, choose, selection, remove,
         readCertificateAttempt, registerImportPasswordInput, submitImportPassword]);
 }
 

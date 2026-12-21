@@ -12,5 +12,6 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   s.dependency 'HappierIrohNative'
   s.frameworks     = 'CFNetwork', 'Security', 'UIKit', 'UniformTypeIdentifiers'
+  s.weak_frameworks = 'ManagedApp'
   s.source_files   = '**/*.swift'
 end

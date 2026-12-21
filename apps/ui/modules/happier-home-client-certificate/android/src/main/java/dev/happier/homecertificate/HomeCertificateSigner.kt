@@ -1,5 +1,6 @@
 package dev.happier.homecertificate
 
+import android.security.keystore.UserNotAuthenticatedException
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.URI
@@ -19,6 +20,9 @@ internal class HomeCertificateSigner(
   publicKey: PublicKey,
   private val onClosed: (String) -> Unit,
 ) {
+  var requiresUserAuthentication = false
+    private set
+
   private val algorithms: Map<Int, String> = when (publicKey) {
     is RSAPublicKey -> mapOf(
       0x0804 to "SHA256withRSA/PSS",
@@ -39,6 +43,9 @@ internal class HomeCertificateSigner(
     try {
       Signature.getInstance(algorithm).initSign(key)
       true
+    } catch (_: UserNotAuthenticatedException) {
+      requiresUserAuthentication = true
+      false
     } catch (_: GeneralSecurityException) {
       false
     }

@@ -16,10 +16,10 @@ struct HomeCertificateStoredBinding: Codable {
     expiresAt = identity.expiresAt
   }
 
-  func display(_ status: String) -> [String: Any] {
+  func display(_ status: String, managed: Bool = false, locked: Bool = false) -> [String: Any] {
     [
       "status": status, "label": label, "issuer": issuer.map { $0 as Any } ?? NSNull(),
-      "expiresAt": expiresAt.timeIntervalSince1970 * 1000, "managed": false, "locked": false,
+      "expiresAt": expiresAt.timeIntervalSince1970 * 1000, "managed": managed, "locked": locked,
     ]
   }
 }

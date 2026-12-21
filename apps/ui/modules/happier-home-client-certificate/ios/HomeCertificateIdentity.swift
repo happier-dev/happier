@@ -6,6 +6,8 @@ enum HomeCertificateFailure: String, Error {
   case unavailable = "client_certificate_unavailable"
   case unsupported = "client_certificate_unsupported"
   case proxyRequired = "client_certificate_proxy_required"
+  case locked = "client_certificate_locked"
+  case revoked = "client_certificate_revoked"
   case expired = "client_certificate_expired"
   case invalidImport = "client_certificate_import_invalid"
   case importAuthentication = "client_certificate_import_authentication"
@@ -26,11 +28,15 @@ struct HomeCertificateIdentity {
     try self.init(identity: identity, chainData: chain.map { SecCertificateCopyData($0) as Data })
   }
 
-  init(identity: SecIdentity, chainData: [Data]) throws {
+  init(identity: SecIdentity, chainData: [Data], managed: Bool = false) throws {
     var leaf: SecCertificate?
+    guard SecIdentityCopyCertificate(identity, &leaf) == errSecSuccess, let leaf else {
+      throw HomeCertificateFailure.noIdentity
+    }
     var key: SecKey?
-    guard SecIdentityCopyCertificate(identity, &leaf) == errSecSuccess, let leaf,
-          SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, key != nil else {
+    let keyStatus = SecIdentityCopyPrivateKey(identity, &key)
+    if managed && keyStatus == errSecInteractionNotAllowed { throw HomeCertificateFailure.locked }
+    guard keyStatus == errSecSuccess, key != nil else {
       throw HomeCertificateFailure.noIdentity
     }
     let leafData = SecCertificateCopyData(leaf) as Data
@@ -44,6 +50,23 @@ struct HomeCertificateIdentity {
     self.issuer = self.chain.first.flatMap { SecCertificateCreateWithData(nil, $0 as CFData) }
       .flatMap { SecCertificateCopySubjectSummary($0) as String? }
     self.expiresAt = dates.notAfter
+  }
+
+  static func managed(_ identity: SecIdentity) throws -> Self {
+    var leaf: SecCertificate?
+    guard SecIdentityCopyCertificate(identity, &leaf) == errSecSuccess, let leaf else {
+      throw HomeCertificateFailure.unavailable
+    }
+    var trust: SecTrust?
+    var chain: [SecCertificate] = []
+    // ManagedApp supplies the identity's leaf. Use locally provisioned
+    // intermediates when Security can build a chain without contacting the network.
+    if SecTrustCreateWithCertificates(leaf, SecPolicyCreateBasicX509(), &trust) == errSecSuccess,
+       let trust, SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess {
+      _ = SecTrustEvaluateWithError(trust, nil)
+      chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] ?? []
+    }
+    return try Self(identity: identity, chainData: chain.map { SecCertificateCopyData($0) as Data }, managed: true)
   }
 
   static func read(data: Data, password: String) throws -> Self {

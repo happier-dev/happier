@@ -27,7 +27,7 @@ export class AccountPqEnrollmentConflictError extends Error {
 }
 
 export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpoint>[0],
-    'endpointUrl' | 'homeCarrier'> & Readonly<{
+    'endpointUrl' | 'homeCarrier' | 'certificateEndpoint'> & Readonly<{
         runtimeOrigin?: string | null;
         canonicalServerUrl: string;
         serverId: string;
@@ -106,6 +106,7 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         endpointUrl: home.endpointUrl, serverId: home.serverId, credentials: current,
         ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
         ...(home.homeCarrier ? { homeCarrier: home.homeCarrier } : {}),
+        ...(home.certificateEndpoint ? { certificateEndpoint: home.certificateEndpoint } : {}),
     });
     let mutationCredentials: AuthCredentials = credentials;
     const credentialIsCurrent = async () => {

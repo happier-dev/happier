@@ -31,7 +31,7 @@ import { describeHomeCertificateFailure } from './homeClientCertificatePresentat
 /** "Use a client certificate": offered where this device can add one and none is chosen or being chosen. */
 export function canChooseHomeAddressCertificate(certificate: HomeClientCertificateControl): boolean {
     return certificate.availability === 'native' && certificate.phase === 'idle' && !certificate.candidate
-        && !certificate.failure && certificate.binding?.locked !== true;
+        && !certificate.failure && !certificate.locked;
 }
 
 export function HomeAddressCertificateLink(props: Readonly<{ onPress: () => void; testID: string }>) {
@@ -68,12 +68,13 @@ export function HomeAddressCertificatePanel(props: Readonly<{
             testID={`${testID}.card`}
         />
     ) : null;
-    const copy = certificate.phase === 'idle' && certificate.failure ? describeHomeCertificateFailure(certificate.failure.code) : null;
+    const copy = certificate.phase === 'idle' && certificate.failure
+        ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null;
     const notice = copy ? (
         <View style={styles.notice} testID={`${testID}.failure`}>
             <Text variant="body" emphasis="semiBold" style={styles.noticeTitle} accessibilityRole="alert" accessibilityLiveRegion="polite">{copy.title}</Text>
             <Text variant="body" style={styles.secondary}>{copy.body}</Text>
-            {certificate.availability === 'native' ? (
+            {certificate.availability === 'native' && !certificate.locked ? (
                 <TextLinkButton testID={`${testID}.choose-another`} label={t('homesJourneys.certificate.chooseAnother')} onPress={onChoose} />
             ) : null}
         </View>
@@ -92,7 +93,7 @@ function CertificateCard(props: Readonly<{
     testID: string;
 }>) {
     const { theme } = useUnistyles();
-    const { origin, phase } = props.certificate;
+    const { origin, phase, locked } = props.certificate;
     const { display, onChoose, onRemove } = props;
     const label = display.label.trim() || t('homesJourneys.certificate.unnamed');
     const host = boundHost(origin);
@@ -101,8 +102,10 @@ function CertificateCard(props: Readonly<{
     const expired = display.status === 'expired';
     const actions = React.useMemo((): ItemAction[] => [
         { id: 'replace', title: t('homesJourneys.certificate.replace'), icon: 'arrows-clockwise', onPress: onChoose },
-        { id: 'remove', title: t('homesJourneys.certificate.remove'), icon: 'trash', destructive: true, onPress: onRemove },
-    ], [onChoose, onRemove]);
+        ...(!display.managed ? [{
+            id: 'remove', title: t('homesJourneys.certificate.remove'), icon: 'trash', destructive: true, onPress: onRemove,
+        } satisfies ItemAction] : []),
+    ], [display.managed, onChoose, onRemove]);
     const about = issuer
         ? t('homesJourneys.certificate.aboutIssuer', { issuer, host })
         : t('homesJourneys.certificate.about', { host });
@@ -141,8 +144,8 @@ function CertificateCard(props: Readonly<{
                         <Text variant="meta" style={styles.secondary} numberOfLines={1}>{t('homesJourneys.certificate.managed')}</Text>
                     ) : null}
                 </View>
-                {/* Nothing to change while the Home checks a replacement, or on a certificate the organization manages. */}
-                {checking || display.locked ? null : (
+                {/* The organization controls locked selections. */}
+                {checking || locked ? null : (
                     <ItemRowActions
                         title={label}
                         actions={actions}

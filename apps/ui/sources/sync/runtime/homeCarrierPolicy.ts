@@ -62,6 +62,7 @@ export type HomeCarrierAcquisitionInput = Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
+    certificateScope?: 'home' | 'accountService';
     acquireNative?: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
     /** Optional consumer-owned handoff for the verified HTTPS origin readiness lease. */
     onReadyLease?: (lease: ServerReachabilityLease) => void;
@@ -210,7 +211,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         input.onReadyLease(lease);
     };
     const probeApplicationOrigin = async (runtimeOrigin: string): Promise<void> => {
-        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null);
+        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, undefined, input.certificateScope);
         let transferred = false;
         try {
             await verifyApplicationOrigin({

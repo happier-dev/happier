@@ -66,6 +66,19 @@ export function canonicalizeServerUrlForIdentity(url: string): string {
   return `${protocol}//${host}${port}`;
 }
 
+/** The TLS origin preserves literal host and port identity and rejects embedded credentials. */
+export function readExplicitServerTlsOrigin(value: string | URL, allowSecureWebSocket = false): string | null {
+  try {
+    const url = typeof value === 'string' ? new URL(value) : value;
+    if (url.username || url.password) return null;
+    if (url.protocol === 'https:') return url.origin;
+    if (allowSecureWebSocket && url.protocol === 'wss:') return `https://${url.host}`;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function createServerUrlComparableKey(url: string): string {
   return canonicalizeServerUrlForIdentity(url);
 }

@@ -66,6 +66,7 @@ export function useExactSavedHomeAuthenticationCatalog(
             const acquired = await acquireAccountServiceAuthTransport({
                 serverIdentityId: target.homeServerIdentityId,
                 canonicalServerUrl: target.canonicalServerUrl,
+                certificateScope: 'home',
                 signal,
             });
             close = acquired.close;

@@ -7,7 +7,7 @@ import {
   BuildDefaultProfileHomeFieldSchema,
   BuildDefaultProfilePersonalHomeFieldSchema,
 } from './buildDefaultProfile.js';
-import { createServerUrlComparableKey } from '../server/urls/serverUrlComparableKey.js';
+import { createServerUrlComparableKey, readExplicitServerTlsOrigin } from '../server/urls/serverUrlComparableKey.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivilege.js';
@@ -103,7 +103,7 @@ function managedEndpointFields() {
 
 function requireManagedCertificateHttps() {
   return z.refine<{ url: string; clientCertificate?: ManagedClientCertificateSelector }>(
-    ({ url, clientCertificate }) => !clientCertificate || (URL.canParse(url) && new URL(url).protocol === 'https:'),
+    ({ url, clientCertificate }) => !clientCertificate || readExplicitServerTlsOrigin(url) !== null,
     { path: ['clientCertificate'] },
   );
 }
@@ -129,8 +129,9 @@ export const OrganizationPolicyVersionSchema = lazyZodSchema(() => z.union(
   organizationPolicySchemaVersions.map(policy => policy.shape.schemaVersion),
 ));
 export type OrganizationPolicy = Readonly<z.infer<typeof OrganizationPolicySchema>>;
+const mobileManagedPolicySources = ['android_managed', 'ios_managed'] as const;
 export const OrganizationPolicySourceSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['file', 'macos_managed']),
+  kind: z.enum(['file', 'macos_managed', ...mobileManagedPolicySources]),
   shadowedFile: z.boolean(),
 }));
 export type OrganizationPolicySource = Readonly<z.infer<typeof OrganizationPolicySourceSchema>>;
@@ -176,7 +177,16 @@ export function decodeOrganizationPolicySource(content: OrganizationPolicySource
 export function resolveInstalledOrganizationPolicy(params: Readonly<{
   file: OrganizationPolicySourceContent;
   macosManaged?: OrganizationPolicySourceContent;
+  mobileManaged?: Readonly<{
+    kind: typeof mobileManagedPolicySources[number];
+    content: OrganizationPolicySourceContent;
+  }>;
 }>): OrganizationPolicyLoadResult {
+  if (params.mobileManaged) {
+    const { kind, content } = params.mobileManaged;
+    const result = decodeOrganizationPolicySource(content);
+    return result.status === 'absent' ? result : { ...result, source: { kind, shadowedFile: false } };
+  }
   if (params.macosManaged && params.macosManaged.status !== 'absent') {
     const result = decodeOrganizationPolicySource(params.macosManaged);
     if (result.status === 'absent') return result;
@@ -201,6 +211,19 @@ export function parseOrganizationPolicyV1(raw: string): OrganizationPolicyLoadRe
     return { status: 'invalid', error: { path: path.join('.') || '$', code: issue.code } };
   }
   return { status: 'loaded', policy: parsed.data };
+}
+
+/** Policy selects for the requested purpose and exact TLS origin, independent of the request path. */
+export function getOrganizationPolicyClientCertificateSelector(
+  result: OrganizationPolicyLoadResult,
+  scope: 'home' | 'accountService',
+  address: string,
+): Readonly<ManagedClientCertificateSelector> | undefined {
+  if (result.status !== 'loaded' || result.policy.schemaVersion !== 4) return undefined;
+  const entry = result.policy[scope];
+  if (!entry?.clientCertificate) return undefined;
+  const origin = readExplicitServerTlsOrigin(address, true);
+  return origin && readExplicitServerTlsOrigin(entry.url) === origin ? entry.clientCertificate : undefined;
 }
 
 export function getOrganizationPolicyLock(result: OrganizationPolicyLoadResult, field: OrganizationPolicyField): OrganizationPolicyLock | null {

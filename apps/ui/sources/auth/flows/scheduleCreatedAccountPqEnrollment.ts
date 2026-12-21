@@ -10,7 +10,7 @@ import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
-type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier'>;
+type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>;
 const ENROLLMENT_NOTICE_KEY = 'auth.createdAccountPqEnrollment';
 
 function readEnrollmentFailureCode(error: unknown): string | undefined {

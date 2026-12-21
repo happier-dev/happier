@@ -1,12 +1,12 @@
 # Organization policy
 
-Organization policy supplies machine-level defaults and locks for the Tauri desktop app and the CLI/daemon on that machine. It keeps Account-service selection, Home selection, Personal Home admission, feature decisions, and local Iroh relay configuration at their existing owners.
+Organization policy supplies local defaults and locks for enrolled mobile clients, the Tauri desktop app, and the CLI/daemon. It keeps Account-service selection, Home selection, Personal Home admission, feature decisions, and local Iroh relay configuration at their existing owners.
 
 **Release basis:** unreleased 0.3 development. The operator guide is [Organization policy](../apps/docs/content/docs/self-hosting/organization-policy.mdx).
 
 ## Scope and authority
 
-The system administrator supplies a machine JSON file or a device-channel macOS managed preference. The desktop and CLI/daemon read local sources at startup. Browser and mobile clients read the selected Machine's published summary. The full policy stays on the Machine.
+The system administrator supplies a machine JSON file or a device-channel macOS managed preference. The desktop and CLI/daemon read local sources at startup. The mobile App reads its own OS-managed configuration before selecting a Home. The browser can read the selected Machine's published summary. Each full policy stays on the device that received it.
 
 Policy does not distribute itself, protect against a modified binary, or replace filesystem administration. Administrators must control the file and its parent directory. The file contains no credentials, tokens, private keys, or other secrets.
 
@@ -25,6 +25,12 @@ Windows resolves the operating system's Program Files known folder. On macOS, th
 The Rust desktop adapter supplies file and managed-preference observations through the existing `web_runtime_config.rs` initialization script. The CLI observes the same sources at `Configuration` construction. Both pass those observations to `resolveInstalledOrganizationPolicy`, which selects the effective source and decodes one policy document. The macOS managed source takes precedence when present, including when invalid. An existing fallback file is recorded as shadowed. Each process retains its startup result through reconnect.
 
 If both sources are absent the Machine is unmanaged. A present unreadable or invalid source resolves to a typed invalid result. Reads occur at process startup and explicit operator inspection.
+
+## Managed phone lifecycle
+
+Android delivers `organizationPolicyJson` through app restrictions. iOS and iPadOS 18.4 or later deliver the same string in a ManagedApp configuration plist. Both feed `resolveInstalledOrganizationPolicy` with a mobile source observation. The App reads the startup result before it mounts the router or starts sync. When the OS delivers a configuration change, the App reads the current observation again.
+
+The certificate endpoint resolves the applicable Home or Account Service reference through the native grant provider. It scopes the association to the HTTPS origin and the policy entry. Android uses a KeyChain alias authorized for the app in its device profile. iOS uses the ManagedApp identity identifier. The native adapters retire access when the OS withdraws the grant and create a fresh endpoint when a new leaf is observed. Personal credentials remain under the local selection owner. The development implementation still requires enrolled-device verification and a managed proxy path.
 
 ## Schema owner
 

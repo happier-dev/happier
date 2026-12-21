@@ -1,9 +1,18 @@
 package dev.happier.homecertificate
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.RestrictionsManager
+import android.os.Build
+import android.os.UserManager
 import android.security.KeyChain
 import android.security.KeyChainException
+import android.security.keystore.UserNotAuthenticatedException
 import android.util.AtomicFile
+import android.util.Log
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -12,11 +21,13 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.lang.ref.WeakReference
 import java.net.URI
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import org.json.JSONObject
 
 class HappierHomeClientCertificateModule : Module() {
@@ -24,10 +35,59 @@ class HappierHomeClientCertificateModule : Module() {
   private var picker: Picker? = null // Main thread only.
   private val trials = mutableMapOf<String, Binding>() // Worker only.
   private val listeners = mutableMapOf<String, Listener>() // Worker only.
+  private var managedPolicy: Result<String?>? = null // Worker only.
+  private var managedPolicyReceiverContext: Context? = null // Worker only.
+  private val managedBindings = ManagedKeyChainBindings(::retireManagedBinding, ::watchManagedGrants)
+  private val managedPolicyReceiver = managedBroadcastReceiver { context, _ ->
+    if (managedPolicyReceiverContext != null) refreshManagedPolicy(context)
+  }
 
   override fun definition() = ModuleDefinition {
     Name("HappierHomeClientCertificate")
-    Events("bindingChanged", "endpointClosed")
+    Events("bindingChanged", "endpointClosed", "managedOrganizationPolicyChanged")
+
+    AsyncFunction("readManagedOrganizationPolicy") { promise: Promise ->
+      worker.execute {
+        try {
+          if (managedPolicyReceiverContext == null) {
+            val context = requireContext()
+            registerManagedReceiver(context, managedPolicyReceiver, IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED))
+            managedPolicyReceiverContext = context
+            refreshManagedPolicy(context, publish = false)
+          }
+          promise.resolve(managedPolicy?.getOrThrow())
+        } catch (_: RuntimeException) {
+          promise.reject("client_certificate_unavailable", "Could not read the Android managed configuration", null)
+        }
+      }
+    }
+
+    AsyncFunction("readManagedBinding") {
+        origin: String, reference: String, locked: Boolean, policy: String, purpose: String, promise: Promise ->
+      io(promise) {
+        val scope = managedScope(origin, policy, purpose) ?: return@io failure("client_certificate_unavailable")
+        val (binding, identity) = observeManagedGrant(requireContext(), scope, reference)
+        if (identity == null) return@io failure(binding.failure ?: "client_certificate_unavailable")
+        val certificate = identity.chain.first()
+        mapOf(
+          "status" to identity.status,
+          "label" to certificate.subjectX500Principal.name,
+          "issuer" to certificate.issuerX500Principal.name,
+          "expiresAt" to certificate.notAfter.time,
+          "managed" to true,
+          "locked" to locked,
+        )
+      }
+    }
+    AsyncFunction("prepareManagedBinding") {
+        origin: String, reference: String, _: Boolean, policy: String, purpose: String, promise: Promise ->
+      io(promise) {
+        val scope = managedScope(origin, policy, purpose) ?: return@io failure("client_certificate_unavailable")
+        val (binding) = observeManagedGrant(requireContext(), scope, reference)
+        if (binding.id == null) return@io failure(binding.failure ?: "client_certificate_unavailable")
+        mapOf("status" to "ready", "bindingId" to binding.id)
+      }
+    }
 
     AsyncFunction("choose") { origin: String, attempt: String, promise: Promise ->
       val activity = appContext.currentActivity
@@ -91,12 +151,22 @@ class HappierHomeClientCertificateModule : Module() {
       AsyncFunction("startEndpoint") { origin: String, bindingId: String, promise: Promise ->
         io(promise) {
           if (parseOrigin(origin) == null) return@io failure("client_certificate_unavailable")
-          val binding = loadBinding(origin)?.takeIf { it.id == bindingId }
-            ?: trials.values.firstOrNull { it.origin == origin && it.id == bindingId }
-            ?: return@io failure("client_certificate_unavailable")
           val context = requireContext()
-          val identity = readIdentity(context, binding.alias)
-          if (identity == null || identity.fingerprint != binding.fingerprint) return@io failure("client_certificate_unavailable")
+          val managed = managedBindings.find(origin, bindingId)
+          val identity = if (managed != null) {
+            val (scope, selected) = managed
+            val (current, grant) = observeManagedGrant(context, scope, selected.reference)
+            if (grant == null || current.id != bindingId) {
+              return@io failure(current.failure ?: "client_certificate_unavailable")
+            }
+            grant
+          } else {
+            val binding = loadBinding(origin)?.takeIf { it.id == bindingId }
+              ?: trials.values.firstOrNull { it.origin == origin && it.id == bindingId }
+              ?: return@io failure("client_certificate_unavailable")
+            readIdentity(context, binding.alias)?.takeIf { it.fingerprint == binding.fingerprint }
+              ?: return@io failure("client_certificate_unavailable")
+          }
           if (identity.status == "expired") return@io failure("client_certificate_expired")
           if (identity.status != "available") return@io failure("client_certificate_unavailable")
           val listener = try {
@@ -198,12 +268,141 @@ class HappierHomeClientCertificateModule : Module() {
     }
     OnDestroy {
       worker.execute {
+        managedBindings.stopObservingGrantChanges()
+        managedPolicyReceiverContext?.unregisterReceiver(managedPolicyReceiver)
+        managedPolicyReceiverContext = null
         listeners.keys.forEach { HomeCertificateForwarder.stop(it) }
         listeners.clear()
         trials.clear()
       }
       worker.shutdown()
     }
+  }
+
+  private fun managedBroadcastReceiver(receive: (Context, Intent) -> Unit) = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      try {
+        worker.execute { receive(context, intent) }
+      } catch (_: RejectedExecutionException) {
+        // The Expo module can be destroyed with a system broadcast already queued.
+      }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun registerManagedReceiver(context: Context, receiver: BroadcastReceiver, filter: IntentFilter) {
+    // Framework-protected broadcasts include KeyChain events from a privileged package.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+    } else {
+      context.registerReceiver(receiver, filter)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun watchManagedGrants(): () -> Unit {
+    val context = requireContext()
+    var active = true // Worker only. Ignore broadcasts already queued when the policy changes.
+    val receiver = managedBroadcastReceiver { broadcastContext, intent ->
+      if (!active) return@managedBroadcastReceiver
+      when (intent.action) {
+        KeyChain.ACTION_KEY_ACCESS_CHANGED -> {
+          val alias = intent.getStringExtra(KeyChain.EXTRA_KEY_ALIAS)
+          val revoked = alias != null && !intent.getBooleanExtra(KeyChain.EXTRA_KEY_ACCESSIBLE, true)
+          refreshManagedGrants(broadcastContext, alias, revoked)
+        }
+        KeyChain.ACTION_KEYCHAIN_CHANGED, KeyChain.ACTION_STORAGE_CHANGED,
+        Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_UNLOCKED -> refreshManagedGrants(broadcastContext, null)
+      }
+    }
+    val filter = IntentFilter(Intent.ACTION_USER_PRESENT).apply {
+      addAction(Intent.ACTION_USER_UNLOCKED)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        addAction(KeyChain.ACTION_KEY_ACCESS_CHANGED)
+        addAction(KeyChain.ACTION_KEYCHAIN_CHANGED)
+      } else {
+        addAction(KeyChain.ACTION_STORAGE_CHANGED)
+      }
+    }
+    registerManagedReceiver(context, receiver, filter)
+    return {
+      active = false
+      context.unregisterReceiver(receiver)
+    }
+  }
+
+  private fun refreshManagedPolicy(context: Context, publish: Boolean = true) {
+    val next: Result<String?> = try {
+      val restrictions = context.getSystemService(RestrictionsManager::class.java)?.applicationRestrictions
+      val raw = restrictions?.getString("organizationPolicyJson")
+      if (raw == null && (restrictions?.containsKey("organizationPolicyJson") == true
+          || restrictions?.getBoolean(UserManager.KEY_RESTRICTIONS_PENDING) == true)) {
+        Result.failure(IllegalStateException("Android managed configuration unavailable"))
+      } else {
+        Result.success(raw)
+      }
+    } catch (error: RuntimeException) {
+      Result.failure(error)
+    }
+    val previous = managedPolicy
+    if (previous != null && previous.isSuccess == next.isSuccess && previous.getOrNull() == next.getOrNull()) return
+    managedPolicy = next
+    managedBindings.clear()
+    if (publish) sendEvent("managedOrganizationPolicyChanged", emptyMap<String, Any>())
+  }
+
+  // The shared strict V4 reader maps the grant to the selected origin. Bind its
+  // result to the same snapshot so an obsolete selection cannot start a listener.
+  private fun managedScope(origin: String, policy: String, purpose: String): ManagedKeyChainBindings.Scope? =
+    if (parseOrigin(origin) != null && managedPolicy?.getOrNull() == policy
+      && (purpose == "home" || purpose == "accountService")) {
+      ManagedKeyChainBindings.Scope(origin, purpose)
+    } else {
+      null
+    }
+
+  private fun refreshManagedGrants(context: Context, reference: String?, revoked: Boolean = false) {
+    val grants = mutableMapOf<String, ManagedKeyChainAccess>()
+    managedBindings.references(reference).forEach { (scope, alias) ->
+      val access = grants.getOrPut(alias) { readManagedKeyChainGrant(context, alias) }
+      observeManagedGrant(scope, alias, access, revoked)
+    }
+  }
+
+  private fun observeManagedGrant(
+    context: Context,
+    scope: ManagedKeyChainBindings.Scope,
+    reference: String,
+  ): Pair<ManagedKeyChainBindings.Binding, KeyChainIdentity?> {
+    // Watch before the first read so a grant or unlock arriving during that read can be recovered.
+    managedBindings.observeGrantChanges()
+    return observeManagedGrant(scope, reference, readManagedKeyChainGrant(context, reference))
+  }
+
+  private fun observeManagedGrant(
+    scope: ManagedKeyChainBindings.Scope,
+    reference: String,
+    access: ManagedKeyChainAccess,
+    revoked: Boolean = false,
+  ): Pair<ManagedKeyChainBindings.Binding, KeyChainIdentity?> {
+    val failure = if (revoked && access.identity == null) "client_certificate_revoked" else access.failure
+    val observed = managedBindings.observe(scope, reference, access.identity?.fingerprint, failure, access.absent)
+    return observed to access.identity
+  }
+
+  private fun retireManagedBinding(origin: String, bindingId: String?) {
+    if (bindingId != null) {
+      val retiredHandles = listeners.filterValues { it.origin == origin && it.bindingId == bindingId }.keys
+      for (handle in retiredHandles) {
+        if (HomeCertificateForwarder.stop(handle)) {
+          listeners.remove(handle)
+        } else {
+          Log.w("HappierHomeCertificate", "Could not stop the managed certificate endpoint")
+        }
+        sendEvent("endpointClosed", mapOf("leaseId" to handle))
+      }
+    }
+    sendEvent("bindingChanged", mapOf("origin" to origin))
   }
 
   private fun acceptPicker(selection: Picker, alias: String?) {
@@ -304,19 +503,58 @@ internal data class KeyChainIdentity(val key: PrivateKey, val chain: Array<X509C
     }
 }
 
-private fun readIdentity(context: Context, alias: String): KeyChainIdentity? = try {
+private fun readGrantedIdentity(context: Context, alias: String): KeyChainIdentity? {
   val key = KeyChain.getPrivateKey(context, alias)
+    ?: return null
   val chain = KeyChain.getCertificateChain(context, alias)
-  if (key == null || chain.isNullOrEmpty()) null else {
-    val digest = MessageDigest.getInstance("SHA-256").digest(chain.first().encoded)
-    val fingerprint = android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP)
-    KeyChainIdentity(key, chain, fingerprint)
-  }
+  if (chain.isNullOrEmpty()) return null
+  val digest = MessageDigest.getInstance("SHA-256").digest(chain.first().encoded)
+  val fingerprint = android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP)
+  return KeyChainIdentity(key, chain, fingerprint)
+}
+
+private fun readIdentity(context: Context, alias: String): KeyChainIdentity? = try {
+  readGrantedIdentity(context, alias)
 } catch (_: KeyChainException) {
   null
 } catch (_: InterruptedException) {
   Thread.currentThread().interrupt()
   null
+}
+
+private data class ManagedKeyChainAccess(
+  val identity: KeyChainIdentity? = null,
+  val failure: String? = null,
+  val absent: Boolean = false,
+)
+
+private fun readManagedKeyChainGrant(context: Context, alias: String): ManagedKeyChainAccess {
+  val unavailable = ManagedKeyChainAccess(failure = "client_certificate_unavailable")
+  val locked = ManagedKeyChainAccess(failure = "client_certificate_locked")
+  if (context.getSystemService(UserManager::class.java)?.isUserUnlocked == false) return locked
+  val identity = try {
+    readGrantedIdentity(context, alias)
+  } catch (error: KeyChainException) {
+    if (error.cause is UserNotAuthenticatedException) return locked
+    if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) return locked
+    return unavailable.copy(absent = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && error.cause is IllegalStateException)
+  } catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
+    return unavailable
+  } catch (_: GeneralSecurityException) {
+    return unavailable
+  } catch (_: SecurityException) {
+    return unavailable
+  }
+  if (identity == null) {
+    if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) return locked
+    return unavailable.copy(absent = true)
+  }
+  return when (identity.status) {
+    "available" -> ManagedKeyChainAccess(identity)
+    "expired" -> ManagedKeyChainAccess(identity, "client_certificate_expired")
+    else -> unavailable.copy(identity = identity)
+  }
 }
 
 private fun parseOrigin(origin: String): URI? = runCatching { URI(origin) }.getOrNull()?.takeIf {

@@ -1,0 +1,116 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const boundary = vi.hoisted(() => ({
+    readManagedOrganizationPolicy: vi.fn(),
+    prepareManagedBinding: vi.fn(),
+    prepareBinding: vi.fn(async () => ({ status: 'unbound' })),
+    startEndpoint: vi.fn(async (_origin: string, bindingId: string) => ({ handle: bindingId, port: 49_151, capability: 'local-header' })),
+    stopEndpoint: vi.fn(async () => {}),
+    isEndpointListening: vi.fn(async () => true),
+    addListener: vi.fn(() => ({ remove() {} })),
+}));
+
+vi.mock('./native', () => ({ homeClientCertificateNative: boundary }));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: { OS: 'android' }, AppState: { currentState: 'active' } });
+});
+
+const home = 'https://company.example.test:8443/home';
+const service = 'https://company.example.test:8443/account';
+const alternate = 'https://company.example.test:9443/home';
+const raw = JSON.stringify({
+    schemaVersion: 4,
+    organization: 'Example',
+    home: { url: home, locked: true, clientCertificate: { reference: 'home-grant', locked: true } },
+    accountService: { url: service, locked: true, clientCertificate: { reference: 'service-grant', locked: true } },
+});
+
+beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    boundary.readManagedOrganizationPolicy.mockResolvedValue(raw);
+    boundary.prepareManagedBinding.mockImplementation(async (_origin, reference, _locked, policy, scope) => (
+        policy === raw && (scope === 'home' ? reference === 'home-grant' : scope === 'accountService' && reference === 'service-grant')
+            ? { status: 'ready', bindingId: reference }
+            : { status: 'failed', code: 'client_certificate_unavailable' }
+    ));
+});
+
+describe('managed phone Home certificate admission', () => {
+    it('uses the app grant before discovery and keeps other ports and credential purposes separate', async () => {
+        const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
+        const boundHome = await prepareHomeClientCertificateEndpoint(home, null);
+        const { acquireAccountServiceAuthTransport } = await import('@/auth/accountDirectory/accountDirectoryAuthClient');
+        const boundService = await acquireAccountServiceAuthTransport({
+            serverIdentityId: 'srv_example_service',
+            canonicalServerUrl: service,
+        }, { runtimeOrigin: service });
+        try {
+            expect(boundHome?.bindingId).toBe('home-grant');
+            expect(boundHome?.endpoint.requestUrl(home + '/v1/features')).toBe('http://127.0.0.1:49151/home/v1/features');
+            expect(boundService.transport.certificateEndpoint?.bindingId).toBe('service-grant');
+            await expect(prepareHomeClientCertificateEndpoint(alternate, null)).resolves.toBeNull();
+        } finally {
+            await boundService.close();
+            await boundHome?.endpoint.release();
+        }
+    });
+
+    it('verifies a managed Account Service over its admission at the first public request', async () => {
+        const { accountDirectoryAuthClient } = await import('@/auth/accountDirectory/accountDirectoryAuthClient');
+        const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+        const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const observed: Array<{ url: string; admission: string | null }> = [];
+        const serverIdentityId = 'srv_managed_account_service';
+        const features = buildServerFeaturesResponse();
+        setRuntimeFetch(async (input, init) => {
+            observed.push({
+                url: String(input),
+                admission: new Headers(init?.headers).get('x-happier-home-client-certificate-admission'),
+            });
+            return Response.json({
+                ...features,
+                capabilities: {
+                    ...features.capabilities,
+                    server: { canonicalServerUrl: service },
+                    serverIdentity: { serverIdentityId },
+                },
+            });
+        });
+        try {
+            await expect(accountDirectoryAuthClient.verifyEndpoint({ endpointUrl: service, expectedServerIdentityId: serverIdentityId }))
+                .resolves.toMatchObject({ kind: 'verified_endpoint', serverIdentityId });
+            expect(observed).toEqual([{ url: 'http://127.0.0.1:49151/account/v1/features', admission: 'local-header' }]);
+        } finally {
+            resetRuntimeFetch();
+        }
+    });
+
+    it('loads the locked Home address into startup before a discovery request', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', 'https://other.example.test');
+        try {
+            const { initializeMobileOrganizationPolicy, readOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+            await initializeMobileOrganizationPolicy();
+            const { readConfiguredServerUrlEnv } = await import('@/sync/domains/server/readConfiguredServerUrlEnv');
+            expect(readConfiguredServerUrlEnv()).toBe(home);
+            expect(readOrganizationPolicy()).toMatchObject({ status: 'loaded', source: { kind: 'android_managed' } });
+            expect(boundary.startEndpoint).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('refuses a locked attempt and a missing managed grant before opening an ordinary route', async () => {
+        boundary.prepareManagedBinding.mockResolvedValue({ status: 'failed', code: 'client_certificate_unavailable' });
+        const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
+        const { createHomeCertificateAttempt } = await import('./selection');
+        const personal = createHomeCertificateAttempt(new URL(home).origin, 'personal');
+        await expect(prepareHomeClientCertificateEndpoint(home, personal))
+            .rejects.toMatchObject({ code: 'client_certificate_locked' });
+        await expect(prepareHomeClientCertificateEndpoint(home, null))
+            .rejects.toMatchObject({ code: 'client_certificate_unavailable' });
+        expect(boundary.startEndpoint).not.toHaveBeenCalled();
+        expect(boundary.prepareBinding).not.toHaveBeenCalled();
+    });
+});

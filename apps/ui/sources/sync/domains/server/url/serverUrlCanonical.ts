@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey as createProtocolServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerUrlComparableKey as createProtocolServerUrlComparableKey, readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports/sanitize';
 
 import { isLocalishHostname } from './serverUrlClassification';
@@ -95,9 +95,8 @@ export function resolveHomeClientCertificateOrigin(raw: string, use: 'address' |
     if (!explicit && use === 'socket') return null;
     try {
         const parsed = new URL(explicit ? value : `https://${value}`);
-        if (parsed.username || parsed.password || (!explicit && isLocalishHostname(parsed.hostname))) return null;
-        if (use === 'socket' && parsed.protocol === 'wss:') parsed.protocol = 'https:';
-        return parsed.protocol === 'https:' ? parsed.origin : null;
+        if (!explicit && isLocalishHostname(parsed.hostname)) return null;
+        return readExplicitServerTlsOrigin(parsed, use === 'socket');
     } catch {
         return null;
     }

@@ -3,8 +3,11 @@ import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrol
 import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
-import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
-import { supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
+import {
+    isManagedHomeClientCertificateLocked,
+    readHomeClientCertificateBinding,
+    supportsHomeClientCertificateTransport,
+} from '@/sync/runtime/homeClientCertificates/runtime';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
 import { acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -184,6 +187,7 @@ function transportFields(transport: AccountDirectoryAuthTransport | undefined) {
     return {
         ...(transport?.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
         ...(transport?.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+        ...(transport?.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
     };
 }
 
@@ -290,7 +294,6 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
 
     if (request.execution.kind === 'generated_key') {
         const { progress } = options;
-        const certificateEndpoint = options.transport?.certificateEndpoint;
         let secret: Uint8Array | undefined;
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
@@ -317,12 +320,10 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                         ...transportFields(options.transport),
                         serverId: resolvedTarget.serverId,
                         serverIdentityId: resolvedTarget.serverIdentityId,
-                        certificateEndpoint,
                     });
                     credentials ??= await authGetTokenAtEndpoint({
                         ...resolvedTarget,
                         ...transportFields(options.transport),
-                        ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         signal: options.signal,
                         secret,
                         ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
@@ -337,7 +338,6 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                         endpointUrl: resolvedTarget.endpointUrl,
                         serverId: resolvedTarget.serverId,
                         ...transportFields(options.transport),
-                        ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         credentials: created,
                         signal: options.signal,
                     });
@@ -548,10 +548,16 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         const crossOriginBrowser = isWebBrowser && webOrigin !== new URL(certificateTarget.applicationUrl).origin;
         const certificateOrigin = resolveHomeClientCertificateOrigin(certificateTarget.applicationUrl);
         const nativeBinding = Platform.OS !== 'web' && supportsHomeClientCertificateTransport && certificateOrigin
-            ? await homeClientCertificateNative?.readBinding(certificateOrigin)
+            ? await readHomeClientCertificateBinding(certificateOrigin)
             : null;
         if (options.signal?.aborted) return;
-        const useApprovedNativeCertificate = nativeBinding?.status === 'available' && !nativeBinding.locked;
+        const useApprovedNativeCertificate = nativeBinding?.status === 'available' && (nativeBinding.managed || !nativeBinding.locked);
+        if (Platform.OS !== 'web' && certificateOrigin
+            && isManagedHomeClientCertificateLocked(certificateOrigin) && !useApprovedNativeCertificate) {
+            const code = nativeBinding?.status === 'failed' ? nativeBinding.code
+                : nativeBinding?.status === 'expired' ? 'client_certificate_expired' : 'client_certificate_unavailable';
+            return { kind: 'certificate_failed', reason: 'transport_failed', code };
+        }
         const needsBrowserHandoff = crossOriginBrowser || desktopHomeCertificate
             || (Platform.OS !== 'web' && !useApprovedNativeCertificate);
         if (options.automatic && needsBrowserHandoff) {
@@ -706,6 +712,8 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                 const acquiredHome = await acquireAccountServiceAuthTransport({
                     serverIdentityId: resolvedTarget.serverIdentityId,
                     canonicalServerUrl: resolvedTarget.canonicalServerUrl,
+                    certificateScope: 'home',
+                    signal: options.signal,
                 }, options.transport);
                 const readPreparedHandoff = async () => {
                     try {

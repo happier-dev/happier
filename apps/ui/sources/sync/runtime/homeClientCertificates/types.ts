@@ -17,6 +17,8 @@ const homeClientCertificateFailureCodes = [
     'client_certificate_rejected',
     'client_certificate_expired',
     'client_certificate_unavailable',
+    'client_certificate_locked',
+    'client_certificate_revoked',
     'client_certificate_unsupported',
     'client_certificate_import_invalid',
     'client_certificate_import_authentication',
@@ -78,6 +80,11 @@ export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAd
     startEndpoint?(origin: string, bindingId: string): Promise<
         Awaited<ReturnType<HomeCertificateEndpointAdapter['startEndpoint']>> | NativeCertificateFailure
     >;
+    readManagedOrganizationPolicy?(): Promise<string | null>;
+    prepareManagedBinding?(origin: string, reference: string, locked: boolean, policy: string,
+        scope: 'home' | 'accountService'): Promise<HomeCertificateBindingResolution>;
+    readManagedBinding?(origin: string, reference: string, locked: boolean, policy: string,
+        scope: 'home' | 'accountService'): Promise<HomeClientCertificateDisplay | NativeCertificateFailure | null>;
     prepareBinding(origin: string, attempt: string | null): Promise<HomeCertificateBindingResolution>;
     readBinding(origin: string): Promise<HomeClientCertificateDisplay | NativeCertificateFailure | null>;
     choose(origin: string, attempt: string): Promise<NativeCertificateChoice>;
@@ -85,6 +92,7 @@ export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAd
     cancel(origin: string, attempt: string): Promise<void>;
     commitTrial(origin: string, attempt: string): Promise<NativeCertificateCommit>;
     removeBinding(origin: string): Promise<NativeCertificateRemove>;
+    addListener(event: 'managedOrganizationPolicyChanged', listener: () => void): { remove(): void };
     addListener(event: 'bindingChanged', listener: (event: Readonly<{ origin: string }>) => void): { remove(): void };
     addListener(event: 'endpointClosed', listener: (event: Readonly<{ leaseId: string }>) => void): { remove(): void };
 }>;

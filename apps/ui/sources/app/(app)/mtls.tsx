@@ -185,7 +185,10 @@ export default function MtlsCallbackScreen() {
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
-                const acquired = await acquireAccountServiceAuthTransport(readCarrierTarget());
+                const acquired = await acquireAccountServiceAuthTransport({
+                    ...readCarrierTarget(),
+                    certificateScope: 'home',
+                });
                 closeTransport = acquired.close;
                 if (!await ownsContinuation() || currentProfileAddress() !== serverUrl) return;
                 const requestAtTarget = createServerFetchAtEndpoint({

@@ -1,5 +1,6 @@
 import { log } from '@/log';
 import { randomUUID } from '@/platform/randomUUID';
+import { initializeMobileOrganizationPolicy, readOrganizationCertificate } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -109,17 +110,35 @@ export async function prepareHomeClientCertificateEndpoint(
     address: string,
     attempt: HomeCertificateAttempt | null | undefined,
     signal?: AbortSignal,
+    scope: 'home' | 'accountService' = 'home',
 ): Promise<PreparedHomeCertificateEndpoint | null> {
     const origin = resolveHomeClientCertificateOrigin(address);
     const attemptId = origin ? readHomeCertificateAttempt(attempt, origin) : null;
     if (attempt && !attemptId) throw new HomeClientCertificateTransportError('client_certificate_unavailable');
-    if (!origin || !native) {
-        if (attemptId) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
+    if (!origin) return null;
+    throwIfAborted(signal);
+    const policy = initializeMobileOrganizationPolicy();
+    if (policy) await awaitCertificatePreparation(policy, signal);
+    const managed = readOrganizationCertificate(address, scope);
+    if (managed?.locked && attemptId) throw new HomeClientCertificateTransportError('client_certificate_locked');
+    if (!native) {
+        if (managed?.locked || attemptId) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
         return null;
     }
+    const personal = managed?.locked ? null
+        : await awaitCertificatePreparation(native.prepareBinding(origin, attemptId), signal);
+    const binding = managed?.policy != null && !attemptId && (!personal || personal.status === 'unbound')
+        ? await awaitCertificatePreparation(
+            native.prepareManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, scope)
+                ?? Promise.resolve({ status: 'failed', code: 'client_certificate_unavailable' } as const),
+            signal,
+        )
+        : personal;
     throwIfAborted(signal);
-    const binding = await awaitCertificatePreparation(native.prepareBinding(origin, attemptId), signal);
-    throwIfAborted(signal);
+    if (!binding) {
+        if (managed?.locked) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
+        return null;
+    }
     if (binding.status === 'unbound') return null;
     if (binding.status === 'failed') throw new HomeClientCertificateTransportError(binding.code);
     if (!supervisor) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
@@ -137,12 +156,29 @@ export async function prepareHomeClientCertificateEndpoint(
     return { origin, bindingId: binding.bindingId, endpoint };
 }
 
+export function isManagedHomeClientCertificateLocked(origin: string): boolean {
+    return readOrganizationCertificate(origin, 'home')?.locked === true;
+}
+
+export async function readHomeClientCertificateBinding(origin: string) {
+    if (!native) return null;
+    await initializeMobileOrganizationPolicy();
+    const managed = readOrganizationCertificate(origin, 'home');
+    const personal = managed?.locked ? null : await native.readBinding(origin);
+    if (personal || managed?.policy == null) return personal;
+    return native.readManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, 'home')
+        ?? { status: 'failed', code: 'client_certificate_unavailable' } as const;
+}
+
 export async function stageHomeClientCertificateReuse(
     source: PreparedHomeCertificateEndpoint,
     destination: string,
     signal?: AbortSignal,
 ): Promise<Readonly<{ attempt: HomeCertificateAttempt; cancel(): Promise<void> }>> {
     const origin = resolveHomeClientCertificateOrigin(destination);
+    if (isManagedHomeClientCertificateLocked(destination)) {
+        throw new HomeClientCertificateTransportError('client_certificate_locked');
+    }
     if (!origin || origin === source.origin || !native?.stageReuse || !supervisor) {
         throw new HomeClientCertificateTransportError('client_certificate_unavailable');
     }
@@ -174,6 +210,7 @@ export async function commitVerifiedHomeClientCertificate(
     const origin = resolveHomeClientCertificateOrigin(address);
     const attemptId = origin ? readHomeCertificateAttempt(attempt, origin) : null;
     if (!origin || !attemptId || !native) return { code: 'client_certificate_unavailable' };
+    if (isManagedHomeClientCertificateLocked(address)) return { code: 'client_certificate_locked' };
     const result = await native.commitTrial(origin, attemptId);
     if (result.status === 'failed') return { code: result.code };
     await retireChangedBinding(origin, result.previousBindingId, 'recover');

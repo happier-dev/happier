@@ -7,6 +7,7 @@ type CertificateRemedyAction = 'choose_certificate' | 'replace_certificate' | 'r
 export type HomeCertificateRemedy = Readonly<{
     code: HomeClientCertificateFailureCode;
     action: CertificateRemedyAction;
+    locked?: true;
 }>;
 
 export function resolveHomeCertificateRemedy(
@@ -16,6 +17,9 @@ export function resolveHomeCertificateRemedy(
 ): HomeCertificateRemedy | null {
     if (!failure) return null;
     const { code } = failure;
+    const guidance: HomeCertificateRemedy = {
+        code, action: 'certificate_guidance', ...(locked ? { locked: true } : {}),
+    };
     const canChoose = availability === 'native' && !locked;
     switch (code) {
         case 'http_bad_request':
@@ -25,16 +29,19 @@ export function resolveHomeCertificateRemedy(
         case 'client_certificate_unavailable':
         case 'client_certificate_import_invalid':
         case 'client_certificate_import_no_identity':
-            return { code, action: canChoose ? 'choose_certificate' : 'certificate_guidance' };
+            return canChoose ? { code, action: 'choose_certificate' } : guidance;
         case 'client_certificate_expired':
-            return { code, action: canChoose ? 'replace_certificate' : 'certificate_guidance' };
+            return canChoose ? { code, action: 'replace_certificate' } : guidance;
         case 'client_certificate_import_authentication':
-            return { code, action: canChoose ? 'retry_password' : 'certificate_guidance' };
+            return canChoose ? { code, action: 'retry_password' } : guidance;
         case 'client_certificate_proxy_required':
             return { code, action: 'network_guidance' };
         case 'server_certificate_untrusted':
             return { code, action: 'server_trust_guidance' };
+        case 'client_certificate_locked':
+        case 'client_certificate_revoked':
+            return code === 'client_certificate_revoked' && canChoose ? { code, action: 'choose_certificate' } : guidance;
         case 'client_certificate_unsupported':
-            return { code, action: 'certificate_guidance' };
+            return guidance;
     }
 }

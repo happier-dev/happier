@@ -34,8 +34,10 @@ internal object HomeCertificateForwarder {
     if (!supportsScopedTransport) throw ForwarderFailure("client_certificate_unsupported")
     if (!loaded || !initializeNative(context)) throw ForwarderFailure("client_certificate_unavailable")
     val signer = HomeCertificateSigner(identity.key, identity.chain.first().publicKey, onClosed)
+    val schemes = signer.schemes()
+    if (schemes.isEmpty() && signer.requiresUserAuthentication) throw ForwarderFailure("client_certificate_locked")
     val raw = startNative(
-      origin, identity.chain.map { it.encoded }.toTypedArray(), signer.schemes(), identity.chain.first().notAfter.time, signer,
+      origin, identity.chain.map { it.encoded }.toTypedArray(), schemes, identity.chain.first().notAfter.time, signer,
     ) ?: throw ForwarderFailure("client_certificate_unavailable")
     val result = JSONObject(raw)
     if (result.optString("status") == "failed") throw ForwarderFailure(result.getString("code"))

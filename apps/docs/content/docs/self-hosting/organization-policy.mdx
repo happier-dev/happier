@@ -83,6 +83,14 @@ Version 4 accepts a `signInMethod` preference and a `clientCertificate` selector
 
 The CLI and daemon require the locked managed identity before accepting the route, even when a file association is saved. Ask your administrator about supported identity provisioning. Policy inspection reports whether a selector is locked and keeps its reference local.
 
+### Managed phones
+
+Managed phone enrollment is under validation in 0.3 development. To prepare a test device, deliver the Version 4 policy as the `organizationPolicyJson` string in the managed app configuration. Use Android Enterprise app restrictions on Android. On iOS and iPadOS 18.4 or later, use a ManagedApp configuration plist.
+
+For Android, set the certificate `reference` to the KeyChain alias and grant the Happier app access in the same profile. For iOS or iPadOS, provision the identity for the Happier app and use its ManagedApp identifier. Put a separately managed Account Service identity in its own policy entry. Keep certificates and private keys in the operating system's credential store. [Android managed configurations](https://developer.android.com/work/managed-configurations) · [Apple ManagedApp](https://developer.apple.com/documentation/managedapp)
+
+If access is withdrawn or the grant is unavailable, restore the app's authorization through your device management service. A locked selector requires its configured grant. Deployments that require an authenticated proxy or PAC still need a validated managed proxy path.
+
 ## Session defaults
 
 Version 2 adds `sessionDefaults`, with a `values` object and a boolean `locked`. The initial desktop integration applies permission intent on the new-Session screen; other Session-default fields require their owning integrations. For example, this document preselects read-only permission intent for new Claude Code Sessions:

@@ -1,15 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
 
+import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
+import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
 const boundary = vi.hoisted(() => {
     const environment: { scheme: string | undefined } = { scheme: undefined };
@@ -17,9 +22,10 @@ const boundary = vi.hoisted(() => {
         request: vi.fn<RuntimeFetch>(),
         openUrl: vi.fn<(url: string) => Promise<void>>(),
         approvedCertificateOrigin: { current: '' },
+        managed: { raw: null as string | null, changed: undefined as (() => void) | undefined },
         certificatePreparationFailure: { current: null as HomeClientCertificateFailureCode | null },
-        startEndpoint: vi.fn(async (_origin: string, _bindingId: string) => ({
-            handle: 'native-certificate', port: 49_151, capability: 'local-certificate-admission',
+        startEndpoint: vi.fn(async (_origin: string, bindingId: string) => ({
+            handle: bindingId, port: 49_151, capability: bindingId === 'approved' ? 'local-certificate-admission' : bindingId,
         })),
         environment,
     };
@@ -44,6 +50,21 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
             return origin === boundary.approvedCertificateOrigin.current
                 ? { status: 'ready', bindingId: 'approved' }
                 : { status: 'unbound' };
+        },
+        async readManagedOrganizationPolicy() { return boundary.managed.raw; },
+        async readManagedBinding(_origin: string, reference: string, locked: boolean, raw: string) {
+            if (raw !== boundary.managed.raw || reference !== 'home-grant') return null;
+            return { status: 'available', locked, managed: true, label: 'Organisation', issuer: null, expiresAt: null };
+        },
+        async prepareManagedBinding(_origin: string, reference: string, _locked: boolean, raw: string, scope: string) {
+            if (raw === boundary.managed.raw && reference === (scope === 'home' ? 'home-grant' : 'service-grant')) {
+                return { status: 'ready', bindingId: reference };
+            }
+            return { status: 'failed', code: 'client_certificate_unavailable' };
+        },
+        addListener(event: string, listener: () => void) {
+            if (event === 'managedOrganizationPolicyChanged') boundary.managed.changed = listener;
+            return { remove() {} };
         },
         startEndpoint: boundary.startEndpoint,
         async stopEndpoint() {},
@@ -93,8 +114,22 @@ const request = {
 } satisfies WelcomeAuthenticationMethod;
 const credentialTarget = { serverId: 'srv_home_team', serverUrl: 'https://edge.example.test' };
 
+async function setManagedGrants(home?: string) {
+    boundary.managed.raw = home ? JSON.stringify({
+        schemaVersion: 4,
+        organization: 'Example',
+        home: { url: home, locked: true, clientCertificate: { reference: 'home-grant', locked: true } },
+        accountService: { url: `${new URL(home).origin}/account`, locked: true, clientCertificate: { reference: 'service-grant', locked: true } },
+    }) : null;
+    boundary.managed.changed?.();
+    await initializeMobileOrganizationPolicy();
+}
+
+const admissionHeader = 'x-happier-home-client-certificate-admission';
+
 describe('executeHomeAuthentication native mTLS', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        await setManagedGrants();
         boundary.request.mockReset();
         boundary.openUrl.mockReset();
         boundary.environment.scheme = undefined;
@@ -363,6 +398,80 @@ describe('executeHomeAuthentication native mTLS', () => {
         expect(boundary.request).toHaveBeenCalledWith(`${certificateLoopback}/v1/auth/mtls`, expect.anything(), expect.any(Function));
         expect(boundary.openUrl).not.toHaveBeenCalled();
         expect(loginWithCredentials).not.toHaveBeenCalled();
+    });
+
+    it('uses the locked managed grant for native Home sign-in', async () => {
+        await setManagedGrants('https://edge.example.test');
+        boundary.request.mockImplementation(async (input, init) => {
+            expect(new Headers(init?.headers).get(admissionHeader)).toBe('home-grant');
+            switch (String(input)) {
+                case 'http://127.0.0.1:49151/v1/features':
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+                case 'http://127.0.0.1:49151/health':
+                    return Response.json({});
+                default:
+                    expect(String(input)).toBe('http://127.0.0.1:49151/v1/auth/mtls');
+                    return Response.json({ error: 'restore-required' }, { status: 409 });
+            }
+        });
+
+        await expect(executeHomeAuthentication({ request, loginWithCredentials: vi.fn(), returnTo: '/', automatic: true }))
+            .resolves.toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { port: '', expectedOrigin: 'http://127.0.0.1:49151', grant: 'home-grant' },
+        { port: ':8443', expectedOrigin: 'https://home.example.test:8443', grant: null },
+    ])('prepares the Team browser handoff with only the exact Home grant ($expectedOrigin)', async ({ port, expectedOrigin, grant }) => {
+        const home = target.descriptor.canonicalServerUrl;
+        await setManagedGrants(home);
+        await executeHomeAuthentication({
+            request,
+            transport: { runtimeOrigin: home + port },
+            loginWithCredentials: vi.fn(),
+            returnTo: '/teams/team-1/sign-in?target=srv_home_team',
+            teamAdmission: { teamId: 'team-1', invitationToken: 'invitation', origin: 'home' },
+        });
+
+        if (grant) expect(boundary.startEndpoint).toHaveBeenCalledWith(home, grant);
+        else expect(boundary.startEndpoint).not.toHaveBeenCalled();
+        const start = boundary.request.mock.calls.find(([url]) => String(url).endsWith('/v1/auth/mtls/start'));
+        expect(start).toBeDefined();
+        expect(String(start?.[0])).toBe(`${expectedOrigin}/v1/auth/mtls/start`);
+        expect(new Headers(start?.[1]?.headers).get(admissionHeader)).toBe(grant);
+        expect(boundary.openUrl).toHaveBeenCalledWith('https://edge.example.test/v1/auth/mtls/start/browser?reference=opaque');
+    });
+
+    it('carries Home admission into scheduled enrollment after a Home OAuth return', async () => {
+        const service = 'https://oauth-home.example.test';
+        const serverId = 'srv_oauth_managed_home';
+        await seedPersistedHomeProfilesForTests({ profiles: [{
+            id: serverId, serverIdentityId: serverId, serverUrl: service, canonicalServerUrl: service,
+            name: 'OAuth Home', createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+        }], activeServerId: serverId });
+        await setManagedGrants(service);
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account' })), 'base64url')}.signature`;
+        const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(1), 'base64url') };
+        expect(await TokenStorage.setCredentialsForServerUrl(service, { serverId }, credentials)).toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(service, { serverId })).toMatchObject(credentials);
+        boundary.request.mockResolvedValue(Response.json({
+            error: 'recipient_key_unavailable', reason: 'encryption_inconsistent',
+        }, { status: 409 }));
+        const home = { endpointUrl: service, canonicalServerUrl: service, serverId, serverIdentityId: serverId };
+        const close = vi.fn(async () => {});
+        scheduleCreatedAccountPqEnrollment(home, token, async () => {
+            const acquired = await acquireAccountServiceAuthTransport({ ...home, certificateScope: 'home' }, { runtimeOrigin: service });
+            expect(acquired.transport.certificateEndpoint?.bindingId).toBe('home-grant');
+            return { transport: acquired.transport, close: async () => { await acquired.close(); await close(); } };
+        });
+
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+        const patch = boundary.request.mock.calls.find(([url, init]) =>
+            String(url).endsWith('/v1/account/encryption') && init?.method === 'PATCH');
+        expect(patch).toBeDefined();
+        expect(String(patch?.[0])).toBe('http://127.0.0.1:49151/v1/account/encryption');
+        expect(new Headers(patch?.[1]?.headers).get(admissionHeader)).toBe('home-grant');
     });
 
     it('prepares Team mTLS, stores only opaque Team custody, and opens the safe server URL', async () => {

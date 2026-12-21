@@ -481,6 +481,7 @@ function OAuthProviderReturnBody() {
                     ? await acquireAccountServiceAuthTransport({
                         serverIdentityId: ctx.accountContinuation.homeServerIdentityId,
                         canonicalServerUrl: base,
+                        certificateScope: 'home',
                     })
                     : null;
                 if (acquired) closeTransport = acquired.close;
@@ -603,7 +604,7 @@ function OAuthProviderReturnBody() {
                             if (json.accountCreated === true && pqEnrollmentHome) {
                                 const home = pqEnrollmentHome;
                                 scheduleCreatedAccountPqEnrollment(home, String(json.token), ctx.accountContinuation
-                                    ? () => acquireAccountServiceAuthTransport(home)
+                                    ? () => acquireAccountServiceAuthTransport({ ...home, certificateScope: 'home' })
                                     : undefined);
                             }
                             // Only a retained invitation continuation keeps the

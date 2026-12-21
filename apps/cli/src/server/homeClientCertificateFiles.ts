@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { HomeClientCertificateFailureReason } from '@happier-dev/protocol';
+import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 
@@ -65,12 +66,7 @@ export function readProtectedHomeConnectionFailure(error: unknown): HomeClientCe
 }
 
 export function readHomeHttpsOrigin(value: string | URL): string | null {
-  const uri = typeof value === 'string' ? value : value.href;
-  if (!URL.canParse(uri)) return null;
-  const url = new URL(uri);
-  if (url.username || url.password) return null;
-  if (url.protocol === 'wss:') url.protocol = 'https:';
-  return url.protocol === 'https:' ? url.origin : null;
+  return readExplicitServerTlsOrigin(value, true);
 }
 
 export function prepareHomeClientCertificateFiles(

@@ -16,7 +16,8 @@ vi.mock('socket.io-client', async importOriginal =>
 // (credential storage included) is the harness's web one.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'web' } });
+    const runtime = await createReactNativeWebMock({ Platform: { OS: 'web' } });
+    return { ...runtime, Platform: { ...runtime.Platform, get OS() { return device.readsAndroidPolicy ? 'android' : 'web'; } } };
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => {
@@ -35,6 +36,8 @@ vi.mock('@/modal', async () => {
 // removing it. Everything above it (selection, the saved-change owner, the page) runs for real.
 const device = vi.hoisted(() => ({
     bindings: new Map<string, unknown>(),
+    managedPolicy: null as string | null,
+    readsAndroidPolicy: false,
     removed: [] as string[],
     listeners: new Set<(event: { origin: string }) => void>(),
 }));
@@ -42,6 +45,8 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     HomeClientCertificatePasswordInput: null,
     homeClientCertificateNative: {
         async readBinding(origin: string) { return device.bindings.get(origin) ?? null; },
+        async readManagedOrganizationPolicy() { return device.managedPolicy; },
+        async readManagedBinding() { return { status: 'failed', code: 'client_certificate_unavailable' }; },
         async choose() { return { status: 'cancelled' }; },
         async cancel() {},
         async removeBinding(origin: string) {
@@ -79,6 +84,7 @@ beforeEach(async () => {
     routes.resetParams();
     device.bindings.clear();
     device.removed.length = 0;
+    device.managedPolicy = null;
     await home.addHome({ name: 'Harbor', serverUrl: ORIGIN, accountId: null, active: true });
 });
 
@@ -138,5 +144,30 @@ describe('A saved Home’s certificate on this device', () => {
         const screen = await renderHome();
         await vi.waitFor(() => expect(screen.findByTestId('settings.homes.home.header')).not.toBeNull());
         expect(screen.findByTestId(CARD)).toBeNull();
+    });
+
+    it('shows IT recovery and withholds personal certificate actions when a locked grant is absent', async () => {
+        device.managedPolicy = JSON.stringify({
+            schemaVersion: 4,
+            organization: 'Harbor',
+            home: { url: ORIGIN, locked: true, clientCertificate: { reference: 'harbor-managed', locked: true } },
+        });
+        device.bindings.set(ORIGIN, {
+            label: 'Personal certificate', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false,
+        });
+        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        // Observe native configuration as startup does while retaining the mounted harness's storage boundary.
+        device.readsAndroidPolicy = true;
+        try {
+            await initializeMobileOrganizationPolicy?.();
+        } finally {
+            device.readsAndroidPolicy = false;
+        }
+        const screen = await renderHome();
+
+        expect(screen.findByTestId(CARD)).toBeNull();
+        expect(screen.findByTestId('settings.homes.home.certificate.failure')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('homesJourneys.certificate.managedUnavailableBody');
+        expect(screen.findByTestId('settings.homes.home.certificate.choose-another')).toBeNull();
     });
 });

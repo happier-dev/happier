@@ -106,6 +106,7 @@ export async function resolveHomeEnrollmentTransport(
         /** Already verified by the caller's exact Home connection; its owner retains the lease. */
         homeCarrier?: HomeCarrier | null;
         verification?: IrohHomeTunnelVerification;
+        certificateScope?: 'home' | 'accountService';
     }> = {},
 ): Promise<HomeEnrollmentTransportResolution> {
     const canonicalEndpointUrl = approvedApplicationOrigin(descriptor.canonicalServerUrl);
@@ -142,6 +143,7 @@ export async function resolveHomeEnrollmentTransport(
         const acquired = await acquireEligibleHomeCarrier({
             descriptor,
             verification: options.verification ?? { kind: 'enrollment' },
+            ...(options.certificateScope ? { certificateScope: options.certificateScope } : {}),
         });
         if (acquired.kind === 'fail_closed' || acquired.kind === 'unavailable') {
             return {

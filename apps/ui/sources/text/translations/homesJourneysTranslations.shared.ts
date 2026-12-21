@@ -176,6 +176,11 @@ export type HomesJourneysTranslation = Readonly<{
         expiredBody: string;
         unavailableTitle: string;
         unavailableBody: string;
+        lockedTitle: string;
+        lockedBody: string;
+        revokedTitle: string;
+        revokedBody: string;
+        managedUnavailableBody: string;
         unsupportedTitle: string;
         unsupportedBody: string;
         unreadableTitle: string;
@@ -360,6 +365,11 @@ export const en: HomesJourneysTranslation = {
         expiredBody: 'Ask for a new one, then replace it here.',
         unavailableTitle: 'The certificate couldn’t be used',
         unavailableBody: 'Choose it again to carry on.',
+        lockedTitle: 'The client certificate is locked',
+        lockedBody: 'Unlock this device or work profile. If the certificate is still locked, ask your IT administrator for help.',
+        revokedTitle: 'Your organization withdrew the certificate',
+        revokedBody: 'Ask your IT administrator to restore certificate access for this Home.',
+        managedUnavailableBody: 'Ask your IT administrator to check the certificate assigned to this Home.',
         unsupportedTitle: 'This certificate can’t be used here',
         unsupportedBody: 'Ask for a certificate this device supports.',
         unreadableTitle: 'That file can’t be opened',

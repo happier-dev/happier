@@ -1,4 +1,5 @@
 import {
+    getOrganizationPolicyClientCertificateSelector,
     getOrganizationPolicyLock,
     assertOrganizationPolicyEndpointAllowed,
     resolveInstalledOrganizationPolicy,
@@ -6,6 +7,8 @@ import {
     type OrganizationPolicyLoadResult,
     type OrganizationPolicyLock,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { Platform } from 'react-native';
+import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { readWebRuntimeConfig, type HappierWebRuntimeConfig } from '@/sync/runtime/webRuntimeConfig';
 
@@ -14,6 +17,54 @@ let loadedConfig: HappierWebRuntimeConfig | null = null;
 let loadedPolicy: OrganizationPolicyLoadResult = absent;
 let loadedDeniedFeatures: ReadonlySet<string> | null = null;
 let loadedFeatureLock: OrganizationPolicyLock | null = null;
+
+let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
+let mobileRead: Promise<void> | undefined;
+
+/** Native startup establishes managed authority before selecting the first Home. */
+export function initializeMobileOrganizationPolicy(): Promise<void> | undefined {
+    if (mobileRead) return mobileRead;
+    const native = homeClientCertificateNative;
+    if (!native?.readManagedOrganizationPolicy || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
+    const kind = Platform.OS === 'ios' ? 'ios_managed' : 'android_managed';
+    const read = native.readManagedOrganizationPolicy.bind(native);
+
+    function refresh(): void {
+        const observed: Promise<void> = read().then(
+            raw => {
+                if (observed !== mobileRead) return mobileRead;
+                if (mobilePolicy && mobilePolicy.raw === raw && (raw !== null || mobilePolicy.result.status === 'absent')) return;
+                mobilePolicy = { raw, result: resolveInstalledOrganizationPolicy({
+                    file: { status: 'absent' },
+                    mobileManaged: { kind, content: raw === null ? { status: 'absent' } : { status: 'present', raw } },
+                }) };
+            },
+            () => {
+                if (observed !== mobileRead) return mobileRead;
+                mobilePolicy = { raw: null, result: resolveInstalledOrganizationPolicy({
+                    file: { status: 'absent' },
+                    mobileManaged: { kind, content: {
+                        status: 'invalid', error: { path: '$', code: 'managed_policy_unavailable' },
+                    } },
+                }) };
+            },
+        );
+        mobileRead = observed;
+    }
+
+    native.addListener('managedOrganizationPolicyChanged', refresh);
+    refresh();
+    return mobileRead;
+}
+
+/** Keep the observed policy value private to native grant admission. */
+export function readOrganizationCertificate(
+    address: string,
+    scope: 'home' | 'accountService',
+) {
+    const selector = getOrganizationPolicyClientCertificateSelector(readOrganizationPolicy(), scope, address);
+    if (selector) return { ...selector, policy: mobilePolicy?.raw ?? null };
+}
 
 function hasOrganizationPolicyInputs(config: HappierWebRuntimeConfig | null): config is HappierWebRuntimeConfig {
     return config !== null && (
@@ -26,6 +77,7 @@ function hasOrganizationPolicyInputs(config: HappierWebRuntimeConfig | null): co
 
 /** Native startup supplies immutable observations, and the renderer uses the shared policy selector. */
 export function readOrganizationPolicy(): OrganizationPolicyLoadResult {
+    if (mobilePolicy) return mobilePolicy.result;
     const config = readWebRuntimeConfig();
     if (!hasOrganizationPolicyInputs(config)) return absent;
     if (desktopHostKind() !== 'tauri') return absent;

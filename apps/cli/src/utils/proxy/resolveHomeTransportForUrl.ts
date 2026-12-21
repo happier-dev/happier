@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { satisfies } from 'semver';
 import type { CreateHappierSocketParams } from '@happier-dev/sync-client';
+import { getOrganizationPolicyClientCertificateSelector } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import {
   createOriginBoundHttpsAgent, getDirectHttpAgents, getHttpRequestProxyAgent, getHttpsProxyAgent, resolveConnectProxyCredentials,
@@ -93,12 +94,7 @@ export function assertManagedClientCertificateAvailable(
   targetUrl: string,
   scope: 'home' | 'accountService' = 'home',
 ): void {
-  const installed = configuration.organizationPolicy;
-  if (installed.status !== 'loaded' || installed.policy.schemaVersion !== 4) return;
-  const endpoint = installed.policy[scope];
-  if (!endpoint?.clientCertificate?.locked) return;
-  const origin = readHomeHttpsOrigin(targetUrl);
-  if (origin && readHomeHttpsOrigin(endpoint.url) === origin) {
+  if (getOrganizationPolicyClientCertificateSelector(configuration.organizationPolicy, scope, targetUrl)?.locked) {
     // The CLI has no native identity grant for this reference. A file binding cannot satisfy it.
     throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
   }

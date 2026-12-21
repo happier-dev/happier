@@ -189,7 +189,7 @@ export function DirectHomePathPane(props: Readonly<{
     // answered about one, choosing it carries the press on Connect on once by itself.
     const certificateFailure = addressState.kind === 'failed' ? addressState.certificateFailure : undefined;
     const certificateProblem = describeHomeCertificateProblem(
-        resolveHomeCertificateRemedy(certificateFailure, certificate.availability, certificate.binding?.locked),
+        resolveHomeCertificateRemedy(certificateFailure, certificate.availability, certificate.locked),
     );
     const { choose: chooseCertificate } = certificate;
     const resumeAfterCertificate = certificateFailure !== undefined;

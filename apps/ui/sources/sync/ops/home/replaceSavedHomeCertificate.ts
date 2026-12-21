@@ -3,6 +3,7 @@ import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     commitVerifiedHomeClientCertificate,
+    isManagedHomeClientCertificateLocked,
     prepareHomeClientCertificateEndpoint,
     removeHomeClientCertificate,
 } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -20,6 +21,7 @@ function readHomeForCertificateChange(address: string) {
 
 export async function removeSavedHomeCertificate(address: string): Promise<HomeClientCertificateFailure | null> {
     if (!readHomeForCertificateChange(address)) return { code: 'client_certificate_unavailable' };
+    if (isManagedHomeClientCertificateLocked(address)) return { code: 'client_certificate_locked' };
     return await removeHomeClientCertificate(address);
 }
 
