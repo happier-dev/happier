@@ -1256,11 +1256,12 @@ export function createServerFetchAtEndpoint(
         return consumeResponse ? await requestAtEndpoint(context, path, init, options, consumeResponse)
             : await requestAtEndpoint(context, path, init, options);
     }
+    const homeCarrierEndpointId = params.homeCarrier?.endpointId ?? params.certificateEndpoint?.endpoint.leaseId ?? null;
     bindHttpConditionalTransportScope(request, {
         serverId,
         endpointUrl,
         runtimeOrigin,
-        homeCarrierEndpointId: params.homeCarrier?.endpointId ?? null,
+        homeCarrierEndpointId,
     });
     const observation = params.accountEncryptionObservation;
     const matchesObservation = observation && params.credentials && matchesAccountEncryptionObservationCredentials(observation, params.credentials)
@@ -1268,7 +1269,7 @@ export function createServerFetchAtEndpoint(
             || (Boolean(observation.serverId && serverId) && areServerProfileIdentifiersEquivalent(observation.serverId, serverId)))
         && normalizeEndpointBase(observation.endpointUrl) === endpointUrl
         && normalizeEndpointBase(observation.runtimeOrigin) === normalizeEndpointBase(runtimeOrigin)
-        && observation.homeCarrierEndpointId === (params.homeCarrier?.endpointId ?? null);
+        && observation.homeCarrierEndpointId === homeCarrierEndpointId;
     if (!matchesObservation) return request;
     const isCurrent = () => observation.isCurrent() && !params.signal?.aborted && params.isCurrent?.() !== false;
     const assertCurrent = () => {
