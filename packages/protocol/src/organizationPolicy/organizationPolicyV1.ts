@@ -13,6 +13,16 @@ import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivilege.js';
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
+import { AuthProviderIdSchema, normalizeAuthMethodId } from '../auth/providers.js';
+
+const OrganizationPolicyAccountServiceSchema = lazyZodSchema(() => z.strictObject({
+  ...BuildDefaultProfileAccountServiceFieldSchema.shape,
+  locked: z.boolean(),
+}));
+const OrganizationPolicyHomeSchema = lazyZodSchema(() => z.strictObject({
+  url: BuildDefaultProfileHomeFieldSchema.shape.url,
+  locked: z.boolean(),
+}));
 
 export const OrganizationPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: z.literal(1),
@@ -24,14 +34,8 @@ export const OrganizationPolicyV1Schema = lazyZodSchema(() => z.strictObject({
     } catch { return false; }
   }))),
   features: z.optional(z.strictObject({ deny: z.array(z.enum(FEATURE_ID_ENUM)) })),
-  accountService: z.optional(z.strictObject({
-    ...BuildDefaultProfileAccountServiceFieldSchema.shape,
-    locked: z.boolean(),
-  })),
-  home: z.optional(z.strictObject({
-    url: BuildDefaultProfileHomeFieldSchema.shape.url,
-    locked: z.boolean(),
-  })),
+  accountService: z.optional(OrganizationPolicyAccountServiceSchema),
+  home: z.optional(OrganizationPolicyHomeSchema),
   personalHome: z.optional(z.strictObject({
     ...BuildDefaultProfilePersonalHomeFieldSchema.shape,
     locked: z.boolean(),
@@ -59,21 +63,71 @@ export const OrganizationPolicyLimitsV3Schema = lazyZodSchema(() => z.strictObje
 }));
 export type OrganizationPolicyLimitsV3 = Readonly<z.infer<typeof OrganizationPolicyLimitsV3Schema>>;
 
+function enforcePolicyPermissionCeiling() {
+  return z.superRefine<{
+    sessionDefaults?: z.infer<typeof OrganizationPolicySessionDefaultsSchema>;
+    limits?: OrganizationPolicyLimitsV3;
+  }>(({ sessionDefaults, limits }, ctx) => {
+    const ceiling = limits?.permissionCeiling;
+    if (!sessionDefaults?.locked || ceiling === undefined) return;
+    const defaults = Object.values(sessionDefaults.values.permissionModeByAgentTargetKey ?? {});
+    if (defaults.some(requestedMode => !assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok)) {
+      ctx.addIssue({ code: 'custom', path: ['sessionDefaults', 'values', 'permissionModeByAgentTargetKey'], message: 'A locked permission default exceeds the ceiling' });
+    }
+  });
+}
+
 export const OrganizationPolicyV3Schema = lazyZodSchema(() => z.strictObject({
   ...OrganizationPolicyV1Schema.shape,
   schemaVersion: z.literal(3),
   sessionDefaults: z.optional(OrganizationPolicySessionDefaultsSchema),
   limits: z.optional(OrganizationPolicyLimitsV3Schema),
-}).check(z.superRefine(({ sessionDefaults, limits }, ctx) => {
-  const ceiling = limits?.permissionCeiling;
-  if (!sessionDefaults?.locked || ceiling === undefined) return;
-  const defaults = Object.values(sessionDefaults.values.permissionModeByAgentTargetKey ?? {});
-  if (defaults.some(requestedMode => !assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok)) {
-    ctx.addIssue({ code: 'custom', path: ['sessionDefaults', 'values', 'permissionModeByAgentTargetKey'], message: 'A locked permission default exceeds the ceiling' });
-  }
-})));
+}).check(enforcePolicyPermissionCeiling()));
 export type OrganizationPolicyV3 = Readonly<z.infer<typeof OrganizationPolicyV3Schema>>;
-const OrganizationPolicySchema = lazyZodSchema(() => z.discriminatedUnion('schemaVersion', [OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema]));
+
+export const OrganizationPolicySignInMethodSchema = lazyZodSchema(() => AuthProviderIdSchema.check(
+  z.refine(value => normalizeAuthMethodId(value).length > 0),
+));
+export const OrganizationPolicyClientCertificateSelectorSchema = lazyZodSchema(() => z.strictObject({
+  reference: z.string().check(z.refine(value => value.trim().length > 0 && !/[\r\n]/u.test(value))),
+  locked: z.boolean(),
+}));
+type ManagedClientCertificateSelector = z.infer<typeof OrganizationPolicyClientCertificateSelectorSchema>;
+
+function managedEndpointFields() {
+  return {
+    signInMethod: z.optional(OrganizationPolicySignInMethodSchema),
+    clientCertificate: z.optional(OrganizationPolicyClientCertificateSelectorSchema),
+  };
+}
+
+function requireManagedCertificateHttps() {
+  return z.refine<{ url: string; clientCertificate?: ManagedClientCertificateSelector }>(
+    ({ url, clientCertificate }) => !clientCertificate || (URL.canParse(url) && new URL(url).protocol === 'https:'),
+    { path: ['clientCertificate'] },
+  );
+}
+
+export const OrganizationPolicyV4Schema = lazyZodSchema(() => z.strictObject({
+  ...OrganizationPolicyV3Schema.shape,
+  schemaVersion: z.literal(4),
+  home: z.optional(z.strictObject({
+    ...OrganizationPolicyHomeSchema.shape,
+    ...managedEndpointFields(),
+  }).check(requireManagedCertificateHttps())),
+  accountService: z.optional(z.strictObject({
+    ...OrganizationPolicyAccountServiceSchema.shape,
+    ...managedEndpointFields(),
+  }).check(requireManagedCertificateHttps())),
+}).check(enforcePolicyPermissionCeiling()));
+
+const organizationPolicySchemaVersions = [
+  OrganizationPolicyV1Schema, OrganizationPolicyV2Schema, OrganizationPolicyV3Schema, OrganizationPolicyV4Schema,
+] as const;
+const OrganizationPolicySchema = lazyZodSchema(() => z.discriminatedUnion('schemaVersion', organizationPolicySchemaVersions));
+export const OrganizationPolicyVersionSchema = lazyZodSchema(() => z.union(
+  organizationPolicySchemaVersions.map(policy => policy.shape.schemaVersion),
+));
 export type OrganizationPolicy = Readonly<z.infer<typeof OrganizationPolicySchema>>;
 export const OrganizationPolicySourceSchema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['file', 'macos_managed']),
@@ -165,7 +219,7 @@ export function getOrganizationPolicySessionDefaults(result: OrganizationPolicyL
 }
 
 export function getOrganizationPolicyLimits(result: OrganizationPolicyLoadResult): OrganizationPolicyLimitsV3 | undefined {
-  return result.status === 'loaded' && result.policy.schemaVersion === 3 ? result.policy.limits : undefined;
+  return result.status === 'loaded' && 'limits' in result.policy ? result.policy.limits : undefined;
 }
 
 export function getOrganizationPolicyLockedFields(result: OrganizationPolicyLoadResult): OrganizationPolicyLockedField[] {

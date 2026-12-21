@@ -24,7 +24,7 @@ import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
-import { fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { assertManagedClientCertificateAvailable, fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
   getServerProfile,
   setServerProfileEndpointsById,
@@ -328,6 +328,7 @@ async function prepareDaemonHomeIrohTransportOnce(
     superviseReadiness?: boolean;
   }> = {},
 ): Promise<ActiveDaemonHomeTransport> {
+  assertManagedClientCertificateAvailable(resolveServerProfileApiUrl(profile));
   const descriptor = profile.homeConnectionDescriptor;
   let authenticatedHomeServerIdentityId: string | null = null;
   let needsHomeBinding = !descriptor || profile.homeConnectionDescriptorAuthority === 'advisory';

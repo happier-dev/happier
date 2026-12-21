@@ -3,6 +3,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { assertManagedClientCertificateAvailable } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import { createCliAccountServiceSessionOwner } from './cliAccountServiceSession';
 
@@ -23,6 +24,7 @@ export async function resolveCliSelectedAccountServicePresentation(input: Readon
     });
     const selection = await session.readSelection();
     if (!selection) return null;
+    assertManagedClientCertificateAvailable(selection.endpoint, 'accountService');
     const snapshot = await fetchServerFeaturesSnapshot({
       serverUrl: selection.endpoint,
       ...(input.signal ? { signal: input.signal } : {}),

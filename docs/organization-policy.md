@@ -32,6 +32,8 @@ If both sources are absent the Machine is unmanaged. A present unreadable or inv
 
 All versions require a nonempty `organization`. Optional `supportUrl` supplies the organization's support destination. Version 1 retains its shape. Version 2 requires `sessionDefaults: { values, locked }`, whose values use `ManagedSessionDefaultsV1Schema`. Version 3 supports optional `sessionDefaults` and optional Agent/permission `limits`. Unknown fields, feature ids, unsupported versions, malformed URLs, inconsistent relays, and locked permission defaults above the ceiling are invalid.
 
+Version 4 adds the optional `signInMethod` and `clientCertificate` fields to each HTTPS Home or Account Service entry. The CLI and daemon derive the selector's origin from that entry, including its port. A missing locked managed identity blocks the route before file selection and reports `managed_identity_unavailable`. Account Service admission checks its own entry. The reference stays on the Machine and inspection projects only the lock.
+
 For the exact accepted field shapes, use the schema owner rather than maintaining a separate settings catalog here. A complete deployment example appears in the operator guide.
 
 ## Precedence and projection

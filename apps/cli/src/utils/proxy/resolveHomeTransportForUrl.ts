@@ -89,12 +89,28 @@ export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
   return hasScopedHomeCertificateFiles(targetUrl);
 }
 
+export function assertManagedClientCertificateAvailable(
+  targetUrl: string,
+  scope: 'home' | 'accountService' = 'home',
+): void {
+  const installed = configuration.organizationPolicy;
+  if (installed.status !== 'loaded' || installed.policy.schemaVersion !== 4) return;
+  const endpoint = installed.policy[scope];
+  if (!endpoint?.clientCertificate?.locked) return;
+  const origin = readHomeHttpsOrigin(targetUrl);
+  if (origin && readHomeHttpsOrigin(endpoint.url) === origin) {
+    // The CLI has no native identity grant for this reference. A file binding cannot satisfy it.
+    throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
+  }
+}
+
 export async function resolveConfiguredHomeTransportForUrl(
   targetUrl: string,
   signal?: AbortSignal,
   env = process.env,
   recheckFiles = false,
 ) {
+  assertManagedClientCertificateAvailable(targetUrl);
   const association = configuration.homeClientCertificate;
   if (association === undefined) {
     if (activeCertificate) retireCertificateRoutes(activeCertificate.routes);
@@ -157,6 +173,7 @@ export async function resolveConfiguredHomeTransportForUrl(
 }
 
 export async function prepareHomeCertificateTrial(targetUrl: string, files?: HomeClientCertificateFiles) {
+  assertManagedClientCertificateAvailable(targetUrl);
   if (!files || files.origin !== readHomeHttpsOrigin(targetUrl)) return undefined;
   return resolveHomeTransportForUrl({
     targetUrl,

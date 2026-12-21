@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MACOS_ORGANIZATION_POLICY_DOMAIN, MACOS_ORGANIZATION_POLICY_KEY, OrganizationPolicyV3Schema, type OrganizationPolicy } from './organizationPolicyV1.js';
+import { MACOS_ORGANIZATION_POLICY_DOMAIN, MACOS_ORGANIZATION_POLICY_KEY, OrganizationPolicyV4Schema, type OrganizationPolicy } from './organizationPolicyV1.js';
 import { OrganizationPolicyDiagnosticSchema } from './organizationPolicyProjection.js';
 
 export const ORGANIZATION_POLICY_TEMPLATE_FORMATS = ['mobileconfig', 'admx', 'adml'] as const;
@@ -67,6 +67,6 @@ export function serializeOrganizationPolicyTemplates(
 ): OrganizationPolicyTemplatesResult {
   // Windows artifacts require native editor-to-registry evidence for the deployed representation.
   if (format !== 'mobileconfig') return { status: 'unavailable', reason: 'windows_policy_format_unverified' };
-  const document = policy ?? OrganizationPolicyV3Schema.parse({ schemaVersion: 3, organization: 'Example Organization' });
+  const document = policy ?? OrganizationPolicyV4Schema.parse({ schemaVersion: 4, organization: 'Example Organization' });
   return { status: 'ready', documents: [{ fileName: 'happier-policy.mobileconfig', xml: serializeMobileConfig(document) }] };
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { ORGANIZATION_POLICY_CHECK_ACTION_ID } from '../actions/specs/organizationPolicyActionIdsV1.js';
+import { executeOrganizationPolicyAction } from './executeOrganizationPolicyAction.js';
 import * as organizationPolicy from './organizationPolicyV1.js';
 
 const { assertOrganizationPolicyActionAllowed, assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock, getOrganizationPolicySessionDefaults, parseOrganizationPolicyV1 } = organizationPolicy;
@@ -24,6 +26,40 @@ describe('organization policy v1', () => {
     });
     const unlocked = parseOrganizationPolicyV1(JSON.stringify({ ...policy, sessionDefaults: { ...sessionDefaults, locked: false } }));
     expect(getOrganizationPolicySessionDefaults(unlocked)).toMatchObject({ locked: false, values: sessionDefaults.values });
+  });
+
+  it('reads a managed certificate selector for one HTTPS endpoint without disclosing its reference in policy diagnostics', () => {
+    const reference = 'managed-fixture-identity';
+    const policy = {
+      schemaVersion: 4,
+      organization: 'Example',
+      home: {
+        url: 'https://home.example.org/private',
+        locked: true,
+        signInMethod: 'mtls',
+        clientCertificate: { reference, locked: true },
+      },
+      accountService: { url: 'https://accounts.example.org', locked: false },
+    };
+    const raw = JSON.stringify(policy);
+    const installed = () => parseOrganizationPolicyV1(raw);
+    expect(installed()).toMatchObject({ status: 'loaded', policy });
+    const diagnostic = executeOrganizationPolicyAction(ORGANIZATION_POLICY_CHECK_ACTION_ID, {}, installed);
+    expect(diagnostic).toMatchObject({
+      status: 'loaded',
+      policy: {
+        schemaVersion: 4,
+        home: {
+          origin: 'https://home.example.org', locked: true, signInMethod: 'mtls',
+          clientCertificate: { locked: true },
+        },
+        accountService: { origin: 'https://accounts.example.org', locked: false },
+      },
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain(reference);
+
+    const insecureHome = { ...policy.home, url: 'http://localhost:3000' };
+    expect(parseOrganizationPolicyV1(JSON.stringify({ ...policy, home: insecureHome }))).toMatchObject({ status: 'invalid' });
   });
 
   it('refuses invalid sources and unrepresentable or over-ceiling launches with actionable fields', () => {

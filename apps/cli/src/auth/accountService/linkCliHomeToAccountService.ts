@@ -14,7 +14,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
-import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { assertManagedClientCertificateAvailable, fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import {
   createCliAccountServiceSessionOwner,
@@ -131,6 +131,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   ) {
     return { kind: 'failed' };
   }
+  assertManagedClientCertificateAvailable(selection.endpoint, 'accountService');
   let accountServiceCredential: CliAccountServiceRestrictedCredential | null;
   try {
     accountServiceCredential = await session.readCredential(selection);
