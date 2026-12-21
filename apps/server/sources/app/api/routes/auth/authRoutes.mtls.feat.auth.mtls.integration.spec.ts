@@ -134,7 +134,12 @@ describe("authRoutes (mTLS) (integration)", () => {
         const proof = "native-certificate-initiator";
         const proofHash = createHash("sha256").update(proof).digest("hex");
         const query = new URLSearchParams({ proofHash, returnTo: "happier:///mtls" });
-        const start = await app.inject({ url: `/v1/auth/mtls/start?${query}` });
+        const repeatKeyStatements: Array<{ action: string; transactionId: string | undefined }> = [];
+        const stopRepeatKeyObservation = observeSqliteRequests({ before: ({ model, action, transactionId }) => {
+            if (model === "RepeatKey") repeatKeyStatements.push({ action, transactionId });
+        } });
+        const start = await app.inject({ url: `/v1/auth/mtls/start?${query}` }).finally(stopRepeatKeyObservation);
+        expect(repeatKeyStatements).toEqual([{ action: "createOne", transactionId: expect.any(String) }]);
         expect(start.statusCode, start.body).toBe(302);
         const completion = new URL(String(start.headers.location), "https://gateway.example.test");
         expect(completion.pathname).toBe("/home/v1/auth/mtls/complete");

@@ -269,8 +269,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 returnTo,
                 proofHash,
                 ttlMs: mtlsEnv.claimTtlSeconds * 1000,
+                initialStage: "browser_started",
             })));
-            if (!reference || !await beginMtlsBrowserHandoff({ env: requestHomeEnv, reference, returnTo })) {
+            if (!reference || (existing && !await beginMtlsBrowserHandoff({ env: requestHomeEnv, reference, returnTo }))) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 

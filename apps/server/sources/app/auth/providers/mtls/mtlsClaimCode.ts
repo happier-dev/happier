@@ -160,10 +160,11 @@ export async function createMtlsBrowserHandoffInTx(store: Pick<Tx, "repeatKey">,
     proofHash: string;
     ttlMs: number;
     team?: z.infer<typeof MtlsTeamHandoffContextSchema>;
+    initialStage?: "browser_started";
 }>): Promise<string> {
     const value = MtlsBrowserHandoffSchema.parse({
         purpose: "native_mtls_handoff",
-        stage: "prepared",
+        stage: params.initialStage ?? "prepared",
         returnTo: params.returnTo,
         authorization: { ...params.scope, proofHash: params.proofHash },
         securityBinding: resolveMtlsSecurityBinding(params.env),
