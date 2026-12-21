@@ -1033,7 +1033,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
                     pluginId={pluginId}
                     accountLifetime={accountLifetime}
                     facts={facts}
+                    serverId={activeServer.serverId}
                     onOrigin={publishPluginExecutionOrigin}
+                    onWithdraw={projectionPublication.withdrawExecutionOriginReport}
                 />
             ))}
             <PluginSurfaceDestinationNavigationBindingProvider binding={appNavigationBinding}>
@@ -1106,6 +1108,8 @@ const AppShellPluginExecutionOriginSelection = React.memo(function AppShellPlugi
     pluginId: string;
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     facts: PluginUiExecutionOriginCandidateFacts;
+    serverId: string | null;
+    onWithdraw: AppShellPluginUiProjectionPublication['withdrawExecutionOriginReport'];
     onOrigin: (
         pluginId: string,
         accountLifetime: ActiveServerAccountScopeLifetime | null,
@@ -1141,6 +1145,9 @@ const AppShellPluginExecutionOriginSelection = React.memo(function AppShellPlugi
         selectableOriginsRef.current = next;
         return next;
     }, [selection.candidates]);
+    React.useEffect(() => () => {
+        props.onWithdraw(props.pluginId, props.accountLifetime, props.serverId);
+    }, [props.accountLifetime, props.onWithdraw, props.pluginId, props.serverId]);
     React.useEffect(() => {
         props.onOrigin(props.pluginId, props.accountLifetime, origin, selectableOrigins, hasStoredTarget, selection.loading);
     }, [origin, selectableOrigins, hasStoredTarget, selection.loading, props.accountLifetime, props.onOrigin, props.pluginId]);
