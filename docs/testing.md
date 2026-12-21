@@ -229,7 +229,8 @@ prepared workspace executable and yield at the same point. If that executable
 is missing or the command selects an npm package explicitly, the npm launcher
 keeps the write turn. The directly routed `packages/tests` Vitest heartbeat
 wrapper yields at the first test module, after global setup has built its
-dependencies. The broker still reserves disk space, memory and CPU
+dependencies. The routed UI unit script yields before the first shard, after
+browser bundle preparation and test discovery. The broker still reserves disk space, memory and CPU
 through test exit. Watchers, explicit snapshot updates, and download launchers
 keep the write turn.
 

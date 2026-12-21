@@ -336,6 +336,31 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
       await launch(command, 'npx entered', refusesWriter);
     });
 
+    await t.test('UI unit scripts hold the writer for browser preparation and yield before running shards', async () => {
+      const runner = new URL('../../../../ui/scripts/runVitestShards.mjs', import.meta.url);
+      const payload = [process.execPath, '--input-type=module', '-e', `
+        import { runVitestShardRunPlan } from '${runner.href}';
+        import { once } from 'node:events';
+        console.log('vitest entered');
+        await once(process.stdin, 'data');
+        await runVitestShardRunPlan({ plan: [{ shardSpec: '1/1' }], concurrency: 1, startShard() {
+          console.log('shard entered');
+          return { promise: once(process.stdin, 'end').then(() => ({ ok: true, code: 0, signal: null })) };
+        } });
+      `];
+      const args = [pnpm, 'run', '--silent', 'test:unit:local', 'example.test.tsx'];
+      for (const flags of [[], ['--update']]) {
+        await withPayload([...args, ...flags], async (child, lines) => {
+          await refusesWriter();
+          const started = once(lines, 'line');
+          child.stdin.write('start');
+          assert.deepEqual(await started, ['shard entered']);
+          if (flags.length) await refusesWriter();
+          else assert.equal((await probe()).activeCount, 2);
+        }, { payload });
+      }
+    });
+
     await t.test('the core heartbeat keeps the writer through global setup and yields at the first module', async () => {
       const reporter = new URL('../../../../../packages/tests/scripts/vitestHeartbeatReporter.mjs', import.meta.url);
       const payload = [process.execPath, '--input-type=module', '-e', `

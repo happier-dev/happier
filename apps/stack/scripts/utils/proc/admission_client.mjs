@@ -1257,11 +1257,16 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT) {
         if (localVitest || isFiniteDirectVitestCommand(authoredArgs, { forDiskHandoff: true })) {
           await setCommitAdmissionDiskIdle(env, true);
-        } else if (validationPreparation.componentRelativeDir === 'packages/tests'
-          && ['node', 'nodejs'].includes(admissionExecutableName(authoredArgs[0]))
-          && authoredArgs[1] === 'scripts/run-vitest-with-heartbeat.mjs'
-          && finiteVitestArgs(['run', ...authoredArgs.slice(2)], true)) {
-          env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
+        } else {
+          const program = admissionExecutableName(authoredArgs[0]);
+          const component = validationPreparation.componentRelativeDir;
+          const heartbeat = component === 'packages/tests' && ['node', 'nodejs'].includes(program)
+            && authoredArgs[1] === 'scripts/run-vitest-with-heartbeat.mjs';
+          const shards = component === 'apps/ui' && program === 'pnpm' && authoredArgs[1] === 'run'
+            && authoredArgs[2] === '--silent' && authoredArgs[3] === 'test:unit:local';
+          if ((heartbeat || shards) && finiteVitestArgs(['run', ...authoredArgs.slice(shards ? 4 : 2)], true)) {
+            env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
+          }
         }
       }
       payloadStartedAt = Date.now();
