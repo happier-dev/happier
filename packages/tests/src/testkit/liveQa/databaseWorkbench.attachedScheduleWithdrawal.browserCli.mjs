@@ -9,23 +9,29 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 
 import { createAutomationWorkflowRecipeFixture } from '../../../../../apps/server/sources/testkit/automationWorkflowRecipe.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
-import { withHostedTelemetryFixture } from './databaseWorkbench.hostedTelemetryFixture.mjs';
+import { acceptsHostedTelemetryReader, hostedTelemetryProviders, withDatabaseWorkbenchTelemetryFixture } from './databaseWorkbench.telemetryFixture.mjs';
 import { withDatabaseWorkbenchEnvironmentTeam } from './databaseWorkbench.environmentTeam.mjs';
 
 // Run on the matched Home worker with this harness's daemon and App arguments.
 // On a managed Home, pass the Team keeper's exact receipt on stdin when prompted.
-const config = databaseWorkbenchConfiguration({ 'reader-file': { type: 'string' } });
-const marker = 'supabase-omitted-1214';
-const app = new URL('./fixtures/dbwHostedTelemetry/supabase.cjs', import.meta.url);
+const config = databaseWorkbenchConfiguration({
+    'reader-file': { type: 'string' },
+    provider: { type: 'string', default: 'supabase' },
+});
+const provider = config.values.provider;
+const ownServer = provider === 'own';
+assert.ok(ownServer || Object.hasOwn(hostedTelemetryProviders, provider), 'Select the fixture provider');
+const hostedProvider = hostedTelemetryProviders[provider];
+const label = ownServer ? 'Own-server' : hostedProvider.label;
 const report = (step, evidence = {}) => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'], ...evidence }));
 
-async function replay(fixture, databaseUrl) {
+async function replay(fixture, hosted) {
     const { homeId, action, testDir } = fixture;
     await withDatabaseWorkbenchEnvironmentTeam(fixture, {
         report, memberships: [['member', 'member'], ['manager', 'admin']],
     }, async ({ call, mount, retire, teamId, members, principal, machineId }) => {
-        await withHostedTelemetryFixture(fixture, {
-            label: 'Supabase', databaseUrl, app, endpoint: '/postgresql/key-flow', marker, report, sourceOwner: principal,
+        await withDatabaseWorkbenchTelemetryFixture(fixture, {
+            label, hosted, report, sourceOwner: principal,
         }, async ({ sourceId, environmentId, workload }) => {
             const path = `/deployments/${sourceId}`;
             const env = { serverId: homeId, projectSourceId: sourceId, environmentId };
@@ -37,22 +43,30 @@ async function replay(fixture, databaseUrl) {
                 assert.equal(detail.data.environment.id, environmentId);
                 assert.equal(detail.data.environment.capabilities.manage, manage);
             }
-            await mount('owner', async page => {
-                const workloadPage = await page.context().newPage();
-                try {
-                    assert.ok((await workloadPage.goto(new URL('/postgresql/', workload).href, { waitUntil: 'domcontentloaded' }))?.ok());
-                    await workloadPage.getByText(marker, { exact: true }).waitFor();
-                    const [fault, receipt] = await Promise.all([
-                        workloadPage.waitForEvent('pageerror'),
-                        workloadPage.waitForResponse(response => response.url() === new URL('/postgresql/browser-error', workload).href
-                            && response.request().method() === 'POST'),
-                        workloadPage.getByRole('button', { name: 'Refresh arrivals', exact: true }).click(),
-                    ]);
-                    assert.ok(fault.message.includes('SupabaseArrivalUnavailable1218'));
-                    assert.equal(receipt.status(), 204);
-                    await workloadPage.getByText('Exception recorded', { exact: true }).waitFor();
-                } finally { await workloadPage.close(); }
-            });
+            if (ownServer) {
+                for (const [pathname, status] of [['/checkout?fail=1', 500], ['/flush', 200]]) {
+                    const response = await fetch(new URL(pathname, workload));
+                    assert.equal(response.status, status);
+                    await response.arrayBuffer();
+                }
+            } else {
+                await mount('owner', async page => {
+                    const workloadPage = await page.context().newPage();
+                    try {
+                        assert.ok((await workloadPage.goto(new URL('/postgresql/', workload).href, { waitUntil: 'domcontentloaded' }))?.ok());
+                        await workloadPage.getByText(hostedProvider.marker, { exact: true }).waitFor();
+                        const [fault, receipt] = await Promise.all([
+                            workloadPage.waitForEvent('pageerror'),
+                            workloadPage.waitForResponse(response => response.url() === new URL('/postgresql/browser-error', workload).href
+                                && response.request().method() === 'POST'),
+                            workloadPage.getByRole('button', { name: 'Refresh arrivals', exact: true }).click(),
+                        ]);
+                        assert.ok(fault.message.includes(hostedProvider.browserException));
+                        assert.equal(receipt.status(), 204);
+                        await workloadPage.getByText('Exception recorded', { exact: true }).waitFor();
+                    } finally { await workloadPage.close(); }
+                });
+            }
             const byId = (page, id) => page.getByTestId(id).filter({ visible: true }).first();
             const readMemberOptIn = () => mount('member', async (page, open) => {
                 assert.ok((await open(path, { deploymentEnvironment: environmentId, deploymentTab: 'telemetry' }))?.ok());
@@ -157,7 +171,7 @@ async function replay(fixture, databaseUrl) {
                 await denied('manager', 'PATCH', { triggerId: sibling.triggerId, expectedRevision: sibling.revision, enabled: false });
                 assert.deepEqual(await readSet(), [sibling]);
                 await readMemberOptIn();
-                report('D42 attached schedule withdrawal PASS', { environmentId, triggerId, siblingId: sibling.triggerId });
+                report('D42 attached schedule withdrawal PASS', { provider, environmentId, triggerId, siblingId: sibling.triggerId });
             } finally {
                 for (const address of triggers) await retire('authored schedule', async () => {
                     if ((await attached()).some(row => row.triggerId === address.triggerId)) {
@@ -169,12 +183,13 @@ async function replay(fixture, databaseUrl) {
     });
 }
 
-assert.ok(config.values['reader-file'] && isAbsolute(config.values['reader-file']));
+if (!ownServer) assert.ok(config.values['reader-file'] && isAbsolute(config.values['reader-file']));
 if (config.values['check-config']) {
-    report('Schedule replay configuration valid', { app: config.app, home: config.home });
+    report('Schedule replay configuration valid', { app: config.app, home: config.home, provider });
+} else if (ownServer) {
+    await withDatabaseWorkbenchAccount(config, fixture => replay(fixture));
 } else {
     const databaseUrl = (await readFile(config.values['reader-file'], 'utf8')).trim();
-    const address = URL.parse(databaseUrl);
-    assert.ok(address && /^[a-z0-9-]+\.pooler\.supabase\.com$/u.test(address.hostname), 'Use the authorized Supabase reader');
-    await withDatabaseWorkbenchAccount(config, fixture => replay(fixture, databaseUrl));
+    assert.ok(acceptsHostedTelemetryReader(hostedProvider, databaseUrl), `Use the authorized ${label} reader`);
+    await withDatabaseWorkbenchAccount(config, fixture => replay(fixture, { ...hostedProvider, databaseUrl }));
 }

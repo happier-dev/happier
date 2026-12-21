@@ -10,31 +10,16 @@ import { seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { withDatabaseWorkbenchEnvironmentTeam } from './databaseWorkbench.environmentTeam.mjs';
-import { withHostedTelemetryFixture } from './databaseWorkbench.hostedTelemetryFixture.mjs';
+import { acceptsHostedTelemetryReader, hostedKeyFlowEndpoint, hostedTelemetryProviders, withDatabaseWorkbenchTelemetryFixture } from './databaseWorkbench.telemetryFixture.mjs';
 
 // Run on a matched Home worker. Supply the bed and daemon attestation arguments
 // and the selected provider's scoped SQL reader file. On managed Home, pass the Team keeper's
 // exact receipt through stdin when prompted.
 const config = databaseWorkbenchConfiguration({ 'reader-file': { type: 'string' }, provider: { type: 'string' } });
 const report = (step, evidence = {}) => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'], ...evidence }));
-const providers = {
-    neon: {
-        label: 'Neon',
-        app: new URL('./fixtures/dbwHostedTelemetry/neon.cjs', import.meta.url),
-        marker: 'neon-omitted-1214',
-        acceptsReader: address => address.hostname.endsWith('.neon.tech') && address.searchParams.get('sslmode') === 'verify-full',
-    },
-    supabase: {
-        label: 'Supabase',
-        app: new URL('./fixtures/dbwHostedTelemetry/supabase.cjs', import.meta.url),
-        marker: 'supabase-omitted-1214',
-        acceptsReader: address => /^[a-z0-9-]+\.pooler\.supabase\.com$/u.test(address.hostname),
-    },
-};
 const providerId = config.values.provider ?? 'neon';
-assert.ok(Object.hasOwn(providers, providerId), 'Choose neon or supabase');
-const provider = providers[providerId];
-const endpoint = '/postgresql/key-flow';
+assert.ok(Object.hasOwn(hostedTelemetryProviders, providerId), 'Choose neon or supabase');
+const provider = hostedTelemetryProviders[providerId];
 const checkName = `D42 shared ${provider.label} p95`;
 const id = (page, testId) => page.getByTestId(testId).filter({ visible: true }).last();
 const unwrap = reply => reply?.liveExecution?.result ?? reply?.execution?.result ?? reply?.result ?? reply;
@@ -44,7 +29,7 @@ async function saveAndRun(page, open, sourceId, environmentId) {
     await id(page, 'project-deployments.environment.tab:telemetry').click();
     await id(page, 'project-deployments.telemetry.tab:endpoints').click();
     await id(page, 'project-deployments.telemetry.window:day').click();
-    const route = `GET ${endpoint}`;
+    const route = `GET ${hostedKeyFlowEndpoint}`;
     await id(page, `telemetry.capture.endpoint.${route}`).hover();
     await page.getByLabel(`Actions for ${route}`, { exact: true }).last().click();
     await page.getByText(/Add (a )?check/iu).filter({ visible: true }).last().click();
@@ -103,9 +88,9 @@ async function readRetainedAsMember(fixture, member, selector, machineId) {
 
 async function replay(fixture, databaseUrl) {
     const { action, homeId } = fixture;
-    const { label, app, marker } = provider;
+    const { label } = provider;
     await withDatabaseWorkbenchEnvironmentTeam(fixture, { report, memberships: [['member', 'member']] }, async team => {
-        await withHostedTelemetryFixture(fixture, { label, databaseUrl, app, endpoint, marker, report,
+        await withDatabaseWorkbenchTelemetryFixture(fixture, { label, hosted: { ...provider, databaseUrl }, report,
             sourceOwner: team.principal }, async ({ sourceId, environmentId }) => {
             let saved;
             await team.mount('owner', async (page, open) => {
@@ -151,8 +136,7 @@ assert.ok(isAbsolute(config.values['reader-file'] ?? ''), 'Pass the scoped SQL r
 if (config.values['check-config']) report('configuration-ok');
 else {
     const databaseUrl = (await readFile(config.values['reader-file'], 'utf8')).trim();
-    const address = URL.parse(databaseUrl);
-    assert.ok(address?.protocol === 'postgresql:' && provider.acceptsReader(address),
+    assert.ok(acceptsHostedTelemetryReader(provider, databaseUrl),
         `Use the authorized TLS-verified ${provider.label} reader`);
     await withDatabaseWorkbenchAccount(config, fixture => replay(fixture, databaseUrl));
 }

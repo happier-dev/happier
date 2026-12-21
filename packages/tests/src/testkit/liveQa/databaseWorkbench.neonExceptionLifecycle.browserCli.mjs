@@ -10,19 +10,19 @@ import { TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } fr
 import { TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS } from '../../../../plugins/telemetry/src/exceptions/sourceActions.ts';
 import { waitFor } from '../timing.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
-import { withHostedTelemetryFixture } from './databaseWorkbench.hostedTelemetryFixture.mjs';
+import { acceptsHostedTelemetryReader, hostedTelemetryProviders, withDatabaseWorkbenchTelemetryFixture } from './databaseWorkbench.telemetryFixture.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
 // Run on the paired Home worker. Supply the bed and daemon attestation arguments
 // accepted by databaseWorkbenchConfiguration and --reader-file=/absolute/private/file.
 // Seed the disposable Neon `public.dbw_invoices` fixture with id 2 and the marker.
+const { neon } = hostedTelemetryProviders;
 const config = databaseWorkbenchConfiguration({
     'reader-file': { type: 'string' },
-    marker: { type: 'string', default: 'neon-omitted-1214' },
+    marker: { type: 'string', default: neon.marker },
 });
 const report = (step, evidence = {}) => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'], ...evidence }));
-const title = 'NeonArrivalUnavailable1218';
-const asset = new URL('./fixtures/dbwHostedTelemetry/neon.cjs', import.meta.url);
+const title = neon.browserException;
 
 async function replay(fixture, databaseUrl) {
     const { action, browserStep } = fixture;
@@ -42,8 +42,8 @@ async function replay(fixture, databaseUrl) {
             && row.snapshot.scopeUnitId === environmentId && row.snapshot.title.includes(title));
     };
     const { marker } = config.values;
-    await withHostedTelemetryFixture(fixture, {
-        label: 'Neon', databaseUrl, app: asset, endpoint: '/postgresql/key-flow', marker, report,
+    await withDatabaseWorkbenchTelemetryFixture(fixture, {
+        label: neon.label, hosted: { ...neon, databaseUrl, marker }, report,
     }, async ({ sourceId, environmentId, workload }) => {
         assert.equal(await scan(environmentId), undefined, 'The fixture starts without the selected issue');
         await browserStep(async (page, open) => {
@@ -136,10 +136,6 @@ assert.ok(isAbsolute(config.values['reader-file'] ?? ''), 'Pass the scoped Neon 
 if (config.values['check-config']) report('configuration-ok');
 else {
     const databaseUrl = (await readFile(config.values['reader-file'], 'utf8')).trim();
-    const valid = URL.canParse(databaseUrl) && (() => {
-        const url = new URL(databaseUrl);
-        return url.protocol === 'postgresql:' && url.hostname.endsWith('.neon.tech') && url.searchParams.get('sslmode') === 'verify-full';
-    })();
-    assert.ok(valid, 'The reader file needs a verified TLS Neon connection');
+    assert.ok(acceptsHostedTelemetryReader(neon, databaseUrl), 'The reader file needs a verified TLS Neon connection');
     await withDatabaseWorkbenchAccount(config, fixture => replay(fixture, databaseUrl));
 }
