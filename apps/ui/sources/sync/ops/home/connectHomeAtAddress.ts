@@ -300,7 +300,7 @@ async function connectAtPreparedAddress(
                     return { kind: 'unreachable', remediation: null };
                 }
                 if (canonicalChanged) {
-                    await saveVerifiedCertificates(input, enteredUrl, certificates.advertised);
+                    await saveVerifiedCertificates(input, enteredUrl, certificates);
                     const profile = await adoptHomeProfileWithCredentials({
                         descriptor: descriptor ?? { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: learnedIdentity },
                         credentials,
@@ -316,7 +316,7 @@ async function connectAtPreparedAddress(
             if (canonicalChanged && existing.homeConnectionDescriptor) return { kind: 'unreachable', remediation: null };
         }
     }
-    await saveVerifiedCertificates(input, enteredUrl, certificates.advertised);
+    await saveVerifiedCertificates(input, enteredUrl, certificates);
     const saved = await adoptHomeProfile({
         descriptor: existing?.homeConnectionDescriptor ?? advisoryDescriptor ?? {
             serverUrl: canonicalServerUrl,
@@ -328,7 +328,7 @@ async function connectAtPreparedAddress(
         preserveUserLabel: true,
         ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
         ...(addressSelection ? { addressSelection } : {}),
-    });
+    }, input.signal);
     // The admitted endpoint already returned a public feature snapshot. Share it with
     // the profile's consumers only when they will use that same endpoint.
     if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
@@ -406,15 +406,19 @@ async function verifyAdvertisedHomeAddress(
 async function saveVerifiedCertificates(
     input: ConnectHomeAtAddressInput,
     enteredUrl: string,
-    advertised: HomeAddressCertificateTrials['advertised'],
+    certificates: HomeAddressCertificateTrials,
 ): Promise<void> {
     throwIfAborted(input.signal);
     if (input.certificateAttempt) {
         const failure = await commitVerifiedHomeClientCertificate(enteredUrl, input.certificateAttempt);
         if (failure) throw new HomeClientCertificateTransportError(failure.code);
+        throwIfAborted(input.signal);
     }
-    if (advertised) {
-        const failure = await commitVerifiedHomeClientCertificate(advertised.address, advertised.attempt);
+    if (certificates.advertised) {
+        const { address, attempt } = certificates.advertised;
+        const failure = await commitVerifiedHomeClientCertificate(address, attempt);
         if (failure) throw new HomeClientCertificateTransportError(failure.code);
+        certificates.advertised = null;
+        throwIfAborted(input.signal);
     }
 }

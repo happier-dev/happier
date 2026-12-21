@@ -24,6 +24,7 @@ import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnect
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyActionAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export type ServerProfileSource =
     | 'manual' | 'qr' | 'account-directory' | 'desktop-personal-home' | 'legacy'
@@ -2559,8 +2560,11 @@ function adoptHomeProfileWithOptionsUnlocked(
     return updated;
 }
 
-export async function adoptHomeProfile(params: HomeProfileAdoptionParams): Promise<ServerProfile> {
-    return await withPersistedStateMutation(() => adoptHomeProfileWithOptionsUnlocked(params));
+export async function adoptHomeProfile(params: HomeProfileAdoptionParams, signal?: AbortSignal): Promise<ServerProfile> {
+    return await withPersistedStateMutation(() => {
+        throwIfAborted(signal);
+        return adoptHomeProfileWithOptionsUnlocked(params);
+    });
 }
 
 /** Used only by a composition that already owns the shared Home mutation authority. */

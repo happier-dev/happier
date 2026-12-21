@@ -242,6 +242,55 @@ describe('connectHomeAtAddress', () => {
         }
     });
 
+    it('leaves the Home unsaved when the address changes during a native certificate commit', async () => {
+        const controller = new AbortController();
+        const commitEntered = Promise.withResolvers<void>();
+        const finishCommit = Promise.withResolvers<void>();
+        vi.doMock('@/sync/runtime/homeClientCertificates/native', () => ({
+            homeClientCertificateNative: {
+                async choose() {
+                    return { status: 'selected', binding: {
+                        label: 'Selected certificate', issuer: 'Fixture CA', expiresAt: null,
+                        status: 'available', managed: false, locked: false,
+                    } };
+                },
+                async prepareBinding() { return { status: 'ready', bindingId: 'trial-binding' }; },
+                async startEndpoint() { return { handle: 'trial-listener', port: 49151, capability: 'local-only' }; },
+                async isEndpointListening() { return true; },
+                async stopEndpoint() {},
+                async commitTrial() {
+                    commitEntered.resolve();
+                    await finishCommit.promise;
+                    return { status: 'committed', previousBindingId: null };
+                },
+            },
+        }));
+        try {
+            const { operation, before, profileFacts } = await owner();
+            const { createHomeClientCertificateSelection } = await import('@/sync/runtime/homeClientCertificates/selection');
+            const selection = createHomeClientCertificateSelection({
+                origin: enteredUrl,
+                mode: 'connect',
+                nextAttemptId: () => 'trial',
+                native: (await import('@/sync/runtime/homeClientCertificates/native')).homeClientCertificateNative!,
+            });
+            await expect(selection.choose()).resolves.toBe('selected');
+            const pending = operation.connectHomeAtAddress({
+                ...input({ signal: controller.signal, confirmCanonicalUrl: async () => false }),
+                certificateAttempt: selection.getSnapshot().certificateAttempt,
+            });
+            const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            await commitEntered.promise;
+            controller.abort();
+            finishCommit.resolve();
+            await rejected;
+            expect(profileFacts()).toEqual(before);
+        } finally {
+            finishCommit.resolve();
+            vi.doUnmock('@/sync/runtime/homeClientCertificates/native');
+        }
+    });
+
     it('rejects an invalid address without probing or saving', async () => {
         const { operation, before, profileFacts } = await owner();
         expect(await operation.connectHomeAtAddress(input({ serverUrl: 'ftp://home.example.test' })))

@@ -103,6 +103,44 @@ describe('Direct Home address outcome', () => {
         await screen.unmount();
     });
 
+    it('only supersedes Connect when the edited transport origin changes', async () => {
+        let signal: AbortSignal | null | undefined;
+        let finishFeatures!: (response: Response) => void;
+        const pendingFeatures = new Promise<Response>(resolve => { finishFeatures = resolve; });
+        network.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+            if (String(url).endsWith('/health')) return new Response('{}', { status: 200 });
+            if (String(url).endsWith('/v1/features')) {
+                signal = init?.signal;
+                return pendingFeatures;
+            }
+            throw new Error(`Unexpected request: ${String(url)}`);
+        });
+        const onHomeConnected = vi.fn();
+        const screen = await renderScreen(<DirectHomePathPane
+            initialAddress="https://changing-home.example.test"
+            onHomeConnected={onHomeConnected}
+            onLeave={() => {}}
+        />);
+        try {
+            await screen.pressByTestIdAsync('already-use-happier.home-connect');
+            await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+
+            await act(async () => screen.changeTextByTestId(
+                'already-use-happier.home-address', 'https://changing-home.example.test:443/path',
+            ));
+            expect(signal?.aborted).toBe(false);
+
+            await act(async () => screen.changeTextByTestId(
+                'already-use-happier.home-address', 'https://changing-home.example.test:8443/path',
+            ));
+            expect(signal?.aborted).toBe(true);
+        } finally {
+            finishFeatures(new Response(null, { status: 404 }));
+            await screen.unmount();
+        }
+        expect(onHomeConnected).not.toHaveBeenCalled();
+    });
+
     it('connects a Directory-capable Home with disabled sign-in delegation', async () => {
         vi.stubGlobal('location', { protocol: 'https:' });
         const base = createRootLayoutFeaturesResponse();

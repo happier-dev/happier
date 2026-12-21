@@ -16,6 +16,7 @@ import type { EndpointReachabilityRemediation } from '@/components/serverReachab
 import { ServerReachabilityRemediationCard } from '@/components/settings/server/sections/ServerReachabilityRemediationCard';
 import { useEndpointReachabilityRemediationController } from '@/components/settings/server/hooks/useEndpointReachabilityRemediationController';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -44,6 +45,11 @@ import type { HomeClientCertificateFailure } from '@/hooks/home/useHomeClientCer
 
 const LINK_LABEL_ID = 'already-use-happier-home-link-label';
 const ADDRESS_LABEL_ID = 'already-use-happier-home-address-label';
+
+function homeAddressOrigin(address: string): string | null {
+    const canonical = canonicalizeServerUrl(address);
+    return canonical ? new URL(canonical).origin : null;
+}
 
 type AddressState =
     | Readonly<{ kind: 'idle' }>
@@ -87,10 +93,22 @@ export function DirectHomePathPane(props: Readonly<{
     const [address, setAddress] = React.useState(props.initialAddress ?? '');
     const [addressState, setAddressState] = React.useState<AddressState>({ kind: 'idle' });
     const { certificate, connect: connectAddress, ready } = useHomeAddressConnection({ manualCertificateAddress: address });
-    const attemptRef = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => attemptRef.current?.abort(), []);
+    const attemptRef = React.useRef<Readonly<{ controller: AbortController; origin: string | null }> | null>(null);
+    React.useEffect(() => () => attemptRef.current?.controller.abort(), []);
 
-    const { onLeave, onHomeConnected } = props;
+    const { onLeave, onHomeConnected, onAddressChange } = props;
+    const changeAddress = React.useCallback((value: string) => {
+        const attempt = attemptRef.current;
+        if (attempt && attempt.origin !== homeAddressOrigin(value)) {
+            attemptRef.current = null;
+            attempt.controller.abort();
+            setAddressState({ kind: 'idle' });
+        } else {
+            setAddressState(current => current.kind === 'failed' ? { kind: 'idle' } : current);
+        }
+        setAddress(value);
+        onAddressChange?.(value);
+    }, [onAddressChange]);
     const leaveFor = React.useCallback((href: string, tag: string) => {
         onLeave();
         const navigation = runGuardedNavigation(() => router.push(href as never));
@@ -105,9 +123,9 @@ export function DirectHomePathPane(props: Readonly<{
 
     const connect = React.useCallback(async (requestedAddress = address) => {
         if (!ready) return;
-        attemptRef.current?.abort();
+        attemptRef.current?.controller.abort();
         const controller = new AbortController();
-        attemptRef.current = controller;
+        attemptRef.current = { controller, origin: homeAddressOrigin(requestedAddress) };
         setAddressState({ kind: 'connecting' });
         let result: ConnectHomeAtAddressResult;
         try {
@@ -133,6 +151,8 @@ export function DirectHomePathPane(props: Readonly<{
                 remediation: null,
             });
             return;
+        } finally {
+            if (attemptRef.current?.controller === controller) attemptRef.current = null;
         }
         if (controller.signal.aborted) return;
         const message = homeConnectFailureMessage(result);
@@ -235,11 +255,7 @@ export function DirectHomePathPane(props: Readonly<{
                     <FieldTextInput
                         testID="already-use-happier.home-address"
                         value={address}
-                        onChangeText={(value) => {
-                            setAddress(value);
-                            props.onAddressChange?.(value);
-                            if (addressState.kind === 'failed') setAddressState({ kind: 'idle' });
-                        }}
+                        onChangeText={changeAddress}
                         accessibilityLabel={t('addFlows.linkOrAddressLabel')}
                         placeholder={t('addFlows.linkOrAddressPlaceholder')}
                         autoCapitalize="none"
@@ -324,11 +340,7 @@ export function DirectHomePathPane(props: Readonly<{
                             <FieldTextInput
                                 testID="already-use-happier.home-address"
                                 value={address}
-                                onChangeText={(value) => {
-                                    setAddress(value);
-                                    props.onAddressChange?.(value);
-                                    if (addressState.kind === 'failed') setAddressState({ kind: 'idle' });
-                                }}
+                                onChangeText={changeAddress}
                                 accessibilityLabel={t('homesJourneys.byAddressLabel')}
                                 placeholder={t('homesJourneys.homeAddressPlaceholder')}
                                 autoCapitalize="none"
@@ -382,11 +394,7 @@ export function DirectHomePathPane(props: Readonly<{
                     <FieldTextInput
                         testID="already-use-happier.home-address"
                         value={address}
-                        onChangeText={(value) => {
-                            setAddress(value);
-                            props.onAddressChange?.(value);
-                            if (addressState.kind === 'failed') setAddressState({ kind: 'idle' });
-                        }}
+                        onChangeText={changeAddress}
                         accessibilityLabel={t('homesJourneys.byAddressLabel')}
                         accessibilityLabelledBy={isStep ? undefined : ADDRESS_LABEL_ID}
                         placeholder={t('homesJourneys.homeAddressPlaceholder')}
