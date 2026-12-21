@@ -131,7 +131,7 @@ export function declareMachineMcpEvents(input: Readonly<{
             ...(hasHistoryGapRecovery ? { [DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID]: {
                 title: 'Acknowledge an MCP event history gap',
                 execution: { target: 'daemon' } as const,
-                surfaces: ['plugin', 'agent', 'mcp', 'cli'] as const,
+                surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'] as const,
                 placementBindings: [] as const,
                 dangerLevel: 'writesRemote' as const,
                 confirmation: {

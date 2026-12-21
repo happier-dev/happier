@@ -10,6 +10,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
   AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
@@ -2174,8 +2175,22 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, agent))
           .resolves.toMatchObject({ ok: true, result: { kind: 'baselined' } });
       } else {
-        await expect(invoke(selector, admittedRequester(accountId, true)))
-          .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+        const person = {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: 'fixture-home', actionRequestId: 'socket-history-gap-recovery',
+          ...admittedRequester(accountId, true),
+        } satisfies ActionExecutorContext;
+        const review = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, person);
+        expect(review).toMatchObject({
+          ok: false, errorCode: 'action_interactive_review_required',
+          details: { reviewDigest: expect.any(String) },
+        });
+        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+        if (review.ok) throw new Error('The previous gap must remain visible until the person confirms');
+        const { reviewDigest } = review.details as { reviewDigest: string };
+        const confirmed = bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, request, person, reviewDigest);
+        await expect(executor.execute(ACTION_INVOKE_ACTION_ID_V1, request, confirmed))
+          .resolves.toMatchObject({ ok: true, result: { kind: 'baselined' } });
       }
       expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
       expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
