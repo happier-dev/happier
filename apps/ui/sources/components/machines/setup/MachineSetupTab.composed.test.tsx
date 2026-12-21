@@ -895,7 +895,7 @@ async function answerSetupApplyAuthorization(home: string, token: string) {
 }
 
 describe('Machine → Setup tab (P-M1)', () => {
-  it.each(['running', 'succeeded', 'absent', 'different request'] as const)(
+  it.each(['running', 'succeeded', 'absent', 'different request', 'refused'] as const)(
     'reconciles an unacknowledged Apply against the exact admitted operation (%s)', async retained => {
       const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
       actionOperationStore.reset();
@@ -922,11 +922,21 @@ describe('Machine → Setup tab (P-M1)', () => {
       const account = await captureLazyActionAccountContext(home);
       onTestFinished(() => account.dispose());
       await answerSetupApplyAuthorization(home, account.credentials.token);
+      const refusal = {
+        ok: false as const,
+        errorCode: 'template_domain_required',
+        error: 'template_domain_required',
+        details: { key: 'SERVICE_URL_ADMIN' },
+        effectAttempted: false,
+      };
       harness.answer(home, '/v1/actions/machines.setup.apply', { select: input => {
         const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
         const request = ExternalActionRequestEnvelopeV1Schema.parse(authorization.success ? authorization.data.envelope : input);
         expect(request.target).toEqual({ kind: 'machine', machineId: 'devbox' });
         requestId = request.requestId;
+        if (retained === 'refused') return { body: ExternalActionResponseEnvelopeV1Schema.parse({
+          v: 1, actionId, requestId, execution: { ...refusal, requestId },
+        }) };
         return { dispatchThenFail: true };
       } });
       const reads: unknown[] = [];
@@ -966,6 +976,13 @@ describe('Machine → Setup tab (P-M1)', () => {
       await act(async () => { await hook.getCurrent().apply(); });
       expect(requestId).toEqual(expect.any(String));
       expect(harness.requests.filter(request => request.path === '/v1/actions/machines.setup.apply')).toHaveLength(1);
+      if (retained === 'refused') {
+        expect(hook.getCurrent().failure).toMatchObject({
+          during: 'apply', code: refusal.errorCode, failure: { ...refusal, requestId },
+        });
+        expect(reads).toEqual([]);
+        return;
+      }
       if (retained === 'running' || retained === 'succeeded') {
         expect(hook.getCurrent().failure).toBeNull();
         await waitForHomeGovernance(() => expect(hook.getCurrent().operation?.snapshot).toMatchObject({

@@ -431,8 +431,8 @@ export function useMachineSetup(
     setPending('apply');
     setFailure(null);
     // A run that fails or is declined goes back to the tab: the next try reads the Plan again.
-    const settleFailed = (code: string) => {
-      setFailure({ code, during: 'apply' });
+    const settleFailed = (code: string, failure?: ActionExecuteFailure) => {
+      setFailure({ code, during: 'apply', ...(failure ? { failure } : {}) });
       setReview(null);
       setPending(null);
     };
@@ -446,9 +446,9 @@ export function useMachineSetup(
               prepared: { ...prepared, input: prepared.input },
             });
       if (!binding.isCurrent()) return;
+      if (!result.ok)
+        return settleFailed(homeDomainFailureCode(homeDomainFailureFromActionFailure(result)), result);
       const outcome = classifyHomeActionOutcome(result);
-      if (outcome.kind === 'failed')
-        return settleFailed(homeDomainFailureCode(outcome.failure));
       if (outcome.kind === 'approval_pending') {
         approval.requestApproval(
           createActionApprovalContinuation({
@@ -462,7 +462,7 @@ export function useMachineSetup(
         );
         return;
       }
-      opened(actionId, outcome.result, reviewedSteps);
+      if (outcome.kind === 'completed') opened(actionId, outcome.result, reviewedSteps);
     } catch {
       if (binding.isCurrent()) settleFailed('managed_request_failed');
     }
