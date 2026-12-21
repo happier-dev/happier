@@ -1649,9 +1649,31 @@ export async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, inp
 export async function applyArtifactPublicationGrantsInTx(tx: Tx, input: Readonly<{
     artifactId: string; actorAccountId: string; publicationGrants: ArtifactMutationAdmission['publicationGrants'];
 }>): Promise<void> {
-    const grants = input.publicationGrants.filter(grant =>
-        !(grant.principal.kind === 'account' && grant.principal.accountId === input.actorAccountId));
-    if (grants.length === 0) return;
+    const foldedByKey = new Map<string, {
+        principal: ArtifactAccessGrantSetStorageInputV1['principal'];
+        accessLevel: ArtifactAccessGrantSetStorageInputV1['accessLevel'];
+        requiredByTeamPolicy: boolean;
+    }>();
+    for (const grant of input.publicationGrants) {
+        const principal = grant.principal;
+        if (principal.kind === 'account' && principal.accountId === input.actorAccountId) continue;
+        const key = principal.kind === 'account' ? `account:${principal.accountId}`
+            : principal.kind === 'team' ? `team:${principal.teamId}`
+                : `group:${principal.groupId}`;
+        const previous = foldedByKey.get(key);
+        if (previous) {
+            previous.accessLevel = grant.accessLevel;
+            if (grant.requiredByTeamPolicy === true) previous.requiredByTeamPolicy = true;
+        } else {
+            foldedByKey.set(key, {
+                principal,
+                accessLevel: grant.accessLevel,
+                requiredByTeamPolicy: grant.requiredByTeamPolicy === true,
+            });
+        }
+    }
+    if (foldedByKey.size === 0) return;
+
     const existing = await tx.artifactGrant.findMany({
         where: { artifactId: input.artifactId },
         select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true, accessLevel: true, requiredByTeamPolicy: true },
@@ -1663,30 +1685,89 @@ export async function applyArtifactPublicationGrantsInTx(tx: Tx, input: Readonly
                 : `group:${row.teamGroupId}`;
         existingByKey.set(key, { accessLevel: row.accessLevel, requiredByTeamPolicy: row.requiredByTeamPolicy });
     }
-    for (const grant of grants) {
-        const principal = grant.principal;
-        const key = principal.kind === 'account' ? `account:${principal.accountId}`
-            : principal.kind === 'team' ? `team:${principal.teamId}`
-                : `group:${principal.groupId}`;
+
+    const inserts: {
+        artifactId: string;
+        principalKind: 'account' | 'team' | 'group';
+        accountId: string | null;
+        teamId: string | null;
+        teamGroupId: string | null;
+        accessLevel: ArtifactAccessGrantSetStorageInputV1['accessLevel'];
+        createdByAccountId: string;
+        requiredByTeamPolicy: boolean;
+    }[] = [];
+    const updateBuckets = new Map<string, {
+        kind: 'account' | 'team' | 'group';
+        ids: string[];
+        data: {
+            accessLevel?: ArtifactAccessGrantSetStorageInputV1['accessLevel'];
+            requiredByTeamPolicy?: true;
+            createdByAccountId: string;
+        };
+    }>();
+
+    for (const [key, grant] of foldedByKey) {
         const previous = existingByKey.get(key) ?? null;
-        if (previous?.accessLevel === grant.accessLevel
-            && !(grant.requiredByTeamPolicy === true && previous.requiredByTeamPolicy !== true)) continue;
-        const nextRequiredByTeamPolicy = grant.requiredByTeamPolicy === true ? true : (previous?.requiredByTeamPolicy ?? false);
-        existingByKey.set(key, { accessLevel: grant.accessLevel, requiredByTeamPolicy: nextRequiredByTeamPolicy });
-        const data = { accessLevel: grant.accessLevel, createdByAccountId: input.actorAccountId,
-            ...(grant.requiredByTeamPolicy === true ? { requiredByTeamPolicy: true } : {}) };
-        if (principal.kind === 'account') {
-            const where = { artifactId_accountId: { artifactId: input.artifactId, accountId: principal.accountId } };
-            await tx.artifactGrant.upsert({ where: { ...where, principalKind: 'account' },
-                create: { principalKind: 'account', artifactId: input.artifactId, accountId: principal.accountId, ...data }, update: data });
-        } else if (principal.kind === 'team') {
-            const where = { artifactId_teamId: { artifactId: input.artifactId, teamId: principal.teamId } };
-            await tx.artifactGrant.upsert({ where: { ...where, principalKind: 'team' },
-                create: { principalKind: 'team', artifactId: input.artifactId, teamId: principal.teamId, ...data }, update: data });
+        const principal = grant.principal;
+        if (!previous) {
+            inserts.push({
+                artifactId: input.artifactId,
+                principalKind: principal.kind,
+                accountId: principal.kind === 'account' ? principal.accountId : null,
+                teamId: principal.kind === 'team' ? principal.teamId : null,
+                teamGroupId: principal.kind === 'group' ? principal.groupId : null,
+                accessLevel: grant.accessLevel,
+                createdByAccountId: input.actorAccountId,
+                requiredByTeamPolicy: grant.requiredByTeamPolicy,
+            });
+            continue;
+        }
+        const accessLevelChanged = previous.accessLevel !== grant.accessLevel;
+        const requiredChanged = grant.requiredByTeamPolicy && !previous.requiredByTeamPolicy;
+        if (!accessLevelChanged && !requiredChanged) continue;
+        const principalId = principal.kind === 'account' ? principal.accountId
+            : principal.kind === 'team' ? principal.teamId : principal.groupId;
+        const bucketKey = `${principal.kind}:${accessLevelChanged ? grant.accessLevel : ''}:${requiredChanged ? '1' : '0'}`;
+        const existingBucket = updateBuckets.get(bucketKey);
+        if (existingBucket) {
+            existingBucket.ids.push(principalId);
         } else {
-            const where = { artifactId_teamGroupId: { artifactId: input.artifactId, teamGroupId: principal.groupId } };
-            await tx.artifactGrant.upsert({ where: { ...where, principalKind: 'group' },
-                create: { principalKind: 'group', artifactId: input.artifactId, teamGroupId: principal.groupId, ...data }, update: data });
+            updateBuckets.set(bucketKey, {
+                kind: principal.kind,
+                ids: [principalId],
+                data: {
+                    ...(accessLevelChanged ? { accessLevel: grant.accessLevel } : {}),
+                    ...(requiredChanged ? { requiredByTeamPolicy: true } : {}),
+                    createdByAccountId: input.actorAccountId,
+                },
+            });
+        }
+    }
+
+    if (inserts.length > 0) {
+        for (const chunk of portableQueryChunks({ values: inserts, bindingsPerValue: 10 })) {
+            await tx.artifactGrant.createMany({ data: [...chunk] });
+        }
+    }
+
+    for (const bucket of updateBuckets.values()) {
+        for (const chunk of portableQueryChunks({ values: bucket.ids, bindingsPerValue: 1, fixedBindings: 5 })) {
+            if (bucket.kind === 'account') {
+                await tx.artifactGrant.updateMany({
+                    where: { artifactId: input.artifactId, principalKind: 'account', accountId: { in: [...chunk] } },
+                    data: bucket.data,
+                });
+            } else if (bucket.kind === 'team') {
+                await tx.artifactGrant.updateMany({
+                    where: { artifactId: input.artifactId, principalKind: 'team', teamId: { in: [...chunk] } },
+                    data: bucket.data,
+                });
+            } else {
+                await tx.artifactGrant.updateMany({
+                    where: { artifactId: input.artifactId, principalKind: 'group', teamGroupId: { in: [...chunk] } },
+                    data: bucket.data,
+                });
+            }
         }
     }
 }
