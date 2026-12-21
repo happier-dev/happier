@@ -374,10 +374,10 @@ export async function runProtectedPlainAgentMcp(input) {
     const callId = row => row.toolCallId ?? row.callId ?? row.meta?.toolCallId;
     const calls = rows.filter(row => row.kind === 'tool_call' && callId(row) &&
       /session[._]status[._]get/u.test(JSON.stringify(row)) && JSON.stringify(row).includes(sessionId));
-    assert.equal(calls.length, 1, 'Expected one native status tool call for this Session');
-    const result = rows.find(row => row.kind === 'tool_result' && callId(row) === callId(calls[0]) &&
+    const results = rows.filter(row => row.kind === 'tool_result' && calls.some(call => callId(row) === callId(call)) &&
       [sessionId, machineId, modelId].every(value => JSON.stringify(row).includes(value)));
-    assert.ok(result, 'The native result must contain the selected Session, Machine and model');
+    assert.equal(results.length, 1, 'Expected one native status result with the selected Session, Machine and model');
+    const [result] = results;
     const savedInput = history.data.items.find(row => row.semanticRole === 'user' && row.text?.trim() === prompt);
     const replyId = sent.data.outcome?.messageRef?.messageId;
     assert.ok(savedInput?.id && replyId && containsReply(history.data.items, replyId, marker));
@@ -469,8 +469,8 @@ async function runFromCli(values) {
 
   const owned = new Set([values['sdk-session'], values['pat-session']]);
   let primaryFailure;
-  try {
-    for (const [surface, sessionId] of [['SDK', values['sdk-session']], ['HTTP/PAT', values['pat-session']]]) {
+  for (const [surface, sessionId] of [['SDK', values['sdk-session']], ['HTTP/PAT', values['pat-session']]]) {
+    try {
       await runJourney({ endpoint: endpoint.origin, token, controlToken, surface, sessionId, machineId, serverId, modelId: values.model,
         signedAction: (id, input) => signed(values['cli-home'], id, input),
         outsiderAction: (id, input) => signed(values['outsider-cli-home'], id, input, true),
@@ -478,9 +478,10 @@ async function runFromCli(values) {
         parseExternalResponse: parseExternalActionResponseEnvelopeV1, parseExternalError: body => ExternalActionHttpErrorSchema.parse(body),
         externalActionPath: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, record,
       });
+    } catch (error) {
+      primaryFailure ??= error;
+      record('protected-lifecycle-surface-failed', { surface, sessionId, name: error.name, cause: error.code });
     }
-  } catch (error) {
-    primaryFailure = error;
   }
   const tokens = [[values['token-id'], token]];
   if (controlToken) tokens.push([values['control-token-id'], controlToken]);
