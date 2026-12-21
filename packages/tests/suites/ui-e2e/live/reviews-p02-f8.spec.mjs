@@ -55,12 +55,12 @@ await replayReviewJourney('P02-F8', async owner => {
 
   async function openFromHistory(page, item) {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await open(page, '/workflows/runs');
+    await open(page, '/workflows/runs', { activeHome: true });
     const search = page.locator(
       'input[data-testid="workflows-runs-search"], input[data-testid="workflow-runs:search"], [data-testid="workflow-runs:search"] input',
     ).filter({ visible: true }).last();
-    await search.waitFor();
     const row = visible(page, `workflow-runs:row:${item.runId}`);
+    await row.or(search).first().waitFor();
     if (!await row.isVisible()) {
       await search.fill(hunt.title);
       const more = visible(page, 'workflow-runs:collection:continuation:more');
