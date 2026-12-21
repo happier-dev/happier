@@ -56,6 +56,32 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
         expect(resolveForPeer("192.0.2.10", "192.0.2.10", "iroh")).toBeNull();
     });
 
+    it.each(["nginx_escaped_pem", "rfc9440_client_cert", "unexpected"])(
+        "refuses legacy identity headers when the deployment specifies %s",
+        (format) => {
+            const env = {
+                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: format,
+            };
+            const input = { request, env, headers: { "x-happier-client-cert-email": "alice@example.com" } };
+            expect(resolveMtlsIdentityFromForwardedHeaders(input)).toBeNull();
+            expect(resolveMtlsIdentityFromForwardedHeaders({
+                ...input, env: { ...env, HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: "legacy_headers" },
+            })?.providerUserId).toBe("alice@example.com");
+        },
+    );
+
+    it("refuses legacy identity headers when the deployment requests Directory ID", () => {
+        expect(resolveMtlsIdentityFromForwardedHeaders({
+            request,
+            env: {
+                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "ad_sid",
+            },
+            headers: { "x-happier-client-cert-email": "alice@example.com" },
+        })).toBeNull();
+    });
+
     it("normalizes SAN email/UPN to lowercase and includes issuer in the profile", () => {
         const identity = resolveMtlsIdentityFromForwardedHeaders({
             request,

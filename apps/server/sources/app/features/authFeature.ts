@@ -166,12 +166,14 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
             misconfig.push({
                 code: "auth_mtls_not_configured",
                 message:
-                    "mTLS is enabled but forwarded mode is not configured. Set HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS=1 and configure forwarded identity headers at the edge.",
+                    "mTLS requires trusted legacy identity headers. Check the forwarded format, identity source and trust settings.",
                 kind: "auth-mtls-config",
                 envVars: [
                     "HAPPIER_FEATURE_AUTH_MTLS__ENABLED",
                     "HAPPIER_FEATURE_AUTH_MTLS__MODE",
                     "HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS",
+                    "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT",
+                    "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE",
                 ],
             });
         } else if (!hasDedicatedCertificateGateways(env)) {

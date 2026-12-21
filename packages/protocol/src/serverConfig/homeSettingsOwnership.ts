@@ -26,6 +26,7 @@ export function isHomeGovernanceSettingKey(key: string): boolean {
 export const HOME_CERTIFICATE_SETTING_KEYS = Object.freeze({
     autoProvision: 'HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION',
     trustForwardedHeaders: 'HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS',
+    forwardedFormat: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT',
     identitySource: 'HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE',
     allowedEmailDomains: 'HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS',
     allowedIssuers: 'HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS',
@@ -35,6 +36,22 @@ export const HOME_CERTIFICATE_SETTING_KEYS = Object.freeze({
     forwardedFingerprintHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER',
     forwardedIssuerHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER',
 });
+const LEGACY_CERTIFICATE_IDENTITY_SOURCES = Object.freeze(['san_email', 'san_upn', 'subject_cn', 'fingerprint'] as const);
+export const HOME_CERTIFICATE_DIRECTORY_ID_SOURCE = 'ad_sid';
+const WHOLE_CERTIFICATE_IDENTITY_SOURCES = Object.freeze([...LEGACY_CERTIFICATE_IDENTITY_SOURCES, HOME_CERTIFICATE_DIRECTORY_ID_SOURCE] as const);
+
+/** Identity sources that can be obtained from each forwarded input format. */
+export const HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT = Object.freeze({
+    legacy_headers: LEGACY_CERTIFICATE_IDENTITY_SOURCES,
+    nginx_escaped_pem: WHOLE_CERTIFICATE_IDENTITY_SOURCES,
+    rfc9440_client_cert: WHOLE_CERTIFICATE_IDENTITY_SOURCES,
+});
+
+export type HomeCertificateForwardedFormat = keyof typeof HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT;
+export const HOME_CERTIFICATE_FORWARDED_FORMATS = Object.freeze(
+    Object.keys(HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT) as HomeCertificateForwardedFormat[],
+);
+
 export const HOME_TRUSTED_PROXIES_KEY = 'HAPPIER_SERVER_TRUST_PROXY';
 
 const certificateKeys: ReadonlySet<string> = new Set(Object.values(HOME_CERTIFICATE_SETTING_KEYS));

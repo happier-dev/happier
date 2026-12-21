@@ -4,7 +4,8 @@ import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } f
 import { LocalServiceHomeExposureModeV1Schema, type LocalServiceHomeExposureModeV1, type LocalServicePublicPolicyV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
-import { readServerConfig, splitHomeCertificateIssuers } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { HOME_CERTIFICATE_DIRECTORY_ID_SOURCE, HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { parseServerConfigRaw, readServerConfig, readServerConfigRaw, splitHomeCertificateIssuers } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { normalizeMachineTunnelAllowedPorts, normalizeMachineTunnelPreferredEncoding, normalizeMachineTunnelPositiveInt, normalizeMachineTunnelSupportedEncodings, type MachineTunnelSubstreamCapabilities } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { type PeerTcpTunnelEncoding } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
@@ -301,7 +302,7 @@ export type AuthEmailPasswordFeatureEnv = Readonly<{
   provisionEnabled: boolean;
 }>;
 
-export type AuthMtlsIdentitySource = "san_email" | "san_upn" | "subject_cn" | "fingerprint";
+export type AuthMtlsIdentitySource = typeof HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT.legacy_headers[number];
 export type AuthMtlsFeatureEnv = Readonly<{
   enabled: boolean;
   mode: "forwarded" | "direct";
@@ -1005,7 +1006,14 @@ export function readAuthMtlsFeatureEnv(env: NodeJS.ProcessEnv): AuthMtlsFeatureE
   const mode = readFeatureConfig(env, 'authMtlsMode') as AuthMtlsFeatureEnv["mode"];
 
   const autoProvision = readFeatureConfig(env, 'authMtlsAutoProvision');
-  const trustForwardedHeaders = readFeatureConfig(env, 'authMtlsTrustForwardedHeaders');
+  const formatDeclaration = FEATURE_CONFIG.authMtlsForwardedFormat;
+  const rawFormat = readServerConfigRaw(env, formatDeclaration);
+  const format = rawFormat ? parseServerConfigRaw(formatDeclaration, rawFormat.raw) : null;
+  const usesLegacyFormat = format === null || (format.kind === 'value' && format.value === 'legacy_headers');
+  const rawIdentitySource = readServerConfigRaw(env, FEATURE_CONFIG.authMtlsIdentitySource);
+  const usesDirectoryId = rawIdentitySource?.raw.trim().toLowerCase() === HOME_CERTIFICATE_DIRECTORY_ID_SOURCE;
+  // Until whole-certificate settings can be applied atomically, legacy evidence is the only supported input.
+  const trustForwardedHeaders = usesLegacyFormat && !usesDirectoryId && readFeatureConfig(env, 'authMtlsTrustForwardedHeaders');
 
   const identitySource = readFeatureConfig(env, 'authMtlsIdentitySource') as AuthMtlsFeatureEnv["identitySource"];
 
