@@ -17,6 +17,8 @@ const payloads: ProjectAccountRowPayloadV1[] = [
     { key: { kind: 'services-organization', serverId: 'home' }, value: { pinnedEnvironmentIds: ['env-a'] } },
     { key: { kind: 'project-session-defaults', serverId: 'home', projectKey: 'project' },
         value: { placement: { kind: 'preset', homeId: 'home', presetId: 'selected-preset' } } },
+    { key: { kind: 'project-keyword-lists', serverId: 'home', projectKey: 'project' },
+        value: { keywordListIds: ['retained-list'] } },
 ];
 
 describe('Project row Account encryption census and reseal', () => {
@@ -46,6 +48,17 @@ describe('Project row Account encryption census and reseal', () => {
         }
         expect(rows).toEqual(payloads.map(payload => ({ key: payload.key, revision: 9, content: { t: 'plain', v: payload } })));
         expect(tombstone).toMatchObject({ revision: 11, content: null });
+    });
+
+    it('preserves the typed preceding Home refusal without narrowing the census', async () => {
+        const selections: string[][] = [];
+        await expect(fetchAccountEncryptionProjectRowsMigrationCandidates({ storage: { mode: 'plain', material: null },
+            request: async (_path, init) => {
+                selections.push(JSON.parse(String(init?.body)).kinds);
+                return Response.json({ error: 'invalid-params' }, { status: 400 });
+            },
+        })).rejects.toMatchObject({ name: 'HappyError', code: 'invalid-params', status: 400 });
+        expect(selections).toEqual([[...PROJECT_ACCOUNT_ROW_KINDS_V1]]);
     });
 
     it('refuses unavailable, incomplete, mixed-mode and misbound rows before a switch', async () => {

@@ -1,6 +1,7 @@
 import {
     ProjectAccountRowPayloadV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountWorkspaceRefV1Schema,
-    buildProjectAccountRowPhysicalKeyV1, parseProjectAccountRowPhysicalKeyV1,
+    buildProjectAccountRowPhysicalKeyV1, parseProjectAccountRowPhysicalKeyV1, isProjectAccountDemandOnlyRowKindV1,
+    type ProjectAccountRowListRequestV1,
     type ProjectAccountRowListResponseV1, type ProjectAccountRowReadResponseV1,
     type ProjectAccountRowMutationRequestV1, type ProjectAccountRowMutationResponseV1,
     type ProjectAccountRowPayloadV1, type ProjectAccountRowV1, type ProjectAccountRowKeyV1,
@@ -20,11 +21,12 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { projectKeywordListRowsV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 
 export type ProjectAccountRowsTransport = Readonly<{
     read(key: ProjectAccountRowKeyV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectAccountRowReadResponseV1>;
-    list(options?: Readonly<{ signal?: AbortSignal; validator?: string }>): Promise<
+    list(options?: Readonly<{ signal?: AbortSignal; validator?: string; selection?: Pick<ProjectAccountRowListRequestV1, 'kinds' | 'serverId'> }>): Promise<
         (ProjectAccountRowListResponseV1 & { validator?: string }) | { status: 'not-modified' }
     >;
     mutate(input: ProjectAccountRowMutationRequestV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectAccountRowMutationResponseV1>;
@@ -243,7 +245,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
                 const key = parseProjectAccountRowPhysicalKeyV1(physicalKey);
                 if (!key) throw failure('project_account_row_invalid');
                 // Demanded defaults readers consume the same hint independently; the census never opens their bodies.
-                if (key.kind === 'project-session-defaults') return { physicalKey, demandOnly: true as const };
+                if (isProjectAccountDemandOnlyRowKindV1(key.kind)) return { physicalKey, demandOnly: true as const };
                 const result = await options.transport.read(key, { signal });
                 if (result.status === 'present') return { physicalKey, row: result.row };
                 if (result.status === 'deleted') return { physicalKey, row: { key, revision: result.revision, content: null } };
@@ -347,6 +349,18 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         const resolved = resolveWorkspaceRefByAddress([payload.value], address);
         return resolved.kind === 'resolved' ? resolved.ref : null;
     }
+    async function readKeywordLists(signal?: AbortSignal) {
+        assertCurrent(); signal?.throwIfAborted();
+        const result = await options.transport.list({ signal, selection: { kinds: ['project-keyword-lists'] } });
+        assertCurrent(); signal?.throwIfAborted();
+        if (result.status !== 'listed') throw failure(`project_account_rows_${result.status}`);
+        const rows = result.rows.flatMap(row => row.content === null ? [] : [{ ...row, content: row.content }]);
+        const openedRows = options.cipher.openStoredRows
+            ? await options.cipher.openStoredRows(rows)
+            : rows.map(row => openContent(row.key, row.content, rowFor(row.key)));
+        assertCurrent(); signal?.throwIfAborted();
+        return projectKeywordListRowsV1(rows.map((row, index) => ({ revision: row.revision, payload: openedRows[index]! })));
+    }
     async function readSessionDefaults(project: Readonly<{ serverId: string; projectKey: string }>, signal?: AbortSignal) {
         const row = await readSelectedRow({ kind: 'project-session-defaults', ...project }, signal);
         if (!row) return null;
@@ -370,6 +384,21 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         assertAcknowledgement(request, result);
         // The verified ACK is the captured write's receipt even if navigation retired this owner.
         return { status: 'updated' as const, revision: result.rows[0]!.revision, value };
+    }
+    async function mutateKeywordLists(input: Readonly<{
+        serverId: string; projectKey: string; expectedRevision: number | 'absent'; keywordListIds: string[]; signal?: AbortSignal;
+    }>) {
+        if (!areServerProfileIdentifiersEquivalent(input.serverId, options.scope.serverId)) throw failure('project_account_scope_mismatch');
+        const key = { kind: 'project-keyword-lists' as const, serverId: input.serverId, projectKey: input.projectKey };
+        const { request } = await sealRequest({
+            mutations: [mutation({ key, value: { keywordListIds: input.keywordListIds } }, key, input.expectedRevision)],
+            expectedRefs: [], topologyChange: false,
+        }, input.signal);
+        const result = await options.transport.mutate(request, { signal: input.signal });
+        if (result.status === 'conflict') return { status: 'conflict' as const, revision: result.revision };
+        if (result.status !== 'updated') throw failure(`project_account_rows_${result.status}`);
+        assertAcknowledgement(request, result);
+        return { status: 'updated' as const, revision: result.rows[0]!.revision };
     }
     /** Functional intents use the fresh row; explicit caller revisions never retry a stale decision. */
     async function mutateOrganizationAtRevision(input: Readonly<{
@@ -577,7 +606,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             return { ok: true, workspaceRefId: ref.id };
         }
     }
-    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, waitForWorkspaceRef, mutateRef, mutateWorkspaceMetadata, forgetManagedAttachment,
+    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, readKeywordLists, mutateKeywordLists, waitForWorkspaceRef, mutateRef, mutateWorkspaceMetadata, forgetManagedAttachment,
         recordWorkspaceSource: (address: WorkspaceAddressV2, source: NonNullable<WorkspaceRefV1['source']>, signal?: AbortSignal) =>
             recordWorkspaceFacts(address, { source }, signal),
         recordWorkspaceRepositoryIdentity: (address: WorkspaceAddressV2, repositoryIdentity: NonNullable<WorkspaceRefV1['repositoryIdentity']>, signal?: AbortSignal) =>

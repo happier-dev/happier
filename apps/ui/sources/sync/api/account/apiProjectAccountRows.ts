@@ -73,6 +73,11 @@ export function createApiProjectAccountRowsTransport(options: Readonly<{ request
             return result;
         },
         list: async (options) => {
+            if (options?.selection) {
+                const response = await post('list', options.selection, options.signal);
+                assertOk(response);
+                return ProjectAccountRowListResponseV1Schema.parse(await response.json());
+            }
             const selection = includeAuthoringSession
                 ? { kinds: [...PROJECT_ACCOUNT_ROW_CENSUS_LIST_KINDS_V1], includeAuthoringSession: true } : {};
             const validator = options?.validator;

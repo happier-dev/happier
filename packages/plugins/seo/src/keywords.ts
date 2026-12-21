@@ -50,16 +50,20 @@ export async function listKeywords(input: ReturnType<typeof listKeywordsInput.pa
     return { items: await readAttachedKeywordLists(site, context), nextCursor: null };
 }
 
-export async function readAttachedKeywordLists(site: Site, context: KeywordReadContext) {
+export async function readKeywordListsByIds(listIds: readonly string[], context: KeywordReadContext): Promise<KeywordListValue[]> {
+    if (!listIds.length) return [];
     const store = collection(context);
-    const { signal } = context;
-    const items = await Promise.all((site.keywordAttachments ?? []).map(async attachment => {
-        const row = await store.get(attachment.listId, { signal });
-        if (!row) return null;
-        const targets = new Map(attachment.targets.map(target => [target.termId, target.targetUrl]));
-        return { ...row.value, terms: row.value.terms.map(item => ({ ...item, targetUrl: targets.get(item.id) ?? null })) };
-    }));
-    return items.filter(item => item !== null);
+    const rows = await Promise.all(listIds.map(id => store.get(id, { signal: context.signal })));
+    return rows.flatMap(row => row ? [row.value] : []);
+}
+
+export async function readAttachedKeywordLists(site: Site, context: KeywordReadContext) {
+    const attachments = new Map((site.keywordAttachments ?? []).map(attachment => [attachment.listId, attachment]));
+    const lists = await readKeywordListsByIds([...attachments.keys()], context);
+    return lists.map(list => {
+        const targets = new Map(attachments.get(list.id)?.targets.map(target => [target.termId, target.targetUrl]));
+        return { ...list, terms: list.terms.map(item => ({ ...item, targetUrl: targets.get(item.id) ?? null })) };
+    });
 }
 
 export async function saveKeywords(

@@ -71,6 +71,9 @@ export function createUiProjectAccountRowsClient(account: Account) {
     read,
     readWorkspaceRef: async (address: WorkspaceAddressV2, signal?: AbortSignal) =>
       (await getOwner()).readWorkspaceRef(address, signal),
+    readKeywordLists: async (signal?: AbortSignal) => (await getOwner()).readKeywordLists(signal),
+    mutateKeywordLists: async (input: Parameters<Awaited<ReturnType<typeof getOwner>>['mutateKeywordLists']>[0]) =>
+      (await getOwner()).mutateKeywordLists(input),
     readSessionDefaults: async (project: QualifiedProjectKeyV1, signal?: AbortSignal) =>
       (await getOwner()).readSessionDefaults(project, signal),
     mutateSessionDefaults: async (input: Readonly<{

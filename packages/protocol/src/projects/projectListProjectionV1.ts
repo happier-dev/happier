@@ -1,4 +1,4 @@
-import type { ProjectAccountOrganizationV1, ProjectAccountRowKeyV1 } from './projectAccountRowsV1.js';
+import { ProjectKeywordListIdsV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountKeywordListsV1, type ProjectAccountRowPayloadV1 } from './projectAccountRowsV1.js';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2, type SessionProjectKeyResolutionV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
@@ -17,6 +17,8 @@ export const ProjectsListOutputV1Schema = lazyZodSchema(() => {
       ...z.pick(WorkspaceRefV2MachineWriteSchema, { serverId: true, rootPath: true, label: true }).shape,
       projectKey: z.pick(ProjectAccountWorkspaceRefKeyV1Schema, { serverId: true, id: true }),
       project: QualifiedProjectKeyV1Schema,
+      keywordListIds: z.optional(ProjectKeywordListIdsV1Schema),
+      keywordListRevision: z.optional(z.int().check(z.nonnegative())),
       workspaceAddress: WorkspaceAddressV2Schema,
       machineId: z.optional(workspace.machineId),
       sourceId: z.optional(workspace.id),
@@ -39,6 +41,17 @@ export type ProjectListOrganizationV1 = Readonly<{
   key: Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>;
   value: ProjectAccountOrganizationV1;
 }>;
+export type ProjectListKeywordListsV1 = Readonly<{
+  key: Extract<ProjectAccountRowKeyV1, { kind: 'project-keyword-lists' }>;
+  revision: number;
+  value: ProjectAccountKeywordListsV1;
+}>;
+export function projectKeywordListRowsV1(rows: readonly Readonly<{ revision: number; payload: ProjectAccountRowPayloadV1 | null }>[]): ProjectListKeywordListsV1[] {
+  return rows.flatMap(({ revision, payload }) => {
+    if (payload?.key.kind !== 'project-keyword-lists' || !('keywordListIds' in payload.value)) return [];
+    return [{ key: payload.key, revision, value: payload.value }];
+  });
+}
 export type ProjectListGroupV1 = Readonly<{
   projectKey: QualifiedProjectKeyV1;
   hidden: boolean;
@@ -101,8 +114,9 @@ export function compareProjectWorkspaceRefsV1(a: WorkspaceRefV1, b: WorkspaceRef
 export function projectProjectListV1(input: Readonly<{
   serverId: string; workspaceRefs: readonly WorkspaceRefV1[];
   organizations?: readonly ProjectListOrganizationV1[];
+  keywordLists?: readonly ProjectListKeywordListsV1[];
   normalizeServerId?: (id: string) => string;
-  includeHidden?: boolean; machineId?: string; limit?: number;
+  includeHidden?: boolean; includeKeywordListIds?: boolean; machineId?: string; limit?: number;
   /** `listed`: only Projects the person added (the Projects list, `projects.list`); `all` (default): every visible one. */
   listing?: 'listed' | 'all';
   coverage?: 'complete' | 'partial' | 'unknown';
@@ -138,15 +152,20 @@ export function projectProjectListV1(input: Readonly<{
   const newestMember = (group: ProjectListGroupV1) => Math.max(...group.items.map(ref => ref.createdAtMs));
   const unlistedProjectGroups = projectGroups.filter(group => !group.listed)
     .sort((a, b) => newestMember(b) - newestMember(a) || a.projectKey.projectKey.localeCompare(b.projectKey.projectKey));
+  const keywordLists = new Map((input.includeKeywordListIds ? input.keywordLists ?? [] : [])
+    .filter(row => normalize(row.key.serverId) === home).map(row => [row.key.projectKey, row]));
   const leaves = (input.includeHidden === true ? groups : projectGroups)
-    .filter(group => input.listing !== 'listed' || group.listed || group.hidden).flatMap(group => group.items
-    .filter(ref => input.machineId === undefined || ref.machineId === input.machineId)
-    .map(ref => ({ ref, project: group.projectKey, projectKey: { serverId: ref.serverId, id: ref.id },
-      workspaceAddress: workspaceAddressFromRefV2(ref), hidden: group.hidden, pinned: group.pinned, listed: group.listed,
-      serverId: ref.serverId, rootPath: ref.rootPath,
-      ...(!isManagedWorkspaceRefV2(ref) ? { machineId: ref.machineId } : {}),
-      ...(ref.label ? { label: ref.label } : {}),
-      ...(ref.source ? { sourceId: ref.source.sourceId } : {}) })));
+    .filter(group => input.listing !== 'listed' || group.listed || group.hidden).flatMap(group => {
+      const association = keywordLists.get(group.projectKey.projectKey);
+      return group.items.filter(ref => input.machineId === undefined || ref.machineId === input.machineId)
+        .map(ref => ({ ref, project: group.projectKey, projectKey: { serverId: ref.serverId, id: ref.id },
+          ...(association ? { keywordListIds: association.value.keywordListIds, keywordListRevision: association.revision } : {}),
+          workspaceAddress: workspaceAddressFromRefV2(ref), hidden: group.hidden, pinned: group.pinned, listed: group.listed,
+          serverId: ref.serverId, rootPath: ref.rootPath,
+          ...(!isManagedWorkspaceRefV2(ref) ? { machineId: ref.machineId } : {}),
+          ...(ref.label ? { label: ref.label } : {}),
+          ...(ref.source ? { sourceId: ref.source.sourceId } : {}) }));
+    });
   const items = input.limit === undefined ? leaves : leaves.slice(0, input.limit);
   const truncated = items.length < leaves.length || (input.coverage ?? 'complete') !== 'complete';
   return { projectGroups, hiddenProjectGroups, listedProjectGroups, unlistedProjectGroups, items, truncated,

@@ -13271,6 +13271,23 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, `projects.context.update` accepts a `set_keyword_lists`
+intent with its own revision and returns the acknowledged list IDs. The
+`project-keyword-lists` Account row is keyed by Home and Project, independently
+of the Project organization row. The default Project census keeps its
+existing shape. The demand-only row publishes no Account change hint.
+`projects.list` reads the association with `includeKeywordListIds`. The
+requester’s SEO Account Library owns the list contents, and site mappings
+stay in the Site record.
+
+Account encryption conversion requires a Home and App carrying the same
+Project row families. The App requests the full census, and a Home that
+rejects a row kind returns `invalid-params` before the App submits a
+conversion. The carrying Home verifies complete coverage in its existing
+transaction. After a carrying Home writes an association, use a carrying
+Home for Account-mode conversion. Restoring an earlier development cut
+after those writes is outside the supported upgrade boundary.
+
 In unreleased 0.3, the closed Registry V1 item summary's App metadata may
 include `catalogTemplateLicense` for a selected template with verified source
 attribution. The existing summary `license` describes the upstream App in this

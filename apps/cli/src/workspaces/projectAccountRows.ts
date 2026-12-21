@@ -12,7 +12,7 @@ import {
   ProjectAccountRowListResponseV1Schema, ProjectAccountRowReadResponseV1Schema, ProjectAccountRowMutationRequestV1Schema,
   ProjectAccountRowMutationResponseV1Schema,
   assertProjectAccountRowPayloadBindingV1,
-  buildProjectAccountRowPhysicalKeyV1,
+  buildProjectAccountRowPhysicalKeyV1, isProjectAccountDemandOnlyRowKindV1,
   type ProjectAccountRowKeyV1, type ProjectAccountRowPayloadV1,
   type ProjectAccountOrganizationV1,
   type ProjectAccountRowMutationRequestV1, type ProjectAccountRowMutationResponseV1,
@@ -258,7 +258,7 @@ function selectedProjection(snapshot: ActiveProjectAccountRowsSnapshot, selectio
     const key = selection.key;
     if (key.kind === 'workspace-ref') return resolveWorkspaceRefById(snapshot.workspaceRefs, key.id, key.serverId);
     if (key.kind === 'relationship-graph') return snapshot.relationships;
-    if (key.kind === 'project-session-defaults') return snapshot.rows.find(row =>
+    if (isProjectAccountDemandOnlyRowKindV1(key.kind)) return snapshot.rows.find(row =>
       buildProjectAccountRowPhysicalKeyV1(row.key) === buildProjectAccountRowPhysicalKeyV1(key));
     const identity = buildProjectAccountRowPhysicalKeyV1(key);
     return snapshot.organizations.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === identity);
@@ -395,7 +395,7 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   const send = (signal?: AbortSignal) => axios.post<unknown>(`${baseUrl(input)}${path}`, selection, {
     headers: admittedHeaders, validateStatus: () => true, ...(signal ? { signal } : {}),
   });
-  const response = await timeWebLatencyPhase('projectRows.http', () => 'key' in selection
+  const response = await timeWebLatencyPhase('projectRows.http', () => 'key' in selection || selection.kinds?.includes('project-keyword-lists')
     ? send(input.signal) : readHeldSessionProjectRowList(input, selection, send));
   // The predecessor Home has no Project-row route. Keep unsupported distinct
   // from an empty census; explicit accepted Project addresses must still refuse.
@@ -457,7 +457,7 @@ async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection
 async function fetchChangedSnapshot(input: ProjectAccountRowsReadInput, mode: 'plain' | 'e2ee', keys: readonly ProjectAccountRowKeyV1[]): Promise<ActiveProjectAccountRowsSnapshot> {
   if (input.publication !== 'installed' || !canPublish(input) || input.selection) throw rowError('project_requester_authority_unavailable');
   // Pinned services and demanded defaults are outside the daemon's Project census.
-  const uniqueKeys = [...new Map(keys.filter(key => key.kind !== 'services-organization' && key.kind !== 'project-session-defaults')
+  const uniqueKeys = [...new Map(keys.filter(key => key.kind !== 'services-organization' && !isProjectAccountDemandOnlyRowKindV1(key.kind))
     .map(key => [buildProjectAccountRowPhysicalKeyV1(key), key])).values()];
   // Graph endpoints and their hints may straddle feed pages. Read their complete
   // domain together, never an isolated graph against potentially missing refs.
@@ -623,7 +623,12 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
     bound.authorization?.binding.actionId ?? '', bound.authorization?.binding.requestId, stage, operation);
   const installedBeforeRead = bound.selection && canPublish(bound) && active?.scopeKey === scopeKey(bound)
     ? { value: selectedProjection(active, bound.selection) } : null;
-  const heldSlot = bound.selection ? heldSessionReadSlot(bound, bound.serverId, bound.selection) : null;
+  // Keyword Lists are demand-only and publish no Account wake. Do not retain
+  // a result across Actions where a new association may have been committed.
+  const selectedKeywordLists = bound.selection && ('key' in bound.selection
+    ? bound.selection.key.kind === 'project-keyword-lists'
+    : bound.selection.kinds.includes('project-keyword-lists'));
+  const heldSlot = bound.selection && !selectedKeywordLists ? heldSessionReadSlot(bound, bound.serverId, bound.selection) : null;
   const heldSnapshot = heldSlot?.read();
   if (heldSlot && heldSnapshot) {
     await assertRequesterCurrent(bound);
@@ -788,6 +793,21 @@ export async function mutateProjectSessionDefaults(input: ReadInput & Readonly<{
     if (!payloadHasKind(acknowledged.payload, 'project-session-defaults')) throw rowError('project_account_row_invalid');
     return { status: 'updated', revision: acknowledged.revision, value: acknowledged.payload.value };
   });
+}
+
+export async function mutateProjectKeywordLists(input: ReadInput & Readonly<{
+  serverId: string; projectKey: string; expectedRevision: number | 'absent'; keywordListIds: string[];
+}>) {
+  const key = { kind: 'project-keyword-lists' as const, serverId: input.serverId, projectKey: input.projectKey };
+  const result = await mutateProjectAccountRows({ ...input, request: {
+    mutations: [{ key, expectedRevision: input.expectedRevision, payload: { key, value: { keywordListIds: input.keywordListIds } } }],
+    expectedRefs: [], topologyChange: false,
+  } });
+  if (result.status === 'conflict') return { status: 'conflict' as const, revision: result.revision };
+  if (result.status !== 'updated') throw rowError(`project_account_rows_${result.status}`);
+  const acknowledged = result.openedRows[0];
+  if (!acknowledged) throw rowError('project_account_row_acknowledgement_invalid');
+  return { status: 'updated' as const, revision: acknowledged.revision };
 }
 
 export async function mutateProjectAccountOrganization(input: ReadInput & Readonly<{

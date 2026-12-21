@@ -37,6 +37,14 @@ import { parsePage } from './html.js';
 import { saveSite } from './saveSite.js';
 import { trackAdmittedHistoryWork } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
+import { getActionSpec } from '../../../protocol/src/actions/actionSpecs.js';
+import { updatePersonalProjectContextV1 } from '../../../protocol/src/projects/projectContextV1.js';
+import {
+    buildProjectAccountRowPhysicalKeyV1, ProjectAccountOrganizationV1Schema, ProjectAccountRowPayloadV1Schema, StoredProjectAccountRowPayloadV1Schema,
+    type ProjectAccountRowPayloadV1, type ProjectAccountRowKeyV1,
+} from '../../../protocol/src/projects/projectAccountRowsV1.js';
+import { setProjectVisibilityV1 } from '../../../protocol/src/projects/projectVisibilityV1.js';
+import { projectKeywordListRowsV1, projectProjectListV1, ProjectsListOutputV1Schema } from '../../../protocol/src/projects/projectListProjectionV1.js';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 type GrowthPlacementService = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
 
@@ -287,6 +295,19 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         notifications, siteReads, siteWrites, triggers, fail, auditContributors, auditCalls, placementState };
 }
 
+async function createSeoTestHost(services: PluginTestServicesFixture) {
+    const host = await createPluginTestkit({ manifest: plugin.manifest, services, module: {
+        activate: plugin.activate,
+        activateAccount(api, target) {
+            const bing = bingAccount.declaration.authentication.account;
+            if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
+            return activateAccount(api, target);
+        },
+    } });
+    disposals.push(() => host.dispose());
+    return host;
+}
+
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
     vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
@@ -343,15 +364,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             } } } : {}),
         ...(options.growthPlacementService ? { growthPlacement: options.growthPlacementService } : {}),
         ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
-    host = await createPluginTestkit({ manifest: plugin.manifest, services: fixture, module: {
-        activate: plugin.activate,
-        activateAccount(api, target) {
-            const bing = bingAccount.declaration.authentication.account;
-            if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
-            return activateAccount(api, target);
-        },
-    } });
-    disposals.push(() => host.dispose());
+    host = await createSeoTestHost(fixture);
     const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
         gscConnectedAccountId: 'search', ...options.siteOptions, ...(options.sitemapPageLimit === undefined ? {} : { sitemapPageLimit: options.sitemapPageLimit }) }) as
@@ -1084,6 +1097,84 @@ it('writes measured Search Console changes for an eligible deployment and expose
             items: [expect.objectContaining({ id: site.id, latestLearningArtifactId: 'learning-artifact' })],
         });
     } finally { clock.mockRestore(); }
+});
+
+it('includes a Project-only Keyword List in an ordinary Session with no Sites', async () => {
+    const { services } = storageAndHttpFixture(fixtureOrigin);
+    const host = await createSeoTestHost(services as unknown as PluginTestServicesFixture);
+    await expect(host.invokeAction(SEO_ACTION_IDS.sitesList, {}, placement)).resolves.toMatchObject({ items: [] });
+    const saved = await host.invokeAction(SEO_ACTION_IDS.keywordsSave, {
+        name: 'Project launch',
+        terms: [{ id: 'target', keyword: 'project-only search phrase', priority: 1, source: 'manual' }],
+    }, placement) as { list: { id: string } };
+    const target = { serverId: 'server', projectKey: 'project' };
+    const organizationKey = { kind: 'project-organization' as const, ...target };
+    const keywordKey = { kind: 'project-keyword-lists' as const, ...target };
+    const id = (key: ProjectAccountRowKeyV1) => buildProjectAccountRowPhysicalKeyV1(key);
+    const workspaceRefs = [
+        { id: 'project', rootPath: '/work/main', ...target },
+        { id: 'sibling-checkout', rootPath: '/work/sibling', ...target },
+        { id: 'other-project', rootPath: '/work/other', ...target, projectKey: 'other-project' },
+    ].map(ref => ({ ...ref, machineId: 'history', createdAtMs: 1 }));
+    // The test Home stores complete row payloads and compares only the selected key's CAS revision.
+    const rows = new Map<string, { revision: number; payload: ProjectAccountRowPayloadV1 }>([[id(organizationKey),
+        { revision: 2, payload: { key: organizationKey, value: { label: 'Launch' } } }]]);
+    const scope = () => ({ serverId: target.serverId, ...placement.requesterAccount });
+    const mutateOrganization: NonNullable<Parameters<typeof updatePersonalProjectContextV1>[0]['mutateOrganization']> = async request => {
+        const row = rows.get(id(organizationKey))!;
+        if (row.revision !== request.expectedRevision) return { status: 'conflict', revision: row.revision };
+        const before = StoredProjectAccountRowPayloadV1Schema.parse(row.payload);
+        if (before.key.kind !== 'project-organization') throw new Error('Wrong Project row');
+        const value = request.mutate(ProjectAccountOrganizationV1Schema.parse(before.value));
+        rows.set(id(organizationKey), { revision: row.revision + 1, payload: { key: organizationKey, value } });
+        return { status: 'updated', revision: row.revision + 1, value };
+    };
+    const update = (listIds: string[], expectedRevision: number | 'absent') => updatePersonalProjectContextV1({
+        accountScope: scope, mutateOrganization,
+        async readArtifact() { throw new Error('Keyword Lists use the SEO Account Library'); },
+        async mutateKeywordLists(request) {
+            const row = rows.get(id(keywordKey));
+            if ((row?.revision ?? 'absent') !== request.expectedRevision) return { status: 'conflict', revision: row?.revision ?? -1 };
+            const revision = (row?.revision ?? -1) + 1;
+            const payload = ProjectAccountRowPayloadV1Schema.parse({ key: keywordKey, value: { keywordListIds: request.keywordListIds } });
+            rows.set(id(keywordKey), { revision, payload });
+            return { status: 'updated', revision };
+        },
+    }, { target, expectedRevision, intent: { kind: 'set_keyword_lists', listIds } });
+    await expect(update([saved.list.id], 'absent')).resolves.toEqual({ ok: true, revision: 0, keywordListIds: [saved.list.id] });
+    await expect(setProjectVisibilityV1({ accountScope: scope, mutateOrganization }, { target, hidden: true, expectedRevision: 2 }))
+        .resolves.toEqual({ ok: true, revision: 3, row: { label: 'Launch', hidden: true } });
+
+    const resolveFor = (projectId: string) => host.registration('hooks', 'seo-project-context')!({
+        payload: { sessionId: 'session', agentId: 'agent', runtimeFamily: 'hostSession',
+            declaredToolIds: [], declaredPromptAssetIds: [] },
+    }, {
+        session: { id: 'session' }, requesterAccount: placement.requesterAccount, signal: new AbortController().signal,
+        services: { ...services, sessions: { get: async () => ({
+            summary: async () => ({ id: 'session', projectId, serverId: 'server' }),
+        }) }, actions: { async execute(ref: string, input: JsonValue) {
+            if (ref !== 'projects.list') throw new Error(`Unexpected Action ${ref}`);
+            const spec = getActionSpec(ref);
+            const projected = projectProjectListV1({
+                ...spec.inputSchema.parse(input), serverId: target.serverId, workspaceRefs,
+                organizations: [{ key: organizationKey, value: ProjectAccountOrganizationV1Schema.parse(rows.get(id(organizationKey))!.payload.value) }],
+                keywordLists: projectKeywordListRowsV1([...rows.values()]),
+            });
+            return ProjectsListOutputV1Schema.parse({
+                items: projected.items.map(({ ref: _ref, ...item }) => ({ ...item, reachable: null, worktrees: [] })),
+                truncated: projected.truncated, coverage: projected.coverage,
+            });
+        } } },
+    } as unknown as PluginInvocationContext);
+
+    await expect(resolveFor('project')).resolves.toMatchObject({
+        additionalInstructions: expect.stringContaining('project-only search phrase'),
+    });
+    await expect(resolveFor('sibling-checkout')).resolves.toEqual(await resolveFor('project'));
+    await expect(resolveFor('other-project')).resolves.toEqual({});
+    await expect(update([], 'absent')).resolves.toMatchObject({ ok: false, errorCode: 'project_context_conflict', currentRevision: 0 });
+    await expect(update([], 0)).resolves.toMatchObject({ ok: true, revision: 1 });
+    await expect(resolveFor('project')).resolves.toEqual({});
 });
 
 it('adds attached keywords and the current takeaways to the matching Project Session only', async () => {

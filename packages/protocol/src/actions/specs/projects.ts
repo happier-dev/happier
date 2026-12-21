@@ -41,6 +41,7 @@ export const ProjectsListInputSchema = lazyZodSchema(() => z.strictObject({
   includeHidden: z.optional(z.boolean()),
   /** Also list folders only a Session brought, not yet added by the person ("From your sessions"). */
   includeUnlisted: z.optional(z.boolean()),
+  includeKeywordListIds: z.optional(z.boolean()),
 }));
 
 function createProjectContextActionSpecs() {

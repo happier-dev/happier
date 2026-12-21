@@ -46,8 +46,9 @@ export async function markProjectAccountRowsChangedBatchInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; rows: readonly Readonly<{ key: ProjectAccountRowKeyV1; revision: number }>[] }>,
 ): Promise<void> {
-    if (input.rows.length === 0) return;
-    await markAccountChangesBatch(tx, input.rows.map(row => ({
+    const published = input.rows.filter(row => row.key.kind !== 'project-keyword-lists');
+    if (published.length === 0) return;
+    await markAccountChangesBatch(tx, published.map(row => ({
         accountIds: [input.accountId],
         entityId: buildProjectAccountRowPhysicalKeyV1(row.key),
         hint: ProjectAccountRowChangeHintV1Schema.parse({ projectAccountRow: true, key: row.key, revision: row.revision }),
@@ -77,7 +78,9 @@ export async function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRo
         // One services row per Home: its key ends at the Home id.
         if (kind === 'services-organization') return input.serverId
             ? buildProjectAccountRowPhysicalKeyV1({ kind, serverId: input.serverId }) : `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}services/`;
-        const family = kind === 'workspace-ref' ? 'ref' : kind === 'project-session-defaults' ? 'session-defaults' : 'organization';
+        const families = { 'workspace-ref': 'ref', 'project-session-defaults': 'session-defaults',
+            'project-organization': 'organization', 'project-keyword-lists': 'keyword-lists' } as const;
+        const family = families[kind];
         return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}${family}/${input.serverId ? `${encodeURIComponent(input.serverId)}/` : ''}`;
     });
     const result = await listReservedAccountScopedKvRowsInTx(tx, {
@@ -225,9 +228,12 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
                         } as ReservedAccountScopedKvRowDomain<unknown, unknown>,
                     };
                 }),
-                markChanged: ({ tx: changeTx, physicalKey, revision }) => markProjectAccountRowChangedInTx(changeTx, {
-                    accountId: input.accountId, key: keyByPhysical.get(physicalKey)!, revision,
-                }),
+                markChanged: async ({ tx: changeTx, physicalKey, revision }) => {
+                    const key = keyByPhysical.get(physicalKey)!;
+                    // This Action-only record has no live projection. Preceding Apps cannot consume its hint.
+                    return key.kind === 'project-keyword-lists' ? null
+                        : markProjectAccountRowChangedInTx(changeTx, { accountId: input.accountId, key, revision });
+                },
             });
             if (batchResult.status === 'conflict') {
                 const conflictKey = keyByPhysical.get(batchResult.physicalKey) ?? parseProjectAccountRowPhysicalKeyV1(batchResult.physicalKey);
@@ -244,7 +250,7 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
             return transactionResult(() => ({
                 status: 'updated' as const,
                 rows,
-                cursor: batchResult.resolveResult().rows.at(-1)?.cursor ?? 0,
+                cursor: batchResult.resolveResult().rows.reduce((cursor, row) => Math.max(cursor, row.cursor), 0),
             }));
         });
     } catch (error) {

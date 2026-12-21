@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, applyPromptStackIntentV1, type PromptStackEntryV1, type PromptStackMutationV1 } from '../prompts/library/promptStacksV1.js';
-import { ProjectAccountOrganizationActionViewV1Schema, ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountRowExpectedRevisionV1Schema, projectProjectAccountOrganizationActionViewV1, type ProjectAccountOrganizationV1 } from './projectAccountRowsV1.js';
+import { ProjectAccountOrganizationActionViewV1Schema, ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema, ProjectAccountRowExpectedRevisionV1Schema, ProjectKeywordListIdsV1Schema, projectProjectAccountOrganizationActionViewV1, type ProjectAccountOrganizationV1 } from './projectAccountRowsV1.js';
 import type { PromptLibraryStoredArtifact } from '../prompts/library/promptLibraryActionOperations.js';
 import { PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { getArtifactUseTargetV1 } from '../artifacts/artifactSharingV1.js';
@@ -34,12 +34,16 @@ export type ProjectContextIntentV1 = z.infer<typeof ProjectContextIntentV1Schema
 export const ProjectContextUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   target: ProjectContextTargetV1Schema,
   expectedRevision: ProjectAccountRowExpectedRevisionV1Schema,
-  intent: ProjectContextIntentV1Schema,
+  intent: z.union([ProjectContextIntentV1Schema,
+    z.strictObject({ kind: z.literal('set_keyword_lists'), listIds: ProjectKeywordListIdsV1Schema }),
+  ]),
 }));
 export type ProjectContextUpdateInputV1 = z.infer<typeof ProjectContextUpdateInputV1Schema>;
 
 export const ProjectContextUpdateOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), row: ProjectAccountOrganizationActionViewV1Schema, revision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
+  z.strictObject({ ok: z.literal(true), keywordListIds: ProjectKeywordListIdsV1Schema,
+    revision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
   z.strictObject({ ok: z.literal(false), errorCode: z.enum(['invalid_parameters', 'entry_conflict', 'entry_not_found',
     'project_context_conflict', 'project_context_unavailable', 'project_context_access_denied', 'artifact_unavailable', 'artifact_wrong_kind']),
     currentRevision: z.optional(ProjectAccountRowExpectedRevisionV1Schema) }),
@@ -51,6 +55,8 @@ export type ProjectContextActionOwnerDepsV1 = Readonly<{
   accountScope(): Readonly<{ serverId: string; accountId: string }> | null;
   normalizeServerId?: (serverId: string) => string;
   readArtifact(ref: PromptArtifactRefV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<PromptLibraryStoredArtifact | null>;
+  mutateKeywordLists?(input: Readonly<{ serverId: string; projectKey: string; expectedRevision: number | 'absent';
+    keywordListIds: string[]; signal?: AbortSignal }>): Promise<Readonly<{ status: 'updated'; revision: number }> | Readonly<{ status: 'conflict'; revision: number }>>;
   mutateOrganization(input: Readonly<{
     serverId: string; projectKey: string; expectedRevision: number | 'absent'; signal?: AbortSignal;
     mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1;
@@ -77,6 +83,7 @@ export async function updatePersonalProjectContextV1(
   const parsed = ProjectContextUpdateInputV1Schema.safeParse(input);
   if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters' };
   const request = parsed.data;
+  const { intent } = request;
   const scope = captureProjectContextAccountScopeV1(deps, request.target.serverId);
   if (!scope) return { ok: false, errorCode: 'project_context_access_denied' };
   const assertCurrent = () => {
@@ -102,11 +109,19 @@ export async function updatePersonalProjectContextV1(
   }
   try {
     assertCurrent();
+    if (intent.kind === 'set_keyword_lists') {
+      if (!deps.mutateKeywordLists) return { ok: false, errorCode: 'project_context_unavailable' };
+      const result = await deps.mutateKeywordLists({ ...request.target, expectedRevision: request.expectedRevision,
+        keywordListIds: intent.listIds, ...(options?.signal ? { signal: options.signal } : {}) });
+      if (result.status === 'conflict') return { ok: false, errorCode: 'project_context_conflict',
+        currentRevision: result.revision < 0 ? 'absent' : result.revision };
+      return { ok: true, keywordListIds: intent.listIds, revision: result.revision };
+    }
     const result = await deps.mutateOrganization({ ...request.target, expectedRevision: request.expectedRevision,
       ...(options?.signal ? { signal: options.signal } : {}),
       mutate(value) {
         assertCurrent();
-        const applied = applyProjectContextIntentV1(value, request.intent);
+        const applied = applyProjectContextIntentV1(value, intent);
         if (!applied.ok) throw Object.assign(new Error(applied.errorCode), { code: applied.errorCode });
         return ProjectAccountOrganizationV1Schema.parse(applied.row);
       },
@@ -129,7 +144,9 @@ export async function updatePersonalProjectContextV1(
 
 export type ProjectContextMutationV1<Row> = PromptStackMutationV1<Row>;
 
-export function applyProjectContextIntentV1<Row extends Readonly<{ promptStack?: readonly PromptStackEntryV1[] }>>(
+export function applyProjectContextIntentV1<Row extends Readonly<{
+  promptStack?: readonly PromptStackEntryV1[];
+}>>(
   row: Row,
   intent: ProjectContextIntentV1,
 ): ProjectContextMutationV1<Row> {

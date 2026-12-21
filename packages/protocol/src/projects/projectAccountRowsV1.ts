@@ -25,19 +25,27 @@ export const ProjectAccountOrganizationKeyV1Schema = lazyDefinition(() => z.stri
 /** The person's Services organization on one Home (its pinned services): one private row, outside Project rows. */
 export const ProjectAccountServicesOrganizationKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('services-organization'), serverId: IdSchema }));
 export const ProjectAccountSessionDefaultsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-session-defaults'), serverId: IdSchema, projectKey: IdSchema }));
+export const ProjectAccountKeywordListsKeyV1Schema = lazyDefinition(() => z.strictObject({ kind: z.literal('project-keyword-lists'), serverId: IdSchema, projectKey: IdSchema }));
 export const ProjectAccountRowKeyV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
     ProjectAccountWorkspaceRefKeyV1Schema, ProjectAccountRelationshipGraphKeyV1Schema, ProjectAccountOrganizationKeyV1Schema,
-    ProjectAccountServicesOrganizationKeyV1Schema, ProjectAccountSessionDefaultsKeyV1Schema,
+    ProjectAccountServicesOrganizationKeyV1Schema, ProjectAccountSessionDefaultsKeyV1Schema, ProjectAccountKeywordListsKeyV1Schema,
 ]));
 /** Every row kind, for the Account's own whole-record work (an encryption-mode migration). */
-export const PROJECT_ACCOUNT_ROW_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization', 'services-organization', 'project-session-defaults'] as const;
+export const PROJECT_ACCOUNT_ROW_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization', 'services-organization', 'project-session-defaults', 'project-keyword-lists'] as const;
 /** Project navigation includes Services organization, but never demanded Session choices. */
-export const PROJECT_ACCOUNT_ROW_CENSUS_LIST_KINDS_V1 = PROJECT_ACCOUNT_ROW_KINDS_V1.filter(kind => kind !== 'project-session-defaults');
+export const PROJECT_ACCOUNT_ROW_CENSUS_LIST_KINDS_V1 = PROJECT_ACCOUNT_ROW_KINDS_V1.filter(kind => !isProjectAccountDemandOnlyRowKindV1(kind));
+export function isProjectAccountDemandOnlyRowKindV1(kind: ProjectAccountRowKeyV1['kind']): boolean {
+    return kind === 'project-session-defaults' || kind === 'project-keyword-lists';
+}
 /** What a list without `kinds` returns: the Project census an older reader parses. Newer kinds are listed by asking. */
 export const PROJECT_ACCOUNT_ROW_DEFAULT_LIST_KINDS_V1 = ['workspace-ref', 'relationship-graph', 'project-organization'] as const;
 export type ProjectAccountRowKeyV1 = z.infer<typeof ProjectAccountRowKeyV1Schema>;
 export const ProjectAccountRelationshipGraphV1Schema = lazyDefinition(() => z.strictObject({ relationships: z.array(WorkspaceSyncRelationshipV1Schema) }));
 export type ProjectAccountRelationshipGraphV1 = z.infer<typeof ProjectAccountRelationshipGraphV1Schema>;
+export const ProjectKeywordListIdsV1Schema = lazyDefinition(() =>
+    z.array(IdSchema).check(z.refine(ids => new Set(ids).size === ids.length, 'Duplicate Keyword List')));
+export const ProjectAccountKeywordListsV1Schema = lazyDefinition(() => z.strictObject({ keywordListIds: ProjectKeywordListIdsV1Schema }));
+export type ProjectAccountKeywordListsV1 = z.infer<typeof ProjectAccountKeywordListsV1Schema>;
 export const ProjectAccountOrganizationV1Schema = lazyDefinition(() => z.strictObject({
     atmosphere: z.optional(z.union([z.literal('home'), ProjectAtmosphereSchema])),
     hidden: z.optional(z.boolean()), pinned: z.optional(z.boolean()),
@@ -80,6 +88,7 @@ export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
     z.strictObject({ key: ProjectAccountOrganizationKeyV1Schema, value: ProjectAccountOrganizationV1Schema }),
     z.strictObject({ key: ProjectAccountServicesOrganizationKeyV1Schema, value: ProjectAccountServicesOrganizationV1Schema }),
     z.strictObject({ key: ProjectAccountSessionDefaultsKeyV1Schema, value: ProjectSessionDefaultsV1Schema }),
+    z.strictObject({ key: ProjectAccountKeywordListsKeyV1Schema, value: ProjectAccountKeywordListsV1Schema }),
 ]));
 export type ProjectAccountRowPayloadV1 = z.infer<typeof ProjectAccountRowPayloadV1Schema>;
 export const StoredProjectAccountRowPayloadV1Schema: typeof ProjectAccountRowPayloadV1Schema = createStoredReadSchema(ProjectAccountRowPayloadV1Schema);
@@ -127,6 +136,7 @@ function formatProjectAccountRowPhysicalKeyV1(key: ProjectAccountRowKeyV1): stri
     if (key.kind === 'workspace-ref') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}ref/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.id)}`;
     if (key.kind === 'services-organization') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}services/${encodeURIComponent(key.serverId)}`;
     if (key.kind === 'project-session-defaults') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}session-defaults/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.projectKey)}`;
+    if (key.kind === 'project-keyword-lists') return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}keyword-lists/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.projectKey)}`;
     return `${PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1}organization/${encodeURIComponent(key.serverId)}/${encodeURIComponent(key.projectKey)}`;
 }
 export function parseProjectAccountRowPhysicalKeyV1(physicalKey: string): ProjectAccountRowKeyV1 | null {
@@ -139,6 +149,7 @@ export function parseProjectAccountRowPhysicalKeyV1(physicalKey: string): Projec
         else if (parts.length === 2 && parts[0] === 'services') input = { kind: 'services-organization', serverId: decodeURIComponent(parts[1]!) };
         else if (parts.length === 3 && parts[0] === 'organization') input = { kind: 'project-organization', serverId: decodeURIComponent(parts[1]!), projectKey: decodeURIComponent(parts[2]!) };
         else if (parts.length === 3 && parts[0] === 'session-defaults') input = { kind: 'project-session-defaults', serverId: decodeURIComponent(parts[1]!), projectKey: decodeURIComponent(parts[2]!) };
+        else if (parts.length === 3 && parts[0] === 'keyword-lists') input = { kind: 'project-keyword-lists', serverId: decodeURIComponent(parts[1]!), projectKey: decodeURIComponent(parts[2]!) };
         else return null;
     } catch { return null; }
     const parsed = ProjectAccountRowKeyV1Schema.safeParse(input);

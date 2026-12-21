@@ -1,4 +1,8 @@
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, PROJECT_ACCOUNT_ROW_KINDS_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import {
+    PROJECT_ACCOUNT_ROWS_ROUTE_V1, PROJECT_ACCOUNT_ROW_KINDS_V1,
+    ProjectAccountRowInvalidParamsResponseV1Schema, ProjectAccountRowListResponseV1Schema,
+} from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { HappyError } from '@/utils/errors/errors';
 import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import type { AccountEncryptionProjectRowMigrationCandidate } from './buildAccountEncryptionProjectRowsDirective';
 
@@ -12,7 +16,15 @@ export async function fetchAccountEncryptionProjectRowsMigrationCandidates(param
         // Every registered family by name: a list without kinds is the older Project-only census.
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kinds: [...PROJECT_ACCOUNT_ROW_KINDS_V1] }),
     });
-    if (!response.ok) throw new Error(`Project Account row census failed (${response.status})`);
+    if (!response.ok) {
+        if (response.status === 400) {
+            const refusal = ProjectAccountRowInvalidParamsResponseV1Schema.safeParse(await response.json().catch(() => null));
+            if (refusal.success) throw new HappyError(`Project Account row census refused (${refusal.data.error})`, false, {
+                code: refusal.data.error, status: response.status,
+            });
+        }
+        throw new Error(`Project Account row census failed (${response.status})`);
+    }
     const result = ProjectAccountRowListResponseV1Schema.parse(await response.json());
     if (result.status !== 'listed') throw new Error(`Project Account row census refused (${result.status})`);
     const rows = result.rows.flatMap(row => row.content === null ? [] : [{ ...row, content: row.content }]);

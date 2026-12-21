@@ -12,6 +12,7 @@ import type { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpe
 import { buildProjectLastOpenedMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
+import { projectKeywordListRowsV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { projectUsageOptionFacts } from '@happier-dev/protocol/usage/usageFilterOptions';
 import { setProjectVisibilityV1 } from '@happier-dev/protocol/projects/projectVisibilityV1';
 import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/projectOrganizationV1';
@@ -234,7 +235,7 @@ export function createCliProjectActionDeps(
         serverId: await resolveProjectHomeIdentity() } };
       const accountId = context?.externalActionExecutionAuthorization?.binding.accountId ?? homeAccountId;
       if (!accountId) return { ok: false, errorCode: 'project_context_access_denied' };
-      const { mutateProjectAccountOrganization } = await import("@/workspaces/projectAccountRows");
+      const { mutateProjectAccountOrganization, mutateProjectKeywordLists } = await import("@/workspaces/projectAccountRows");
       const run = () => updatePersonalProjectContextV1({
         accountScope: () => params.serverId === undefined && configuration.activeServerId !== projectHomeId
           ? null : { serverId: input.target.serverId, accountId },
@@ -254,7 +255,9 @@ export function createCliProjectActionDeps(
             serverId: todoHomeServerId, signal: options?.signal,
           });
         },
-        mutateOrganization: (mutation) => mutateProjectAccountOrganization({ ...mutation,
+        mutateOrganization: mutation => mutateProjectAccountOrganization({ ...mutation,
+          ...projectRowsAuthority(context, 'projects.context.update', mutation.signal), serverId: mutation.serverId }),
+        mutateKeywordLists: mutation => mutateProjectKeywordLists({ ...mutation,
           ...projectRowsAuthority(context, 'projects.context.update', mutation.signal), serverId: mutation.serverId }),
       }, input, context);
       return runWithServerHttpBaseUrl(todoHomeBaseUrl, run);
@@ -423,8 +426,11 @@ export function createCliProjectActionDeps(
           import("@/workspaces/projectLastOpenedMemory"),
           import("@/api/machine/resolveCurrentAccountMachineTarget"),
         ]);
+        const projectKinds = ['workspace-ref', 'project-organization'] as const;
         const [snapshotOutcome, recencyOutcome, machinesOutcome] = await Promise.allSettled([
-          readProjectAccountRows({ ...authority, selection: { kinds: ['workspace-ref', 'project-organization'], serverId } }),
+          readProjectAccountRows({ ...authority, selection: {
+            kinds: args.includeKeywordListIds ? [...projectKinds, 'project-keyword-lists'] : projectKinds, serverId,
+          } }),
           readProjectLastOpenedMemoryMap(authority),
           listCurrentAccountMachines({ ...(authority.authorization
             ? { authorization: authority.authorization, effectActionId: authority.effectActionId }
@@ -446,7 +452,8 @@ export function createCliProjectActionDeps(
           return lastOpenedAtMs === undefined ? ref : { ...ref, lastOpenedAtMs };
         });
         const projected = projectProjectListV1({ ...args, serverId, listing: args.includeUnlisted === true ? 'all' : 'listed',
-          workspaceRefs, organizations: snapshot.organizations, coverage: 'complete' });
+          workspaceRefs, organizations: snapshot.organizations, coverage: 'complete',
+          ...(args.includeKeywordListIds ? { keywordLists: projectKeywordListRowsV1(snapshot.rows) } : {}) });
         await admitted.assertCurrent();
         const machinesById = machines ? new Map(machines.map(candidate => [candidate.id, candidate])) : null;
         const nowMs = Date.now();

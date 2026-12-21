@@ -4320,8 +4320,12 @@ function deferActionPort<T>(create: () => T): () => T {
       if (accountContext && args.serverId !== undefined && args.serverId !== accountContext.serverId) {
         return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
       }
-      const rows = await createUiProjectAccountRowsClient(accountContext).read(context?.signal);
-      return listProjectsForActions(args, rows);
+      const projectRows = createUiProjectAccountRowsClient(accountContext);
+      const [rows, keywordLists] = await Promise.all([
+        projectRows.read(context?.signal),
+        args.includeKeywordListIds ? projectRows.readKeywordLists(context?.signal) : undefined,
+      ]);
+      return listProjectsForActions(args, rows, keywordLists);
     },
     projectsPagesList: createUiProjectPagesList(accountContext),
     projectWorkspaceRefs: async (args, context) => {

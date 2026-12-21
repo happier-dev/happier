@@ -32,6 +32,7 @@ export function createUiProjectContextAction(account: LazyActionAccountContext |
         });
       },
       mutateOrganization: rows.mutateOrganization,
+      mutateKeywordLists: rows.mutateKeywordLists,
     }, input, context);
   };
 }
