@@ -674,9 +674,11 @@ cancellation and erasure cleanup remain available to their admitted owners.
 For mTLS browser handoff, `/v1/auth/mtls/complete` redirects a valid certificate
 for an inactive Account to the allowlisted callback with `error=account-disabled`
 and no claim code. The callback retains the Home captured when authentication
-started. `/v1/auth/mtls/claim` consumes a valid claim once and returns the same
-403 error if its Account became inactive; invalid or consumed codes remain
-`401 { error: 'invalid-code' }`.
+started. In 0.3, `/v1/auth/mtls/claim` requires the initiating proof alongside
+the code. Malformed requests return `400 { error: 'invalid-code' }`. An invalid
+proof or an invalid or consumed code returns `401 { error: 'invalid-code' }`.
+A valid claim is consumed once and returns the same 403 error if its Account
+became inactive.
 
 #### Account erasure responses
 
