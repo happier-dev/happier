@@ -8,7 +8,7 @@ import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
+import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { StoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -377,7 +377,6 @@ type PreparedAutomationRunAdmission = Readonly<{
     executionInputEnvelope: string | null;
     triggerDefinitionEnvelope: string | null;
     workflowDefinitionEnvelope: string | null;
-    frozenTemplateCiphertext: string | null;
     cloudLearning?: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>>;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
         assignments: readonly Readonly<{ machineId: string; priority: number; admittedMachineRole?: MachineAccessRoleV1;
@@ -474,7 +473,7 @@ export function freezeAutomationRunInput(params: Readonly<{
     triggerEvidenceEnvelope: string | null | undefined;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     parsedTemplate?: ParsedAutomationTemplate;
-}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null; frozenTemplateCiphertext: string | null }>
+}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>
     | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" | "featureDisabled" }> {
     const automation = params.definition;
     const cause = params.cause;
@@ -499,8 +498,7 @@ export function freezeAutomationRunInput(params: Readonly<{
             assignmentMachineIds: [...params.assignmentMachineIds],
         });
         return frozen.kind === "available"
-            ? { kind: "available", executionInputEnvelope: frozen.serialized, workflowDefinitionEnvelope: null,
-                frozenTemplateCiphertext: executionRecipe.template.t === "encrypted" ? executionRecipe.template.c : null }
+            ? { kind: "available", executionInputEnvelope: frozen.serialized, workflowDefinitionEnvelope: null }
             : { kind: "ineligible", reason: "definitionInvalid" };
     }
     const workflowRecipe = params.parsedTemplate !== undefined
@@ -519,8 +517,7 @@ export function freezeAutomationRunInput(params: Readonly<{
             || !triggerEvidenceMatchesCause(cause, triggerEvidence)
         ) return { kind: "ineligible", reason: "definitionInvalid" };
         const workflowDefinitionEnvelope = createCanonicalJsonSigningInput(workflowRecipe.workflow);
-        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope,
-            frozenTemplateCiphertext: workflowRecipe.workflow.t === "encrypted" ? workflowRecipe.workflow.c : null };
+        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope };
     }
     const legacyCause = cause.kind === "manual" || (cause.kind === "trigger" && cause.triggerKind === "schedule");
     let legacyTemplate: unknown;
@@ -545,8 +542,6 @@ export function freezeAutomationRunInput(params: Readonly<{
             origin,
         })),
         workflowDefinitionEnvelope: null,
-        frozenTemplateCiphertext: retainedTemplate.envelope.kind === AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND
-            ? retainedTemplate.envelope.payloadCiphertext : null,
     };
 }
 
@@ -745,7 +740,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }
     }
 
-    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null, frozenTemplateCiphertext: null }
+    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null }
         : freezeAutomationRunInput({
         definition: automation,
         cause,
@@ -770,7 +765,6 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 ? params.triggersById.get(sourceTriggerId)?.definitionEnvelope ?? null
                 : null,
             workflowDefinitionEnvelope: frozen.workflowDefinitionEnvelope,
-            frozenTemplateCiphertext: frozen.frozenTemplateCiphertext,
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
@@ -1487,11 +1481,9 @@ export async function admitAutomationRunsTx(params: Readonly<{
         if (params.shouldStop?.()) break;
         const { position } = placedAdmissions[index]!;
         if (result.kind === "prepared") {
-            const { request, cause, terminal, frozenTemplateCiphertext, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
+            const { request, cause, terminal, workflowDefinitionEnvelope, executionInputEnvelope } = result.admission;
+            // A freeze copies the admitted definition. Only newly supplied content uses today's write rule.
             const writes: AccountScopedWrite[] = [];
-            if (terminal?.state !== "skipped" && frozenTemplateCiphertext !== null) {
-                writes.push({ kind: "automation_template_payload", ciphertext: frozenTemplateCiphertext });
-            }
             const occurrenceEvidence = readAdmissionCiphertext(request.triggerEvidenceEnvelope);
             if (occurrenceEvidence !== null) writes.push({ kind: "automation_trigger_evidence", ciphertext: occurrenceEvidence });
             if (terminal?.state !== "skipped") {
