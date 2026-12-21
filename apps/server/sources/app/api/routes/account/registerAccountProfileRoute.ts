@@ -71,8 +71,6 @@ type PostgresAccountProfileSnapshotRow = Readonly<{
     publicKey: string | null;
     encryptionMode: string;
     identities: readonly PostgresAccountIdentityJson[] | string | null;
-    hasTokens: boolean;
-    hasGroups: boolean;
     supporterRing: boolean;
 }>;
 
@@ -101,11 +99,11 @@ async function readPostgresAccountProfileSnapshot(accountId: string, supporterEn
                     FROM "AccountIdentity" ai
                     WHERE ai."accountId" = a."id"
                 ), '[]'::jsonb) AS "identities",
-                EXISTS(SELECT 1 FROM "ServiceAccountToken" sat WHERE sat."accountId" = a."id") AS "hasTokens",
-                EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" csag WHERE csag."accountId" = a."id") AS "hasGroups",
                 a."supporterRing"
             FROM "Account" a
             WHERE a."id" = ${accountId}
+              AND NOT EXISTS(SELECT 1 FROM "ServiceAccountToken" sat WHERE sat."accountId" = a."id")
+              AND NOT EXISTS(SELECT 1 FROM "ConnectedServiceAuthGroup" csag WHERE csag."accountId" = a."id")
         `);
     }, { singleStatementRead: true });
     if (!Array.isArray(rows) || rows.length === 0) return null;
@@ -128,8 +126,6 @@ async function readPostgresAccountProfileSnapshot(accountId: string, supporterEn
             encryptionMode: row.encryptionMode,
             AccountIdentity: identities,
         },
-        hasTokens: Boolean(row.hasTokens),
-        hasGroups: Boolean(row.hasGroups),
         supporterRingVisible: resolveSupporterDisplay(row, supporterEnabled),
     };
 }
@@ -246,11 +242,10 @@ export function registerAccountProfileRoute(app: Fastify): void {
         const supporterEnabled = isServerFeatureEnabledForRequest("supporter", requestHomeEnv);
         const includeOptionalSections = request.query.includeDeploymentArrival === '1'
             || request.query.includeRepairCandidates === '1';
-        // On PostgreSQL, capture Account + AccountIdentity + connected-services presence
-        // in one atomic MVCC statement (0 interactive TXs, 0 pool pinning). When no
-        // connected services or linked identities exist, return immediately.
+        // On PostgreSQL, a profile without connected services can use a single
+        // MVCC statement. Connected profiles use the full snapshot below.
         const pgSnapshot = !includeOptionalSections ? await readPostgresAccountProfileSnapshot(userId, supporterEnabled) : null;
-        if (pgSnapshot && !pgSnapshot.hasTokens && !pgSnapshot.hasGroups) {
+        if (pgSnapshot) {
             if (pgSnapshot.user.AccountIdentity.length === 0) {
                 return sendAccountProfileWithContentEntityTag(request, reply, {
                     id: userId,
