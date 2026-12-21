@@ -2410,8 +2410,9 @@ measured size of the pending capture. Placed producers keep their configured
 worker floor and report `WORKER_DISK_FLOOR_NOT_MET` when it is unmet.
 The controller's optional revision publisher checks its temporary filesystem
 before describing a revision. It removes the descriptor after its last consumer
-settles. On POSIX, the next descriptor allocation also reclaims inputs whose
-publisher process has exited. Placed upload cleanup remains on the worker.
+settles. On POSIX, the next allocation reclaims descriptors and revision input
+staging left by exited publishers. Live publishers keep their scratch.
+Placed upload cleanup remains on the worker.
 The controller revision archive transport also uses process-owned scratch on
 POSIX. It keeps the archive through upload settlement and reclaims an interrupted
 producer’s archive on the next archive allocation.

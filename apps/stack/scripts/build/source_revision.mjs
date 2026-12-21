@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createGzip, gunzipSync } from 'node:zlib';
+import { createHappierTempDir, removeHappierTempDirAsync } from '../../../../packages/cli-common/tempDirOwnership.mjs';
 import { BuildInputDriftError, mountInstalledNodeModules, unmountInstalledNodeModules } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, isSourceGeneratedInput, isWorkspaceBuildInputIgnoredPath, readSourceComponentBuildInputs, SERVER_GENERATED_INPUT_ROOTS } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients, SERVER_GENERATED_CLIENTS } from './server_generated_clients.mjs';
@@ -201,7 +202,9 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
   if (!fullTree) {
     // Inventory workspace ownership from the same authored tree the compiler
     // will read. A later checkout can have removed a dependency of this revision.
-    const selectedDir = await mkdtemp(join(tmpdir(), 'hstack-revision-inputs-'));
+    const purpose = 'hstack-revision-inputs';
+    const selectedDir = process.platform === 'win32' ? await mkdtemp(join(tmpdir(), `${purpose}-`))
+      : createHappierTempDir({ purpose, lifetime: 'process' });
     try {
       await extractRevision({ repoDir, revision: identity.revision, outputDir: selectedDir });
       const overlayDeletes = [];
@@ -222,7 +225,7 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
         return [component, { files, workspaceDirs: workspaceDirs.map(path => path.replaceAll('\\', '/')) }];
       })));
     } finally {
-      await rm(selectedDir, { recursive: true, force: true });
+      await removeHappierTempDirAsync(selectedDir);
     }
     const inputs = Object.values(inputsByComponent);
     const files = new Set(inputs.flatMap(({ files }) => files));

@@ -7,13 +7,14 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { SOURCE_REVISION_TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
+import { createHappierTempDir, getHappierTempDirOwnerPath, getHappierTempRoot, removeHappierTempDirAsync } from '../../../../packages/cli-common/tempDirOwnership.mjs';
 import { installNativeAdmissionFixture, buildNativeAdmissionFixtureEnv } from '../testkit/core/native_admission_fixture.mjs';
 import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
@@ -686,6 +687,39 @@ test('an overlay changed during description refuses before its bytes are shipped
   await writeFile(join(repoDir, path), 'export const marker = "changed-during-description";');
   await assert.rejects(writeSourceRevisionDescriptor({ repoDir, identity, fullTree: true,
     outputDir: fixture.path('descriptors') }), { code: 'BUILD_INPUTS_CHANGED' });
+});
+
+test('describing a revision retires interrupted input staging and retains a live producer', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
+  const scratch = fixture.path('scratch');
+  await mkdir(scratch);
+  withPatchedProcessEnv(t, { TMPDIR: scratch });
+  const purpose = 'hstack-revision-inputs';
+  const live = createHappierTempDir({ root: scratch, purpose, lifetime: 'process' });
+  t.after(() => removeHappierTempDirAsync(live));
+  const tempOwner = new URL('../../../../packages/cli-common/tempDirOwnership.mjs', import.meta.url);
+  const interrupted = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { createHappierTempDir } from ${JSON.stringify(tempOwner.href)};
+    const directory = createHappierTempDir({ root: process.argv[1], purpose: process.argv[2], lifetime: 'process' });
+    writeFileSync(join(directory, 'package.json'), '{}');
+    writeFileSync(1, directory);
+    process.kill(process.pid, 'SIGKILL');
+  `, scratch, purpose], { encoding: 'utf8' });
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr);
+  const abandoned = interrupted.stdout;
+  assert.equal(await readFile(join(abandoned, 'package.json'), 'utf8'), '{}');
+
+  const identity = await resolveSourceRevisionIdentity({ repoDir });
+  const descriptor = await writeSourceRevisionDescriptor({ repoDir, identity, outputDir: fixture.path('descriptors') });
+  assert.ok((await lstat(descriptor)).isFile());
+  await assert.rejects(lstat(abandoned), { code: 'ENOENT' });
+  await assert.rejects(lstat(getHappierTempDirOwnerPath(abandoned)), { code: 'ENOENT' });
+  assert.deepEqual((await readdir(getHappierTempRoot(scratch))).sort(),
+    [basename(live), basename(getHappierTempDirOwnerPath(live))].sort());
 });
 
 // HEAD moves every few minutes on the shared checkout. A reload at a newer commit
