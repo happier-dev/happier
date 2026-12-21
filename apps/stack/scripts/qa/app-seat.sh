@@ -91,17 +91,28 @@ remote() {
   ssh "${ssh_args[@]}" "$ssh_host" "$command"
 }
 
-start_at_home_cut() {
-  coproc HOME_CUT { remote start "$@"; }
-  local worker_pid=$HOME_CUT_PID reply=${HOME_CUT[1]} output=${HOME_CUT[0]} marker cut
-  if ! IFS= read -r -u "$output" marker || [[ $marker != HSTACK_SEAT_HOME_CUT ]]; then
+start_seat() {
+  # Keep SSH stdin open through admission. Only the admitted worker may
+  # consume the source bundle or request the current named Home revision.
+  coproc SEAT { remote start "$@"; }
+  local worker_pid=$SEAT_PID reply=${SEAT[1]} output=${SEAT[0]} marker cut
+  if ! IFS= read -r -u "$output" marker || [[ $marker != HSTACK_SEAT_ADMITTED ]]; then
     exec {reply}>&-
     cat <&"$output" >/dev/null
     wait "$worker_pid" || return
-    fail 'Seat worker did not request the named Home cut'
+    fail 'Seat worker did not confirm admission'
   fi
-  if cut=$(node "$here/app-seat-home-cut.mjs" "$home_stack"); then
-    printf '%s\n' "$cut" >&"$reply"
+  if [[ -n "$home_stack" ]]; then
+    if ! IFS= read -r -u "$output" marker || [[ $marker != HSTACK_SEAT_HOME_CUT ]]; then
+      exec {reply}>&-
+      wait "$worker_pid" || return
+      fail 'Seat worker did not request the named Home cut'
+    fi
+    if cut=$(node "$here/app-seat-home-cut.mjs" "$home_stack"); then
+      printf '%s\n' "$cut" >&"$reply"
+    fi
+  elif [[ -n "$bundle" ]]; then
+    cat "$bundle" >&"$reply"
   fi
   exec {reply}>&-
   cat <&"$output"
@@ -213,11 +224,7 @@ if [[ $current_source == false ]]; then
   fi
 fi
 start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "${home_env[@]}")
-if [[ -n "$home_stack" ]]; then
-  result=$(start_at_home_cut "${start_args[@]}")
-else
-  result=$(remote start "${start_args[@]}" < "${bundle:-/dev/null}")
-fi
+result=$(start_seat "${start_args[@]}")
 mapfile -t seat_result <<< "$result"
 if [[ $current_source == true ]]; then
   read -r source_marker revision <<< "${seat_result[${#seat_result[@]}-1]}"

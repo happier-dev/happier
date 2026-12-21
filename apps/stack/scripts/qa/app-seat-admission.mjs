@@ -35,10 +35,19 @@ if (program === '--check') {
   ]);
   const [, mode, label] = args;
   const appSeatUnit = `app-seat-${label}-${mode === 'app' ? 'metro' : 'server'}.service`;
+  const controller = new AbortController();
+  const disconnect = () => controller.abort(new Error('App seat controller disconnected during admission'));
+  process.stdin.once('end', disconnect);
+  process.stdin.resume();
   const result = await runHostAdmittedTask({
-    ...diskRequest, appSeatUnit, env,
-  }, (admittedEnv, signal) => runCommand('bash', ['-c', program, 'app-seat', 'start', targetHome, ...args], {
-    env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
-  }));
+    ...diskRequest, appSeatUnit, env, signal: controller.signal,
+  }, (admittedEnv, signal) => {
+    process.stdin.pause();
+    process.stdin.off('end', disconnect);
+    process.stdout.write('HSTACK_SEAT_ADMITTED\n');
+    return runCommand('bash', ['-c', program, 'app-seat', 'start', targetHome, ...args], {
+      env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
+    });
+  });
   exitWithCommandResult(result);
 }

@@ -1123,6 +1123,74 @@ test('SIGTERM after an inherited command returns a result does not report queued
     assert.doesNotMatch(stderr, /while queued for admission; the command was not run/u);
   });
 
+async function startSeatAdmission(fixture, program) {
+  const entry = await readFile(new URL('../../qa/app-seat-admission.mjs', import.meta.url), 'utf8');
+  const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const client = fixture.own(spawn(process.execPath, ['--input-type=module', '-e', entry, '--',
+    repo, '0', program, fixture.root, 'lane', 'app', 'test-seat', 'current'], {
+    env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: fixture.native.admissionRoot,
+      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture' }, stdio: ['pipe', 'pipe', 'pipe'],
+  }));
+  let stderr = '';
+  client.child.stderr.on('data', chunk => { stderr += chunk; });
+  return { ...client, stderr: () => stderr };
+}
+
+test('the admitted App seat receives the entire binary bundle after the controller handshake',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const memoryKiB = 128 * 1024 * 1024;
+    const broker = createAdmissionBroker({ root,
+      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+      readCpuCapacity: () => 128, readCpuPressure: () => 0,
+      checkDisk: request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+        observeFilesystem: () => ({ device: 'root', availableBytes: 40_000_000_000, totalBytes: 50_000_000_000 }) }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const { child, closed, stderr } = await startSeatAdmission(fixture, 'cat > "$2/received"');
+    const bundle = Buffer.alloc(512 * 1024, Buffer.from([0, 10, 255, 13]));
+    const output = createInterface({ input: child.stdout });
+    for await (const line of output) {
+      assert.equal(line, 'HSTACK_SEAT_ADMITTED');
+      child.stdin.end(bundle);
+    }
+    assert.deepEqual(await closed, [0, null], stderr());
+    assert.deepEqual(await readFile(fixture.path('received')), bundle);
+  });
+
+test('disconnecting the App seat controller releases its queued worker without starting the payload',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const broker = createAdmissionBroker({ root,
+      sampleResources: async () => ({ availableMemoryKiB: 0, totalMemoryKiB: 128 * 1024 * 1024 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const { child, closed, stderr } = await startSeatAdmission(fixture, 'echo unexpected');
+    try {
+      const queued = AbortSignal.timeout(5000);
+      while (!broker.status().waitingCount && child.exitCode === null && !queued.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(broker.status().waitingCount, 1, stderr());
+      // SSH closes the remote stdin pipe when the controller goes away.
+      child.stdin.end();
+      const ended = await Promise.race([closed, once(AbortSignal.timeout(3000), 'abort').then(() => null)]);
+      assert.ok(ended, 'App seat waiter survived controller disconnect');
+      assert.notEqual(ended[0], 0);
+      assert.equal(child.stdout.read(), null);
+      const sample = await requestAdmissionSample(root);
+      assert.equal(sample.waitingCount, 0);
+      assert.equal(sample.activeCount, 0);
+      assert.equal(sample.reservedMemoryKiB, 0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await closed;
+    }
+  });
+
 test('a queued client survives a failed successor startup and launches only once',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const fixture = await restartFixture(t);
