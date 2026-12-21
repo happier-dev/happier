@@ -1,14 +1,16 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { runExactTreeValidation, stageExactTreePhase } from './commitPackageTypecheck.mjs';
 
 test('retiring independent exact turns leaves only shared tooling advertised for the next transfer',
-  { skip: process.platform !== 'linux' }, async t => {
+  { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-exact-transfer-'));
     const { HOME, PATH, TMPDIR } = process.env;
     t.after(async () => {
@@ -43,10 +45,13 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     const advertised = () => new Set(git('--git-dir', remote, 'log', '--all', '--format=%T').split('\n').filter(Boolean));
     const request = (green, red) => ({ green, red, tests: ['value.test.ts'], component: 'apps/ui', preparationComponent: 'apps/ui', resourceClass: 'focused-validation-ui' });
     const submittedAt = Date.now() - 8754700;
-    const stage = (green, red, runner = queuedTooling) => stageExactTreePhase({ repo, selection: { repo: remote }, toolingRoot: repo, toolingTree: runner,
-      id: green, submittedAt, request: request(green, red) },
-      { phase: 'GREEN', worker: 'linux1', connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: repo },
-        signal: t.signal, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') } });
+    const submission = (green, red, runner) => ({
+      repo, selection: { repo: remote }, toolingRoot: repo, toolingTree: runner, id: green, submittedAt, request: request(green, red),
+    });
+    const connection = { alias: 'fixture', config: '/dev/null', cliHomeDir: repo };
+    const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') };
+    const stage = (green, red, runner = queuedTooling) => stageExactTreePhase(submission(green, red, runner),
+      { phase: 'GREEN', worker: 'linux1', connection, signal: t.signal, env });
     const first = await tree('candidate one');
     const second = await tree('candidate two');
     const a = await stage(first);
@@ -57,8 +62,23 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     assert.deepEqual(advertised(), new Set([second, toolingTree]));
     await b.cleanup({ status: 1 });
     assert.deepEqual(advertised(), new Set([toolingTree]));
-    await assert.rejects(stage(second, first), { code: 'stale-launcher', message: /--retry-stale=/ });
-    const { takeStaleArrival } = await import('../testing/lib/exactTreeSubmit.mjs');
+    // The real stage entry must be able to retain the retry while its main
+    // module is still evaluating. An in-process call cannot expose that wait.
+    const child = fork(fileURLToPath(new URL('../testing/lib/exactTreeSubmit.mjs', import.meta.url)), ['--stage'],
+      { env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    const exited = once(child, 'exit');
+    let response;
+    try {
+      const reply = once(child, 'message', { signal: t.signal });
+      child.send({ submission: submission(second, first, queuedTooling), phase: 'GREEN', worker: 'linux1', connection });
+      response = await Promise.race([reply.then(([message]) => message), exited.then(() => null)]);
+    } finally {
+      if (!response && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
+    }
+    assert.equal(response?.error?.code, 'stale-launcher', 'the stage child returns a refusal so the controller can release the grant');
+    assert.match(response.error.message, /--retry-stale=/);
+    const { takeStaleArrival } = await import('../testing/lib/exactTreeInput.mjs');
     const original = { ...request(second, first), revisionInstalls: { [second]: { nodeAbi: '137' } } };
     assert.throws(() => takeStaleArrival(second, repo, { ...original, green: first }), /identical/);
     assert.throws(() => takeStaleArrival(second, repo, { ...original, tests: ['other.test.ts'] }), /identical/);

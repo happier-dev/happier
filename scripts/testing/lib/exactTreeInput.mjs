@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { admissionArrival } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
@@ -14,6 +16,32 @@ const CLI_UNIT_SETUP = 'src/test-setup.unit.ts';
 export const CLI_UNIT_VITEST_CONFIG = 'vitest.config.ts';
 export const CLI_SOURCE_INTEGRATION_VITEST_CONFIG = 'vitest.source.integration.config.ts';
 const toolingRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+function staleFrame(id) {
+  if (!/^[a-f0-9-]+$/.test(id)) throw new Error('Invalid exact request id');
+  return resolve(tmpdir(), `exact-tree-${id}.stale.json`);
+}
+
+// Install keys are recomputed by the current launcher from the same trees.
+function staleInput({ revisionInstalls, ...input }) {
+  return input;
+}
+
+// Keep only the refused input. Never restore old placement, tooling or grants.
+export function retainStaleSubmission({ id, repo, request, submittedAt }) {
+  writeFileSync(staleFrame(id), JSON.stringify({ repo, request: staleInput(request), submittedAt }), { flag: 'wx', mode: 0o600 });
+}
+
+export function takeStaleArrival(id, repo, request) {
+  const file = staleFrame(id);
+  const original = JSON.parse(readFileSync(file, 'utf8'));
+  if (repo !== original.repo || !isDeepStrictEqual(original.request, JSON.parse(JSON.stringify(staleInput(request))))) {
+    throw new Error('A stale launcher replacement requires an identical exact request');
+  }
+  // Only the caller that removes the frame can carry its arrival.
+  unlinkSync(file);
+  return admissionArrival({ HAPPIER_COMMIT_GATE_ARRIVED_AT: original.submittedAt });
+}
 
 const options = {
   base: { type: 'string' },

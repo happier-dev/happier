@@ -15,7 +15,8 @@ import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/ut
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import {
   CLI_SOURCE_INTEGRATION_VITEST_CONFIG, CLI_UNIT_VITEST_CONFIG,
-  exactBaselineRequest, exactTestFilesAreRegular, exactTreeLayoutChanged, exactTreeLayoutDiff, exactTreePhases, prepareExactTreeRequest, readExactTreeCommand,
+  exactBaselineRequest, exactTestFilesAreRegular, exactTreeLayoutChanged, exactTreeLayoutDiff, exactTreePhases, prepareExactTreeRequest,
+  readExactTreeCommand, takeStaleArrival,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
 import { exactTestFailureKey, executedCount, judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict, writeExactPhaseResult } from './lib/exactTreeVerdict.mjs';
@@ -493,7 +494,6 @@ async function main(argv, signal) {
   const retry = argv[0]?.startsWith('--retry-stale=') ? argv.shift().slice('--retry-stale='.length) : undefined;
   const { repo, ...request } = await prepareExactTreeRequest(process.cwd(), argv);
   if (retry !== undefined) {
-    const { takeStaleArrival } = await import('./lib/exactTreeSubmit.mjs');
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
   if (request.windowsTarget) {

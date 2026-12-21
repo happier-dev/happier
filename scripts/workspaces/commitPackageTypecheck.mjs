@@ -2689,7 +2689,7 @@ function exactGrantedWorkerLaunch({ remoteRepo, turnRef, commit, controllerTree,
 
 /** Prepare only the worker and phase selected by the real admission grant. */
 export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt }, { phase, worker, connection, signal, env = process.env }) {
-  const { exactTreePhases, readExactTreeCommand } = await import('../testing/lib/exactTreeInput.mjs');
+  const { exactTreePhases, readExactTreeCommand, retainStaleSubmission } = await import('../testing/lib/exactTreeInput.mjs');
   const selected = exactTreePhases(request).find(candidate => candidate.name === phase);
   if (!selected) throw new Error(`Unknown exact phase ${phase}`);
   // Only legacy submitters can still carry the pre-9b2dee80f872 launcher.
@@ -2707,7 +2707,6 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
       // A standalone baseline probe no longer contains both original trees.
       if (id && submittedAt && request.red && !request.queueFirst) {
         try {
-          const { retainStaleSubmission } = await import('../testing/lib/exactTreeSubmit.mjs');
           retainStaleSubmission({ id, repo, request, submittedAt });
           message += ` --retry-stale=${id} followed by the identical original arguments`;
         } catch (error) {
