@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import ts from 'typescript';
 
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+
 import {
     AutomationIdV1Schema as canonicalAutomationIdV1Schema,
     AutomationConversationAdmitInputV1Schema as canonicalAutomationConversationAdmitInputV1Schema,
@@ -216,5 +218,17 @@ describe('Automation result-delivery public projection', () => {
         );
         expect(emitted.outputText).not.toContain('AutomationIdV1Schema:');
         expect(emitted.outputText).not.toMatch(/\b(?:Zod|_zod)\b/u);
+    });
+});
+
+describe('Workflow authoring reference factories', () => {
+    it('declare only the reference arm each factory builds', async () => {
+        const publicAutomations = await import('./automations/index.js');
+        expectTypeOf(publicAutomations.input).returns
+            .toEqualTypeOf<Extract<WorkflowValueReference, { kind: 'input' }>>();
+        expectTypeOf(publicAutomations.literal).returns
+            .toEqualTypeOf<Extract<WorkflowValueReference, { kind: 'literal' }>>();
+        expect(publicAutomations.input('topic', ['title'])).toEqual({ kind: 'input', name: 'topic', path: ['title'] });
+        expect(publicAutomations.literal(3)).toEqual({ kind: 'literal', value: 3 });
     });
 });
