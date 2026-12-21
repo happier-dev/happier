@@ -720,7 +720,7 @@ export function SeoSiteSurface(
             queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key])) : []}
             searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl)) : []}
             crawledPages={growthTab === 'crawled' && crawlPagesRead.kind === 'ready'
-              ? crawlPagesRead.value.items.map(page => crawledPageRow(page, site.baseUrl)) : []}
+              ? crawlPagesRead.value.items.map(page => crawledPageRow(page, site.baseUrl)) : null}
             crawlPagesFeedback={latestCrawlId && growthTab === 'crawled' && crawlPagesRead.kind === 'loading'
               ? <LoadingState title="Reading crawled pages" rows={4} />
               : crawlPagesRead.kind === 'failed' ? <ErrorState title={crawlPagesRead.message}

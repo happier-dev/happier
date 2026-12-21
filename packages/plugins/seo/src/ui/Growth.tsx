@@ -78,7 +78,7 @@ export type SeoGrowthProps = Readonly<{
   keywordFeedback?: React.ReactNode;
   queries: readonly SeoQueryRow[];
   searchPages: readonly SeoPageRow[];
-  crawledPages: readonly SeoPageRow[];
+  crawledPages: readonly SeoPageRow[] | null;
   crawlPagesFeedback?: React.ReactNode;
   onOptimize: (row: SeoQueryRow) => void;
   onOpenPage: (id: string) => void;
@@ -633,11 +633,12 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
         />}
       </Tabs.Item>
       <Tabs.Item value="crawled" title="Crawled pages">
-        {props.reportFeedback ?? props.crawlPagesFeedback ?? <PagesTable
+        {props.crawledPages && <PagesTable
           label="Crawled pages"
           rows={props.crawledPages}
           columns={['Status', 'Title']}
         />}
+        {props.crawlPagesFeedback}
       </Tabs.Item>
       {props.referrals !== undefined ? (
         <Tabs.Item value="referrals" title="Referrals">

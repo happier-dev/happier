@@ -420,6 +420,45 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('Crawled only');
   });
 
+  it('keeps already read crawled pages visible during explicit continuation when Search Console is unavailable', async () => {
+    const boundary = handlers(false, []);
+    const continuation = Promise.withResolvers<JsonValue>();
+    const first = { url: 'https://fathom.dev/page-one', title: 'First crawled page', statusCode: 200 };
+    const next = { url: 'https://fathom.dev/page-two', title: 'Second crawled page', statusCode: 200 };
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.gscReport) {
+        throw Object.assign(new Error('Report unavailable'), { code: 'gsc_history_read_failed' });
+      }
+      if (localId === SEO_ACTION_IDS.pagesList) {
+        const input = call.input as { after?: string };
+        if (input.after !== undefined) return continuation.promise;
+        return json({ items: [first], nextCursor: first.url });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, 'Search history could not be read');
+    for (const name of ['Growth', 'Crawled pages']) {
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name })));
+    }
+    const requestedPages = () => executeAction.mock.calls
+      .filter(([{ action }]) => (action as { localId: string }).localId === SEO_ACTION_IDS.pagesList)
+      .map(([{ input }]) => input);
+    await vi.waitFor(() => expect(requestedPages()).toHaveLength(1));
+    expect(mounted.text()).toContain(first.title);
+    expect(mounted.text()).not.toContain(next.title);
+    expect(mounted.text()).not.toContain('Search history could not be read');
+    await mounted.pressByName('Load more crawled pages');
+    expect(requestedPages()).toEqual([expect.not.objectContaining({ after: expect.anything() }),
+      expect.objectContaining({ after: first.url })]);
+    expect(mounted.text()).toContain(first.title);
+    await act(async () => continuation.resolve(json({ items: [next], nextCursor: null })));
+    await settle(mounted, next.title);
+    expect(mounted.text()).toContain(first.title);
+    expect(mounted.text()).not.toContain('Load more crawled pages');
+  });
+
   it('reviews paid backlink redirect suggestions without changing the Site or deployment', async () => {
     const site = SITES[0]!;
     const boundary = handlers(false, []);
