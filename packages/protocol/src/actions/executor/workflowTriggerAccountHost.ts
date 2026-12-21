@@ -38,6 +38,7 @@ import {
   type AutomationTriggerDefinition,
   type AutomationTriggerDefinitionInput,
 } from '../../automations/automationTriggerDefinition.js';
+import type { AutomationPluginEventTrigger } from '../../automations/automationTriggerProjectionV1.js';
 import { automationScheduleFields } from '../../automations/automationSchedule.js';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '../../automations/pullRequestTrigger.js';
 import {
@@ -92,6 +93,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import {
   createSavedHealthTransitionSourceInstanceIdV1,
   HealthCheckSourceConfigV1Schema,
+  isHomeMonitorEventSourceV1,
   isMachineHealthCheckEventSourceV1,
   SavedHealthTransitionSourceV1Schema,
 } from '../../deployments/healthCheckSourceV1.js';
@@ -697,6 +699,9 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     current: AvailableAutomationAccountEncryptionV1, reuse?: (row: AutomationDefinitionDetail,
       definition: Pick<ConfiguredEvent, 'sourceInstanceId' | 'sourceConfig'>) => boolean) => {
     if (!candidates.length) return;
+    // The Home worker retains server-placed monitor state outside the Account Event definition format.
+    const matchesRetainedSource = (trigger: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>) =>
+      !isHomeMonitorEventSourceV1(trigger) && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef));
     const retained: ConfiguredEvent[] = [];
     let reusable: AutomationDefinitionDetail | undefined;
     let cursor: string | undefined;
@@ -708,7 +713,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       const matchingIds: string[] = [];
       for (const summary of page.automations) {
         if (summary.id === automationId || !summary.triggers.some(trigger => trigger.kind === 'pluginEvent'
-          && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef)))) continue;
+          && matchesRetainedSource(trigger))) continue;
         matchingIds.push(summary.id);
       }
       for (let offset = 0; offset < matchingIds.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
@@ -722,7 +727,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
           // the private display when it reconciles the retained definition.
           const row = await materializePrivateDisplay(raw, current);
           for (const trigger of row.triggers) {
-            if (trigger.kind !== 'pluginEvent' || !candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef))) continue;
+            if (trigger.kind !== 'pluginEvent' || !matchesRetainedSource(trigger)) continue;
             const { definition } = await storedEvent(row, trigger.id, current);
             retained.push({ ...definition, eventRef: trigger.eventRef, watcher: retainedWatcher(trigger) });
             if (!reusable && reuse?.(row, definition)) reusable = row;

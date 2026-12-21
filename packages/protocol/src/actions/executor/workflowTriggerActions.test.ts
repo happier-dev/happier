@@ -12,7 +12,7 @@ import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/ses
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js';
-import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '../../automations/automationApiV3.js';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
@@ -56,7 +56,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphe
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationOccurrenceV1.js';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentActionsV1.js';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import { createSavedHealthTransitionSourceInstanceIdV1 } from '../../deployments/healthCheckSourceV1.js';
 
 import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
@@ -2134,6 +2134,53 @@ it.each(['exact', 'folder', 'watcher', 'child-off'] as const)(
 );
 
 describe('Account source watcher assignment', () => {
+  it.each(['plain', 'e2ee'] as const)('adds a Machine Check beside a server-placed monitor in a %s Account', async mode => {
+    const f = fixture();
+    const encryption: AdmittedAutomationAccountEncryptionV1 = mode === 'plain'
+      ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
+      : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+    const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
+      resolveEncryption: async () => encryption, randomBytes: length => new Uint8Array(length).fill(3),
+      resolveWorkflow: f.deps.resolveWorkflow, newId: () => crypto.randomUUID() });
+    const standalone = await host.add({ target: { kind: 'inline', definition }, project, trigger });
+    const row = f.rows.get(standalone.set.automationId)!;
+    // The Home placement route owns this persisted trigger shape, and retains the Account Workflow.
+    const monitor = AutomationDefinitionDetailSchema.parse({ ...row, enabled: false, triggers: [{
+      kind: 'pluginEvent', id: standalone.triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 2,
+      eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '00000000-0000-4000-8000-000000000001',
+      sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+      sourceStatus: null, sourceCatalogStatus: null,
+      triggerDefinitionEnvelope: JSON.stringify({
+        ...HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1, definition: { kind: 'http',
+          target: { endpoint: 'https://release.example/health', expectStatus: 200 }, intervalSeconds: 300,
+          timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } }),
+        consecutiveFailures: 0,
+      }),
+    }] });
+    f.rows.set(monitor.id, monitor);
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const sourceConfig = { v: 1 as const, subject: { kind: 'environment' as const, environmentId: 'release' },
+      checks: [{ checkId: 'release-tcp', kind: { pluginId: eventRef.pluginId, localId: 'tcp' },
+        binding: { kind: 'healthCheck' }, config: { host: '127.0.0.1', port: 4050 },
+        periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] };
+    const savedCheck = host.add({
+      name: 'Release TCP', includeEventDefinition: true,
+      observationOnly: { kind: 'observationOnly',
+        deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'release' } },
+      trigger: { ...deploymentEventTrigger, eventRef, sourceInstanceId: 'release-check', sourceConfig, displayLabel: 'Release TCP',
+        observationTransport: { kind: 'checkpointedPull',
+          watcherMaterializationRef: { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'services' } } },
+    });
+    await expect(savedCheck).resolves.toMatchObject({
+      set: { enabled: true, triggers: [expect.objectContaining({ kind: 'pluginEvent', enabled: true, eventRef })] },
+      triggerDefinition: { definition: { sourceConfig } },
+    });
+    expect(f.rows.get(monitor.id)).toEqual(monitor);
+  });
+
   it.each(['profile:event', null] as const)('reopens a saved Event profile choice %s and marks an unavailable definition', async defaultApprovalProfileId => {
     const f = fixture();
     const encryption: AdmittedAutomationAccountEncryptionV1 = {
