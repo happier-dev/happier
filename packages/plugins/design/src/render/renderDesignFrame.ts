@@ -95,8 +95,10 @@ export function designFrameQueryCss(stylesheet: string): string {
   return stylesheet.replace(SIZE_MEDIA, (_rule, condition: string) => `@container ${condition.trim()} {`);
 }
 
+// `all: initial` leaves `color-scheme: normal`, which follows the app's `light dark` meta: in a dark app a design's
+// uncoloured text would inherit white ink on the white paper. The paper is light in either appearance, so is its ink.
 export const DESIGN_FRAME_ISOLATION_CSS = [
-  ':host { all: initial; display: block; position: relative; contain: strict; overflow: clip; container-type: size; }',
+  ':host { all: initial; color-scheme: light; display: block; position: relative; contain: strict; overflow: clip; container-type: size; }',
   '[data-sc-frame] { position: relative; overflow: clip; box-sizing: border-box; }',
   '[data-sc-frame] *, [data-sc-frame] *::before, [data-sc-frame] *::after { box-sizing: border-box; }',
 ].join('\n');

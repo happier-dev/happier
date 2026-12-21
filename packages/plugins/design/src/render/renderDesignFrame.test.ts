@@ -262,6 +262,7 @@ describe('attachDesignFrameRenderer', () => {
     const isolation = decodeLinkCss(shadow?.querySelector('link[rel="stylesheet"][data-sc-isolation]'));
     for (const rule of [
       'all: initial',
+      'color-scheme: light',
       'contain: strict',
       'overflow: clip',
       'container-type: size',
