@@ -18,8 +18,11 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandler } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import axios from 'axios';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -27,7 +30,7 @@ import { projectExternalActionRequesterInvocationV1, sealManagedControllerAction
 import { ReviewArtifactBodyV1Schema, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -36,8 +39,7 @@ import { readOrCreateInstallationXWingSeed, readOrCreateInstallationIdentity } f
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -45,6 +47,28 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { type RequesterAccountActionContext, prepareInstalledRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
+
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
+  import('@/plugins/projection/registry/builtIn/locators.testkit')
+));
+vi.mock('node:fs', async importOriginal => createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>()));
+
+// The vendor process is the boundary. The receiver still admits and retains the Run.
+vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
+  createExecutionRunBridgeRuntime: () => createTestExecutionRunHostRuntime(),
+}));
 
 const requesterId = 'review-requester';
 const machineId = 'review-machine';
@@ -61,6 +85,7 @@ type ReviewRequest = Readonly<{
   /** Another Account installed this Machine. */
   installedAccountId?: string;
   encrypted?: boolean;
+  detachedEngine?: boolean;
   restricted?: boolean;
   /** An agent Session, not the person, asks for the Review. */
   agentSession?: boolean;
@@ -87,6 +112,7 @@ const reviewInput = (reviewedSessionId: string) => ({
 /** Sends one Review through the daemon's real ingress and the requester's real executor. */
 async function startReview(request: ReviewRequest = {}) {
   const channel = await createRequesterCurrentnessSocketHarness();
+  const receiverStages: string[] = [];
   const homeUrl = channel.serverUrl;
   // The asking Session's own runner, reached through Home, reports what its agent runs with.
   channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, (call: { method: string }, answer: (reply: unknown) => void) =>
@@ -95,8 +121,16 @@ async function startReview(request: ReviewRequest = {}) {
         backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, modelId: null, connectedServices: null } } }
       : { ok: false, errorCode: 'method_not_found', error: 'method_not_found' })));
   try { return await withConfiguredDaemonTestHome({ prefix: 'happier-admitted-review-', machineId,
-    env: { HAPPIER_SERVER_URL: homeUrl } }, async () => {
+    env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1' } }, async ({ homeDir }) => {
     resetServerFeaturesClientForTests();
+    const cwd = join(homeDir, 'review-repository');
+    if (request.detachedEngine) {
+      mkdirSync(cwd);
+      execFileSync('git', ['init', '--quiet', cwd]);
+      execFileSync('git', ['-C', cwd, '-c', 'user.name=Review fixture', '-c', 'user.email=review@example.invalid',
+        'commit', '--quiet', '--allow-empty', '-m', 'Review fixture base']);
+      writeFileSync(join(cwd, 'change.txt'), 'Review this file.\n');
+    }
     const installation = await readOrCreateInstallationIdentity();
     const installationKey = Buffer.from(installation.publicKey, 'base64url');
     const installationPrivateKey = Buffer.from(installation.privateKey, 'base64url');
@@ -129,7 +163,10 @@ async function startReview(request: ReviewRequest = {}) {
 
     const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
     const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
-      input: (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
+      input: request.detachedEngine
+        ? { ...review, target: { kind: 'detached' as const }, cwd,
+          reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null }] }
+        : (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
         : { ...review, sessionId: reviewedSessionId } };
     const envelope = ExternalActionRequestEnvelopeSchema.parse(material ? sealExternalActionRequestV2({
       writePolicy: admitAccountWritePolicy(currentness), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -241,9 +278,66 @@ async function startReview(request: ReviewRequest = {}) {
       artifacts.set(id, row);
       return { status: 200, data: { ...row, success: true } };
     });
+    if (request.detachedEngine) vi.spyOn(axios, 'request').mockImplementation(async config => {
+      const path = new URL(String(config.url)).pathname;
+      if (path === '/v1/home/governance/get') {
+        expect(config.data).toEqual({ projection: 'session_defaults' });
+        expect(Object.entries(config.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1])
+          .toBe(`Bearer ${token}`);
+        receiverStages.push('requester Home defaults returned');
+        return { status: 200, data: { homeDefaults: null } };
+      }
+      throw new Error(`Unexpected detached Review Home request ${path}`);
+    });
 
     const launched: string[] = [];
     const machineRequests: string[] = [];
+    const executionRuns = request.detachedEngine ? new ExecutionRunHostBridge({
+      parentProvider: 'codex', cwd, machineId, runtimeAccountId: custodianAccountId, sendAcp: async () => {},
+    }) : undefined;
+    const runRpc = executionRuns ? new RpcHandlerManager({
+      scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
+    }) : undefined;
+    if (executionRuns && runRpc) {
+      onTestFinished(() => executionRuns.dispose());
+      onTestFailed(() => { console.warn('Detached Review receiver', { machineRequests, receiverStages }); });
+      const start = executionRuns.start.bind(executionRuns);
+      vi.spyOn(executionRuns, 'start').mockImplementation(async (...args) => {
+        receiverStages.push('Run owner entered');
+        try { return await start(...args); }
+        finally { receiverStages.push('Run owner settled'); }
+      });
+      registerExecutionRunActionRpcHandlers(runRpc, { defaultSessionId: null, machineId, serverId: homeId,
+        runtimeAccountId: custodianAccountId,
+        executor: createExecutionRunRpcActionExecutor({ manager: executionRuns,
+          context: {
+            sessionId: null, cwd, machineId, serverId: homeId, serverUrl: homeUrl, runtimeAccountId: custodianAccountId,
+            resolveProjectLaunchContext: async context => {
+              receiverStages.push('Run requester context resolved');
+              const signal = context.signal;
+              const requester = readRunRequesterAuthorization({
+                callerInputAuthorization: context.callerInputAuthorization, localActionContext: context,
+              });
+              if (!signal || !requester) return null;
+              return {
+                ingress: { signal, callerInputAuthorization: requester },
+                isCurrent: () => !signal.aborted,
+                resolveRuntime: async () => { throw new Error('The substituted vendor must not launch native Project work'); },
+              };
+            },
+          },
+          policy: resolveExecutionRunPolicy({ defaults: {
+            boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+          } }), isExecutionRunsEnabled: () => true }),
+      });
+      registerDaemonContributionRegistryProjectionHandler(runRpc);
+      const capabilities = createCapabilitiesService({
+        capabilities: [executionRunsCapability],
+        checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+        buildContext: async () => { throw new Error('Review Start needs only passive Run capabilities'); },
+      });
+      runRpc.registerHandler(RPC_METHODS.CAPABILITIES_DESCRIBE, async () => capabilities.describe());
+    }
     const settleWorkflows: Array<() => Promise<void>> = [];
     let settledArtifactId: string | undefined;
     const createNativeExecutor = (admitted?: RequesterAccountActionContext) => {
@@ -261,9 +355,13 @@ async function startReview(request: ReviewRequest = {}) {
                 getAccountSettings: () => createWithheldRequesterAccountSettings(installed, 1).settings },
             }),
             pluginActionExecutionOwner: 'current_process',
-            // This Review asks nothing of the Machine's RPC handlers before its Workflow starts.
-            machineActionDirectTargetTransport: { machineId,
-              invoke: async method => { machineRequests.push(method); throw new Error(`Unexpected Machine request ${method}`); } },
+            machineActionDirectTargetTransport: { machineId, invoke: async (method, input, options) => {
+              machineRequests.push(method);
+              if (!runRpc) throw new Error(`Unexpected Machine request ${method}`);
+              const answer = await runRpc.invokeLocal(method, input, options);
+              receiverStages.push(`${method} returned`);
+              return answer;
+            } },
             // The daemon's Workflow coordinator is the process boundary this Review hands off to.
             workflowAction: async invocation => {
               if (invocation.actionId !== 'workflow.run.start') return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
@@ -337,6 +435,7 @@ async function startReview(request: ReviewRequest = {}) {
         authentication: { kind: 'account', tokenEpoch: 7 }, ...(request.agentSession ? { sessionActionOrigin } : {}) },
       placement: { machineId, target },
     }, { authorization: ACTION_API_SERVER_ORIGIN });
+    receiverStages.push('signed action returned');
     const result = parseExternalActionDaemonDispatchResult(raw);
     const response = result?.kind === 'response' ? result.prepared.response : null;
     const execution = response?.v === 2 && material && envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, request: envelope,
@@ -355,19 +454,20 @@ async function startReview(request: ReviewRequest = {}) {
       expect(artifacts.get(id)?.dataEncryptionKey).toBe(restrictedReviewBirth?.dataEncryptionKey);
       await expect(readWith(id, installed)).rejects.toThrow();
     }
-    return { execution,
-      launched, artifacts, openedSessionReads, machineRequests };
+    const runs = executionRuns?.listPublic().map(run => ({
+      runId: run.runId, requester: executionRuns.get(run.runId)?.requesterWorkAttributionV1,
+    })) ?? [];
+    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs };
   }); } finally { await channel.close(); }
 }
 
+let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
-  // The daemon applies its plugin registry before it receives Actions. These Reviews use no plugin of it.
-  const registry = await resolveExecutablePluginRuntimeRegistry({
-    contributes: createResolvedContributionRegistry({}), pluginIds: [] });
-  expect((await pluginReloadController.adoptPreparedRuntimeRegistry({ registry, changedPluginIds: [],
-    isDevelopmentCandidateCurrent: () => true, runningSessionDisposition: 'retainRunningSessions' })).ok).toBe(true);
+  // Use the installed catalog and real Git owner for the detached Run subject.
+  runtimeFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.scm.backend.git'] } });
 });
-afterAll(async () => { await pluginReloadController.shutdown(); });
+afterAll(async () => { await runtimeFixture?.dispose(); });
 afterEach(() => { vi.restoreAllMocks(); resetServerFeaturesClientForTests(); });
 
 describe('a Review with a model reviewer sent to the Machine that holds its Session', () => {
@@ -402,6 +502,30 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.execution).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
     expect(review.openedSessionReads).not.toContain(otherSessionId);
     expect(review.launched).toEqual([]);
+    expect(review.artifacts.size).toBe(0);
+  });
+
+  it('creates a signed detached native Run for the requester with one passive readiness read', async () => {
+    const review = await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian' });
+
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({
+      ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+    });
+    expect(review.runs).toEqual([{ runId: expect.any(String),
+      requester: expect.objectContaining({ accountId: requesterId, machineId, serverId: homeId }) }]);
+    expect(review.machineRequests.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE))
+      .toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
+    expect(review.machineRequests).not.toContain(RPC_METHODS.CAPABILITIES_DETECT);
+  });
+
+  it('refuses the detached native Review for an unsigned foreign Session caller', async () => {
+    const review = await startReview({ detachedEngine: true, unsignedForeignCaller: true,
+      installedAccountId: 'machine-custodian' });
+
+    expect(review.execution).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    expect(review.openedSessionReads).not.toContain(otherSessionId);
+    expect(review.runs).toEqual([]);
+    expect(review.machineRequests).toEqual([]);
     expect(review.artifacts.size).toBe(0);
   });
 
