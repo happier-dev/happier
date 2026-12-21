@@ -374,7 +374,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         // SCM capture and display/transcript/Project reads consume the same admitted
         // workspace but none depends on the captured comparison.
         const [capturedComparison, transcript, projectSourceId, reviewerIdentities] = await Promise.all([
-          needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource || selectedSource.kind === 'pullRequest')
+          needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource
+            || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange')
             ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
               ...(selectedSource ? { source: selectedSource } : {}),
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
