@@ -1,0 +1,419 @@
+/** Follow the configured backup from Store Installed into native Inventory, Run, Verify and History. */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+
+import { chromium, type Response } from '@playwright/test';
+import {
+    ACCOUNT_ERASURE_CONFIRMATION_V1,
+    ACCOUNT_ERASURE_HTTP_PATH_V1,
+} from '@happier-dev/protocol/auth/accountErasure';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import {
+    DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 as configureAction,
+    DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 as historyAction,
+    DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 as inventoryAction,
+    DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 as runAction,
+    DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 as verifyAction,
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 as updateAction,
+    DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 as getAction,
+    DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 as listAction,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+
+import { DeploymentBackupConfigureInputV1Schema, DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
+import {
+    deploymentBackupPolicyV1, DeploymentBackupInventoryResultV1Schema, DeploymentBackupRunResultV1Schema,
+    DeploymentBackupVerifyResultV1Schema, type DeploymentBackupPolicyV1,
+} from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupHistoryResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
+import { startTestDaemon } from '../daemon/daemon';
+import { fetchMachineIdentities } from '../machineIdentity';
+import { readLoggedCommandProcessOutcome } from '../process/spawnProcess';
+import { runCliJson } from '../uiE2e/cliJson';
+
+function configuration() {
+    const { values } = parseArgs({ options: {
+        'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
+        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'check-signed-secret': { type: 'boolean' },
+    } });
+    const origin = (value: string | undefined) => {
+        const url = new URL(value ?? '');
+        assert.equal(url.href, url.origin + '/');
+        assert(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)));
+        return url.origin;
+    };
+    const homeId = values['home-id'] ?? '';
+    const appSha = values['app-sha'] ?? '';
+    assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
+    assert.match(appSha, /^[a-f0-9]{40}$/i);
+    return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
+        checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
+}
+
+async function replay(config: ReturnType<typeof configuration>) {
+    process.umask(0o077);
+    const testDir = await mkdtemp(join(tmpdir(), 'happier-store-applied-app-'));
+    const cliHomeDir = join(testDir, 'cli');
+    const env: NodeJS.ProcessEnv = { ...process.env, HAPPIER_SERVER_URL: config.home, HAPPIER_WEBAPP_URL: config.app,
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' };
+    delete env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID;
+    const cleanupFailures: string[] = [];
+    const name = `qa-store-kuma-${randomUUID().slice(0, 8)}`;
+    let machineId: string | undefined;
+    let applyAttempted = false;
+    let retire: (() => Promise<void>) | undefined;
+    let auth: TestSigningAuth | undefined;
+    let accountId: string | undefined;
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
+    let step = 'create the disposable Account';
+    const recoveryPath = join(testDir, 'recovery');
+    const cli = (args: string[], stdin?: string) => runCliJson({
+        testDir, cliHomeDir, serverUrl: config.home, webappUrl: config.app, env, args, stdin,
+        label: randomUUID(), timeoutMs: null, launchOptions: { preferSourceEntrypoint: true },
+    });
+    const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown> : {};
+    const note = (facts: Record<string, unknown>) => console.log(JSON.stringify({ journey: 'store-configured-backup', appSha: config.appSha, step, ...facts }));
+    const invoke = async (id: string, input: unknown, flags: string[] = [], secret?: { name: string; value: string }): Promise<unknown> => {
+        const result = await cli(['actions', 'invoke', id, '--request-id', randomUUID(), ...flags,
+            ...(secret ? ['--name', secret.name, '--kind', 'apiKey'] : ['--input-json', JSON.stringify(input)]), '--json'], secret?.value);
+        const data = record(result.data);
+        const output = record(record(data.execution).result ?? data.result ?? result.data);
+        note({ action: id, ok: result.ok && output.ok !== false, kind: output.kind, code: result.error?.code ?? output.error });
+        assert(result.ok && output.ok !== false, `Signed ${id} refused`);
+        if (output.kind !== 'approval_request_created') return output;
+        assert(flags.includes('--yes') && typeof output.artifactId === 'string');
+        const request = record(await invoke('approval.request.get', { artifactId: output.artifactId }));
+        assert.equal(record(request.request).actionId, id);
+        const decision = record(await invoke('approval.request.decide', { artifactId: output.artifactId, decision: 'approve' }));
+        const settled = record(await invoke('approval.request.get', { artifactId: output.artifactId }));
+        const execution = record(record(settled.request).execution ?? settled.execution ?? record(decision.liveExecution).execution);
+        assert.equal(execution.ok, true);
+        return execution.result;
+    };
+    const ownedEnvironment = async () => {
+        assert(machineId && accountId);
+        const listed = DeploymentActionOutputSchemasV1[listAction].parse(await invoke(listAction, { serverId: config.homeId, machineId }));
+        assert(listed.ok);
+        const owned = listed.items.filter(row => row.name === name && row.controllerMachineId === machineId
+            && row.createdByAccountId === accountId && row.owner?.kind === 'account' && row.owner.accountId === accountId);
+        assert(owned.length <= 1);
+        return owned[0];
+    };
+    const readFreshBackupCredential = async () => {
+        const schemas = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1;
+        const create = await invoke('secrets.create', {}, ['--yes'], { name, value: randomUUID() });
+        const list = await invoke('secrets.list', {});
+        const created = schemas['secrets.create'].safeParse(create);
+        const listed = schemas['secrets.list'].safeParse(list);
+        const shape = (value: unknown) => Object.keys(record(value)).sort();
+        if (config.checkSignedSecret || !created.success || !listed.success) {
+            note({ createFields: shape(create), listFields: shape(list),
+                createIssues: created.error?.issues.map(({ path, code }) => ({ path, code })),
+                listIssues: listed.error?.issues.map(({ path, code }) => ({ path, code })) });
+        }
+        assert(created.success && listed.success, 'Signed create and list must return their published shapes');
+        const secret = listed.data.secrets.find(entry => entry.secretId === created.data.secretId && entry.secretRef === created.data.secretRef);
+        assert(secret, 'The signed list must report the revision of the newly created backup credential');
+        return { ref: created.data.secretRef, revision: secret.updatedAt };
+    };
+    try {
+        const features = await fetch(new URL('/v1/features', config.home), { redirect: 'error' });
+        assert.equal(features.status, 200);
+        assert.equal((await features.json()).homeConnectionDescriptor?.homeServerIdentityId, config.homeId);
+        auth = await createTestAuth(config.home, { allowPlain: true });
+        auth = await createTestAccountRecoveryAuth(config.home, auth);
+        const recovery = formatRecoveryKey(auth.accountSigningSeed);
+        await writeFile(recoveryPath, recovery, { mode: 0o600 });
+        const ownProfile = await fetch(new URL('/v1/account/profile', config.home), {
+            headers: { Authorization: `Bearer ${auth.token}` }, redirect: 'error',
+        });
+        assert.equal(ownProfile.status, 200);
+        accountId = (await ownProfile.json()).id;
+        assert(accountId);
+        step = 'sign in the source CLI';
+        const login = await cli(['auth', 'login', '--secrets-json-stdin', '--json'],
+            JSON.stringify({ v: 1, secrets: { recoveryKey: recovery } }));
+        assert(login.ok);
+        step = 'read the signed credential identity and revision';
+        const credential = await readFreshBackupCredential();
+        if (config.checkSignedSecret) {
+            note({ result: 'signed-create-list-joined' });
+            return;
+        }
+        step = 'recover that same Account in the Browser';
+        browser = await chromium.launch();
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+        page.setDefaultTimeout(65_000);
+        const visible = (id: string) => page.getByTestId(id).filter({ visible: true }).first();
+        const open = (path: string) => {
+            const url = new URL(path, config.app);
+            url.searchParams.set('happier_hmr', '0');
+            return page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+        };
+        const reads = (response: Response, path: string, status: number) => {
+            const url = new URL(response.url());
+            return url.origin === config.home && url.pathname === path
+                && response.request().method() === 'GET' && response.status() === status;
+        };
+        await open(`/?${new URLSearchParams({ server: config.home })}`);
+        step = 'mount the recovery door for the signed disposable Home';
+        await visible('welcome-scan-existing-home').click({ timeout: 120_000 });
+        const manual = visible('restore-open-manual');
+        const recoveryInput = visible('restore-manual-secret-input');
+        await manual.or(recoveryInput).first().waitFor();
+        if (await manual.isVisible()) await manual.click();
+        await recoveryInput.fill(recovery);
+        const signedProfile = page.waitForResponse(response => reads(response, '/v1/account/profile', 200));
+        void signedProfile.catch(() => {});
+        step = 'submit recovery and receive the signed Profile in the Browser';
+        await visible('restore-manual-submit').click();
+        await signedProfile;
+        step = 'read the exact signed identity in Account Settings';
+        await open('/settings/account');
+        await visible('settings-account-id').getByText(accountId, { exact: true }).waitFor();
+
+        step = 'enroll the disposable Machine';
+        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env });
+        const machines = await fetchMachineIdentities({ baseUrl: config.home, token: auth.token });
+        assert.equal(machines.length, 1);
+        assert(machines[0].active);
+        machineId = machines[0].id;
+
+        const control = (id: string) => page.getByTestId(id).and(page.locator('input, textarea'))
+            .or(page.getByTestId(id).locator('input, textarea')).filter({ visible: true }).first();
+        const prepare = (suffix: string) => visible(`store.app.prepare.${suffix}`);
+        const menu = visible('project-deployments.environment.menu');
+        const recover = prepare('recover');
+        const route = (row: { id: string; projectSourceId: string }) =>
+            `/deployments/${encodeURIComponent(row.projectSourceId)}?${new URLSearchParams({
+                serverId: config.homeId, deploymentEnvironment: row.id,
+            })}`;
+
+        step = 'open the exact pinned App listing';
+        await open('/plugins/listing?' + new URLSearchParams({ selection: JSON.stringify({
+            type: 'registryItem', kind: 'app', sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma',
+            version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118',
+        }) }));
+        await visible('store.app.listing.header').getByText('Uptime Kuma', { exact: true }).waitFor();
+        await visible('store.app.listing:primary').click();
+
+        step = 'review the pinned App for the exact disposable Machine and new Project';
+        await control('store.app.prepare.environmentName').fill(name);
+        const domains = page.locator('input[data-testid^="store.app.prepare.domain."], [data-testid^="store.app.prepare.domain."] input')
+            .filter({ visible: true });
+        for (const [index, domain] of (await domains.all()).entries()) await domain.fill(`${name}-${index}.example.test`);
+        await prepare('machine').waitFor();
+        await prepare('machine.trigger').or(prepare('machine')).first().click();
+        const candidate = prepare(`machine-machine-option:${machineId}`);
+        await candidate.waitFor();
+        assert.equal(await page.getByTestId(/^store\.app\.prepare\.machine-machine-option:/).filter({ visible: true }).count(), 1);
+        await candidate.and(page.locator(':not([aria-disabled="true"])')).click();
+        const project = control('store.app.prepare.project.newName');
+        if (!await project.isVisible()) {
+            await prepare('project').click();
+            await page.getByText('New project', { exact: true }).filter({ visible: true }).first().click();
+        }
+        await project.fill(name);
+        await prepare('review').click();
+        const prepared = prepare('prepared');
+        await prepared.waitFor();
+        assert((await prepared.innerText()).includes(name));
+        await prepare('back').waitFor();
+
+        retire = async () => {
+            const row = await ownedEnvironment();
+            if (!row) return;
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await open(route(row));
+            await menu.click();
+            await visible('project-deployments.environment.menu.delete').click();
+            const confirm = visible('project-deployments.disposition.confirm');
+            await confirm.waitFor();
+            const volumes = page.getByTestId(/^project-deployments\.disposition\.volume\..*\.delete$/).filter({ visible: true });
+            for (const volume of await volumes.all()) {
+                const id = await volume.getAttribute('data-testid');
+                assert(id);
+                await volume.click();
+                const field = control(id.replace(/\.delete$/, '.confirmation'));
+                const expected = await field.getAttribute('placeholder');
+                assert(expected);
+                await field.fill(expected);
+            }
+            await confirm.click();
+            await page.waitForURL(url => url.searchParams.get('deploymentEnvironment') !== row.id, { timeout: 180_000 });
+            assert.equal(await ownedEnvironment(), undefined);
+        };
+        step = 'confirm Apply and settle the native deploy receipt';
+        const terminal = page.waitForResponse(async response => {
+            const url = new URL(response.url());
+            if (url.origin !== config.home || !url.pathname.startsWith('/v1/deployments/receipts/')
+                || response.request().method() !== 'GET' || response.status() !== 200) return false;
+            const parsed = DeploymentReceiptGetResultV1Schema.safeParse(await response.json().catch(() => null));
+            return parsed.success && parsed.data.ok && parsed.data.deployment.operation === 'deploy'
+                && parsed.data.deployment.settledAtMs != null;
+        }, { timeout: 180_000 });
+        void terminal.catch(() => {});
+        applyAttempted = true;
+        await prepare('confirm').click();
+        await menu.or(recover).first().waitFor({ timeout: 150_000 });
+        if (await recover.isVisible()) {
+            await recover.filter({ hasText: /open environment/i }).waitFor();
+            await recover.click();
+        }
+        await menu.waitFor();
+        const receipt = DeploymentReceiptGetResultV1Schema.parse(await (await terminal).json());
+        assert(receipt.ok);
+        assert.equal(receipt.deployment.state, 'succeeded');
+        const row = await ownedEnvironment();
+        assert(row);
+        assert.equal(receipt.deployment.environmentId, row.id);
+
+        const target = ['--machine-id', machineId];
+        const read = async (backupPolicy?: DeploymentBackupPolicyV1) => {
+            const result = DeploymentActionOutputSchemasV1[getAction].parse(await invoke(getAction,
+                { serverId: config.homeId, environmentId: row.id, ...(backupPolicy ? { backupPolicy } : {}) }));
+            assert(result.ok);
+            assert.equal(result.environment.projectSourceId, row.projectSourceId);
+            assert.equal(result.environment.controllerMachineId, machineId);
+            assert(result.environment.owner.kind === 'account' && result.environment.owner.accountId === accountId);
+            return result;
+        };
+        step = 'read the exact native App and its allowed backup sources';
+        const { environment } = await read();
+        const defaults = DeploymentActionOutputSchemasV1[updateAction].parse(await invoke(updateAction, {
+            serverId: config.homeId, mode: 'preview', defaultsFor: 'backups', environmentId: row.id,
+            expectedRevision: environment.revision, contentArtifactId: environment.contentArtifactId,
+            contentHeaderVersion: environment.contentHeaderVersion, contentBodyVersion: environment.contentBodyVersion,
+        }, target));
+        assert(defaults.ok);
+        const source = defaults.backupSourceChoices?.find(item => item.kind === 'volume');
+        assert(source, 'The deployed App must expose its real volume source');
+        const repository = join(testDir, 'repository');
+        await mkdir(repository);
+        step = 'initialize the owned local repository through signed Configure';
+        const binding = { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' } as const;
+        const configured = DeploymentBackupConfigureResultV1Schema.parse(await invoke(configureAction,
+            DeploymentBackupConfigureInputV1Schema.parse({ serverId: config.homeId, environmentId: row.id,
+                expectedRevision: environment.revision, intent: 'initializeAndSave', configuration: {
+                    configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'local' },
+                    occurrenceId: 'local', config: { path: repository }, credentialBindings: [binding], sources: [source],
+                    ownership: { environmentId: row.id, prefix: '' }, retention: { kind: 'keepEverything' },
+                }, backupBindings: [{ ...binding, source: { kind: 'secret', ref: credential.ref, resourceRevision: credential.revision } }],
+            }), [...target, '--yes']));
+        note({ configuration: configured.kind, ...(configured.kind === 'tested' ? { test: configured.test.kind } : {}) });
+        assert(configured.kind === 'configured');
+        assert.equal(configured.environmentId, row.id);
+        step = 'read the exact signed Backup configuration and runtime target';
+        const recorded = await read(deploymentBackupPolicyV1(configured.configuration));
+        assert(recorded.backupPolicy && recorded.backupTarget);
+        assert.equal(recorded.environment.revision, configured.revision);
+        assert.deepEqual(recorded.backupPolicy.sources, [source]);
+        assert.equal(recorded.backupTarget.deploymentId, receipt.deployment.id);
+        note({ result: 'signed-configuration-readback', environmentId: row.id, configRevision: recorded.backupTarget.configRevision });
+
+        step = 'mount configured Backups in Store Installed before any repository reads';
+        const collected: string[] = [];
+        page.on('request', request => {
+            const url = new URL(request.url());
+            if (url.origin === config.home && [historyAction, inventoryAction].some(id => url.pathname.startsWith(`/v1/actions/${id}`))) {
+                collected.push(url.pathname);
+            }
+        });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open('/plugins?view=installed');
+        await visible('store.installed.search').waitFor();
+        const backup = page.getByTestId(/^store\.installed\.section\.configuredBackup\.row\./).filter({ visible: true })
+            .and(page.locator(`[data-testid$=":${row.id}"]`));
+        await backup.waitFor();
+        assert.deepEqual(collected, []);
+        note({ result: 'configured-backup-present', installedRepositoryReads: collected.length });
+        step = 'follow the exact Installed row to the native deployment settings URL';
+        await backup.click();
+        await page.waitForURL(url => url.pathname === `/deployments/${row.projectSourceId}`
+            && url.searchParams.get('deploymentEnvironment') === row.id
+            && url.searchParams.get('deploymentTab') === 'settings' && url.searchParams.get('deploymentSection') === 'backups');
+        step = 'confirm the selected backup configuration is visible';
+        await visible('project-deployments.environment.settings.backups.sources').waitFor();
+        await visible('project-deployments.environment.settings.backups.destination').waitFor();
+        step = 'read the owned native repository inventory only after opening Backups';
+        const inventory = DeploymentBackupInventoryResultV1Schema.parse(await invoke(inventoryAction, recorded.backupTarget, target));
+        assert.equal(inventory.environmentId, row.id);
+        assert.equal(inventory.configRevision, configured.configuration.configRevision);
+        assert.deepEqual(inventory.snapshots, []);
+        note({ result: 'native-backup-opened', snapshots: inventory.snapshots.length });
+
+        step = 'start a native backup for the exact configured volume';
+        const run = DeploymentBackupRunResultV1Schema.parse(await invoke(runAction, recorded.backupTarget, [...target, '--yes']));
+        const manifest = run.manifests.find(item => item.sourceId === source.sourceId && item.kind === 'volume');
+        assert(manifest);
+        assert.equal(manifest.environmentId, row.id);
+        assert.equal(manifest.configRevision, inventory.configRevision);
+        step = 'verify the exact snapshot with an independent native operation';
+        const verification = DeploymentBackupVerifyResultV1Schema.parse(await invoke(verifyAction, {
+            ...recorded.backupTarget, backupOperationId: run.operationId, snapshotId: manifest.snapshot.snapshotId,
+            level: 'manifestReadBack',
+        }, [...target, '--yes']));
+        assert.equal(verification.environmentId, row.id);
+        assert.equal(verification.backupOperationId, run.operationId);
+        assert.equal(verification.snapshotId, manifest.snapshot.snapshotId);
+        assert.notEqual(verification.operationId, run.operationId);
+        step = 'read the exact completed Run and Verify operations from signed History';
+        const history = DeploymentBackupHistoryResultV1Schema.parse(await invoke(historyAction, recorded.backupTarget, target));
+        assert.equal(history.history.entries.find(item => item.operationId === run.operationId)?.action, 'backup');
+        assert.equal(history.history.entries.find(item => item.operationId === verification.operationId)?.action, 'verify');
+        assert.equal(history.lastSuccessfulBackup?.operationId, run.operationId);
+        assert.equal(history.lastVerification?.operationId, verification.operationId);
+        note({ result: 'passed', environmentId: row.id, projectSourceId: row.projectSourceId, machineId,
+            configRevision: inventory.configRevision, snapshotsBeforeRun: inventory.snapshots.length, installedRepositoryReads: 0,
+            backupOperationId: run.operationId, verificationOperationId: verification.operationId });
+    } catch (error) {
+        console.error(JSON.stringify({ journey: 'store-configured-backup', result: 'failed', appSha: config.appSha,
+            step, errorType: error instanceof Error ? error.name : 'unknown error',
+            process: readLoggedCommandProcessOutcome(error) }));
+        process.exitCode = 1;
+    } finally {
+        if (applyAttempted) await retire?.().catch(() => cleanupFailures.push('retire the exact owned deployment and Environment'));
+        await browser?.close().catch(() => cleanupFailures.push('close the Browser'));
+        await daemon?.stop().catch(() => cleanupFailures.push('stop the disposable daemon'));
+        let accountErased = !auth;
+        if (auth) {
+            try {
+                const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+                const result = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, config.home), {
+                    method: 'POST', headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), redirect: 'error',
+                });
+                assert.equal(result.status, 200);
+                assert.equal((await fetch(new URL('/v1/account/profile', config.home), { headers, redirect: 'error' })).status, 401);
+                accountErased = true;
+                console.log('Disposable Account erased and former credential refused.');
+            } catch {
+                cleanupFailures.push('erase or verify the disposable Account');
+            }
+        }
+        if (accountErased) {
+            await rm(testDir, { recursive: true, force: true }).catch(() => cleanupFailures.push('remove the disposable CLI home'));
+        } else {
+            console.error(`Private fixture retained for cleanup at ${testDir}`);
+        }
+        for (const failure of cleanupFailures) console.error(`Configured Backup cleanup could not ${failure}`);
+        if (cleanupFailures.length > 0) process.exitCode = 1;
+    }
+}
+
+let config: ReturnType<typeof configuration> | undefined;
+try {
+    config = configuration();
+} catch {
+    console.error('Supply a QA bed URL, Home URL, Home ID and the observed full App SHA.');
+    process.exitCode = 2;
+}
+if (config?.checkOnly) console.log('Configured Backup configuration valid. No live operations ran.');
+if (config && !config.checkOnly) await replay(config);
