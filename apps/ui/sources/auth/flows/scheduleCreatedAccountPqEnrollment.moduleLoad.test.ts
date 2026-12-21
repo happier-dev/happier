@@ -27,7 +27,7 @@ vi.mock('@noble/post-quantum/ml-dsa.js', () => {
 it.each([
     { title: 'shows a typed warning when the PQ module rejects after prepare', replaceSignIn: false, refusePrepare: false },
     { title: 'skips the PQ module warning when the sign-in changes after prepare has started', replaceSignIn: true, refusePrepare: false },
-    { title: 'logs the typed cause of a recipient key refusal without showing a module warning', replaceSignIn: false, refusePrepare: true },
+    { title: 'shows the typed recipient refusal through the Account encryption notice', replaceSignIn: false, refusePrepare: true },
 ])('$title', async ({ replaceSignIn, refusePrepare }) => {
     const accountId = 'module-load-account';
     const homeId = 'srv_module_load_home';
@@ -108,10 +108,10 @@ it.each([
         }
         expect(operations).toEqual(['prepare_pq_enrollment']);
         expect(replacementStored).toBe(replaceSignIn);
-        expect(readPresentationNotices()).toEqual(replaceSignIn || refusePrepare ? [] : [
+        expect(readPresentationNotices()).toEqual(replaceSignIn ? [] : [
             expect.objectContaining({
                 severity: 'warning',
-                code: 'account_pq_module_load_failed',
+                code: refusePrepare ? 'recipient_key_unavailable' : 'account_pq_module_load_failed',
                 message: en.settingsAccount.accountEncryptionSetupModuleLoadFailed,
             }),
         ]);

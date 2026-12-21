@@ -3050,14 +3050,13 @@ class Sync {
             this.settingsSync.awaitQueue({ timeoutMs: initialAwaitTimeoutMs }),
             this.profileSync.awaitQueue({ timeoutMs: initialAwaitTimeoutMs }),
         ]);
-        fireAndForget(
-            refreshAuthenticatedServerFeaturesSnapshot({
-                credentials,
-                serverId: appliedServerTarget.serverId,
-                scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
-            }),
-            { tag: 'Sync.refreshAuthenticatedServerFeatures.create' },
-        );
+        const features = refreshAuthenticatedServerFeaturesSnapshot({
+            credentials,
+            serverId: appliedServerTarget.serverId,
+            scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
+        });
+        fireAndForget(features, { tag: 'Sync.refreshAuthenticatedServerFeatures.create' });
+        this.scheduleAppliedAccountPqEnrollment(credentials, appliedServerTarget, features);
     }
 
     /** Retire the exact frame authority before a replacement can issue requests. */
@@ -3303,29 +3302,39 @@ class Sync {
         assertSyncServerTargetCurrent(appliedServerTarget);
         await this.#init();
         assertSyncServerTargetCurrent(appliedServerTarget);
-        const { serverId, serverUrl, runtimeOrigin, homeCarrier } = appliedServerTarget;
         const features = refreshAuthenticatedServerFeaturesSnapshot({
-            credentials, serverId,
+            credentials, serverId: appliedServerTarget.serverId,
             scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
         });
         fireAndForget(features, { tag: 'Sync.refreshAuthenticatedServerFeatures.restore' });
+        this.scheduleAppliedAccountPqEnrollment(credentials, appliedServerTarget, features);
+    }
 
+    private scheduleAppliedAccountPqEnrollment(
+        credentials: AuthCredentials,
+        appliedServerTarget: SyncServerTarget,
+        features: ReturnType<typeof refreshAuthenticatedServerFeaturesSnapshot>,
+    ): void {
         if (!isLegacyAuthCredentials(credentials)
             || credentials.custody === 'historical' || credentials.recoveryLocator) return;
+        const { serverId, serverUrl, runtimeOrigin, homeCarrier } = appliedServerTarget;
         const identity = readScopedAccountEncryptionIdentity(serverId, credentials);
         if (identity?.mode !== 'e2ee' || identity.signedXWingRecipient || identity.rotatedContentKeyFingerprint) return;
         // A key-free socket observation can carry the verifier hint without the proof.
         const verifyExistingRecipient = identity.pqEnrollmentAvailable === true;
 
         const isScopeCurrent = this.createAppliedTransportScopeGuard(appliedServerTarget);
+        const enrollmentCredentialScope = resolveAuthCredentialsScopeKey(credentials);
+        const isCredentialCurrent = () => this.credentials != null
+            && resolveAuthCredentialsScopeKey(this.credentials) === enrollmentCredentialScope;
         const schedule = (serverIdentityId: string | null | undefined) => {
-            if (!serverIdentityId || !isScopeCurrent() || this.credentials !== credentials) return;
+            if (!serverIdentityId || !isScopeCurrent() || !isCredentialCurrent()) return;
             scheduleCreatedAccountPqEnrollment({
                 canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
                 ...(runtimeOrigin ? { runtimeOrigin } : {}),
                 ...(homeCarrier ? { homeCarrier } : {}),
                 ...(verifyExistingRecipient ? { verifyExistingRecipient: true as const } : {}),
-                isCurrent: () => isScopeCurrent() && this.credentials === credentials
+                isCurrent: () => isScopeCurrent() && isCredentialCurrent()
                     && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
             }, credentials.token);
         };
@@ -3333,7 +3342,7 @@ class Sync {
         if (pinnedHomeId) schedule(pinnedHomeId);
         else fireAndForget(features.then(snapshot => {
             if (snapshot.status === 'ready') schedule(snapshot.serverIdentityId);
-        }), { tag: 'Sync.restoreAccountPqEnrollment' });
+        }), { tag: 'Sync.scheduleAppliedAccountPqEnrollment' });
     }
 
     /**

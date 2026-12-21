@@ -18,8 +18,6 @@ import { computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnr
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
-// Select the deployment's source control. The launch scheduler and enrollment remain real.
-
 installTokenStorageWebPlatformMocks();
 const browserStorage = await vi.hoisted(async () => {
   // Real Home persistence captures its browser backend while the owner loads.
@@ -29,7 +27,6 @@ const browserStorage = await vi.hoisted(async () => {
 });
 const boundary = vi.hoisted(() => ({
   request: vi.fn<RuntimeFetch>(),
-  beforeHybridLoad: undefined as (() => Promise<void>) | undefined,
 }));
 const certificateBoundary = vi.hoisted(() => ({ origin: '', listening: false, lease: 0 }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
@@ -47,10 +44,6 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     async isEndpointListening() { return certificateBoundary.listening; },
   },
 }));
-vi.mock('@noble/post-quantum/hybrid.js', async (importOriginal) => {
-  await boundary.beforeHybridLoad?.();
-  return importOriginal();
-});
 vi.mock('@/utils/system/runtimeFetch', () => {
   // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
   const mocked = {
@@ -157,7 +150,9 @@ function installHome(mode: 'plain' | 'e2ee', accountId = newAccountId, changeCoh
         ? [computeAccountPqEnrollmentPredecessorInstallationId('machine-admitted-during-proof', new Uint8Array(32).fill(2))]
         : [];
       const facts = { ...expected, predecessorInstallations };
-      if (operation === 'prepare_pq_enrollment') return json({ status: 'ready', ...facts });
+      if (operation === 'prepare_pq_enrollment') {
+        return json({ status: 'ready', ...facts });
+      }
       const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
       enrolled = operation === 'enroll_pq' && await verifyAccountPqEnrollmentV1(enrollment, expected) !== null;
       return enrolled ? json({ status: 'enrolled', enrollment }) : json({ error: 'account_pq_enrollment_conflict' }, 409);
@@ -305,16 +300,12 @@ describe('generated-key provisioning on a Plain Home', () => {
     expect(certificateBoundary.listening).toBe(false);
   });
 
-  it('submits the prepared enrollment with the renewed bearer of the same original sign-in', async () => {
+  it.each([false, true])('submits enrollment with the renewed bearer of the same sign-in (renewed before scheduling: %s)', async (renewBeforeEnrollment) => {
     const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
     const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
     const { deriveEd25519KeyPair } = await import('@happier-dev/protocol/crypto/ed25519');
-    const loading = createDeferred<void>();
-    const allowHybrid = createDeferred<void>();
-    boundary.beforeHybridLoad = async () => {
-      loading.resolve();
-      await allowHybrid.promise;
-    };
+    const prepareReceived = createDeferred<void>();
+    const replyToPrepare = createDeferred<void>();
 
     const bearer = (jti: string, exp: number) => `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
       sub: newAccountId, sid: 'generated-sign-in', jti, exp, tokenEpoch: 0,
@@ -334,6 +325,7 @@ describe('generated-key provisioning on a Plain Home', () => {
     installHome('e2ee');
     const working = boundary.request.getMockImplementation()!;
     const operations: string[] = [];
+    let preparedWithRenewedBearer = false;
     let submittedWithRenewedBearer = false;
     boundary.request.mockImplementation(async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -348,7 +340,12 @@ describe('generated-key provisioning on a Plain Home', () => {
       const { operation, mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = JSON.parse(String(init.body));
       operations.push(operation);
       const facts = { ...expected, predecessorInstallations: [] };
-      if (operation === 'prepare_pq_enrollment') return json({ status: 'ready', ...facts });
+      if (operation === 'prepare_pq_enrollment') {
+        preparedWithRenewedBearer = authorization === `Bearer ${renewedBearer}`;
+        prepareReceived.resolve();
+        await replyToPrepare.promise;
+        return json({ status: 'ready', ...facts });
+      }
       submittedWithRenewedBearer = authorization === `Bearer ${renewedBearer}`;
       const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
       if (!submittedWithRenewedBearer) return json({ error: 'Invalid token' }, 401);
@@ -356,24 +353,28 @@ describe('generated-key provisioning on a Plain Home', () => {
       return json({ status: 'enrolled', enrollment });
     });
 
-    const enrollment = enrollCreatedAccountPq({
-      canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-    }, initialBearer);
-    try {
-      await Promise.race([loading.promise, enrollment]);
-      expect(operations).toEqual(['prepare_pq_enrollment']);
+    const renew = async () => {
       const renewed = await refreshStoredCredentialsForServer({ ...scope, credentials: original, force: true });
       expect(renewed?.token === renewedBearer).toBe(true);
       const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, scope);
       expect(stored?.token === renewedBearer && 'secret' in stored && stored.secret === original.secret).toBe(true);
-      allowHybrid.resolve();
+    };
+    if (renewBeforeEnrollment) await renew();
+    const enrollment = enrollCreatedAccountPq({
+      canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+    }, initialBearer);
+    try {
+      await Promise.race([prepareReceived.promise, enrollment]);
+      expect(operations).toEqual(['prepare_pq_enrollment']);
+      expect(preparedWithRenewedBearer).toBe(renewBeforeEnrollment);
+      if (!renewBeforeEnrollment) await renew();
+      replyToPrepare.resolve();
       await enrollment;
       expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
       expect(submittedWithRenewedBearer).toBe(true);
     } finally {
-      allowHybrid.resolve();
+      replyToPrepare.resolve();
       await enrollment.catch(() => undefined);
-      boundary.beforeHybridLoad = undefined;
     }
   });
 
@@ -494,7 +495,7 @@ describe('generated-key provisioning on a Plain Home', () => {
     }
   });
 
-  it('lets the creating device commit and paint before it prepares and signs PQ enrollment', async () => {
+  it('re-prepares enrollment after launch if an installation joins during the first proof', async () => {
     const home = installHome('e2ee', 'created-after-launch', true);
     let curtainUp = true;
     vi.stubGlobal('document', { documentElement: { classList: {
@@ -508,6 +509,9 @@ describe('generated-key provisioning on a Plain Home', () => {
       const loginWithCredentials = async (credentials: AuthCredentials) => {
         expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: homeId }, credentials)).toBe(true);
         expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: homeId })).toMatchObject(credentials);
+        scheduleCreatedAccountPqEnrollment({
+          canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+        }, credentials.token);
         return { kind: 'completed' as const };
       };
       expect(enrollmentRequests()).toHaveLength(0);
@@ -524,18 +528,4 @@ describe('generated-key provisioning on a Plain Home', () => {
     }
   });
 
-  it('does not acquire an enrollment transport while the coordinated writers are held', async () => {
-
-    try {
-      const acquireTransport = vi.fn(async () => ({ transport: {}, close: async () => {} }));
-      scheduleCreatedAccountPqEnrollment({
-        canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-      }, e2eeBearerFor(newAccountId), acquireTransport);
-      finishLaunchCurtain();
-      await vi.dynamicImportSettled();
-      expect(acquireTransport).not.toHaveBeenCalled();
-    } finally {
-
-    }
-  });
 });

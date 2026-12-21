@@ -120,7 +120,7 @@ it.each(['predecessor', 'already enrolled', 'key-free bootstrap', 'incomplete en
             await vi.waitFor(() => expect(operations).toEqual(['prepare_pq_enrollment', 'enroll_pq']), { timeout: 5000 });
             await vi.waitFor(() => expect(diagnostics.captureException).toHaveBeenCalledWith(
                 expect.objectContaining({ message: 'Account post-quantum enrollment failed' }),
-                { tags: { operation: 'account_pq_enrollment' } },
+                { tags: { operation: 'account_pq_enrollment', failure_code: 'account_pq_enrollment_failed' } },
             ), { timeout: 5000 });
             expect(verification).toEqual([]);
 

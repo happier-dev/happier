@@ -12,16 +12,19 @@ import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
 type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier'>;
 const ENROLLMENT_NOTICE_KEY = 'auth.createdAccountPqEnrollment';
-const inFlightEnrollments = new Map<string, Promise<void>>();
+
+function readEnrollmentFailureCode(error: unknown): string | undefined {
+    if (error instanceof AccountPqModuleLoadError) return error.code;
+    if (error instanceof Error && 'code' in error && error.code === 'recipient_key_unavailable') return error.code;
+    return undefined;
+}
 
 export function scheduleCreatedAccountPqEnrollment(
     home: CreatedAccountHome,
     token: string,
     acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
 ): void {
-    const key = JSON.stringify([home.serverIdentityId, token]);
-    if (inFlightEnrollments.has(key)) return;
-    const run = whenLaunchUsable().then(async () => {
+    fireAndForget(whenLaunchUsable().then(async () => {
         if (home.isCurrent?.() === false) return;
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();
@@ -31,11 +34,12 @@ export function scheduleCreatedAccountPqEnrollment(
                 retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
             }
         } catch (error) {
-            if (error instanceof AccountPqModuleLoadError && isActiveHome()) {
+            const code = readEnrollmentFailureCode(error);
+            if (code && isActiveHome()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,
                     severity: 'warning',
-                    code: error.code,
+                    code,
                     message: t('settingsAccount.accountEncryptionSetupModuleLoadFailed'),
                 });
             }
@@ -43,18 +47,10 @@ export function scheduleCreatedAccountPqEnrollment(
         } finally {
             await acquired?.close();
         }
-    }).finally(() => {
-        if (inFlightEnrollments.get(key) === run) inFlightEnrollments.delete(key);
-    });
-    inFlightEnrollments.set(key, run);
-    fireAndForget(run, {
+    }), {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.
-            const code = error instanceof AccountPqModuleLoadError
-                ? error.code
-                : error instanceof Error && 'code' in error && error.code === 'recipient_key_unavailable'
-                    ? error.code
-                    : 'account_pq_enrollment_failed';
+            const code = readEnrollmentFailureCode(error) ?? 'account_pq_enrollment_failed';
             console.info(`[fireAndForget] ${ENROLLMENT_NOTICE_KEY}`, code);
             captureExceptionIfEnabled(new Error('Account post-quantum enrollment failed'), {
                 tags: { operation: 'account_pq_enrollment', failure_code: code },
