@@ -14,6 +14,12 @@ import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCac
 
 import { resolveServerScopedTransport } from './resolveServerScopedTransport';
 
+const transportsWithRequestPreparation = new WeakSet<CapturedServerReadTransport>();
+
+export function hasCapturedRequestPreparation(transport: CapturedServerReadTransport): boolean {
+    return transportsWithRequestPreparation.has(transport);
+}
+
 /** Physical read binding only. Every borrower still admits its own authority and result. */
 export type CapturedServerReadTransport = Readonly<{
     /** Captured Home for per-server protocol negotiation; absent on legacy adapters. */
@@ -91,13 +97,15 @@ export function createCapturedServerReadTransport(params: Readonly<{
                 return await prepared.request(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             },
         };
-        return bindHttpConditionalTransportScope(transport, {
+        const bound = bindHttpConditionalTransportScope(transport, {
             serverId,
             endpointUrl: canonicalEndpoint,
             generation: prepared.generation,
             runtimeOrigin: prepared.runtimeOrigin ?? canonicalEndpoint,
             homeCarrierEndpointId: prepared.homeCarrier?.endpointId ?? prepared.certificateEndpoint?.endpoint.leaseId ?? null,
         });
+        if (params.prepareRequest) transportsWithRequestPreparation.add(bound);
+        return bound;
     }
     const profile = {
         serverUrl: params.profile.serverUrl,
@@ -159,8 +167,10 @@ export function createCapturedServerReadTransport(params: Readonly<{
             }
         },
     };
-    return bindHttpConditionalTransportScope(transport, {
+    const bound = bindHttpConditionalTransportScope(transport, {
         serverId,
         endpointUrl: canonicalEndpoint,
     });
+    if (params.prepareRequest) transportsWithRequestPreparation.add(bound);
+    return bound;
 }

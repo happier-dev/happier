@@ -11,7 +11,7 @@ import { createServerFetchForActiveServer, serverFetch, type ServerFetch, type S
 import { sync } from '@/sync/sync';
 import { bufferResponse } from '@/sync/http/bufferResponse';
 import { readAccountEncryptionObservationBinding, recordAccountEncryptionCurrentnessRefusal, recordAccountEncryptionCurrentnessObservation, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
-import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { hasCapturedRequestPreparation, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { admitReportedAccountMode, createAccountEncryptionCurrentnessObservation, isAccountModeDowngradeUnverifiedError, projectAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
@@ -188,6 +188,13 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     }
 }
 
+function shouldFallbackFromObservationReadError(error: unknown): boolean {
+    if (error instanceof HappyError && error.code === 'account-encryption-currentness-unavailable' && error.status === undefined) {
+        return true;
+    }
+    return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'StaleServerGenerationError');
+}
+
 type SocketBootWitnessController = Readonly<{
     isBootPhase: () => boolean;
     peekBootWitness: () => AccountEncryptionCurrentnessResponse | null;
@@ -335,8 +342,9 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         peekBootWitness: () => (options.isCurrent() ? (bootWitness ?? initialConnectBootWitness) : null),
         readSettledWitness: async signal => {
             if (!options.isCurrent() || observation.peek() === null) return null;
-            return await observation.readWitness(signal).catch(() => {
+            return await observation.readWitness(signal).catch(error => {
                 throwIfAborted(signal);
+                if (!shouldFallbackFromObservationReadError(error)) throw error;
                 return null;
             });
         },
@@ -387,6 +395,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         /** `retainAdmitted`: an intentional visibility pause keeps the admitted mode for the next transport to revalidate. */
         dispose: (reason?: AccountEncryptionInvalidation['reason'], options?: Readonly<{ retainAdmitted?: boolean }>) => {
             clearBootWitness();
+            if (bootLookupKey) preSocketBootWitnesses.delete(bootLookupKey);
             accountEncryptionModeCacheInvalidationListeners.delete(invalidate);
             observation.dispose();
             if (!options?.retainAdmitted) notify(reason);
@@ -546,7 +555,7 @@ async function readPendingAccountEncryptionCurrentness(
         transportHome
         && canonicalEndpoint
         && (
-            (readTransport && transportKey?.includes(canonicalEndpoint))
+            (readTransport && !hasCapturedRequestPreparation(readTransport) && transportKey?.includes(canonicalEndpoint))
             || (!readTransport && resolvedCanonicalServerId)
         ),
     );
@@ -586,8 +595,9 @@ async function readPendingAccountEncryptionCurrentness(
                 admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
                 return bootWitness;
             }
-            const settledWitness = await existingBinding.readWitness(signal).catch(() => {
+            const settledWitness = await existingBinding.readWitness(signal).catch(error => {
                 throwIfAborted(signal);
+                if (!shouldFallbackFromObservationReadError(error)) throw error;
                 return null;
             });
             if (settledWitness) return settledWitness;
@@ -676,8 +686,9 @@ export async function fetchOperationAccountEncryptionIdentity(
             return projectAccountEncryptionIdentity(witness);
         }
     }
-    const settled = binding && await binding.read(options.signal).catch(() => {
+    const settled = binding && await binding.read(options.signal).catch(error => {
         throwIfAborted(options.signal);
+        if (!shouldFallbackFromObservationReadError(error)) throw error;
         return null;
     });
     if (!settled) return projectAccountEncryptionIdentity(await readPendingAccountEncryptionCurrentness(credentials, options));
@@ -711,8 +722,9 @@ export async function fetchBorrowedAccountEncryptionCurrentness(
             return witness;
         }
     }
-    const held = binding && await binding.readWitness(options.signal).catch(() => {
+    const held = binding && await binding.readWitness(options.signal).catch(error => {
         throwIfAborted(options.signal);
+        if (!shouldFallbackFromObservationReadError(error)) throw error;
         return null;
     });
     if (!held) return await readPendingAccountEncryptionCurrentness(credentials, options);

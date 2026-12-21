@@ -597,4 +597,239 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             }
         }
     });
+
+    it("retains attached socket typed 426 refusal with zero HTTP retry even when a subsequent request would return 200", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-426-noretry-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const { readHomeAdmissionRequestRejection } = await import("@/sync/runtime/connectivity/homeAdmissionReadiness");
+        const {
+            createSocketAccountEncryptionObservation,
+            fetchOperationAccountEncryptionIdentity,
+            fetchBorrowedAccountEncryptionCurrentness,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-426-noretry.example.test", name: "Curr Owner 426" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LTQyNi1ub3JldHJ5In0.sig" };
+
+        let currentnessCalls = 0;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                currentnessCalls += 1;
+                if (currentnessCalls === 1) {
+                    return Response.json({
+                        kind: "update_required",
+                        operation: "account.encryption.currentness",
+                        component: "client",
+                        reason: "client_upgrade_required",
+                    }, { status: 426 });
+                }
+                return Response.json({
+                    mode: "plain",
+                    version: 1,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: 1,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const observation = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+        });
+        const boundRequest = bindAccountEncryptionObservation(
+            (path: string, init?: RequestInit, opts?: any) => rawRequest(path, init, opts),
+            observation.binding,
+        );
+        const profile = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        try {
+            observation.connected();
+            const opError = await fetchOperationAccountEncryptionIdentity(credentials, {
+                request: boundRequest,
+                readTransport: profile,
+            }).catch((e) => e);
+            expect(currentnessCalls, "operation read must not retry after attached socket typed 426").toBe(1);
+            expect(readHomeAdmissionRequestRejection(opError)).toMatchObject({ kind: "update_required", status: 426 });
+
+            // Verify fetchBorrowedAccountEncryptionCurrentness on a fresh connected socket also retains typed 426 with zero retry.
+            observation.dispose();
+            currentnessCalls = 0;
+            const observation2 = createSocketAccountEncryptionObservation({
+                credentials,
+                serverId: home.id,
+                endpointUrl: home.serverUrl,
+                runtimeOrigin: home.serverUrl,
+                homeCarrierEndpointId: null,
+                request: rawRequest,
+                isCurrent: () => true,
+            });
+            const boundRequest2 = bindAccountEncryptionObservation(
+                (path: string, init?: RequestInit, opts?: any) => rawRequest(path, init, opts),
+                observation2.binding,
+            );
+            try {
+                observation2.connected();
+                const borrowedError = await fetchBorrowedAccountEncryptionCurrentness(credentials, {
+                    request: boundRequest2,
+                    readTransport: profile,
+                }).catch((e) => e);
+                expect(currentnessCalls, "borrowed read must not retry after attached socket typed 426").toBe(1);
+                expect(readHomeAdmissionRequestRejection(borrowedError)).toMatchObject({ kind: "update_required", status: 426 });
+            } finally {
+                observation2.dispose();
+            }
+        } finally {
+            observation.dispose();
+            invalidateAccountEncryptionModeCache();
+        }
+    });
+
+    it("keeps a prepareRequest transport isolated from an ordinary transport for the same endpoint so prepareRequest always runs", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-prepare-iso-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const {
+            fetchAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-prepare-iso.example.test", name: "Curr Owner Prepare Iso" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LXByZXBhcmUtaXNvIn0.sig" };
+
+        const gate = createDeferred<void>();
+        const entered = createDeferred<void>();
+        let currentnessCalls = 0;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                currentnessCalls += 1;
+                entered.resolve();
+                await gate.promise;
+                return Response.json({
+                    mode: "plain",
+                    version: 1,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: 1,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const ordinary = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        let prepareCalls = 0;
+        const withPrepare = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+            prepareRequest: async (_path, init) => {
+                prepareCalls += 1;
+                return init;
+            },
+        });
+        try {
+            const p1 = fetchAccountEncryptionIdentity(credentials, { usage: "identity", request: rawRequest, readTransport: ordinary });
+            await entered.promise;
+            const p2 = fetchAccountEncryptionIdentity(credentials, { usage: "identity", request: rawRequest, readTransport: withPrepare });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            gate.resolve();
+            const [r1, r2] = await Promise.all([p1, p2]);
+            expect(r1.mode).toBe("plain");
+            expect(r2.mode).toBe("plain");
+            expect(prepareCalls, "prepareRequest transport must still run prepareRequest alongside an ordinary transport").toBe(1);
+            expect(currentnessCalls, "prepareRequest transport must not coalesce onto an ordinary transport").toBe(2);
+        } finally {
+            invalidateAccountEncryptionModeCache();
+        }
+    });
+
+    it("observes v2 on a new same-Home connection after a finite v1 read and an abandoned connection attempt", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-abandoned-v2-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const {
+            createSocketAccountEncryptionObservation,
+            fetchOperationAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-abandoned-v2.example.test", name: "Curr Owner Abandoned V2" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LWFiYW5kb25lZC12MiJ9.sig" };
+
+        let version = 1;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                return Response.json({
+                    mode: "plain",
+                    version,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: version,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const profile = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        // 1. Finite pre-socket read sees v1.
+        const w1 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+        expect(w1.updatedAt).toBe(1);
+
+        // 2. First connection attempt adopts v1 and is abandoned before connecting.
+        const abandoned = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+        });
+        abandoned.dispose("transport-withdrawal");
+
+        // 3. Server moves to v2; a new same-Home connection must observe v2, not stale v1.
+        version = 2;
+        const fresh = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+        });
+        try {
+            fresh.connected();
+            const w2 = await fresh.binding.read();
+            expect(w2.updatedAt, "new same-Home connection after abandoned attempt must observe v2").toBe(2);
+        } finally {
+            fresh.dispose();
+            invalidateAccountEncryptionModeCache();
+        }
+    });
 });
