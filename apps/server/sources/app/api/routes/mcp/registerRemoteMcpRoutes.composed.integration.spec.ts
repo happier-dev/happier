@@ -8,7 +8,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
-import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
@@ -1222,7 +1222,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("dispatches admitted targets and keeps generic Workflow Machine selection in parity with HTTP", async () => {
+    it("dispatches admitted Workflow Machine and Project targets in parity with HTTP", async () => {
         const io = new Server({ transports: ["websocket"] });
         const dispatch = createExternalActionDaemonDispatcher({ io });
         const app = createTestApp(dispatch);
@@ -1403,6 +1403,50 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 { actionId: workflowActionId, envelope: { target: { kind: "machine", machineId: machine.id } },
                     executionAuthorization: { binding: { homeMcp: true } } },
             ]);
+
+            const startAction = WORKFLOW_RUN_START_ACTION_ID_V1;
+            const startTool = findMcpToolNameForActionId(startAction);
+            const saved = { kind: "saved", definitionId: crypto.randomUUID(), revision: { headerVersion: 1, bodyVersion: 2 } };
+            const startInput = () => ({ runId: crypto.randomUUID(), source: saved });
+            const startPat = await auth.createApiToken({
+                accountId: plain.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(plain.id, "Exact Workflow Project parity"),
+                grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                    actions: { families: [], ids: [startAction] },
+                    targets: { machines: [machine.id], sessions: [] },
+                }),
+            });
+            const projectTarget = { machineId: machine.id, directory: "/workspace/saved-workflow", workspaceRefId: "workspace-one" };
+            const inputFromHttp = startInput();
+            const httpStart = await app.inject({
+                method: "POST", url: `/v1/actions/${startAction}`,
+                headers: { authorization: `Bearer ${startPat.token}` },
+                payload: { v: 1, requestId: crypto.randomUUID(), input: inputFromHttp,
+                    target: { kind: "machine", machineId: machine.id, project: projectTarget } },
+            });
+            const started = { admittedTargetConfirmed: true };
+            expect(httpStart.json().execution, httpStart.body).toEqual({ ok: true, result: started });
+
+            const inputFromNamed = startInput();
+            const inputFromGeneric = startInput();
+            expect.soft(await call(startPat.token, startTool, { ...inputFromNamed, projectTarget }))
+                .toEqual({ isError: undefined, payload: started });
+            expect.soft(await call(startPat.token, "action_execute", { actionId: startAction, input: inputFromGeneric, projectTarget }))
+                .toEqual({ isError: undefined, payload: started });
+            expect.soft(received.slice(6)).toMatchObject([inputFromHttp, inputFromNamed, inputFromGeneric].map(input => ({
+                actionId: startAction,
+                envelope: { input, target: { kind: "machine", machineId: machine.id, project: projectTarget } },
+                executionAuthorization: { binding: { accountId: plain.id, machineId: machine.id } },
+            })));
+
+            const beforeRejected = received.length;
+            expect.soft(await call(startPat.token, startTool, { ...startInput(),
+                projectTarget: { ...projectTarget, machineId: otherMachine.id },
+            })).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect.soft(await call(startPat.token, "action_execute", { actionId: startAction, input: startInput(),
+                machineId: machine.id, projectTarget: { ...projectTarget, machineId: otherMachine.id },
+            })).toMatchObject({ isError: true, payload: { errorCode: "invalid_parameters" } });
+            expect(received).toHaveLength(beforeRejected);
         } finally {
             daemon?.disconnect();
             await io.close();

@@ -14,7 +14,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
-import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
     findActionSpec,
@@ -42,6 +42,7 @@ import {
 import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
+import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from "@happier-dev/protocol/workflows/workflowWorkspaceV1";
 
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { Fastify } from "@/app/api/types";
@@ -100,12 +101,20 @@ const FALLBACK_OBJECT_JSON_SCHEMA = Object.freeze({
 // The SDK validates the MCP envelope. Happier also supports catalog options
 // in tools/list params or _meta, which its core tools/list schema would strip.
 const ToolsListParamsSchema = z.looseObject({});
+const NamedWorkflowProjectSelectorSchema = z.looseObject({
+    projectTarget: z.optional(WorkflowProjectTargetV1Schema),
+});
+const RemoteActionExecuteInputSchema = z.extend(actionExecuteToolInputSchema, NamedWorkflowProjectSelectorSchema.shape)
+    .check(z.refine(({ machineId, projectTarget }) => machineId === undefined || projectTarget === undefined, {
+        path: ["projectTarget"], message: "Choose either machineId or projectTarget",
+    }));
 
 let cachedRawBindingIndex: ReadonlyMap<string, ActionId> | null = null;
 const cachedEligibleActionByToolName = new Map<string, ActionId | null>();
 const cachedInputJsonSchemaByTarget = new WeakMap<object, Readonly<Record<string, unknown>>>();
 const cachedCatalogs = new Map<boolean, RemoteMcpToolsListCatalog>();
 let cachedMachineSelector: unknown;
+let cachedProjectSelector: unknown;
 
 function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec>): boolean {
     return (
@@ -142,7 +151,7 @@ function acceptsRemoteMcpMachineSelector(spec: ReturnType<typeof getActionSpec>)
 }
 
 function buildActionExecuteInputJsonSchema(): Readonly<Record<string, unknown>> {
-    const schema = zodSchemaToJsonSchemaObject(actionExecuteToolInputSchema, { target: "draft-7" });
+    const schema = zodSchemaToJsonSchemaObject(RemoteActionExecuteInputSchema, { target: "draft-7" });
     cachedMachineSelector ??= (schema.properties as Readonly<Record<string, unknown>>).machineId;
     return schema;
 }
@@ -167,6 +176,15 @@ function withRemoteMcpMachineSelector(
         }
     }
     return Object.freeze(selected);
+}
+
+function withRemoteMcpProjectSelector(schema: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+    cachedProjectSelector ??= Object.freeze(compactRemoteMcpInputSchema(
+        zodSchemaToJsonSchemaObject(NamedWorkflowProjectSelectorSchema.shape.projectTarget, { target: "draft-7" }),
+    ));
+    const properties = schema.properties && typeof schema.properties === "object"
+        ? schema.properties as Readonly<Record<string, unknown>> : {};
+    return Object.freeze({ ...schema, properties: { ...properties, projectTarget: cachedProjectSelector } });
 }
 
 /** Splits a selector-accepting named tool's machineId from its Action input. */
@@ -239,7 +257,7 @@ function getStandaloneRemoteMcpCatalog(publicOnly: boolean): RemoteMcpToolsListC
     if (cached) return cached;
     const tools: RemoteMcpToolDescriptor[] = [{
         name: ACTION_EXECUTE_TOOL_NAME,
-        description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. Put the Action arguments inside input.",
+        description: "Run an Action by its catalog id. Use machineId with action.spec.search or action.spec.get to discover the selected Machine's installed Actions, and with a qualified contributed Action id to run it. For workflow.run.start, pass the Machine and workspace as projectTarget. Put the Action arguments inside input.",
         projectInputSchema: buildActionExecuteInputJsonSchema,
         annotations: { title: "Execute Action", readOnlyHint: false, destructiveHint: true },
     }];
@@ -253,6 +271,7 @@ function getStandaloneRemoteMcpCatalog(publicOnly: boolean): RemoteMcpToolsListC
             description: spec.description ?? spec.title ?? spec.id,
             projectInputSchema: () => {
                 const schema = buildInputJsonSchema(spec);
+                if (spec.id === WORKFLOW_RUN_START_ACTION_ID_V1) return withRemoteMcpProjectSelector(schema);
                 return acceptsRemoteMcpMachineSelector(spec) ? withRemoteMcpMachineSelector(schema) : schema;
             },
             annotations: {
@@ -372,6 +391,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     actionId: ActionId;
     args: unknown;
     machineId?: string;
+    projectTarget?: WorkflowProjectTargetV1;
     generic?: true;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
@@ -390,16 +410,28 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const spec = getActionSpec(actionId);
     const machineSelectable = acceptsRemoteMcpMachineSelector(spec);
     const namedSelector = generic || !machineSelectable ? undefined : readNamedRemoteMcpMachineSelector(args);
-    const parsedInput = spec.inputSchema.safeParse(namedSelector ? namedSelector.input : args);
+    let actionInput = namedSelector ? namedSelector.input : args;
+    let projectTarget = params.projectTarget;
+    if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !generic) {
+        const selected = NamedWorkflowProjectSelectorSchema.safeParse(args);
+        if (!selected.success) return formatMcpActionFailure(actionInputValidationFailure(selected.error));
+        const { projectTarget: selectedProject, ...input } = selected.data;
+        projectTarget = selectedProject;
+        actionInput = input;
+    } else if (projectTarget && actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) {
+        return formatMcpToolError("invalid_parameters", { message: "projectTarget is available on workflow.run.start" });
+    }
+    const parsedInput = spec.inputSchema.safeParse(actionInput);
     if (!parsedInput.success) {
         return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }
-    const chosenMachineId = requestedMachineId ?? namedSelector?.machineId;
+    const chosenMachineId = projectTarget?.machineId ?? requestedMachineId ?? namedSelector?.machineId;
     const accountPlaced = chosenMachineId === undefined
         && resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp") === "account";
     const accountRead = accountPlaced ? resolveHomeAccountRead(actionId) : undefined;
     const homeDomain = accountPlaced && !accountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
-    const inputTarget = chosenMachineId !== undefined ? { kind: "machine" as const, machineId: chosenMachineId }
+    const inputTarget: ExternalActionTargetV1 | undefined = chosenMachineId !== undefined
+        ? { kind: "machine", machineId: chosenMachineId, ...(projectTarget ? { project: projectTarget } : {}) }
         : accountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
     const workflowRunCancel = accountPlaced && !inputTarget && actionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
     const grant = request.apiTokenPrincipal?.grant;
@@ -684,16 +716,16 @@ export function registerRemoteMcpRoutes(
             const availability = request.apiTokenPrincipal && readApiTokenGrantAvailabilityV1(request.apiTokenPrincipal.grant);
             if (availability) return formatMcpToolError(availability, { message: GRANT_UNAVAILABLE_MESSAGES[availability] });
             if (params.name === ACTION_EXECUTE_TOOL_NAME) {
-                const parsed = actionExecuteToolInputSchema.safeParse(params.arguments);
+                const parsed = RemoteActionExecuteInputSchema.safeParse(params.arguments);
                 if (!parsed.success) return formatMcpActionFailure(actionInputValidationFailure(parsed.error));
-                const { actionId, input, machineId } = parsed.data;
+                const { actionId, input, machineId, projectTarget } = parsed.data;
                 const contribution = parseQualifiedPluginActionId(actionId);
                 const spec = findActionSpec(contribution ? ACTION_INVOKE_ACTION_ID_V1 : actionId);
                 if (!spec || !isStandaloneRemoteMcpSpecEligible(spec)) return formatMcpToolError("action_disabled");
                 return executeRemoteMcpToolCall({
                     app, request, actionId: spec.id,
                     args: contribution ? { action: contribution, input } : input === undefined ? {} : input,
-                    machineId, generic: true, dispatch, signal: mcpReq.signal,
+                    machineId, projectTarget, generic: true, dispatch, signal: mcpReq.signal,
                 });
             }
             const actionId = resolveStandaloneRemoteMcpActionId(params.name);
