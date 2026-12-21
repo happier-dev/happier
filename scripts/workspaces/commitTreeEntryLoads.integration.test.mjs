@@ -85,14 +85,20 @@ test('post-commit verification catches a changed bundled manifest input with the
   const unrelated = 'apps/cli/assets/bundled-plugin-manifests/deploy-cloudflare.json';
   const dirtyBase = c.packet({ [unrelated]: 'fixture stale unrelated asset\n' }, base);
   const sameManifest = c.packet({ [input]: `${source}\n// A source-only comment.\n` }, dirtyBase);
-  const accepted = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: dirtyBase, tree: sameManifest });
-  assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
+  // Exercise the post-commit freshness owner directly for clean projections.
+  // The temporary repository has no compiler workers. The bundled plugin
+  // compilation contract is covered in checkCommitTypeCoherence.test.mjs.
+  const { checkRollingGeneratedFreshness } = await import('./commitTreeEntryLoads.mjs');
+  assert.equal(await checkRollingGeneratedFreshness({
+    repo: c.dir, base: dirtyBase, tree: sameManifest, paths: [input], env: process.env,
+  }), undefined);
 
   // Claude's daemon projection loads apps/cli modules whose own workspace dependencies no plugin declares.
   const claude = 'packages/plugins/claude/src/manifest.ts';
   const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
-  const projected = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: daemonProjection });
-  assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
+  assert.equal(await checkRollingGeneratedFreshness({
+    repo: c.dir, base: c.head, tree: daemonProjection, paths: [claude], env: process.env,
+  }), undefined);
 });
 
 test('rolling freshness checks prepare the exact candidate once for both generators', async t => {
