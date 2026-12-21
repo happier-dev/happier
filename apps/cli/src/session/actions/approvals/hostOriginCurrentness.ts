@@ -24,23 +24,27 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     // runner. The signature authenticates unchanged proposal provenance.
     const { origin, request, signal } = args;
     if (origin.accountId !== undefined && origin.accountId !== readAccountIdFromToken(params.credentials.token)) return false;
-    const snapshot = await params.resolveServerFeaturesSnapshot();
-    if (signal?.aborted || !snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
-      || (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
-        : origin.serverId !== params.serverId)) return false;
     const authorization = origin.externalActionExecutionAuthorization;
-    if (!authorization) return true;
-    if (request.v !== 2 || !origin.machineId || !origin.target || !origin.externalActionInputSignature
+    if (authorization && (request.v !== 2 || !origin.machineId || !origin.target || !origin.externalActionInputSignature
       || origin.actionId !== request.actionId
       || (authorization.binding.actionId !== request.actionId && authorization.binding.actionId !== 'approval.request.create')
       || (origin.caller.kind === 'session' ? request.createdBy.sessionId !== origin.caller.sessionId
-        : origin.caller.kind !== 'host')) return false;
+        : origin.caller.kind !== 'host'))) return false;
+    if (signal?.aborted) return false;
     // Only the recorded daemon can recheck its signed Home root and live
     // custody; approved-Artifact replay does that before the effect.
-    const source = await readExternalActionInstalledMachine({ serverHttpBaseUrl: params.serverApiUrl,
-      machineId: origin.machineId, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) });
-    if (!source?.installationPublicKey || source.installationId !== authorization.binding.installationId
-      || signal?.aborted) return false;
+    const [snapshot, source] = await Promise.all([
+      params.resolveServerFeaturesSnapshot(),
+      authorization
+        ? readExternalActionInstalledMachine({ serverHttpBaseUrl: params.serverApiUrl,
+          machineId: origin.machineId!, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) })
+        : Promise.resolve(undefined),
+    ]);
+    if (signal?.aborted || !snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
+      || (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
+        : origin.serverId !== params.serverId)) return false;
+    if (!authorization) return true;
+    if (!source?.installationPublicKey || source.installationId !== authorization.binding.installationId) return false;
     const publicKey = decodeBase64(source.installationPublicKey, 'base64');
     if (encodeBase64(publicKey, 'base64') !== source.installationPublicKey
       || !MachineInstallationPublicKeySchema.safeParse(encodeBase64(publicKey, 'base64url')).success) return false;

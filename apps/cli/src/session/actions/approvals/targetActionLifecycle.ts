@@ -4,7 +4,7 @@ import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/a
 import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 
-type ArtifactStore = Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'readForUpdate' | 'create' | 'list'>;
+type ArtifactStore = Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'readMany' | 'readForUpdate' | 'create' | 'list'>;
 type ArtifactUpdateBasis = NonNullable<Awaited<ReturnType<ArtifactStore['readForUpdate']>>>;
 
 function readTargetActionApprovalArtifact(header: Readonly<Record<string, unknown>>, body: unknown): TargetActionApprovalRequestV1 | null {
@@ -63,12 +63,15 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
     targetActionApprovalsCreate: async ({ request, onReady }: Readonly<{ request: TargetActionApprovalRequestV1;
       onReady?: (created: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => void }>) => {
       let ready = false;
+      const { readMany } = accountArtifactStore;
       const res = await createApprovalRequestArtifact({ request, accountId: input.getAccountId(), newId: input.newId,
         read: artifactId => accountArtifactStore.read(artifactId, { ownerOnly: true, prepareRecipients: false }),
+        ...(readMany ? { readMany: (ids: readonly string[]) => readMany(ids, { ownerOnly: true }) } : {}),
         create: async (artifactId, header, body, idScope) => {
           onReady?.({ artifactId, request });
           ready = true;
-          await accountArtifactStore.create({ artifactId, header, body, idScope });
+          const created = await accountArtifactStore.create({ artifactId, header, body, idScope, includeAcknowledgedContent: true });
+          return created.acknowledged;
         } });
       if (!ready) onReady?.(res);
       await input.prepareRequesterRecipient(res.artifactId, request.requesterConfirmation);
