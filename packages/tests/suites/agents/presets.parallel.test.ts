@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  PROVIDER_PRESET_IDS,
   filterProviderIdsForScenarioSelection,
   parseMaxParallel,
   resolveProviderPresetIds,
@@ -8,21 +9,14 @@ import {
 } from '../../src/testkit/providers/presets/presets';
 
 describe('providers: parallel preset helpers', () => {
-  it('resolves all providers for all preset', () => {
-    expect(resolveProviderPresetIds('all')).toEqual([
-      'opencode',
-      'opencode_server',
-      'claude',
-      'codex',
-      'kilo',
-      'gemini',
-      'qwen',
-      'kimi',
-      'auggie',
-      'pi',
-      'copilot',
-      'grok',
-    ]);
+  it('selects every real provider and leaves deterministic stubs opt-in for the all preset', () => {
+    const stubs = ['codex_acp_stub', 'cursor_acp_stub'];
+    const realProviders = PROVIDER_PRESET_IDS.filter(id => !stubs.includes(id));
+
+    expect(resolveProviderPresetIds('all')).toEqual(realProviders);
+    for (const stub of stubs) {
+      expect(resolveProviderPresetIds(stub)).toEqual([stub]);
+    }
   });
 
   it('resolves a single provider for specific preset', () => {
@@ -30,7 +24,6 @@ describe('providers: parallel preset helpers', () => {
     expect(resolveProviderPresetIds('gemini')).toEqual(['gemini']);
     expect(resolveProviderPresetIds('qwen')).toEqual(['qwen']);
     expect(resolveProviderPresetIds('grok')).toEqual(['grok']);
-    expect(resolveProviderPresetIds('cursor_acp_stub')).toEqual(['cursor_acp_stub']);
   });
 
   it('selects only Grok in the serial runner environment', () => {
@@ -56,21 +49,11 @@ describe('providers: parallel preset helpers', () => {
     expect(parseMaxParallel('nope')).toBeNull();
   });
 
-  it('filters non-ACP providers when acp-only scenarios are selected', () => {
-    const providerIds = resolveProviderPresetIds('all');
-    expect(providerIds).not.toBeNull();
-    expect(filterProviderIdsForScenarioSelection(providerIds!, 'acp_probe_models')).toEqual([
-      'opencode',
-      'opencode_server',
-      'codex',
-      'kilo',
-      'gemini',
-      'qwen',
-      'kimi',
-      'auggie',
-      'pi',
-      'copilot',
-      'grok',
+  it('filters the non-ACP provider out of an ACP-only scenario selection', () => {
+    const providerIds = ['claude', 'codex', 'opencode_server', 'cursor_acp_stub'];
+
+    expect(filterProviderIdsForScenarioSelection(providerIds, 'acp_probe_models')).toEqual([
+      'codex', 'opencode_server', 'cursor_acp_stub',
     ]);
   });
 
