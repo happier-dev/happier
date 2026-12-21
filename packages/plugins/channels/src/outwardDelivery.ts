@@ -203,7 +203,7 @@ export type ConversationOutwardDeliveryRecord = Readonly<{
 
 export type ConversationOutwardDeliveryLookup =
   | Readonly<{ kind: 'rejoined'; record: ConversationOutwardDeliveryRecord }>
-  | Readonly<{ kind: 'absent' }>
+  | Readonly<{ kind: 'absent'; absentCustodyId?: string }>
   | Readonly<{ kind: 'conflict' }>
   | Readonly<{ kind: 'invalid'; reason: 'invalidRow' | 'rowTooLarge' }>
   | Readonly<{
@@ -225,7 +225,7 @@ export interface ConversationOutwardDeliveryStore {
    * Atomically creates or rejoins the deterministic channel-deliveries row,
    * after canonical schema and complete encoded-row-size validation.
    */
-  ensure(obligation: ConversationOutwardDeliveryObligation): Promise<
+  ensure(obligation: ConversationOutwardDeliveryObligation, absentCustodyId?: string): Promise<
     | Readonly<{ kind: 'created' | 'rejoined'; record: ConversationOutwardDeliveryRecord }>
     | Readonly<{ kind: 'retired' }>
     | Readonly<{ kind: 'conflict' }>
@@ -1380,6 +1380,7 @@ export function createConversationOutwardDeliveryCollectionStore(
    */
   const resolveExisting = async (
     obligation: ConversationOutwardDeliveryObligation,
+    absentCustodyId?: string,
   ): Promise<
     | Exclude<ConversationOutwardDeliveryLookup, Readonly<{ kind: 'absent' }>>
     | Readonly<{ kind: 'absent'; creation?: ExistingCustodyCreation }>
@@ -1433,6 +1434,9 @@ export function createConversationOutwardDeliveryCollectionStore(
       obligation,
     });
     if (custodyId === null) return { kind: 'unavailable', reason: 'connectionCorrupt' };
+    // Re-derive identity from the live connection. For the same lookup miss,
+    // the absent-only put and its conflict read decide any concurrent creation.
+    if (custodyId === absentCustodyId) return { kind: 'absent', creation: { collections, custodyId } };
     const existing = await readDelivery({ collections, custodyId, signal: input.signal });
     if (existing.kind === 'unavailable') return existing;
     if (existing.kind === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
@@ -1468,10 +1472,11 @@ export function createConversationOutwardDeliveryCollectionStore(
     },
     async lookup(obligation) {
       const existing = await resolveExisting(obligation);
-      return existing.kind === 'absent' ? { kind: 'absent' } : existing;
+      if (existing.kind !== 'absent') return existing;
+      return existing.creation ? { kind: 'absent', absentCustodyId: existing.creation.custodyId } : { kind: 'absent' };
     },
-    async ensure(obligation) {
-      const resolved = await resolveExisting(obligation);
+    async ensure(obligation, absentCustodyId) {
+      const resolved = await resolveExisting(obligation, absentCustodyId);
       if (resolved.kind !== 'absent') return resolved;
       const creation = resolved.creation;
       if (creation === undefined) {
@@ -3178,12 +3183,13 @@ export async function prepareConversationOutwardDeliveryReady(input: Readonly<{
 export async function acceptConversationOutwardDeliveryReady(input: Readonly<{
   store: ConversationOutwardDeliveryStore;
   prepared: ConversationOutwardDeliveryReadyPreparation;
+  absentCustodyId?: string;
   signal: AbortSignal;
 }>): Promise<ConversationOutwardDeliveryReadyAcceptance> {
   if (input.prepared.kind !== 'ready') return input.prepared;
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   try {
-    const ensured = await input.store.ensure(input.prepared.obligation);
+    const ensured = await input.store.ensure(input.prepared.obligation, input.absentCustodyId);
     if (ensured.kind === 'unavailable') {
       return {
         kind: 'unavailable',
@@ -3256,6 +3262,7 @@ export async function admitConversationOutwardDeliveryReady(input: Readonly<{
   }
   return await acceptConversationOutwardDeliveryReady({
     store: input.store,
+    absentCustodyId: existing.absentCustodyId,
     prepared: await prepareConversationOutwardDeliveryReady({
       stateCollection: input.stateCollection,
       signal: input.signal,

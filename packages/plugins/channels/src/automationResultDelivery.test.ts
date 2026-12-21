@@ -3,14 +3,21 @@ import type {
   PluginAutomationRunCause,
   PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   deliverConversationAutomationResultForInvocation,
   deliverHostedScheduledAutomationResult,
   prepareConversationAutomationResultDelivery,
 } from './automationResultDelivery.js';
-import { createConversationOutwardDeliveryCollectionStore, settleConversationOutwardDeliveriesForConnectionDeletion, type ConversationOutwardDeliveryObligation } from './outwardDelivery.js';
+import {
+  createConversationOutwardDeliveryCollectionAuthority,
+  createConversationOutwardDeliveryCollectionScanner,
+  createConversationOutwardDeliveryCollectionStore,
+  redriveConversationOutwardDelivery,
+  settleConversationOutwardDeliveriesForConnectionDeletion,
+  type ConversationOutwardDeliveryObligation,
+} from './outwardDelivery.js';
 import { conversationRetryDelayMs } from './retryBackoff.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './collections.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
@@ -248,10 +255,17 @@ describe('Conversation Automation result delivery admission', () => {
       ...input(),
       opaqueContext: { ...input().opaqueContext, bindingRevision: 1, endpoint: replyEndpoint },
     };
+    const reads = vi.spyOn(deliveries, 'get');
+    const writes = vi.spyOn(deliveries, 'put');
     const first = await deliverConversationAutomationResultForInvocation(currentInput, context);
+    expect(first.kind).toBe('accepted');
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(writes).toHaveBeenCalledTimes(1);
+    reads.mockClear();
     const replay = await deliverConversationAutomationResultForInvocation(currentInput, context);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(writes).toHaveBeenCalledTimes(1);
 
-    expect(first).toMatchObject({ kind: 'accepted' });
     expect(replay).toEqual(first);
     expect(deliveries.rows.size).toBe(1);
     const custody = [...deliveries.rows.values()][0];
@@ -270,6 +284,65 @@ describe('Conversation Automation result delivery admission', () => {
         state: 'ready',
       },
     });
+  });
+
+  it.each([false, true])('rejoins a concurrent creator only for identical content and delivers the winner once (changed: %s)', async changed => {
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+    await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
+    await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
+    const context = invocationContext({ state, deliveries });
+    const request = input();
+    const read = deliveries.get.bind(deliveries);
+    let winner: Awaited<ReturnType<typeof deliverConversationAutomationResultForInvocation>> | undefined;
+    // Another Run response wins after this reader observed absence, before its conditional put.
+    const reads = vi.spyOn(deliveries, 'get').mockImplementationOnce(async id => {
+      const missing = await read(id);
+      winner = await deliverConversationAutomationResultForInvocation(request, context);
+      return missing;
+    });
+    const writes = vi.spyOn(deliveries, 'put');
+    const result = await deliverConversationAutomationResultForInvocation(changed
+      ? { ...request, result: { ...request.result, text: 'Different result' } } : request, context);
+    const [custodyId] = deliveries.rows.keys();
+    expect(winner).toEqual({ kind: 'accepted', custodyId });
+    expect(result).toEqual(changed ? { kind: 'blocked', code: 'invalidCustodyRequest' } : { kind: 'accepted', custodyId });
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(reads).toHaveBeenCalledTimes(3); // One per caller and one fresh conflict read.
+
+    const { signal } = context;
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state, deliveriesCollection: deliveries, signal });
+    const scan = await createConversationOutwardDeliveryCollectionScanner({ deliveriesCollection: deliveries, signal })
+      .scan({ now: Date.now(), limit: 10 });
+    if (scan.kind !== 'ready' || scan.records.length !== 1) throw new Error('Expected exactly one ready result');
+    const sent: string[] = [];
+    await Promise.all(['first', 'second'].map(attemptId => redriveConversationOutwardDelivery({
+      record: scan.records[0]!, store, signal, attemptId, now: Date.now,
+      authority: createConversationOutwardDeliveryCollectionAuthority({ stateCollection: state }),
+      deliver: async ({ obligation }) => {
+        sent.push(obligation.content.text);
+        return { kind: 'delivered', providerMessageIds: ['reply'] };
+      },
+    })));
+    expect(sent).toEqual([request.result.text]);
+  });
+
+  it('does not create custody when cancelled after the first missing-row read', async () => {
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+    await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
+    await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
+    const controller = new AbortController();
+    const read = deliveries.get.bind(deliveries);
+    vi.spyOn(deliveries, 'get').mockImplementationOnce(async id => {
+      const missing = await read(id);
+      controller.abort();
+      return missing;
+    });
+    await expect(deliverConversationAutomationResultForInvocation(input(), {
+      ...invocationContext({ state, deliveries }), signal: controller.signal,
+    })).resolves.toMatchObject({ kind: 'retry', code: 'temporarilyUnavailable' });
+    expect(deliveries.rows.size).toBe(0);
   });
 
   it.each([
