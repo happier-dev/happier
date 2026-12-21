@@ -1057,6 +1057,7 @@ async function publishAccountProjectionChanges(
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
     const identityChunks = portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 1 });
     const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
+    const upsertSqliteWorkflowRows = dialect === "sqlite" && workflowRunHint !== null;
     const retainedByIdentity = new Map<string, Pick<AccountChange, "hint" | "cursor">>();
     for (const identities of identityChunks) {
         if (kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
@@ -1067,7 +1068,7 @@ async function publishAccountProjectionChanges(
             });
             for (const row of retained) retainedByIdentity.set(JSON.stringify([row.accountId, row.entityId]), row);
         }
-        await tx.accountChange.deleteMany({ where: { OR: [...identities] } });
+        if (!upsertSqliteWorkflowRows) await tx.accountChange.deleteMany({ where: { OR: [...identities] } });
     }
     const retainedSessionIds = new Set<string>();
     const retainedMachineIds = new Set<string>();
@@ -1120,9 +1121,24 @@ async function publishAccountProjectionChanges(
             } : {}),
         };
     });
-    // Six base columns and at most one entity foreign key per row.
-    for (const data of portableQueryChunks({ values: changes, bindingsPerValue: 7 })) {
-        await tx.accountChange.createMany({ data: [...data] });
+    // Workflow hints already carry the replaced cursor. Update the row in place with
+    // the same fields as a fresh Account projection, including its empty entity links.
+    for (const data of portableQueryChunks({ values: changes, bindingsPerValue: upsertSqliteWorkflowRows ? 6 : 7 })) {
+        if (upsertSqliteWorkflowRows) {
+            await tx.$executeRawUnsafe(
+                `INSERT INTO "AccountChange" ("accountId", "kind", "entityId", "cursor", "changedAt", "hint",
+                    "sessionId", "machineId", "artifactId", "accountPetPackageId")
+                    VALUES ${data.map(() => "(?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)").join(", ")}
+                    ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
+                    "cursor" = excluded."cursor", "changedAt" = excluded."changedAt", "hint" = excluded."hint",
+                    "sessionId" = NULL, "machineId" = NULL, "artifactId" = NULL, "accountPetPackageId" = NULL`,
+                ...data.flatMap(change => [change.accountId, change.kind, change.entityId, change.cursor,
+                    change.changedAt, JSON.stringify(change.hint)]),
+            );
+        } else {
+            // Six base columns and at most one entity foreign key per row.
+            await tx.accountChange.createMany({ data: [...data] });
+        }
     }
 
     const cursors = changes.map(({ accountId, cursor }) => ({ accountId, cursor }))

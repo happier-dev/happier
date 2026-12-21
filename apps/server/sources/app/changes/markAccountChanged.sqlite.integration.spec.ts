@@ -22,6 +22,7 @@ import { markSessionOrganizationChanged } from '@/app/session/organization/chang
 describe("terminal AccountChange publication on SQLite", () => {
     let harness: LightSqliteHarness | undefined;
     let accountSql: string[] | undefined;
+    let accountChangeSql: string[] | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -32,13 +33,16 @@ describe("terminal AccountChange publication on SQLite", () => {
                 if (accountSql && /^\s*(?:SELECT\b.*\bFROM\s+|UPDATE\s+)(?:["`]main["`]\.)?["`]Account["`]\s/is.test(sql)) {
                     accountSql.push(sql);
                 }
+                if (accountChangeSql && /\b(?:FROM|INTO)\s+(?:["`]main["`]\.)?["`]AccountChange["`]/i.test(sql)) {
+                    accountChangeSql.push(sql);
+                }
             },
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
         });
     });
-    afterEach(() => { eventRouter.clearIo(); accountSql = undefined; });
+    afterEach(() => { eventRouter.clearIo(); accountSql = undefined; accountChangeSql = undefined; });
     afterAll(async () => { await harness?.close(); });
 
     it.each([1, 5, 25])("publishes recipient-specific Session hints with a bounded SQL budget (%i recipients)", async count => {
@@ -78,9 +82,12 @@ describe("terminal AccountChange publication on SQLite", () => {
             return transactionResult(() => publications.map(row => ({ accountId: row.accountId, cursor: row.resolveCursor() })));
         });
         const cursorStatements: string[] = [];
+        const rowStatements: string[] = [];
         accountSql = cursorStatements;
+        accountChangeSql = rowStatements;
         const seed = await publish(new Map([[run, [owner.id]]]));
         const singletonSql = cursorStatements.splice(0);
+        const singletonRowSql = rowStatements.splice(0);
         expect(seed).toEqual([{ accountId: owner.id, cursor: 11 }]);
 
         const read = () => inReadSnapshot(tx => tx.accountChange.findMany({
@@ -106,7 +113,9 @@ describe("terminal AccountChange publication on SQLite", () => {
         try {
             await Promise.race([held.promise, first]);
             const batchSql = cursorStatements.splice(0);
+            const batchRowSql = rowStatements.splice(0);
             accountSql = undefined;
+            accountChangeSql = undefined;
             second = publish(new Map([[run, [recipient.id, owner.id]]]));
             expect(await read()).toEqual([row(owner.id, run, 11, null)]);
             expect(emit).not.toHaveBeenCalled();
@@ -128,9 +137,83 @@ describe("terminal AccountChange publication on SQLite", () => {
             for (const sql of [singletonSql, batchSql]) {
                 expect(sql).toEqual([expect.stringMatching(/^\s*UPDATE\b/i)]);
             }
+            for (const sql of [singletonRowSql, batchRowSql]) {
+                expect(sql.map(statement => statement.trimStart().split(/\s/u, 1)[0]?.toUpperCase()))
+                    .toEqual(["SELECT", "INSERT"]);
+            }
         } finally {
             release.resolve();
             await Promise.allSettled([first, second]);
+            emit.mockRestore();
+        }
+    });
+
+    it("publishes the competing Workflow write from the last committed projection after a rollback", async () => {
+        const account = await db.account.create({ data: { publicKey: "workflow-row-rollback", seq: 40 } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: "workflow-row-rollback", metadata: "{}" } });
+        const machine = await db.machine.create({ data: { id: "workflow-row-machine", accountId: account.id, metadata: "{}" } });
+        const artifact = await db.artifact.create({ data: { id: "workflow-row-artifact", accountId: account.id,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+        const petPackage = await db.accountPetPackage.create({ data: { id: "workflow-row-pet", accountId: account.id,
+            packageFormat: "test", manifest: {}, digest: "test", sizeBytes: 0, origin: {} } });
+        const entityId = "workflow-run:row-rollback";
+        const key = { accountId: account.id, kind: "account", entityId };
+        const changedAt = new Date("2020-01-02T03:04:05.000Z");
+        const oldHint = { workflowRun: { summary: { sourceArtifactId: "prior-source", automationId: null },
+            attentionChanged: true, previousCursor: null }, retainedOnly: true };
+        const oldEntityLinks = { sessionId: session.id, machineId: machine.id, artifactId: artifact.id,
+            accountPetPackageId: petPackage.id };
+        await db.accountChange.create({ data: { ...key, cursor: 40, changedAt, hint: oldHint, ...oldEntityLinks } });
+        const read = () => inReadSnapshot(tx => tx.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: key },
+        }), { singleStatementRead: true });
+        const hint = { workflowRun: { summary: null, attentionChanged: false, previousCursor: null } };
+        const recipients = new Map([[entityId, [account.id]]]);
+        const held = createDeferred<void>();
+        const release = createDeferred<void>();
+        const emit = vi.spyOn(eventRouter, "emitUpdate");
+        const failed = inTx(async tx => {
+            await markAccountProjectionChanges(tx, "account", recipients, oldHint);
+            afterAccountChangePublication(tx, async () => {
+                held.resolve();
+                await release.promise;
+                throw new Error("rollback after Workflow projection write");
+            });
+        });
+        const publish = () => inTx(tx => markAccountProjectionChanges(tx, "account", recipients, hint));
+        let succeeding: ReturnType<typeof publish> | undefined;
+        try {
+            await Promise.race([held.promise, failed]);
+            succeeding = publish();
+            expect(await read()).toMatchObject({ cursor: 40, changedAt, hint: oldHint, ...oldEntityLinks });
+            expect(emit).not.toHaveBeenCalled();
+            release.resolve();
+            await expect(failed).rejects.toThrow("rollback after Workflow projection write");
+            const [publication] = await succeeding;
+            expect(publication.resolveCursor()).toBe(41);
+
+            const latestHint = { workflowRun: { ...hint.workflowRun, previousCursor: 40 } };
+            const latest = await read();
+            expect(latest.hint).toEqual(latestHint);
+            expect(latest).toMatchObject({ cursor: 41, sessionId: null, machineId: null,
+                artifactId: null, accountPetPackageId: null });
+            expect(latest.changedAt.getTime()).toBeGreaterThan(changedAt.getTime());
+            expect(emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                userId: account.id, accountChangeFromCursor: 41,
+                accountChangeRows: [{ cursor: 41, kind: "account", entityId, changedAt: latest.changedAt, hint: latestHint }],
+                payload: expect.objectContaining({ seq: 41 }),
+            }));
+            const compatibility = evaluateAccountStoredContentSocketCompatibility({
+                accountStoredContentCompatibility: {
+                    v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+                },
+            }).evaluation;
+            const feed = await readAccountChangesPage({ accountId: account.id, after: 40, limit: 5, compatibility,
+                readAuthentication: () => ({ env: process.env, authority: "present_user", authenticationEvidence: undefined }) });
+            expect(feed).toMatchObject({ status: "ok", page: { changes: [{ cursor: 41, kind: "account", entityId, hint: latestHint }] } });
+        } finally {
+            release.resolve();
+            await Promise.allSettled([failed, succeeding]);
             emit.mockRestore();
         }
     });
