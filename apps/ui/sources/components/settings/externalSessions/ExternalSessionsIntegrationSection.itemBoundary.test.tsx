@@ -480,6 +480,37 @@ describe('ExternalSessionsIntegrationSection Item boundary', () => {
         expect(retryInventory).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        { code: 'permission_denied', retryable: false },
+        { code: 'operation_failed', retryable: true },
+    ] as const)('offers recovery appropriate to the $code source refusal', async (diagnostic) => {
+        const { ExternalSessionsIntegrationSection } = await import('./ExternalSessionsIntegrationSection');
+        const retryInventory = vi.fn(async () => {});
+        const screen = await renderScreen(
+            <ExternalSessionsIntegrationSection
+                integrations={[]}
+                autoLinkSources={[]}
+                machineId="machine-1"
+                agent={null}
+                inventoryState={{
+                    status: 'partial',
+                    diagnosticCodes: [diagnostic.code],
+                    autoLinkSourceDiagnostic: diagnostic,
+                }}
+                onRetryInventory={retryInventory}
+            />,
+        );
+
+        const retry = screen.findAllByTestId('settings-external-sessions-inventory-retry')
+            .find((node) => typeof node.type === 'string' && typeof node.props.onPress === 'function');
+        expect(Boolean(retry)).toBe(diagnostic.retryable);
+        const status = findHostNodeByTestID(screen.findAllByTestId('settings-external-sessions-inventory-status'));
+        expect(status).toBeTruthy();
+        expect(status?.props.role).not.toBe('button');
+        if (retry) await act(async () => retry.props.onPress());
+        expect(retryInventory).toHaveBeenCalledTimes(diagnostic.retryable ? 1 : 0);
+    });
+
     it('uses one polite loading status that becomes one assertive inventory alert', async () => {
         const { ExternalSessionsIntegrationSection } = await import(
             './ExternalSessionsIntegrationSection'

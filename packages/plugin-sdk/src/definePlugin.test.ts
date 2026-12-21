@@ -2628,6 +2628,31 @@ describe('definePlugin', () => {
         });
     });
 
+    it('strips an authored hook catalog marker when the Agent contributes no hooks', () => {
+        const plugin = definePlugin({
+            id: 'example.external-session-catalog',
+            version: '0.1.0',
+            agents: {
+                local: {
+                    declaration: {
+                        title: 'Local Agent',
+                        runtime: { kind: 'custom' },
+                        primary: 'sessions',
+                        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                        metadata: {
+                            externalSessionHooks: true,
+                            label: 'retained metadata',
+                        },
+                    },
+                    factory: () => ({ sessions: { open: vi.fn() } }),
+                    sessionRunnerFactory: { module: './runtime.js', export: 'createRuntime', runtimeApiVersion: 1 },
+                },
+            },
+        });
+        expect(PluginManifestV2Schema.parse(plugin.manifest).contributes.agents?.[0]?.metadata)
+            .toEqual({ label: 'retained metadata' });
+    });
+
     it('publishes Cloud model support for the Agent that contributes the reader', () => {
         const pluginId = 'example.cloud-catalog';
         const cloudAgent = {

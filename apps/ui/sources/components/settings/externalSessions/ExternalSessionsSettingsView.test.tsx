@@ -580,10 +580,10 @@ describe('ExternalSessionsSettingsView passive shell', () => {
     });
 
     it.each([
-        ['permission_denied', false, 'Permission denied'],
-        ['operation_failed', true, 'No automatic-link sources available'],
+        ['permission_denied', false],
+        ['operation_failed', true],
     ] as const)('shows a partial source inventory (%s) beside the authorized hook rows', async (
-        code, retryable, subtitle,
+        code, retryable,
     ) => {
         effectBoundary.sessions = [];
         effectBoundary.machines = [createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() })];
@@ -600,7 +600,11 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
         const screen = await renderSettingsView(<ExternalSessionsSettingsView integrationInventoryEnabled={true} />);
         await waitForHomeGovernance(() => {
-            expect(screen.findRow('settings-external-sessions-inventory-status')?.props.subtitle).toBe(subtitle);
+            expect(screen.findRow('settings-external-sessions-inventory-status')?.props).toMatchObject({
+                mode: 'info',
+                onPress: undefined,
+            });
+            expect(Boolean(screen.findByTestId('settings-external-sessions-inventory-retry'))).toBe(retryable);
             expect(screen.findRow(
                 'settings-external-sessions-integration-machine-1\u0000com.example.available-agent\u0000available\u0000installation:installation-a',
             )).toBeTruthy();

@@ -609,8 +609,16 @@ describe('createPluginSessionHookManagementHost', () => {
             })).resolves.toMatchObject({
                 ok: true,
                 autoLinkSourceResult: { ok: true, rows: expect.arrayContaining([
-                    expect.objectContaining({ agent: claude, qualifiedIdentity: { agent: claude, source: { kind: 'claudeConfig', contractVersion: 1 } }, enabled: false }),
-                    expect.objectContaining({ agent: codex, qualifiedIdentity: { agent: codex, source: { kind: 'codexHome', contractVersion: 1 } }, enabled: false }),
+                    expect.objectContaining({
+                        agent: claude,
+                        qualifiedIdentity: { v: 1, agent: claude, source: { kind: 'claudeConfig', contractVersion: 1 } },
+                        enabled: false,
+                    }),
+                    expect.objectContaining({
+                        agent: codex,
+                        qualifiedIdentity: { v: 1, agent: codex, source: { kind: 'codexHome', contractVersion: 1 } },
+                        enabled: false,
+                    }),
                 ]) },
             });
             expect(fixture.activate).not.toHaveBeenCalled();
@@ -753,12 +761,13 @@ describe('createPluginSessionHookManagementHost', () => {
             expect(source?.enabled).toBe(false);
             if (!source) throw new Error('Expected the Agent default source');
             const { machineId, qualifiedIdentity, sourcePolicyId } = source;
+            let onConnectedProfileRead: ((signal: AbortSignal | undefined) => Promise<{ status: number; data: object }>) | undefined;
             const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
                 switch (new URL(String(url)).pathname) {
                     case '/v1/account/profile':
                         return String(config?.headers?.Accept).includes('connected-accounts')
-                            ? { status: 503, data: {} }
+                            ? await (onConnectedProfileRead?.(config?.signal as AbortSignal | undefined) ?? { status: 503, data: {} })
                             : { status: 200, data: { id: machineAdmission.actorAccountId } };
                     case '/v1/account/encryption/currentness': return { status: 200, data: {
                         mode, version: 1, settingsVersion: 1, updatedAt: 1, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null,
@@ -829,6 +838,36 @@ describe('createPluginSessionHookManagementHost', () => {
                             ok: true, rows: [{ agent, status: { state: 'not_installed' } }],
                             autoLinkSourceResult: { ok: false, diagnostic: { code: 'operation_failed', retryable: true } },
                         });
+
+                        const profileStarted = Promise.withResolvers<AbortSignal | undefined>();
+                        const profileReply = Promise.withResolvers<{ status: number; data: object }>();
+                        onConnectedProfileRead = async signal => {
+                            profileStarted.resolve(signal);
+                            return await profileReply.promise;
+                        };
+                        const controller = new AbortController();
+                        const profileExecutor = createPluginSessionHookManagementActionExecutor({
+                            machineId, host: profileFixture.host,
+                            readFeatureDecision: () => createFeatureDecision({
+                                featureId: PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID,
+                                state: 'enabled', blockedBy: null, blockerCode: 'none', diagnostics: [], evaluatedAt: 1,
+                                scope: { scopeKind: 'runtime', machineId },
+                            }),
+                        });
+                        const pending = profileExecutor.execute('plugins.sessionHooks.status.get', target, {
+                            context, signal: controller.signal,
+                        });
+                        const profileSignal = await Promise.race([
+                            profileStarted.promise,
+                            pending.then(() => undefined),
+                        ]);
+                        try {
+                            controller.abort();
+                            expect(profileSignal?.aborted).toBe(true);
+                        } finally {
+                            profileReply.resolve({ status: 503, data: {} });
+                        }
+                        await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'action_canceled' });
                     } finally {
                         await profileFixture.host.dispose();
                     }
@@ -3604,8 +3643,9 @@ describe('createPluginSessionHookManagementHost', () => {
             ] as const;
             const dispatched = mutations.map(() => Promise.withResolvers<void>());
             const pending = mutations.map(([actionId, input], index) => execute(actionId, {
-                machineId: 'machine-1', agent, ...input,
-            }, { machineAdmission, get signal() { dispatched[index]!.resolve(); return caller.signal; } }));
+                machineId: 'machine-1', ...input,
+                get agent() { dispatched[index]!.resolve(); return agent; },
+            }, { machineAdmission, signal: caller.signal }));
             await Promise.all(dispatched.map(request => request.promise));
             caller.abort();
             startup.resolve(fixture.listener);

@@ -28,6 +28,12 @@ Each row shows an extracted title (or first meaningful prompt / fallback ID), re
 
 In 0.3 development, **Delete** is available for eligible native sessions, including supported OpenCode sessions. Confirm the deletion to remove the record from the agent’s source. A copy already imported into Happier keeps its imported history.
 
+## Add newly discovered sessions automatically
+
+In 0.3 development, open **Settings → External Sessions** and select the Machine that runs the Agent. Under **Automatic linking**, turn on a source to link supported new sessions from that Machine. Opening Settings only reads the available sources. Automatic linking is off by default.
+
+If Happier cannot read the automatic-link sources, it shows the source status alongside the monitoring integrations it could read. The Machine and your Account determine which sources are available.
+
 ## Browse sessions to fill Resume ID
 
 Agent-session browsing also powers the browse icon in the **Resume ID** field when starting a new session. That picker is locked to your selected machine, agent, and auth/source context so you cannot pick a session from the wrong machine or home.
