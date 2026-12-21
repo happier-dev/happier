@@ -1348,6 +1348,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'account.encryption.automationTemplates.recover',
     ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1,
     'account.security.get',
+    'account.identity.connect',
+    'account.identity.disconnect',
     'account.password.enroll',
     'account.password.change',
     'account.password.remove',

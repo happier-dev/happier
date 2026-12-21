@@ -1,3 +1,10 @@
+import {
+  AccountIdentityConnectActionInputV1Schema,
+  AccountIdentityConnectActionOutputV1Schema,
+  ACCOUNT_IDENTITY_DISCONNECT_PATH_V1,
+  AccountIdentityDisconnectActionInputV1Schema,
+  AccountIdentityDisconnectActionOutputV1Schema,
+} from '../../../auth/accountSecurity.js';
 import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
@@ -212,6 +219,44 @@ function createAccountSecurityActionSpecs() {
     inputSchema: AccountHistoricalEncryptionKeyForgetInputV1Schema,
     outputSchema: AccountHistoricalEncryptionKeyForgetResultV1Schema,
     inputHints: { title: 'Forget the old encryption key', fields: [] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'account.identity.connect',
+    title: 'Connect a certificate',
+    description: 'Connect or replace the certificate linked to the current Account using verified certificate evidence.',
+    executionPlacement: 'account',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    approval: { result: 'required' },
+    bindings: { mcpToolName: 'account_identity_connect' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
+    inputSchema: AccountIdentityConnectActionInputV1Schema,
+    outputSchema: AccountIdentityConnectActionOutputV1Schema,
+    inputHints: { title: 'Connect a certificate', fields: [
+      { path: 'provider', title: 'Provider', widget: 'text', required: true },
+      { path: 'intent', title: 'Connect or replace', widget: 'text', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: 'account.identity.disconnect',
+    title: 'Disconnect the Account certificate',
+    description: 'Remove the certificate link for this Account across devices.',
+    executionPlacement: 'account',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    approval: { result: 'required' },
+    bindings: { mcpToolName: 'account_identity_disconnect' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
+    serverTransport: { method: 'DELETE', path: ACCOUNT_IDENTITY_DISCONNECT_PATH_V1 },
+    inputSchema: AccountIdentityDisconnectActionInputV1Schema,
+    outputSchema: AccountIdentityDisconnectActionOutputV1Schema,
+    approvalPresentation: { summary: () =>
+      'This certificate will stop signing in to this Account on all devices. On a Home allowing certificate enrollment, using it again could create a new Account.' },
+    inputHints: { title: 'Disconnect the Account certificate', fields: [
+      { path: 'provider', title: 'Provider', widget: 'text', required: true },
+    ] },
   } satisfies PreNormalizedActionSpec,
   ...(([
     {

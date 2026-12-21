@@ -110,6 +110,8 @@ describe('ActionIdSchema', () => {
       'account.encryption.automationTemplates.recover',
       'account.encryption.hostedWorkflows.set',
       'account.security.get',
+      'account.identity.connect',
+      'account.identity.disconnect',
       'account.password.enroll',
       'account.password.change',
       'account.password.remove',

@@ -510,6 +510,7 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'account.encryption.automationTemplates.recover',
   'account.encryption.historicalKey.forget',
   'account.security.get',
+  'account.identity.disconnect',
   'account.password.enroll',
   'account.password.change',
   'account.password.remove',

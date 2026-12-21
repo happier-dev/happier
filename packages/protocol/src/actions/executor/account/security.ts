@@ -180,6 +180,17 @@ export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionI
       // transport; the host below owns reachability to one exact Home/Account
       // while the Home transaction retains authentication, authorization,
       // validation, rate limits, encryption, and transaction ownership.
+      if (actionId === 'account.identity.connect') {
+        if (!deps.accountIdentityConnectAction) {
+          return { ok: false, errorCode: 'connection_required', error: 'Certificate connection requires a client with access to the verified Home and personal certificate.' };
+        }
+        return completeActionResult(await deps.accountIdentityConnectAction({
+          input: parsed.data as AdmittedActionInputById['account.identity.connect'],
+          context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
+
       if (actionId === 'account.security.get') {
         if (!deps.accountSecurityGetAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

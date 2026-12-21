@@ -240,9 +240,13 @@ import {
   AccountEmailChangeRequestResponseV1Schema,
   AccountEmailChangeRequestV1Schema,
   AccountPasswordChangeRequestV1Schema,
+  AccountIdentityConnectActionInputV1Schema,
+  AccountIdentityConnectActionOutputV1Schema,
   AccountPasswordEnrollRequestV1Schema,
   AccountPasswordMutationResponseV1Schema,
   AccountPasswordRemoveRequestV1Schema,
+  AccountIdentityDisconnectActionInputV1Schema,
+  AccountIdentityDisconnectActionOutputV1Schema,
   AccountSecurityGetRequestV1Schema,
   AccountSecurityGetResponseV1Schema
 } from '../auth/accountSecurity.js';
@@ -1527,6 +1531,16 @@ type AccountSecurityActionSpecDefinition =
       'account.encryption.hostedWorkflows.set',
       typeof AutomationV3HostedEscrowSettingSchema,
       typeof AutomationV3HostedEscrowSettingSchema
+    >
+  | CanonicalActionSchemaDefinition<
+      'account.identity.connect',
+      typeof AccountIdentityConnectActionInputV1Schema,
+      typeof AccountIdentityConnectActionOutputV1Schema
+    >
+  | CanonicalActionSchemaDefinition<
+      'account.identity.disconnect',
+      typeof AccountIdentityDisconnectActionInputV1Schema,
+      typeof AccountIdentityDisconnectActionOutputV1Schema
     >
   | CanonicalActionSchemaDefinition<
       'account.security.get',

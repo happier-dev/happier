@@ -3743,6 +3743,12 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<AccountEncryptionAutomationTemplatesRecoverResultV1 | ActionExecuteFailure>;
+  /** Local certificate custody and confirmed preview stay with the invoking host. */
+  accountIdentityConnectAction?: (args: Readonly<{
+    input: AdmittedActionInputById['account.identity.connect'];
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<Readonly<{ connected: true }> | ActionExecuteFailure>;
   accountSecurityGetAction?: (args: Readonly<{
     input: Record<string, never>;
     context: ActionExecutorContext;

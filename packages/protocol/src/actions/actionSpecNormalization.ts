@@ -125,7 +125,9 @@ const PRESENT_USER_REQUIRED_ACTION_ID_VALUES = [
   'sessions.runner.activation.create',
   'sessions.runner.activation.cancel',
   ...ACTION_ID_FAMILIES_V1.account_security.filter(
-    (actionId) => actionId !== 'account.security.get',
+    (actionId) => actionId !== 'account.security.get'
+      && actionId !== 'account.identity.connect'
+      && actionId !== 'account.identity.disconnect',
   ),
   'account.apiTokens.create',
   'account.apiTokens.update',

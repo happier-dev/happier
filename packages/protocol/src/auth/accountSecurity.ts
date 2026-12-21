@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+import { LinkedIdentityManagementReasonV1Schema } from '../account/profile.js';
 import { AccountExternalAuthProofV1Schema } from './accountExternalAuthProof.js';
 import {
   normalizeVerifiedEmail,
@@ -18,6 +19,32 @@ import {
   PasswordMutationChallengeV1Schema,
 } from './passwordMutationChallenge.js';
 import { NativeAuthOneTimeBearerV1Schema } from './nativeAuthOneTimeOperation.js';
+
+export const AccountIdentityConnectActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  provider: z.literal('mtls'),
+  intent: z.enum(['connect', 'replace']),
+}));
+export const AccountMtlsIdentityConnectChallengeV1Schema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(true),
+  pending: z.string().check(z.minLength(1)),
+  intent: AccountIdentityConnectActionInputV1Schema.shape.intent,
+  identity: z.strictObject({ displayName: z.nullable(z.string()) }),
+}));
+export const AccountIdentityConnectActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  connected: z.literal(true),
+}));
+export const ACCOUNT_IDENTITY_DISCONNECT_PATH_V1 = '/v1/connect/external/:provider' as const;
+
+export const AccountIdentityDisconnectActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  provider: z.literal('mtls'),
+}));
+export const AccountIdentityDisconnectActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(true),
+}));
+export const AccountIdentityDisconnectRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('identity-management-denied'),
+  reason: LinkedIdentityManagementReasonV1Schema,
+}));
 
 export const ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1 =
   '/v1/auth/password/mutation/challenge' as const;

@@ -55,6 +55,7 @@ import { TeamDirectoryErrorV1Schema } from '../teams/directory/v1.js';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceErrorV1Schema } from '../teams/credentials/resourceV1.js';
 import { ManagedIdentityProviderErrorV1Schema } from '../identity/providers.js';
 import { ManagedGitHubAppCloneSourcesErrorV1Schema, ManagedGitHubAppErrorV1Schema } from '../identity/githubApps.js';
+import { AccountIdentityDisconnectRefusalV1Schema } from '../auth/accountSecurity.js';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '../auth/accountDirectory.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
 import { DeploymentActionFailureV1Schema } from '../deployments/deploymentActionsV1.js';
@@ -116,6 +117,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   CUSTOMER_REFERRAL_CLAIM_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
+  'account.identity.disconnect',
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
   ...Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
   ...HOME_IDENTITY_ACTION_IDS_V1,
@@ -276,6 +278,7 @@ const communityIndexReadRefusalSchema = lazyZodSchema(() => z.union([
 /** Every code accepted by the canonical Home-domain error reader. */
 export type HomeDomainActionErrorCodeV1 =
   | HomeDomainActionObjectErrorV1['error']
+  | z.infer<typeof AccountIdentityDisconnectRefusalV1Schema>['reason']
   | z.infer<typeof communityIndexReadRefusalSchema>['status']
   | z.infer<typeof ProviderErrorV1Schema>['code']
   | 'session_absent' | 'session_active' | 'session_delete_conflict'
@@ -310,6 +313,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   if (machinePool.success) return { code: machinePool.data.code, details: machinePool.data };
   const communityIndexRead = communityIndexReadRefusalSchema.safeParse(value);
   if (communityIndexRead.success) return { code: communityIndexRead.data.status, details: communityIndexRead.data };
+  const identityDisconnect = AccountIdentityDisconnectRefusalV1Schema.safeParse(value);
+  if (identityDisconnect.success) return { code: identityDisconnect.data.reason, details: identityDisconnect.data };
   for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
     const parsed = schema.safeParse(value);
     if (parsed.success) return {
