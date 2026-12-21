@@ -47,31 +47,38 @@ describe('Direct Home address outcome', () => {
             />,
         );
 
+        // Each failed probe first inspects Tailscale without installing or signing in; only a confirmed
+        // missing sign-in offers setup. Answer each task once the real runner subscribes to it.
+        const answer = async (taskNumber: number, error?: { code: string; message: string }) => {
+            const taskId = `personal-home-task-${taskNumber}`;
+            await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledWith(taskId, expect.anything()));
+            await act(async () => manual.emitResult(taskId, error
+                ? { protocolVersion: 1, taskId, ok: false, error }
+                : { protocolVersion: 1, taskId, ok: true, data: {} }));
+        };
+        const signInRequired = { code: 'tailscale_login_required', message: 'Sign in to Tailscale' };
+        const setupPolicies = () => manual.bridge.start.mock.calls.map(([spec]) => spec.params);
+
         await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
-        await screen.pressByTestIdAsync('already-use-happier.home-connect');
+        // Connect settles only after the inspection answers, so it is pressed without awaiting it.
+        const connecting = screen.pressByTestIdAsync('already-use-happier.home-connect');
+        await answer(1, signInRequired);
+        await connecting;
         await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).not.toBeNull());
         await screen.pressByTestIdAsync('server-settings-add-remediation-action-prepare_tailscale');
-        await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalled());
-        await act(async () => {
-            manual.emitResult('personal-home-task-1', {
-                protocolVersion: 1,
-                taskId: 'personal-home-task-1',
-                ok: true,
-                data: {},
-            });
-        });
+        await answer(2);
         await vi.waitFor(() => expect(network.fetch.mock.calls.filter(([url]) => String(url).endsWith('/health'))).toHaveLength(2));
+        await answer(3, signInRequired);
 
+        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).not.toBeNull());
         await screen.pressByTestIdAsync('server-settings-add-remediation-action-prepare_tailscale');
-        await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledTimes(2));
-        await act(async () => {
-            manual.emitResult('personal-home-task-2', {
-                protocolVersion: 1,
-                taskId: 'personal-home-task-2',
-                ok: false,
-                error: { code: 'TEST_FAILURE', message: 'Tailscale sign-in was declined' },
-            });
-        });
+        await answer(4, { code: 'TEST_FAILURE', message: 'Tailscale sign-in was declined' });
+        expect(setupPolicies()).toEqual([
+            expect.objectContaining({ installPolicy: 'skip', loginPolicy: 'skip' }),
+            expect.objectContaining({ installPolicy: 'installIfMissing', loginPolicy: 'interactive' }),
+            expect.objectContaining({ installPolicy: 'skip', loginPolicy: 'skip' }),
+            expect.objectContaining({ installPolicy: 'installIfMissing', loginPolicy: 'interactive' }),
+        ]);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Tailscale sign-in was declined'));
         await screen.unmount();
     });
