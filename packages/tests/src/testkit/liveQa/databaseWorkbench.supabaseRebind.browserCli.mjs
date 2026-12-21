@@ -1,7 +1,8 @@
 /**
  * Use the shared browser/CLI bed flags and a private fixture file. For
  * --palette, use a seeded Free project and supply projectRef, providerAccountId,
- * token, marker and the approved native login as paletteReader.
+ * token, marker and the approved native login as paletteReader. For --backup,
+ * use a writer on an owned Free project with a project object in extensions.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +13,7 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1
 
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts';
+import { replaySupabaseBackup } from './databaseWorkbench.supabaseBackup.mjs';
 import { replaySupabasePairedHistory } from './databaseWorkbench.supabasePairedHistory.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
@@ -121,7 +123,7 @@ async function replaySupabaseLastLook(resources, { projectSourceId, environmentI
     console.log('PASS Supabase selected Last look remains populated after reopening and explains restricted statistics');
 }
 
-async function replay(resources, fixture, { rebindOnly, lastLook, palette, pairedHistory }) {
+async function replay(resources, fixture, { rebindOnly, lastLook, palette, pairedHistory, backup }) {
     const { accountId, homeId: serverId, signed, reviewed, cli } = resources;
     const { machineId } = signed;
     const { projectRef, providerAccountId, marker, token, writer, directReader, poolerReader } = fixture;
@@ -209,6 +211,11 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
         ({ connection: owned.connection } = await databaseWorkbenchConnectedAccount(resources, supabase, { operation: 'connect', providerAccountId, token }));
         assert.deepEqual(owned.connection.service, supabase);
         const target = await linkPlacement(owned, name, projectRef);
+        if (backup) {
+            await replaySupabaseBackup({ resources, placement: owned, action, environment, saveSecret, bind, writer });
+            return;
+        }
+
         if (pairedHistory) {
             const { peer, historyReader, historyFirstMarker, historyAfterMarker } = fixture;
             const sibling = { environmentId: null, projectSourceId: null, linkId: null };
@@ -288,20 +295,21 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
 }
 
 const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' },
-    'last-look': { type: 'boolean' }, palette: { type: 'boolean' }, 'paired-history': { type: 'boolean' } });
+    'last-look': { type: 'boolean' }, palette: { type: 'boolean' }, 'paired-history': { type: 'boolean' }, backup: { type: 'boolean' } });
 assert(config.values['fixture-file'], 'Pass the private read-only Supabase fixture description');
-assert(['rebind-only', 'last-look', 'palette', 'paired-history'].filter(name => config.values[name]).length <= 1);
+assert(['rebind-only', 'last-look', 'palette', 'paired-history', 'backup'].filter(name => config.values[name]).length <= 1);
 if (config.values['check-config']) console.log('config parsed');
 else {
     const fixture = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
     const lastLook = config.values['last-look'];
     const pairedHistory = config.values['paired-history'];
     const palette = config.values.palette;
-    const witnesses = palette ? [fixture.marker, fixture.paletteReader]
+    const backup = config.values.backup;
+    const witnesses = backup ? [fixture.writer] : palette ? [fixture.marker, fixture.paletteReader]
         : pairedHistory ? [fixture.historyReader, fixture.historyFirstMarker, fixture.historyAfterMarker,
         fixture.peer?.projectRef, fixture.peer?.poolerReader, fixture.peer?.marker]
         : lastLook ? [fixture.marker, fixture.statsReader] : [fixture.marker, fixture.writer, fixture.directReader, fixture.poolerReader];
     assert([fixture.projectRef, fixture.providerAccountId, fixture.token, ...witnesses]
         .every(value => typeof value === 'string' && value.trim()), 'Supply the fixture credentials and expected marker');
-    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly: config.values['rebind-only'], lastLook, palette, pairedHistory }));
+    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly: config.values['rebind-only'], lastLook, palette, pairedHistory, backup }));
 }
