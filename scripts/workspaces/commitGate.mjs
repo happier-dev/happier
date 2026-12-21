@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
+import { TEST_OR_DOC } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
   commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
@@ -640,11 +641,12 @@ async function publishFrozenCommit({
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env,
             recordRefusedInputs: inputs => { refusedInputs = inputs; } };
-          // A changed workspace planner can reinterpret its own selection or
-          // capture rules. Do not carry its old observations across that change.
+          // Reload gate policy, but let the bundle planner judge its own inputs.
+          // Discard observations if the workspace planner itself could have changed.
           const prior = publication?.previousBundle;
           if (!previousBundle && prior?.sourceTree
-            && !git(['diff', '--name-only', prior.sourceTree, tree, '--', 'scripts/workspaces']).trim()) {
+            && git(['diff', '--no-renames', '--name-only', '-z', prior.sourceTree, tree, '--', 'scripts/workspaces'])
+              .split('\0').every(path => !path || path === gatePath || TEST_OR_DOC.test(path))) {
             previousBundle = prior;
           }
           const bundled = preparedBundle ?? await renderBundledProductOutputs({

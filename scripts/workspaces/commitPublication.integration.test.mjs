@@ -1069,6 +1069,7 @@ test('only a single bundled plugin source change can share quick preparation cap
 for (const scenario of ['source only', 'shared dependency', 'new workspace importer', 'new workspace importer after deletion', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
   'same viewer input', 'changed viewer input', 'expanded viewer input', 'refused viewer input', 'verified manifest', 'conflicting manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'reload unrelated Stack source', 'reload imported CLI source',
+  'reload publication gate source',
   'unrelated fixture source', 'read fixture source', 'reload workspace planner', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
@@ -1159,6 +1160,10 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       }),
       [unrelatedStack]: 'export const unrelated = 0;',
       ...(scenario === 'reload workspace planner' && { [compiler]: 'export const previous = true;' }),
+      ...(scenario === 'reload publication gate source' && {
+        'scripts/workspaces/commitGate.mjs': 'export const previous = true;',
+        'scripts/workspaces/commitPublication.integration.test.mjs': 'export const original = true;',
+      }),
       ...(packaging && {
         [compiler]: 'export const suffix = "";',
         'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs': 'export { suffix } from "./commitPackageTypecheck.mjs";',
@@ -1269,6 +1274,9 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
         parent = commit(codec, decoder);
+      } else if (scenario === 'reload publication gate source') {
+        commit('scripts/workspaces/commitPublication.integration.test.mjs', 'export const original = false;');
+        parent = commit('scripts/workspaces/commitGate.mjs', 'export const previous = false;');
       } else if (scenario === 'reload workspace planner') {
         parent = commit(compiler, 'export const previous = false;');
       } else if (fixtureReplay) {
@@ -1320,7 +1328,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       const first = await publish(head => head === base);
       assert.equal(first.gate?.reason?.code, 'stale_publication_tooling');
     }
-    const result = await publish();
+    const result = await publish(reload ? head => head === parent : undefined);
     if (waitingRender) {
       publication.releasePreparation?.();
       delete publication.releasePreparation;
