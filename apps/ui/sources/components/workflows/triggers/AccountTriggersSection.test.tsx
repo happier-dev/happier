@@ -82,8 +82,8 @@ function renderAccountScreen(element: React.ReactElement) {
 function LinkedAccountTriggers() {
     const anchor = React.useRef<View>(null);
     return <>
-        <AccountTriggersSection answersLink={false} />
-        <View ref={anchor} collapsable={false}><AccountTriggersSection reviewLinkAnchor={anchor} /></View>
+        <AccountTriggersSection />
+        <View ref={anchor} collapsable={false}><AccountTriggersSection triggerLinkAnchor={anchor} /></View>
     </>;
 }
 function trigger(id: string, hour = 9) {
@@ -581,7 +581,7 @@ describe('Account Workflow Library and settings', () => {
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
         const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
         const set = { ...fixture(false, [trigger('sibling', 7), { ...trigger('t1'), enabled: false }]), revision: 7 };
-        serve(superseded ? { ...set, revision: 8 } : set);
+        serve(set);
         const tool = {
             ...createToolCallMessageFixture().tool,
             name: 'mcp__happier__action_execute',
@@ -606,14 +606,18 @@ describe('Account Workflow Library and settings', () => {
         expect(destination.searchParams.get('triggerId')).toBe('t1');
         expect(writes()).toHaveLength(0);
         routeState.params = Object.fromEntries(destination.searchParams);
+        const selectedReads = () => home.requests.filter(request => request.serverId === serverId && request.method === 'GET'
+            && request.path.split('?')[0] === `/v3/automations/${set.automationId}`);
+        const readsBeforeReview = selectedReads().length;
         const editor = await renderAccountScreen(<LinkedAccountTriggers />);
         await waitForHomeGovernance(() => expect(editor.findByTestId(`workflows-column:trigger:${set.automationId}:sibling`)).not.toBeNull());
         await waitForHomeGovernance(() => expect(editor.findByTestId('workflows-column-trigger-popover-prompt')?.props.value).toBe('Morning digest'));
         expect(editor.findAllByType(TriggerPopover)).toHaveLength(1);
         expect(editor.findAllByType(TriggerPopover)[0]?.props.initial?.when)
             .toMatchObject({ kind: 'schedule', expression: '0 9 * * *' });
-        expect(home.requestsFor(`/v3/automations/${set.automationId}`)).toHaveLength(1);
+        expect(selectedReads()).toHaveLength(readsBeforeReview + 1);
         await editor.unmount();
+        if (superseded) rows = rows.map(row => ({ ...row, templateVersion: row.templateVersion + 1 }));
         await screen.pressByTestIdAsync(enable);
         await waitForHomeGovernance(() => expect(screen.findByTestId(enable)).toBeNull());
         if (superseded) {
@@ -2984,10 +2988,12 @@ describe('Account Workflow Library and settings', () => {
             expect(listRequests().length).toBeGreaterThan(listsBefore);
         });
     });
-    it('opens a legacy deep link without writing and retains an opened draft across refreshes', async () => {
+    it('opens an addressed legacy trigger only through the Library host and retains edits across refreshes', async () => {
         const set = fixture(true); serve(set);
-        routeState.params = { trigger: 'digest' };
-        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        routeState.params = { serverId, trigger: 'digest' };
+        const screen = await renderAccountScreen(<LinkedAccountTriggers />);
+        await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('workflows-column:trigger:digest')).toHaveLength(2));
+        expect(screen.findAllByType(TriggerPopover)).toHaveLength(1);
         expect(screen.findByTestId('workflows-column-trigger-popover-prompt')).not.toBeNull();
         expect(writes()).toHaveLength(0);
         await act(async () => screen.changeTextByTestId('workflows-column-trigger-popover-prompt', 'My draft'));

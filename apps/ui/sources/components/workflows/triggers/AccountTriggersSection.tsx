@@ -87,10 +87,8 @@ const ACCOUNT_TRIGGER_QUERY = { scope: 'account_inline' } as const;
  */
 type AccountTriggersSectionProps = Readonly<{
     first?: boolean;
-    /** The companion Column draws rows while the Library handles their links. */
-    answersLink?: boolean;
-    /** The visible Library host that opens an addressed trigger link. List-only callers omit it. */
-    reviewLinkAnchor?: React.RefObject<View | null>;
+    /** The visible Library host handles addressed trigger links. List-only consumers omit this anchor. */
+    triggerLinkAnchor?: React.RefObject<View | null>;
 }>;
 
 export const AccountTriggersSection = React.memo(function AccountTriggersSection(props: AccountTriggersSectionProps) {
@@ -113,19 +111,27 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
 
 function AccountTriggersContent(props: AccountTriggersSectionProps & Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }>) {
     const params = useGlobalSearchParams<{ trigger?: string; triggerId?: string; view?: string }>();
-    if (props.reviewLinkAnchor && params.triggerId !== undefined) {
+    const { triggerLinkAnchor } = props;
+    if (triggerLinkAnchor && params.triggerId !== undefined) {
         const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: params.trigger, triggerId: params.triggerId });
         if (reference.success) {
             const intent = params.view === 'history' ? 'history' : 'review';
             return <AccountTriggerReviewLink key={JSON.stringify([reference.data, intent])} {...reference.data}
-                intent={intent} anchor={props.reviewLinkAnchor} accountLifetime={props.accountLifetime} />;
+                intent={intent} anchor={triggerLinkAnchor} accountLifetime={props.accountLifetime} />;
         }
         return <SurfaceStateCard size="line" kind="unavailable" title={t('workflows.triggers.legacy.notAvailable')} />;
     }
-    return <AccountTriggerRows {...props} />;
+    const linkedAutomationId = triggerLinkAnchor && typeof params.trigger === 'string' ? params.trigger : undefined;
+    return <AccountTriggerRows first={props.first} accountLifetime={props.accountLifetime} linkedAutomationId={linkedAutomationId} />;
 }
 
-function AccountTriggerRows(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
+type AccountTriggerRowsProps = Readonly<{
+    first?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    linkedAutomationId?: string;
+}>;
+
+function AccountTriggerRows(props: AccountTriggerRowsProps) {
     const read = useWorkflowTriggerSets(ACCOUNT_TRIGGER_QUERY, props.accountLifetime);
     return <AccountTriggersReadContent {...props} read={read} />;
 }
@@ -216,8 +222,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     );
 }
 
-export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null;
-    read: ReturnType<typeof useWorkflowTriggerSets> }>) {
+export function AccountTriggersReadContent(props: AccountTriggerRowsProps & Readonly<{ read: ReturnType<typeof useWorkflowTriggerSets> }>) {
     const { sets, status, retry: refresh } = props.read;
     const { pending, open: openRow, toggle, popover, resolveWorkflowTitle } = useAccountWorkflowEditor(props);
     const triggerMachineIds = React.useMemo(
@@ -239,7 +244,6 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
         }
         return first;
     }, [rows]);
-    const params = useGlobalSearchParams<{ trigger?: string }>();
     const unreadable = useUnreadableAutomations(props.accountLifetime);
     if (rows.length === 0 && unreadable.length === 0 && status === 'ready') return null;
     // Between other sections, a section whose existence is not yet known draws nothing: a "Triggers ·
@@ -270,7 +274,7 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
                         multiple={(set?.triggers.length ?? 0) > 1}
                         pending={pending.has(row.automationId)}
                         reviewRequired={set?.legacy?.lockedReason === 'review_required'}
-                        deepLink={props.answersLink !== false && params.trigger === row.automationId && firstRowByAutomationId.get(row.automationId) === row}
+                        deepLink={props.linkedAutomationId === row.automationId && firstRowByAutomationId.get(row.automationId) === row}
                         onOpen={openRow}
                         onToggle={toggle}
                     />

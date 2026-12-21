@@ -549,7 +549,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         {/* A retained link to another Home's trigger keeps that Home's own list and editor. */}
         {readSessionRouteServerId(params) ? (
             <React.Suspense fallback={null}>
-                <LazyAccountTriggersSection answersLink={false} />
+                <LazyAccountTriggersSection />
             </React.Suspense>
         ) : null}
         {split.sharedWithYou.length > 0 ? <>

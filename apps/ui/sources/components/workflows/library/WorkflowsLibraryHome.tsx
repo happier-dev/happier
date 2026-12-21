@@ -557,7 +557,7 @@ function AddressedAccountTriggersSlot({ anchor }: Readonly<{ anchor: React.RefOb
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
     return readSessionRouteServerId(params) ? (
         <React.Suspense fallback={null}>
-            <LazyAccountTriggersSection reviewLinkAnchor={anchor} />
+            <LazyAccountTriggersSection triggerLinkAnchor={anchor} />
         </React.Suspense>
     ) : null;
 }
