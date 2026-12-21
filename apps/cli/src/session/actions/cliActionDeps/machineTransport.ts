@@ -34,6 +34,7 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
+import { readNativeInventoryProbeActionId } from './nativeInventoryProbeActions';
 
 export { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 
@@ -88,6 +89,22 @@ export type CliMachineActionServerScopeCurrent = (input: Readonly<{
     context?: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<boolean>;
+
+/** The native phases an issued Session root may spend on its own Machine. */
+function isIssuedSessionRootNativePhase(actionId: string, method: string, request: unknown): boolean {
+  const body = request !== null && typeof request === 'object' ? request as Record<string, unknown> : null;
+  if (actionId === 'session.open') {
+    // A managing Session's headless Resume of its child.
+    return method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE
+      || (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)
+        && body?.type === 'resume-session';
+  }
+  if (actionId === 'sessions.spawn.mcp_servers.preview' || actionId === 'sessions.spawn.capabilities.preview') {
+    return method === RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW;
+  }
+  return method === RPC_METHODS.CAPABILITIES_INVOKE && typeof body?.method === 'string'
+    && readNativeInventoryProbeActionId(body.method) === actionId;
+}
 
 function isQuotaRefreshPreparation(input: Parameters<CliMachineActionCall>[0]): boolean {
   if (input.method !== CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) return false;
@@ -372,16 +389,15 @@ export function createCliMachineActionTransport(
           && input.request !== null && typeof input.request === 'object'
           && 'type' in input.request && input.request.type === 'resume-session'
           && 'sessionId' in input.request && input.request.sessionId === rollbackSessionId);
-    // A managing Session's headless Resume was admitted as session.open on the Machine
-    // that runs its child. A raw spawn back through Home cannot carry that admission.
-    const admittedManagerResume = externalRequest && boundToThisMachine && direct?.machineId === input.machineId
-      && managedBinding?.actionId === 'session.open' && input.effectActionId === managedBinding.actionId
+    // An issued own-Machine Session root: Home admitted this Action for the calling
+    // Session on this exact installation. The Session issuer carries only its
+    // transport requester context, so a serialized self-RPC through Home cannot
+    // spend it. Its declared native phase runs here on the receiving admission.
+    const admittedIssuedSessionRoot = externalRequest && boundToThisMachine && direct?.machineId === input.machineId
+      && managedBinding?.actionId !== undefined && input.effectActionId === managedBinding.actionId
       && managedBinding.sessionActionOrigin !== undefined && input.context?.actionCaller?.kind === 'session'
       && managedBinding.sessionActionOrigin.caller.sessionId === input.context.actionCaller.sessionId
-      && (input.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE
-        || (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)
-          && input.request !== null && typeof input.request === 'object'
-          && 'type' in input.request && input.request.type === 'resume-session');
+      && isIssuedSessionRootNativePhase(managedBinding.actionId, input.method, input.request);
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }
@@ -390,7 +406,7 @@ export function createCliMachineActionTransport(
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedQuotaRefreshPreparation || admittedRollbackWake || admittedManagerResume
+        : admittedMoveStatusRead || admittedQuotaRefreshPreparation || admittedRollbackWake || admittedIssuedSessionRoot
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing
@@ -504,7 +520,7 @@ export function createCliMachineActionTransport(
           ? { scmSessionWorkspace: input.scmSessionWorkspace } : {}),
         ...(admittedLocalPrComparisonRead && input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmPullRequestComparisonRead
           ? { scmPullRequestComparisonRead: input.scmPullRequestComparisonRead } : {}),
-        ...((admittedLocalRequester || admittedManagerResume) && input.effectActionId === 'session.open'
+        ...((admittedLocalRequester || admittedIssuedSessionRoot) && input.effectActionId === 'session.open'
           && input.context?.actionCaller?.kind === 'session' && input.request
           && typeof input.request === 'object' && 'type' in input.request && input.request.type === 'resume-session'
           ? { resumeActionContext: input.context } : {}),

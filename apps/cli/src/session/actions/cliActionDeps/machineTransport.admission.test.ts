@@ -180,6 +180,78 @@ describe('isolation and admin-access Machine admission', () => {
     });
 });
 
+describe('issued own-Machine Session root', () => {
+  // Home admitted the native Session's Action for this exact installation. The
+  // Session issuer carries only the transport requester context, so a serialized
+  // self-RPC through Home would be refused (FIXES-LOG row 118).
+  const machineAdmissionFor = (actorAccountId: string, custodianAccountId = 'owner') => ({ actorAccountId, custodianAccountId,
+    machineId: 'machine', installationId: 'installation', role: actorAccountId === custodianAccountId ? 'manage' as const : 'use' as const,
+    encryptionMode: 'plain' as const });
+  const externalTarget = { kind: 'machine' as const, machineId: 'machine' };
+  const caller = { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 1 };
+  const run = async (scenario: Readonly<{ actionId: string; method: string; request: unknown; accountId?: string;
+    custodianAccountId?: string; callerSessionId?: string }>) => {
+    const accountId = scenario.accountId ?? 'owner';
+    const custodianAccountId = scenario.custodianAccountId ?? 'owner';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'issued-root', binding: {
+      accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'home', actionId: scenario.actionId, requestId: 'native-read', machineId: 'machine',
+      installationId: 'installation', target: externalTarget, requestEnvelopeDigest: 'a'.repeat(43),
+      admittedMachineRole: accountId === custodianAccountId ? 'manage' : 'use',
+      sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', requestId: 'native-read', callerPermissionMode: null },
+      sessionActionSource: { machineId: 'machine', installationId: 'installation' } } });
+    const local = vi.fn<MachineActionDirectTargetTransport['invoke']>().mockResolvedValue({ ok: true });
+    // Home is the boundary a transport-only issued root cannot cross for these phases.
+    const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new Error('RPC_FORBIDDEN'));
+    const homeAny = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('RPC_FORBIDDEN'));
+    const transport = createCliMachineActionTransport({
+      credentials: { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test',
+      externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(64),
+      machineActionDirectTargetTransport: { machineId: 'machine', invoke: local },
+    });
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'home', actionRequestId: 'native-read',
+      actionCaller: { ...caller, sessionId: scenario.callerSessionId ?? caller.sessionId },
+      machineAdmission: machineAdmissionFor(accountId), externalActionExecutionAuthorization: authorization,
+      externalActionTarget: externalTarget } satisfies RpcActionExecutorContext;
+    const result = await transport.callMachineAction({ machineId: 'machine', serverId: 'home', method: scenario.method,
+      effectActionId: scenario.actionId, request: scenario.request, context, exactMachine: true })
+      .catch((error: Error) => error.message);
+    return { result, local, homeCalls: home.mock.calls.length + homeAny.mock.calls.length };
+  };
+  const probe = (method: string) => ({ id: 'cli.codex', method, params: {} });
+  it.each([
+    ['agents.models.list', RPC_METHODS.CAPABILITIES_INVOKE, probe('probeModels')],
+    ['agents.session_modes.list', RPC_METHODS.CAPABILITIES_INVOKE, probe('probeModes')],
+    ['agents.config_options.list', RPC_METHODS.CAPABILITIES_INVOKE, probe('probeConfigOptions')],
+    ['sessions.spawn.mcp_servers.preview', RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { machineId: 'machine', directory: '/w', agentId: 'codex' }],
+    ['sessions.spawn.capabilities.preview', RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { machineId: 'machine', directory: '/w', agentId: 'codex' }],
+  ] as const)('spends a %s root for its own calling Session on this Machine', async (actionId, method, request) => {
+    for (const accountId of ['owner', 'member']) {
+      const { result, local, homeCalls } = await run({ actionId, method, request, accountId });
+      expect(result).toEqual({ ok: true });
+      expect(homeCalls).toBe(0);
+      expect(local).toHaveBeenCalledOnce();
+      expect(local.mock.calls[0]![2]).toMatchObject({ admissionResult: { ok: true },
+        localActionContext: { externalActionExecutionAuthorization: { binding: { actionId, accountId } } } });
+      vi.restoreAllMocks();
+    }
+  });
+  it.each([
+    ['another native capability method', { actionId: 'agents.models.list', method: RPC_METHODS.CAPABILITIES_INVOKE, request: probe('probeConfigOptions') }],
+    ['an install through the inventory root', { actionId: 'agents.models.list', method: RPC_METHODS.CAPABILITIES_INVOKE, request: probe('install') }],
+    ['another calling Session', { actionId: 'agents.models.list', method: RPC_METHODS.CAPABILITIES_INVOKE, request: probe('probeModels'),
+      callerSessionId: 'other-session' }],
+    ['an outsider root from another Account', { actionId: 'agents.models.list', method: RPC_METHODS.CAPABILITIES_INVOKE,
+      request: probe('probeModels'), accountId: 'outsider', custodianAccountId: 'other-owner' }],
+  ] as const)('keeps %s on Home admission', async (_label, scenario) => {
+    const { result, local, homeCalls } = await run(scenario);
+    expect(local).not.toHaveBeenCalled();
+    expect(homeCalls).toBe(1);
+    expect(result).toBe('RPC_FORBIDDEN');
+  });
+});
+
 describe('Session folder preflight on the receiving Machine', () => {
   it.each([
     { target: 'machine', stamp: 'installed', expectedHomeCalls: 0 },
