@@ -286,7 +286,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
 
   // Files at `tree` with an import specifier that resolves (relative) or tail-matches (aliases and
   // workspace package subpaths) a changed module. Over-inclusion only costs check time.
-  // Git-only stage (no blob reads, no parser): files whose import strings end in a changed stem.
+  // Git-only stage (no blob reads, no parser): resolve candidate paths before reserving projects.
   function importerCandidates(tree, changed) {
     const targets = [
       ...new Set(
@@ -296,7 +296,8 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
         }),
       ),
     ];
-    if (targets.length === 0) return { targets, candidates: [] };
+    if (targets.length === 0) return { candidates: [] };
+    const exact = new Set(targets);
     const stems = new Set(targets.map(target => posix.basename(target)));
     // Compile one pattern: a regex per changed stem exhausts Git's regex engine memory
     // on aggregate push ranges. Filter stems before loading candidate blobs instead.
@@ -324,48 +325,32 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
     const candidates = output.split('\n').flatMap(line => {
       const [location, match] = line.split('\0');
       if (!match) return [];
-      const value = match.slice(match.search(/['"]/u) + 1, -1)
-        .replace(/\.[cm]?[jt]sx?$/u, '')
-        .replace(/\/index$/u, '');
-      return stems.has(posix.basename(value))
-        ? [{ importer: location.slice(location.indexOf(':') + 1), match }]
-        : [];
+      const raw = match.slice(match.search(/['"]/u) + 1, -1);
+      const value = raw.replace(/\.[cm]?[jt]sx?$/u, '').replace(/\/index$/u, '');
+      if (!stems.has(posix.basename(value))) return [];
+      const importer = location.slice(location.indexOf(':') + 1);
+      if (value.startsWith('.')) {
+        if (!exact.has(posix.join(posix.dirname(importer), value))) return [];
+      } else {
+        const scoped = value.startsWith('@') && !value.startsWith('@/');
+        const rest = value.split('/').slice(scoped ? 2 : 1).join('/');
+        if (!rest || !targets.some(target => target.endsWith(`/${rest}`))) return [];
+      }
+      return [{ importer, raw }];
     });
-    return { targets, candidates };
+    return { candidates };
   }
 
-  function importersOf(tree, changed, { targets, candidates } = importerCandidates(tree, changed)) {
-    if (targets.length === 0) return [];
+  function importersOf(tree, { candidates }) {
+    if (!candidates.length) return [];
     const entries = treeEntries(tree);
     const blobs = readBlobs([...new Set(candidates.map(({ importer }) => entries.get(importer).oid))]);
     const specifiers = new Map();
-    const exact = new Set(targets);
     const importers = new Set();
-    for (const { importer, match } of candidates) {
+    for (const { importer, raw } of candidates) {
       if (!specifiers.has(importer)) specifiers.set(importer,
         importSpecifiers(importer, blobs.get(entries.get(importer).oid)));
-      const raw = match.slice(match.search(/['"]/u) + 1, -1);
-      if (!specifiers.get(importer).has(raw)) continue;
-      const value = raw
-        .replace(/\.[cm]?[jt]sx?$/u, '')
-        .replace(/\/index$/u, '');
-      if (value.startsWith('.')) {
-        if (
-          exact.has(posix.normalize(posix.join(posix.dirname(importer), value)))
-        )
-          importers.add(importer);
-        continue;
-      }
-      const segments = value.split('/');
-      const rest = (
-        value.startsWith('@/')
-          ? segments.slice(1)
-          : value.startsWith('@')
-            ? segments.slice(2)
-            : segments.slice(1)
-      ).join('/');
-      if (rest && targets.some((target) => target.endsWith(`/${rest}`)))
-        importers.add(importer);
+      if (specifiers.get(importer).has(raw)) importers.add(importer);
     }
     return [...importers];
   }
@@ -548,7 +533,7 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
   const toolingOnly = slice.length && slice.every(({ path }) => path.startsWith('scripts/'))
     && projects.every(project => project.startsWith('scripts/'));
   const scope = toolingOnly ? 'tooling' : coherenceScope(git, slice, treeIndex);
-  return { git, result, started, slice, changed, treeIndex, present, discovery, projects, scope, bundledPluginSources, bundledRoots };
+  return { git, result, started, slice, treeIndex, present, discovery, projects, scope, bundledPluginSources, bundledRoots };
 }
 
 export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
@@ -573,7 +558,7 @@ function openCompiler(API, repo, compilerClass) {
   }
 }
 
-function compileCoherence({ git, result, started, slice, changed, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, compilerClass, captureDependencies = false }) {
+function compileCoherence({ git, result, started, slice, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, compilerClass, captureDependencies = false }) {
   if (!git) return { ...result, ms: Date.now() - started };
   const { base, tree } = result;
   ts ??= require('typescript');
@@ -581,7 +566,7 @@ function compileCoherence({ git, result, started, slice, changed, treeIndex, pre
   const bundledSources = bundledPluginSources
     ? scopedBundledPluginRoots({ repo, git, base, tree, slice, treeIndex, roots: bundledRoots }) : [];
   let roots = bundledPluginSources ? [...new Set([...(rootPaths ?? []), ...bundledSources])]
-    : rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, changed, discovery)])];
+    : rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, discovery)])];
   const { groups, unowned } = git.groupRoots(roots, treeIndex);
   result.candidates = [...groups].map(([id, files]) => ({ id, roots: files }));
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);

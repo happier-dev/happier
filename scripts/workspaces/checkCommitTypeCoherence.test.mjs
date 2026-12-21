@@ -155,6 +155,18 @@ async function checkout(t) {
   return { repo, write, commitOnly, git };
 }
 
+async function checkFixtureImporters(t, request) {
+  // The compiler runs in the fixture repo, outside the test runner's workspace leases.
+  const native = await installWorkspaceAdmissionProcessFixture(t, request.repo);
+  const previous = process.env;
+  try {
+    process.env = native.env;
+    return checkCommitTypeCoherence(request);
+  } finally {
+    process.env = previous;
+  }
+}
+
 test('importer discovery handles changed target stems beyond the OS argument limit', async t => {
   const { repo, write, git } = await checkout(t);
   // Observe the real Git process boundary: regex compilation must stay constant-size.
@@ -189,7 +201,7 @@ test('importer discovery handles changed target stems beyond the OS argument lim
   });
   git('commit', '--quiet', '-m', 'remove modules');
   const tree = git('rev-parse', 'HEAD').trim();
-  const result = checkCommitTypeCoherence({ repo, base, tree });
+  const result = await checkFixtureImporters(t, { repo, base, tree });
   assert.deepEqual(result.unowned, []);
   assert.ok(result.fresh.some(row => row.file === 'consumer.ts' && row.code === 2307),
     'the importer of the last removed target must report its missing module');
@@ -205,6 +217,8 @@ test('compiler admission names the owner programs the packet compiles, importers
   await write('pkg/tsconfig.json', JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ['*.ts'] }));
   await write('pkg/inner.ts', 'export const inner = 1;\n');
   await write('pkg/alone.ts', 'export const alone = 1;\n');
+  await write('alone.ts', 'export const alone = 1;\n');
+  await write('neighbor.ts', "export { alone } from './alone.js';\n");
   await write('outer.ts', "import { inner } from './pkg/inner';\nexport const outer: number = inner;\n");
   git('add', '-A');
   git('commit', '--quiet', '-m', 'owners');
@@ -948,7 +962,7 @@ test('importer discovery ignores fixture text and comments while retaining real 
   const base = commitOnly('fixture.ts', 'dynamic.ts', 'reexport.ts', 'require.ts', 'mock.ts', 'type.ts', 'equals.ts');
   await write('producer.ts', 'export const original = 2;\n');
   const tree = commitOnly('producer.ts');
-  const result = checkCommitTypeCoherence({ repo, base, tree });
+  const result = await checkFixtureImporters(t, { repo, base, tree });
   assert.deepEqual(result.fresh, []);
   assert.equal(result.roots, 8, 'producer plus seven real importers; fixture text has no importer root');
 });
