@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 
-import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { selectClientHome, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { selectAllHomes } from '@/sync/domains/server/selection/homeViewSelectionState';
 import { resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -96,7 +96,7 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         setPane((current) => transitionAddHomePane(current, { kind: 'home_connected', profile }));
     }, [onConnected]);
     const openConnectedHome = React.useCallback(async (profile: ServerProfile) => {
-        const switched = await setActiveServerAndSwitch({
+        const switched = await selectClientHome({
             serverId: profile.id,
             scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
         });

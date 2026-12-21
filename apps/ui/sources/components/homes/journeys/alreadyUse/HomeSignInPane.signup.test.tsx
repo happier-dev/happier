@@ -5,6 +5,7 @@ import { installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.te
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 installTokenStorageTestIsolation('home-sign-in-signup');
@@ -14,7 +15,7 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { HomeSignInPane } = await import('./HomeSignInPane');
-const { onboardingAuthHistoryState } = await import('@/sync/domains/state/onboardingUiState');
+const { lastSignInMethodState, onboardingAuthHistoryState } = await import('@/sync/domains/state/onboardingUiState');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
 afterEach(async () => {
@@ -97,4 +98,81 @@ it.each(['success', 'refusal', 'leave'] as const)('one First time click settles 
     await vi.waitFor(() => expect(done.mock.calls.length > 0 || posts > 1, JSON.stringify(requests)).toBe(true));
     expect(posts).toBe(1);
     expect(done).toHaveBeenCalledOnce();
+});
+
+it('keeps the entered recovery key when the last-used way moves to the first row', async () => {
+    onboardingAuthHistoryState.set('completed', true);
+    lastSignInMethodState.set('method', 'github');
+    const origin = 'https://recovery-way-order.example.test';
+    const identity = 'srv_recovery_way_order';
+    const profile = await profiles.upsertServerProfile({ serverUrl: origin, name: 'Another Home' });
+    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, identity);
+    const saved = profiles.getServerProfileById(identity)!;
+    const base = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({
+        features: { encryption: { plaintextStorage: { enabled: true } } },
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+            auth: {
+                ...base.capabilities.auth,
+                keyChallenge: { v2: false },
+                methods: [
+                    { id: 'github', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] },
+                    { id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
+                ],
+            },
+        },
+    });
+    const redeem = createDeferred<Response>();
+    const token = `x.${Buffer.from(JSON.stringify({ sub: 'exact-recovery-account' })).toString('base64url')}.sig`;
+    let pendingRedemption = false;
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+        if (url.origin !== origin) return new Response(null, { status: 404 });
+        if (url.pathname === '/v1/features') return Response.json(features);
+        if (url.pathname === '/v1/auth' && init?.method === 'POST') {
+            pendingRedemption = true;
+            return redeem.promise;
+        }
+        if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        return new Response(null, { status: 404 });
+    });
+    const done = vi.fn();
+    const primary = vi.fn<(value: JourneyPanePrimary | null) => void>();
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <JourneyPanePresentationContext.Provider value="sheet">
+                <HomeSignInPane profile={saved} onBack={() => {}} onDone={done} onPrimaryChange={primary} />
+            </JourneyPanePresentationContext.Provider>
+        </AuthProvider>,
+    );
+    try {
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('welcome-way-provider-github')).toBeTruthy();
+            expect(screen.findByTestId('welcome-way-key-entry')).toBeTruthy();
+        });
+        React.act(() => { screen.pressByTestId('welcome-way-key-entry'); });
+        const keyInput = 'restore-manual-secret-input';
+        await vi.waitFor(() => expect(screen.findByTestId(keyInput)).toBeTruthy());
+        const recoveryKey = 'A'.repeat(43);
+        React.act(() => { screen.changeTextByTestId(keyInput, recoveryKey); });
+        expect(screen.findByTestId(keyInput)?.props.value).toBe(recoveryKey);
+        React.act(() => { primary.mock.lastCall?.[0]?.onPress(); });
+        await vi.waitFor(() => expect(pendingRedemption, 'the selected Recovery way started its Home request').toBe(true));
+        // The device remembers a successful Recovery sign-in while this Home is still answering.
+        React.act(() => { lastSignInMethodState.set('method', 'key_challenge'); });
+        expect(screen.findByTestId(keyInput)?.props.value, 'the admitted Recovery form keeps the entered key').toBe(recoveryKey);
+        await React.act(async () => { redeem.resolve(Response.json({ token })); });
+        await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.getCredentialsForServerUrl(origin, { serverId: identity })).toMatchObject({ token });
+    } finally {
+        redeem.resolve(Response.json({ token }));
+        await screen.unmount();
+        lastSignInMethodState.remove('method');
+        onboardingAuthHistoryState.remove('completed');
+    }
 });

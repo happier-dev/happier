@@ -63,7 +63,7 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
      * A ways list's chosen way (`model.ways`) and what it holds once chosen (its form), shown in its row. Choosing a
      * row is `interaction.onAction(index)`; the host keeps the choice and draws the step's primary.
      */
-    chosenWay?: Readonly<{ index: number; detail?: React.ReactNode }>;
+    chosenWay?: Readonly<{ id: string; detail?: React.ReactNode }>;
 }>) {
     useUnistyles();
     if (model.ways) return <WelcomeWaysList model={model} ways={model.ways} interaction={interaction} chosen={chosenWay} />;
@@ -79,22 +79,22 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
     model: WelcomeEntryViewModel;
     ways: NonNullable<WelcomeEntryViewModel['ways']>;
     interaction?: WelcomeEntryViewInteraction;
-    chosen?: Readonly<{ index: number; detail?: React.ReactNode }>;
+    chosen?: Readonly<{ id: string; detail?: React.ReactNode }>;
 }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const glyphSize = HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx;
     // While a way signs in, the chosen row keeps its ink and only the others hold still (lab s6).
     const busy = interaction !== undefined && interaction.admission.pendingActionId !== null;
-    const options = ways.map(({ index, display }): HappierRadioChoiceOption<string> => ({
-        id: String(index),
+    const options = ways.map(({ id, display }): HappierRadioChoiceOption<string> => ({
+        id,
         testID: display.testID,
         title: display.title,
         ...(display.subtitle ? { description: display.subtitle } : {}),
         ...(display.tag ? { tag: display.tag } : {}),
         ...(display.iconName ? { leading: <Icon name={display.iconName} size={glyphSize} color={theme.colors.text.primary} /> } : {}),
-        detail: chosen?.index === index ? chosen.detail : undefined,
-        ...(busy && chosen?.index !== index ? { disabled: true } : {}),
+        detail: chosen?.id === id ? chosen.detail : undefined,
+        ...(busy && chosen?.id !== id ? { disabled: true } : {}),
     }));
     return (
         <View testID="welcome-way-rows" style={stylesheet.waysList}>
@@ -106,9 +106,12 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
                     presentation="rows"
                     theme={pluginTheme}
                     accessibilityLabel={t('welcome.placeHeadingTitle')}
-                    value={chosen ? String(chosen.index) : null}
+                    value={chosen?.id ?? null}
                     disabled={!interaction}
-                    onChange={(id) => { void interaction?.onAction(Number(id)); }}
+                    onChange={(id) => {
+                        const way = ways.find((candidate) => candidate.id === id);
+                        if (way) void interaction?.onAction(way.index);
+                    }}
                     options={options}
                 />
             ) : null}

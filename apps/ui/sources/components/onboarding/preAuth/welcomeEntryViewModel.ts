@@ -25,6 +25,7 @@ type Action = Readonly<{
 
 /** One way in on a Home's single list (lab home-signin-1204): its row, and what the step's footer says when it is chosen. */
 type Way = Readonly<{
+    id: string;
     index: number;
     display: Action & Readonly<{ tag?: string }>;
     /** The step's one primary while this way is chosen ("Sign in with key", "Create account"). */
@@ -181,7 +182,7 @@ function describeWay(row: WelcomeEntryModel['actions'][number], index: number): 
     const presentation = describeHomeAuthenticationAction({ execution, providerName: provider });
     const tag = action.labelRole === 'login' && action.lastUsed ? t('addFlows.signInLastUsed') : undefined;
     const way = (display: Omit<Way['display'], 'testID'>, submit: string, note: string, slug = presentation.slug): Way => ({
-        index, submit, note, display: { testID: `welcome-way-${slug}`, ...(tag ? { tag } : {}), ...display },
+        id: row.id, index, submit, note, display: { testID: `welcome-way-${slug}`, ...(tag ? { tag } : {}), ...display },
     });
     if (action.labelRole === 'new_account' || execution.kind === 'generated_key') {
         return way({ title: t('addFlows.signInNewAccountTitle'), iconName: 'plus',

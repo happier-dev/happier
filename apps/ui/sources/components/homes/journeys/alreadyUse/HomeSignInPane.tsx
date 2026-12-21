@@ -126,9 +126,10 @@ export function HomeSignInPane(props: Readonly<{
 
     // The ways list: the chosen row (the model's first until the person picks another) holds its way in its own
     // owner (`HomeAuthenticationFlow`), whose form or run is the sheet's primary.
-    const [chosenWayIndex, setChosenWayIndex] = React.useState<number | null>(null);
+    const [chosenWayId, setChosenWayId] = React.useState<string | null>(null);
     const ways = viewModel.ways ?? [];
-    const way = ways.find(({ index }) => index === chosenWayIndex) ?? ways[0];
+    const way = ways.find(({ id }) => id === chosenWayId) ?? ways[0];
+    const wayId = way?.id;
     const wayAction = way && catalog.state === 'ready' ? catalogActionAt(way.index) : undefined;
     const { onPrimaryChange } = props;
     const wayNote = way?.note;
@@ -136,8 +137,15 @@ export function HomeSignInPane(props: Readonly<{
     const [wayBusy, setWayBusy] = React.useState(false);
     const publishWayPrimary = React.useCallback((primary: JourneyPanePrimary | null) => {
         setWayBusy(primary?.loading === true);
-        onPrimaryChange?.(primary ? { ...primary, ...(wayNote ? { note: wayNote } : {}) } : null);
-    }, [onPrimaryChange, wayNote]);
+        onPrimaryChange?.(primary && wayId ? {
+            ...primary,
+            ...(wayNote ? { note: wayNote } : {}),
+            onPress: () => {
+                setChosenWayId(wayId);
+                primary.onPress();
+            },
+        } : null);
+    }, [onPrimaryChange, wayId, wayNote]);
     React.useLayoutEffect(() => {
         if (waysList && !wayAction) onPrimaryChange?.(null);
     }, [onPrimaryChange, wayAction, waysList]);
@@ -146,7 +154,7 @@ export function HomeSignInPane(props: Readonly<{
         const wayTitle = way?.display.title;
         const wayFlow = wayAction && way ? (
             <HomeAuthenticationFlow
-                key={`${wayAction.method.id}:${wayAction.action.id}:${wayAction.action.mode}`}
+                key={way.id}
                 target={target}
                 actions={[wayAction]}
                 openChosenAction
@@ -164,11 +172,11 @@ export function HomeSignInPane(props: Readonly<{
         return (
             <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
                 <WelcomeEntryView model={viewModel} compact={compact}
-                    chosenWay={way ? { index: way.index, detail: wayIsForm ? wayFlow : undefined } : undefined}
+                    chosenWay={way ? { id: way.id, detail: wayIsForm ? wayFlow : undefined } : undefined}
                     interaction={{
                         admission: wayBusy ? { ...admission, pendingActionId: way?.display.testID ?? 'way' } : admission,
                         getActionId: (index) => model.actions[index]?.id,
-                        onAction: setChosenWayIndex,
+                        onAction: (index) => setChosenWayId(model.actions[index]?.id ?? null),
                         onNoticeAction: () => catalog.retry(),
                         onSelfHosting: () => {},
                     }} />
