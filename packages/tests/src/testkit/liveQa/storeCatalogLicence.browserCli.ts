@@ -177,6 +177,26 @@ async function replay(config: ReturnType<typeof configuration>) {
                     const box = await licence.boundingBox();
                     assert(box && box.y >= 0 && box.y + box.height <= height);
                 }
+                if (width === 390) {
+                    const clearance = await projectLine.evaluate(async (line) => {
+                        let atScrollEnd = false;
+                        for (let ancestor = line.parentElement; ancestor; ancestor = ancestor.parentElement) {
+                            if (!['auto', 'scroll'].includes(getComputedStyle(ancestor).overflowY)) continue;
+                            const end = ancestor.scrollHeight - ancestor.clientHeight;
+                            if (end <= 0) continue;
+                            ancestor.scrollTop = end;
+                            atScrollEnd ||= Math.abs(ancestor.scrollTop - end) <= 1;
+                        }
+                        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        const box = line.getBoundingClientRect();
+                        const hit = document.elementFromPoint(Math.min(box.right - 1, box.left + 18), box.top + box.height / 2);
+                        return { atScrollEnd, bottom: box.bottom, lineReceivesPointer: line === hit || line.contains(hit),
+                            chromeTop: document.querySelector('[data-testid="mobile-bottom-chrome-bar"]')?.getBoundingClientRect().top };
+                    });
+                    assert(clearance.atScrollEnd);
+                    assert(clearance.chromeTop !== undefined && clearance.bottom <= clearance.chromeTop);
+                    assert(clearance.lineReceivesPointer);
+                }
                 if (config.frames) await page.screenshot({
                     path: join(config.frames, `uptime-kuma-licences-${width}-${theme}.png`), animations: 'disabled',
                 });
