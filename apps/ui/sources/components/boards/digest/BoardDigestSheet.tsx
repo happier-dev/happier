@@ -12,7 +12,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -231,7 +231,9 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', title: props.title, subtitle: t('boards.digest.subtitle'),
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }}
-                note={contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')} status={status}>
+                lead={status ? undefined : <Text variant="meta" style={styles.footerNote}>
+                    {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
+                </Text>} status={status}>
                 <RoundButton testID="board-digest.test" display="secondary" title={t('boards.digest.sendTest')}
                     disabled={!testInput || chosen.widgets.length === 0 || pending !== null || disclosureReason !== undefined}
                     disabledReason={disclosureReason} loading={pending === 'test'} onPress={sendTest} />
@@ -243,19 +245,22 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
-            <ScheduleRows testID="board-digest.when" when={value.when} onChange={next => {
-                if (next.kind === 'schedule') change({ when: next });
-            }} />
-            <SendToSelect testID="board-digest.to" selected={value.channels} onChange={next => change({ channels: next })}
-                options={channels.result?.kind === 'ready' ? channels.result.options : []} />
-            {/* The placeholder is the line the Action sends when this stays empty. */}
-            <FieldValueItem testID="board-digest.message" fieldTestID="board-digest.message.field" title={t('workflows.triggers.then.message')}
-                value={value.message} committedValue={record?.value.message ?? ''} allowEmpty
-                placeholder={boardDigestDefaultMessageV1(props.boardName)}
-                onDraftChange={message => change({ message })} onCommit={message => change({ message })} />
-            <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
-                description={t('boards.digest.runsOnDescription')} />
-            <ItemGroup surface="none" title={t('boards.widgets.group')}>
+            <FieldCardRowsContext.Provider value>
+                <ScheduleRows testID="board-digest.when" when={value.when} onChange={next => {
+                    if (next.kind === 'schedule') change({ when: next });
+                }} pairedField={<SendToSelect testID="board-digest.to" stackField selected={value.channels}
+                    onChange={next => change({ channels: next })}
+                    options={channels.result?.kind === 'ready' ? channels.result.options : []} />} />
+                {/* The placeholder is the line the Action sends when this stays empty. */}
+                <FieldValueItem testID="board-digest.message" fieldTestID="board-digest.message.field"
+                    title={t('workflows.triggers.then.message')} accessoryLayout="stacked"
+                    value={value.message} committedValue={record?.value.message ?? ''} allowEmpty
+                    placeholder={boardDigestDefaultMessageV1(props.boardName)}
+                    onDraftChange={message => change({ message })} onCommit={message => change({ message })} />
+                <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
+                    description={t('boards.digest.runsOnDescription')} />
+            </FieldCardRowsContext.Provider>
+            {props.widgets.length > 0 || removed.length > 0 ? <ItemGroup accessibilityLabel={t('boards.widgets.group')}>
                 {props.widgets.map(widget => {
                     const checked = value.widgets.includes(widget.id);
                     const unsendable = widget.reach === 'unsendable';
@@ -263,24 +268,25 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                         subtitle={widget.reach === 'text' ? t('boards.digest.reasonText')
                             : widget.reach === 'unknown' ? t('boards.digest.reasonUnknown')
                                 : unsendable ? t('boards.digest.reasonUnsendable') : undefined}
-                        leftElement={<SelectionCheckGlyph state={checked && !unsendable ? 'checked' : 'unchecked'} />}
+                        rightElement={<SelectionCheckGlyph state={checked && !unsendable ? 'checked' : 'unchecked'} />}
                         accessibilityRole="checkbox" accessibilityChecked={checked && !unsendable}
                         disabled={unsendable} showChevron={false} onPress={() => toggle(widget.id)} />;
                 })}
                 {removed.map(id => <Item key={id} testID={`board-digest.removed.${id}`} title={t('boards.digest.removedTitle')}
-                    subtitle={t('boards.digest.removedSubtitle')} leftElement={<SelectionCheckGlyph state="unchecked" />}
+                    subtitle={t('boards.digest.removedSubtitle')} rightElement={<SelectionCheckGlyph state="unchecked" />}
                     accessibilityRole="checkbox" accessibilityChecked={false} disabled showChevron={false} />)}
-            </ItemGroup>
-            {e2ee ? <ItemGroup surface="none">
+            </ItemGroup> : null}
+            {e2ee ? <FieldCardRowsContext.Provider value>
                 <Item testID="board-digest.disclose" title={t('workflows.bi.digestDisclosure')} subtitle={t('boards.digest.disclosureRequired')}
                     leftElement={<SelectionCheckGlyph state={value.discloseToHome ? 'checked' : 'unchecked'} />}
                     accessibilityRole="checkbox" accessibilityChecked={value.discloseToHome} showChevron={false}
                     onPress={() => change({ discloseToHome: !value.discloseToHome })} />
-            </ItemGroup> : null}
+            </FieldCardRowsContext.Provider> : null}
         </View>
     </ListPresentationProvider>;
 }
 
 const styles = StyleSheet.create((theme) => ({
     body: { gap: theme.space.s12 },
+    footerNote: { color: theme.colors.text.secondary },
 }));

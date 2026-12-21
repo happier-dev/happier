@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -355,6 +356,7 @@ export function FieldSelect(props: Readonly<{
     selectedId: string | null;
     onSelect: (id: string) => void;
     onOpenChange?: (open: boolean) => void;
+    stackField?: boolean;
     /** The menu's line when it has no rows (a list still loading, or none to choose). */
     emptyLabel?: string;
     /** An option that acts in place (a retry) and leaves the menu open on its result. */
@@ -398,7 +400,7 @@ export function FieldSelect(props: Readonly<{
                 title: props.title,
                 ...(props.subtitle === undefined ? {} : { subtitle: props.subtitle }),
                 ...(props.invalid ? { field: { invalid: true } } : {}),
-                itemProps: { subtitleLines: 0, accessoryLayout },
+                itemProps: { subtitleLines: 0, accessoryLayout: props.stackField ? 'stacked' : accessoryLayout },
             }}
             {...(props.search ? { search: true } : {})}
         />
@@ -905,19 +907,26 @@ export function ScheduleRows(props: Readonly<{
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;
+    /** A flow sheet can pair its destination with the schedule's first field. */
+    pairedField?: React.ReactElement;
 }>) {
     const { when } = props;
-    const accessoryLayout = useTriggerFieldLayout();
+    const triggerFieldLayout = useTriggerFieldLayout();
+    const stackField = props.pairedField !== undefined;
+    const accessoryLayout = stackField ? 'stacked' : triggerFieldLayout;
     const schedule = when.schedule;
     const commands = useTriggerScheduleCommands(props);
-    const repeatRow = commands.useRepeatSelect ? <FieldSelect
+    const repeatField = stackField || commands.useRepeatSelect ? <FieldSelect
         testID={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')}
+        stackField={stackField}
         items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
         selectedId={commands.repeatValue} onSelect={commands.changeRepeat} /> : <SegmentedChoiceItem
         accessoryLayout="stacked" labelSize="field" testIDPrefix={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')} value={commands.repeatValue}
         onChange={commands.changeRepeat} options={commands.repeatOptions} />;
+    const repeatRow = props.pairedField === undefined ? repeatField
+        : <HappierFieldRow>{repeatField}{props.pairedField}</HappierFieldRow>;
     if (when.once !== undefined) {
         // A retained occurrence may already be done; only edited fields must choose a future instant.
         return <>
@@ -939,7 +948,7 @@ export function ScheduleRows(props: Readonly<{
             <FieldValueItem accessoryLayout={accessoryLayout} testID={`${props.testID}-period`}
                 title={t('workflows.triggers.popover.interval.period')} kind="integer"
                 value={commands.interval.amount} onCommit={commands.commitIntervalAmount} />
-            <FieldSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')}
+            <FieldSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')} stackField={stackField}
                 selectedId={commands.interval.unit} items={commands.interval.units} onSelect={commands.changeIntervalUnit} />
         </>;
     }
@@ -958,6 +967,7 @@ export function ScheduleRows(props: Readonly<{
                     currentUiContextCommandScope={props.currentUiContextCommandScope === undefined ? undefined : `${props.currentUiContextCommandScope}-day`}
                     testID={`${props.testID}-day`}
                     title={t('workflows.triggers.popover.day')}
+                    stackField={stackField}
                     items={SIMPLE_SCHEDULE_WEEKDAYS.map((day) => ({ id: String(day), title: weekdayName(day) }))}
                     selectedId={String(schedule.day)}
                     onSelect={(id) => setSchedule({ ...schedule, day: Number(id) })}
@@ -967,7 +977,7 @@ export function ScheduleRows(props: Readonly<{
                 // A clock is a short value: beside its label and timezone (lab T1), beneath it only on a phone.
                 accessoryLayout={accessoryLayout === 'stacked' ? 'stacked' : 'inline'}
                 testID={`${props.testID}-at`}
-                fieldStyle={CLOCK_FIELD_STYLE}
+                fieldStyle={stackField ? undefined : CLOCK_FIELD_STYLE}
                 title={t('workflows.triggers.popover.at')}
                 {...(when.timezone ? { subtitle: when.timezone } : {})}
                 value={formatScheduleTimeInput(schedule)}
@@ -1304,6 +1314,7 @@ export function SendToSelect(props: Readonly<{
     options: readonly SendToOption[];
     selected: readonly string[];
     onChange: (channels: readonly string[]) => void;
+    stackField?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
     const accessoryLayout = useTriggerFieldLayout();
@@ -1327,7 +1338,8 @@ export function SendToSelect(props: Readonly<{
             onSelect={(id) => props.onChange(props.selected.includes(id)
                 ? props.selected.filter((channel) => channel !== id)
                 : [...props.selected, id])}
-            itemTrigger={{ title: t('workflows.triggers.then.sendTo'), detailFormatter: () => summary, itemProps: { accessoryLayout } }}
+            itemTrigger={{ title: t('workflows.triggers.then.sendTo'), detailFormatter: () => summary,
+                itemProps: { accessoryLayout: props.stackField ? 'stacked' : accessoryLayout } }}
         />
     );
 }

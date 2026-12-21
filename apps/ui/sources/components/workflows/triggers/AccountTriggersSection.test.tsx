@@ -3123,9 +3123,9 @@ describe('Board digest sheet over the Account trigger owner', () => {
         expect(savedDigestRecipe(saved.id).display?.name).toBe('Business');
         // Every sendable widget is checked, and the list is still explicit: a widget added later is never sent unchosen.
         expect(savedDigestInput(saved.id)).toMatchObject({ boardId: 'board-1', message: 'Monday numbers', widgets: [{ widgetId: 'mrr' }] });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).toBeNull());
         await screen.unmount();
 
-        resetTriggerSets();
         const reopened = await openSheet([...widgets, { id: 'signups', title: 'Signups', reach: 'sends' }]);
         await waitForHomeGovernance(() => expect(reopened.findByTestId('board-digest.widget.signups')).not.toBeNull());
         expect(checked(reopened, 'board-digest.widget.mrr')).toBe(true);
