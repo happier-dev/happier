@@ -25,7 +25,10 @@ import { AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
-import { SessionRecordRefV1Schema } from '../sessions/listing/recordHistory.js';
+import {
+  SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema,
+  SessionRecordHistoryRowV1Schema, SessionRecordRefV1Schema,
+} from '../sessions/listing/recordHistory.js';
 import { BrowserCaptureComposerContextV1Schema } from '../browser/context/composerAttachment.js';
 export { mutateAccountNoticeArtifactV1 } from '../activity/accountNoticeDismissalV1.js';
 
@@ -161,12 +164,17 @@ export const NewSessionDraftAgentIntentSchema = lazyZodSchema(() => z.discrimina
 ]));
 export type NewSessionDraftAgentIntent = z.infer<typeof NewSessionDraftAgentIntentSchema>;
 
+const SideChatHomeIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const SideChatTargetSchema = lazyZodSchema(() => z.strictObject({
-  serverId: z.string().check(z.trim(), z.minLength(1)),
+  serverId: SideChatHomeIdSchema,
   sessionId: z.string().check(z.trim(), z.minLength(1)),
 }));
 const SideChatTargetInputSchema = lazyZodSchema(() => z.strictObject({ target: SideChatTargetSchema }));
 const sideChatDraftPrompt = () => z.optional(z.string().check(z.refine(text => text.trim().length > 0)));
+const SideChatRecordTargetSchema = lazyZodSchema(() => z.strictObject({
+  serverId: SideChatHomeIdSchema,
+  record: SessionRecordRefV1Schema,
+}));
 const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ target: SideChatTargetSchema, record: z.optional(SessionRecordRefV1Schema) }),
   z.strictObject({
@@ -194,6 +202,22 @@ const SideChatSwitchInputSchema = lazyZodSchema(() => {
     z.strictObject({ target, placement: SideChatPlacementSchema }),
   ]);
 });
+const SideChatListInputSchema = lazyZodSchema(() => z.union([
+  z.strictObject({}),
+  z.strictObject({ ...SideChatRecordTargetSchema.shape, cursor: SessionRecordHistoryRequestV1Schema.shape.cursor }),
+]));
+export const SideChatListResultSchema = lazyZodSchema(() => z.union([
+  ReadUnavailableSchema,
+  z.strictObject({
+    status: z.literal('ready'),
+    chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),
+  }),
+  z.strictObject({
+    status: z.literal('ready'),
+    sessions: z.array(z.strictObject({ ...SessionRecordHistoryRowV1Schema.shape, serverId: SideChatHomeIdSchema })),
+    nextCursor: SessionRecordHistoryResponseV1Schema.shape.nextCursor,
+  }),
+]));
 const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
 const SideChatOpenResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied') }),
@@ -205,7 +229,7 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatTargetInputSchema,
   [SIDE_CHAT_ACTION_IDS.switch]: SideChatSwitchInputSchema,
-  [SIDE_CHAT_ACTION_IDS.list]: z.strictObject({}),
+  [SIDE_CHAT_ACTION_IDS.list]: SideChatListInputSchema,
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'inbox.get': z.union([z.strictObject({}), z.strictObject({
     projection: z.literal('automation_attention'), cursor: z.optional(z.string().check(z.minLength(1))),
@@ -233,10 +257,7 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.close]: SideChatMutationResultSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatMutationResultSchema,
   [SIDE_CHAT_ACTION_IDS.switch]: SideChatOpenResultSchema,
-  [SIDE_CHAT_ACTION_IDS.list]: z.discriminatedUnion('status', [ReadUnavailableSchema, z.strictObject({
-    status: z.literal('ready'),
-    chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),
-  })]),
+  [SIDE_CHAT_ACTION_IDS.list]: SideChatListResultSchema,
   'session.work.get': z.discriminatedUnion('status', [ReadUnavailableSchema, ReadLoadingSchema, z.strictObject({
     status: z.literal('ready'), sessionId: z.string(),
     summary: z.strictObject({ outstanding: z.number(), needsYou: z.number(), stalled: z.number(), sessions: z.number(), runs: z.number() }),
@@ -285,7 +306,7 @@ function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>
   return {
     id, title: copy[operation][0],
     description: operation === 'list'
-      ? 'Read open Side Chat windows in focus order from one signed-in app. This returns window state only.'
+      ? 'List open Side Chat windows in focus order or page through a qualified record’s Side Chat history without reading transcripts.'
       : operation === 'open'
         ? 'Open an exact Session or a fresh draft in this signed-in app. A fresh draft may carry an exact Home and record pin.'
         : operation === 'switch'

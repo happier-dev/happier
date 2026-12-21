@@ -275,36 +275,46 @@ describe('client Action reverse delivery', () => {
   it('routes Side Chat window Actions to the requester’s App and refuses another requester before delivery', async () => {
     const sessionId = 'shared-session';
     const target = { serverId: 'home', sessionId: 'target' };
+    const record = { kind: 'workflow', id: 'workflow' };
+    const cases = [
+      { actionId: SIDE_CHAT_ACTION_IDS.open, input: { target, clientId: 'chosen-app' }, result: { status: 'applied' } },
+      { actionId: SIDE_CHAT_ACTION_IDS.list, input: { serverId: target.serverId, record },
+        result: { status: 'ready', sessions: [{ ...target, createdAt: 123 }], nextCursor: null } },
+    ] as const;
     const deliveries: string[] = [];
     const client: ClientActionMachineRpc = {
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
       callConnectedClientRpc: async (method, raw, options) => {
-        deliveries.push(method);
+        const { actionId, input, result } = cases[deliveries.length]!;
+        deliveries.push(actionId);
         expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
-        expect(UiActionDispatchRequestV1Schema.parse(raw)).toMatchObject({
-          actionId: SIDE_CHAT_ACTION_IDS.open, input: { clientId: 'chosen-app', target },
-        });
-        expect(options.answeringClient).toEqual({ clientId: 'chosen-app', requireSingle: true });
+        expect(UiActionDispatchRequestV1Schema.parse(raw)).toMatchObject({ actionId, input });
+        expect(options.answeringClient).toEqual({ requireSingle: true,
+          ...('clientId' in input ? { clientId: input.clientId } : {}) });
         expect(options.principalAccountId).toBe('alice');
         options.onIssued();
-        return { ok: true, result: { v: 1, execution: { ok: true, result: { status: 'applied' } } } };
+        return { ok: true, result: { v: 1, execution: { ok: true, result } } };
       },
     };
     const actions = executor(client);
     const base = { surface: 'agent', authority: 'account_automation', serverId: 'home',
-      defaultSessionId: sessionId, runtimeAccountId: 'alice', bypassApprovals: true,
+      defaultSessionId: sessionId, runtimeAccountId: 'alice',
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } as const;
     for (const accountId of ['bob', 'alice']) {
       const actionRequestAttributionV1 = ActionRequestAttributionV1Schema.parse({
         requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
         persona: { serverId: 'home', sessionId }, origin: null,
       });
-      await expect(actions.execute(SIDE_CHAT_ACTION_IDS.open, { target, clientId: 'chosen-app' }, {
-        ...base, actionRequestAttributionV1,
-      })).resolves.toMatchObject(accountId === 'alice'
-        ? { ok: true, result: { status: 'applied' } } : { ok: false, errorCode: 'client_not_available' });
+      for (const { actionId, input, result } of cases) {
+        await expect(actions.execute(actionId, input, {
+          ...base, actionRequestAttributionV1,
+          ...(actionId === SIDE_CHAT_ACTION_IDS.open ? { bypassApprovals: true } : {}),
+        }))
+          .resolves.toMatchObject(accountId === 'alice'
+            ? { ok: true, result } : { ok: false, errorCode: 'client_not_available' });
+      }
     }
-    expect(deliveries).toEqual([RPC_METHODS.UI_ACTION_EXECUTE]);
+    expect(deliveries).toEqual(cases.map(({ actionId }) => actionId));
   });
 
   it('reads the Runs view outside the invoking Session and addresses the next change to its answering client', async () => {

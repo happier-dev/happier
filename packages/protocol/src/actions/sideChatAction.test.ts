@@ -25,6 +25,7 @@ describe('Side Chat Actions', () => {
       { actionId: SIDE_CHAT_ACTION_IDS.switch, input: { target, minimize: true } },
       { actionId: SIDE_CHAT_ACTION_IDS.switch, input: { target: { serverId: target.serverId, draft: true }, placement: 'floating' } },
       { actionId: SIDE_CHAT_ACTION_IDS.switch, input: { target, placement: 'docked' } },
+      { actionId: SIDE_CHAT_ACTION_IDS.list, input: { serverId: target.serverId, record } },
       { actionId: SIDE_CHAT_ACTION_IDS.list, input: {} },
       { actionId: SIDE_CHAT_ACTION_IDS.open, input: { target } },
       { actionId: SIDE_CHAT_ACTION_IDS.open, input: { fresh: true } },

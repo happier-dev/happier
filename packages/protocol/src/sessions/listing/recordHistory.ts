@@ -40,7 +40,7 @@ export function deriveSessionRecordAssociationKeyV1(input: Readonly<{
   return `e2ee:${computeCanonicalDomainSeparatedKeyedDigest(input.accountContentKey, domain, parts, 'hex')}`;
 }
 
-const SessionRecordHistoryRowV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionRecordHistoryRowV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.refine(value => SessionIdSchema.safeParse(value).success)),
   createdAt: z.number().check(z.int(), z.refine(value => Number.isFinite(new Date(value).getTime()))),
 }));

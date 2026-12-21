@@ -14,6 +14,7 @@ export {
     WORKFLOW_RUN_GET_ACTION_ID_V1,
     WORKFLOW_RUN_START_ACTION_ID_V1,
 } from './hostActionIds.js';
+export { SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from './sideChat.js';
 export { measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
 export { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from './teamDirectory.js';
 export {

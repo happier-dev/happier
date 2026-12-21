@@ -8,6 +8,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { loadRecordSessionHistory } from '@/sync/domains/session/listing/recordHistory';
 import { storage } from '@/sync/domains/state/storage';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { seedNewSessionDraftV1 } from '@/components/sessions/new/newSessionDraftSeed';
@@ -124,6 +125,15 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
         || !owner.lifetime.isCurrent()) return { status: 'unavailable' as const };
 
     if (actionId === SIDE_CHAT_ACTION_IDS.list) {
+        const parsed = AppShellActionInputSchemas[SIDE_CHAT_ACTION_IDS.list].parse(input);
+        if ('record' in parsed) {
+            if (!areServerProfileIdentifiersEquivalent(parsed.serverId, owner.lifetime.scope.serverId)) {
+                return { status: 'unavailable' as const };
+            }
+            return loadRecordSessionHistory({
+                scope: owner.lifetime.scope, record: parsed.record, cursor: parsed.cursor, signal: context.signal,
+            }).then(page => ({ status: 'ready' as const, ...page }));
+        }
         const chats = owner.presentation.read();
         return { status: 'ready' as const, chats: chats.map((chat, index) => ({
             target: chat.address, collapsed: chat.collapsed,

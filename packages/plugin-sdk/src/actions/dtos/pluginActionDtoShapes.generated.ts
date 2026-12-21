@@ -52634,6 +52634,12 @@ export type ActionDtoShape_de766857fca95a4c = [
         workflowRun?: ActionDtoShape_b317213cff38c4a2;
     }
 ][0];
+export type ActionDtoShape_de7cb01118d44c26 = [
+    {
+        sessionId: string;
+        createdAt: number;
+    }
+][0];
 export type ActionDtoShape_de7d29bd6e83d2cd = [
     undefined | ActionDtoShape_aec826492d2315d7 | ActionDtoShape_e179c5650065452c | ActionDtoShape_80344d8e78c39dfd | ActionDtoShape_d23e799783bfd821 | ActionDtoShape_05b82ce5cf670559 | ActionDtoShape_acc724fe302f77ab | ActionDtoShape_bb43d4d5fe942015
 ][0];
