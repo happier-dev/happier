@@ -1695,14 +1695,14 @@ describe('Add a machine → done step (#5; UI refinements ruling 2026-11-13 08:0
         return { screen, onStartSession };
     }
 
-    it('says once what the first read of the new Machine found, and opens that Machine when the flow began on Machines', async () => {
+    it('shows the initial discovery and opens the new Machine’s Services from a standalone arrival', async () => {
         const { screen, onStartSession } = await renderDone('machine');
         try {
             await vi.waitFor(async () => { await flushHookEffects();
                 expect(screen.getTextContent()).toContain(t('addFlows.machineFoundServices', { count: 3 })); });
             await screen.pressByTestIdAsync('arrived.continue');
             const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
-            expect(router.push).toHaveBeenCalledWith(machinePageHref({ door: 'settings', target: { machineId, serverId } }));
+            expect(router.push).toHaveBeenCalledWith(machinePageHref({ door: 'settings', target: { machineId, serverId }, tab: { id: 'services' } }));
             expect(onStartSession).not.toHaveBeenCalled();
         } finally { await screen.unmount(); }
     });

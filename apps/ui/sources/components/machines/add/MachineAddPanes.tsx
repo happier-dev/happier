@@ -243,8 +243,8 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     }, [discovery, firstInventoryCount, rows]);
     const next = props.next ?? 'session';
     const { machineId, serverId, onStartSession } = props;
-    const openMachine = React.useCallback(() => {
-        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId } }) as never);
+    const openServices = React.useCallback(() => {
+        router.push(machinePageHref({ door: 'settings', target: { machineId, serverId }, tab: { id: 'services' } }) as never);
     }, [machineId, router, serverId]);
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
@@ -303,7 +303,7 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
                     testID={`${props.testID}.continue`}
                     size="small"
                     title={t(next === 'picker' ? 'addFlows.machineUse' : 'addFlows.machineOpen', { machine: props.name })}
-                    onPress={next === 'picker' ? onStartSession : openMachine}
+                    onPress={next === 'picker' ? onStartSession : openServices}
                 />}
                 <RoundButton
                     testID={`${props.testID}.addAnother`}
