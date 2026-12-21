@@ -1,11 +1,16 @@
 import axios from 'axios';
+import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import { io } from 'socket.io-client';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAccountingReads, resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
+import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
+import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    SessionTranscriptObservationAckV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionReadBatchResultV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
@@ -663,20 +668,17 @@ describe('CLI Usage Session evidence demand', () => {
                 usageTimingV1: usageWorkEvidence.projectUsageSessionTimingV1({ metadata, agentState: {} }),
             }))).resolves.toMatchObject({ ok: true });
             const turnId = 'recap-turn';
-            await db.sessionTurn.create({ data: {
-                sessionId: session.id, turnId, agentId: 'codex', status: 'completed', startedAt: 120, terminalAt: 180, updatedAt: 180,
-            } });
-            await db.sessionMessage.create({ data: {
-                sessionId: session.id, seq: 1, createdAt: new Date(140), content: { t: 'plain', v: {
-                    role: 'agent', content: { type: 'codex', data: { type: 'tool-call', callId: 'recap-file', name: 'Read',
-                        input: { path: '/repo/file' } } },
-                } },
-            } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'binding' } });
             const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
             const nightHours = { startHour: 22, endHour: 6 };
             const origin = 'http://actual-recap-home.test';
             const delivered: UsageSessionEvidenceResponse[] = [];
+            const { startSocket } = await import('../../../server/sources/app/api/socket');
+            const { io: connectPublisher } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+            let closeSocket: (() => Promise<void>) | undefined;
             await withAuthenticatedTestApp(app => {
+                closeSocket = startSocket(app);
                 registerAccountEncryptionRoutes(app);
                 registerAccountSettingsRoutes(app);
                 registerAccountUsageRoutes(app);
@@ -691,6 +693,42 @@ describe('CLI Usage Session evidence demand', () => {
                     return payload;
                 });
             }, async app => {
+                const publisher = connectPublisher(await app.listen({ host: '127.0.0.1', port: 0 }), {
+                    path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
+                    auth: { token, clientType: 'session-scoped', sessionId: session.id, machineId: machine.id,
+                        ...buildCurrentCliClientCompatibilitySocketAuth('session-runner') },
+                });
+                let toolIngestedAt: number;
+                try {
+                    await new Promise<void>((resolve, reject) => {
+                        publisher.once('connect', resolve);
+                        publisher.once('connect_error', reject);
+                        publisher.connect();
+                    });
+                    const socket = publisher.timeout(2_000);
+                    expect(await socket.emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+                        sessionId: session.id, mutationId: 'recap-publisher', snapshot: { state: 'active', activeCount: 1 },
+                    })).toMatchObject({ status: 'applied' });
+                    expect(await socket.emitWithAck('session-turn-mutation', {
+                        v: 1, sessionId: session.id, turnId, mutationId: 'recap-begin', action: 'begin', agentId: 'codex', observedAt: 120,
+                    })).toMatchObject({ result: 'success', applied: true });
+                    const observation = SessionTranscriptObservationAckV1Schema.parse(await socket.emitWithAck(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, {
+                        v: 1, sessionId: session.id, localId: 'recap-file', messageRole: 'agent', createdAt: 140, updatedAt: 140,
+                        provenance: { kind: 'non_dependent', source: 'external' },
+                        content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: {
+                            type: 'tool-call', callId: 'recap-file', name: 'Read', input: { path: '/repo/file' },
+                        } } } },
+                    }));
+                    assert(observation.ok, 'Home accepts the tool transcript');
+                    expect(observation.didWrite).toBe(true);
+                    toolIngestedAt = observation.ingestedAt;
+                    expect(await socket.emitWithAck('session-turn-mutation', {
+                        v: 1, sessionId: session.id, turnId, mutationId: 'recap-complete', action: 'complete', observedAt: 180,
+                    })).toMatchObject({ result: 'success', applied: true });
+                } finally {
+                    publisher.disconnect();
+                    await closeSocket?.();
+                }
                 const preferences = await app.inject({ method: 'POST', url: '/v2/account/settings',
                     headers: { Authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
                     payload: { expectedVersion: 0, content: { t: 'plain', v: { usageNightHoursV1: nightHours } } } });
@@ -710,7 +748,7 @@ describe('CLI Usage Session evidence demand', () => {
                     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: session.id, timeZoneOffsetMinutes: 0 });
                     const compose = async (selectedFields: UsageRecapPrivateComposeInput['selectedFields']) => {
                         const input = UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields });
-                        const batches: (typeof UsageQueryBatchResultSchema._output)[] = [];
+                        const batches: ReturnType<typeof UsageQueryBatchResultSchema.parse>[] = [];
                         const result = await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose,
                             input, { ...ports, query: async (...args) => {
                                 const response = await ports.query(...args);
@@ -747,7 +785,9 @@ describe('CLI Usage Session evidence demand', () => {
                     expect(delivered).toHaveLength(2);
                     for (const response of delivered) {
                         expect(response.results.find(row => row.sessionId === session.id)?.messageEvidence?.phaseEvents)
-                            .toContainEqual(expect.objectContaining({ sessionId: session.id, observedAtMs: 140, kind: 'read' }));
+                            .toContainEqual(expect.objectContaining({
+                                sessionId: session.id, evidenceId: 'recap-file', observedAtMs: toolIngestedAt, kind: 'read',
+                            }));
                     }
                 } finally { close(); }
             }, { authentication: 'real' });
