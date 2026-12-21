@@ -1,3 +1,4 @@
+import { createDeferred } from '@/testkit/async/deferred';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { describe, expect, it, onTestFailed } from 'vitest';
 import { readFile, writeFile, access, mkdir } from 'node:fs/promises';
@@ -81,6 +82,62 @@ describe('native restore adapter', () => {
             expect(writerListsWhileCredentialPending).toBe(1);
             expect(countsAtCleanup).toEqual([1]);
         }, { nativeExecutableIo: true, writerService: true });
+    }, 60_000);
+
+    it.each([false, true])('starts both volume observations and settles both before cleanup (unknown state: %s)', async unknownState => {
+        await withFiniteComposeFixture(async ({ project, source, io }) => {
+            const render = await project.render();
+            const activation = await machineNativeEffectAdmission.run({ operation: { operationId: 'parallel-restore-seed', kind: 'deploy' },
+                keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            await source.commit();
+            const requested: string[] = [];
+            const settled: string[] = [];
+            const countsAtCleanup: number[] = [];
+            const started = createDeferred();
+            const releaseFirst = createDeferred();
+            const releaseSibling = createDeferred();
+            const observation = machineNativeEffectAdmission.run({ operation: { operationId: 'parallel-restore', kind: 'restore' },
+                keys: render.keys, settleNative: project.settleNative }, context => adapter.observeOwnServerNativeVolumeRestoreDestination({
+                    project: { ...project, async settleNative() {
+                        countsAtCleanup.push(settled.length);
+                        await project.settleNative();
+                    } }, render, activation, context,
+                    io: { ...io, async run(input) {
+                        const args = input.args ?? [];
+                        const service = render.services.find(name => args.includes(`label=com.docker.compose.service=${name}`));
+                        if (!service) return io.run(input);
+                        requested.push(service);
+                        started.resolve();
+                        await (service === render.services[0] ? releaseFirst.promise : releaseSibling.promise);
+                        try {
+                            if (unknownState && service === render.services[0]) return { exitCode: 1, stdout: '', stderr: '' };
+                            return await io.run(input);
+                        } finally { settled.push(service); }
+                    } },
+                    async readDatabaseUsername() { return undefined; },
+                }, { operationId: 'parallel-restore', environmentId: source.environmentId, revision: 1,
+                    target: { service: 'worker', adapter: 'volume-v1', volume: 'data' } }));
+            const recorded = observation.then(value => ({ value }), error => ({ error }));
+            let concurrent: string[];
+            let cleanupBeforeSibling: number[];
+            try {
+                await Promise.race([started.promise, recorded.then(outcome => { throw new Error('No native inspection started', { cause: outcome }); })]);
+                await new Promise<void>(resolve => setImmediate(resolve));
+                concurrent = [...requested];
+                releaseFirst.resolve();
+                await new Promise<void>(resolve => setImmediate(resolve));
+                cleanupBeforeSibling = [...countsAtCleanup];
+            } finally {
+                releaseFirst.resolve();
+                releaseSibling.resolve();
+            }
+            const outcome = await recorded;
+            expect([...concurrent].sort()).toEqual(['worker', 'writer']);
+            expect(cleanupBeforeSibling).toEqual([]);
+            expect(countsAtCleanup).toEqual([2]);
+            if (unknownState) expect(outcome).toMatchObject({ error: { code: 'outcome_unknown' } });
+            else expect(outcome).toMatchObject({ value: { runningServices: render.services, writerServices: ['worker'] } });
+        }, { nativeExecutableIo: true, namedVolume: true, writerService: true });
     }, 60_000);
 
     it('preserves ordinary receipt publication failures outside caller cancellation', async () => {
