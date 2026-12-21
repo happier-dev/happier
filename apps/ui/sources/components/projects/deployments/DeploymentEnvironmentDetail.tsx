@@ -116,6 +116,7 @@ import {
   deploymentReadIssue,
   keptForRollbackValue,
   readDeploymentRefusalRecovery,
+  readManagedDatabaseBackupRebind,
   deploymentCardRunWords,
 } from './deploymentPresentation';
 import {
@@ -2132,6 +2133,7 @@ export function DeployOutcomeBanner(
     machineId?: string | null;
     copy?: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'setting';
     placement?: 'inline';
+    onRebindManagedDatabase?: () => void;
   }>,
 ) {
   const { placement, controller } = props;
@@ -2178,6 +2180,8 @@ export function DeployOutcomeBanner(
     );
   }
   if (outcome.kind !== 'refused') return null;
+  const rebind = props.onRebindManagedDatabase
+    ? readManagedDatabaseBackupRebind(outcome.code, outcome.failure?.failureCause) : null;
   // Only Deploy has an image-build unsupported state; rollback, promote, cancel, settings and domain keep their own copy.
   const unsupported = outcome.reason === 'unsupported' && (props.copy ?? 'deploy') === 'deploy';
   const failure = outcome.failure ? presentActionFailureOutcome(outcome.failure, 'deployment') : null;
@@ -2218,7 +2222,7 @@ export function DeployOutcomeBanner(
           : 'danger'
       }
       title={
-        rollbackResponseUnavailable
+        rebind ? rebind.title : rollbackResponseUnavailable
           ? t('projects.deployments.receipt.rollbackResponseUnavailable')
           : needsReview
           ? t('projects.deployments.reviewWaitingTitle')
@@ -2239,7 +2243,7 @@ export function DeployOutcomeBanner(
                 : t('projects.deployments.deployFailedTitle')
       }
       description={
-        rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
+        rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
@@ -2254,8 +2258,9 @@ export function DeployOutcomeBanner(
               : leadsNowhere ? (failedReceipt ? undefined : t('projects.deployments.refusedBeforeLogs'))
               : failure?.reason ?? refusalConsequence(outcome.code))
       }
-      {...(rollbackResponseUnavailable
-        ? { action: { label: t('common.retry'), onPress: controller.retry } }
+      {...(rebind && props.onRebindManagedDatabase
+        ? { action: { label: rebind.label, onPress: props.onRebindManagedDatabase } }
+        : rollbackResponseUnavailable ? { action: { label: t('common.retry'), onPress: controller.retry } }
         : recovery?.nextAction.destination === 'review'
         ? { action: { label: recovery.nextAction.label, onPress: controller.retry } }
         : recovery && openRecovery ? { action: { label: recovery.nextAction.label,
@@ -2267,7 +2272,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (unconfirmedSetting || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (rebind || unconfirmedSetting || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );

@@ -1047,6 +1047,9 @@ const deploymentSettingsTranslations = {
         action: "Ostatnia udana kopia",
         empty: "Nie ma jeszcze udanej kopii.",
         unavailable: "Historia kopii jest niedostępna.",
+        savedLoginMismatch: "Nie udało się użyć zapisanych danych logowania do utworzenia kopii zapasowej",
+        savedLoginMismatchBody: "Zapisane dane logowania nie pasują do tej bazy danych. Połącz ponownie przed kolejną próbą.",
+        rebind: "Połącz ponownie",
       },
       setup: {
         ownBody: "Skonfiguruj ograniczone logowanie z zapisem do bazy danych. Zmiany pozostają w przeglądzie.",

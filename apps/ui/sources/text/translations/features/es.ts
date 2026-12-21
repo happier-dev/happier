@@ -1052,6 +1052,9 @@ const deploymentSettingsTranslations = {
         action: "Última copia correcta",
         empty: "Todavía no hay ninguna copia correcta.",
         unavailable: "El historial de copias no está disponible.",
+        savedLoginMismatch: "La copia de seguridad no pudo usar las credenciales guardadas",
+        savedLoginMismatchBody: "Las credenciales guardadas no corresponden a esta base de datos. Vuelve a vincular la conexión antes de intentarlo de nuevo.",
+        rebind: "Volver a vincular",
       },
       setup: {
         ownBody: "Configura el acceso de escritura limitado de la base de datos. Tus cambios quedan en revisión.",

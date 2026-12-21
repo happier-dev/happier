@@ -13,6 +13,9 @@ const databaseAccessCopy = {
     action: 'Last successful backup',
     empty: 'No successful backup yet.',
     unavailable: 'Backup history is unavailable.',
+    savedLoginMismatch: 'Backup could not use the saved login',
+    savedLoginMismatchBody: 'The saved login does not match this database. Rebind the connection before trying again.',
+    rebind: 'Rebind',
   },
   setup: {
     ownBody: 'Set up the database’s limited write login. Your changes stay in review.',

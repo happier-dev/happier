@@ -1039,6 +1039,9 @@ const deploymentSettingsTranslations = {
         action: "上次成功的备份",
         empty: "还没有成功的备份。",
         unavailable: "备份历史不可用。",
+        savedLoginMismatch: "备份无法使用已保存的登录凭据",
+        savedLoginMismatchBody: "已保存的登录凭据与此数据库不匹配。请重新绑定连接后再试。",
+        rebind: "重新绑定",
       },
       setup: {
         ownBody: "设置数据库的受限写入登录。你的更改将保持在审核中。",

@@ -1,5 +1,6 @@
 import { deploymentBackupTargetOperands } from '@happier-dev/deployments';
 import * as React from 'react';
+import { View } from 'react-native';
 import { Button, ErrorState, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -7,6 +8,7 @@ import { SAVED_SECRET_NAME_MAX_LENGTH } from '@happier-dev/protocol/profiles/bac
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -17,6 +19,7 @@ import {
     useDeploymentBackupOperations,
 } from './DeploymentBackupControls';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
+import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { readDeploymentWorkbenchLifetime, type DeploymentWorkbenchPresentationScope } from './DeploymentWorkbenchAccess';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { useDeploymentProject } from './useDeploymentProject';
@@ -25,13 +28,14 @@ import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 
 type BackupTarget = Parameters<NonNullable<HostDatabaseWorkbench['renderProductionBackup']>>[0];
 type WriteSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderWriteSetup']>>[0];
+type ManagedWriteTarget = Pick<Extract<WriteSetup['target'], { kind: 'managed_deployment' }>, 'kind' | 'environment' | 'targetLinkId'>;
 type Binding = Extract<EnvironmentSecretBindingV1, { purpose: 'dataRole' }>;
 type SecretSource = NonNullable<Binding['source']>;
 const noMoreActions: readonly never[] = [];
 const backupCopy = 'projects.deployments.settingsSections.databaseAccess.backup';
 const setupCopy = 'projects.deployments.settingsSections.databaseAccess.setup';
 
-function useReviewEnvironment(target: BackupTarget, scope: DeploymentWorkbenchPresentationScope, onApproved?: () => void) {
+function useReviewEnvironment(target: Pick<BackupTarget, 'environment'>, scope: DeploymentWorkbenchPresentationScope, onApproved?: () => void) {
     const { serverId, projectSourceId, environmentId } = target.environment;
     const presented = useDeploymentPresentationDemand(true);
     const lifetime = readDeploymentWorkbenchLifetime(scope, serverId);
@@ -85,9 +89,40 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
     </Stack>;
 }
 
+type ManagedWriteReview = Readonly<{
+    target: ManagedWriteTarget;
+    scope: DeploymentWorkbenchPresentationScope;
+    initialSecret: SecretSource;
+}>;
+
+/** Rebind starts at the same reference picker, then takes the selection to the existing write binding review. */
+export async function showManagedDatabaseWriteRebind(target: ManagedWriteTarget, scope: DeploymentWorkbenchPresentationScope, signal: AbortSignal) {
+    const lifetime = readDeploymentWorkbenchLifetime(scope, target.environment.serverId);
+    if (!lifetime) return;
+    const selected = await presentSavedSecretReferencePicker({
+        accountLifetime: lifetime, signal, isCurrent: scope.isCurrent,
+    });
+    if (!selected || signal.aborted || !scope.isCurrent()) return;
+    showDeploymentSheet({
+        component: ManagedDatabaseWriteReview,
+        props: { target, scope, initialSecret: { kind: 'secret', ref: selected.ref, resourceRevision: selected.resourceRevision } },
+        title: t(`${setupCopy}.bindConnection`), testID: 'database-workbench.write-setup.rebind',
+    });
+}
+
+function ManagedDatabaseWriteReview({ onClose, ...input }: ManagedWriteReview & CustomModalInjectedProps) {
+    return <View style={deploymentSheetStyles.body}>
+        <DeploymentWorkbenchWriteSetup {...input} code="write_connection_setup_required" onConfigured={onClose} />
+    </View>;
+}
+
 /** Credentials stay inside Saved Secrets and the selected Environment's reviewed binding writer. */
-export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scope }:
-    WriteSetup & Readonly<{ scope: DeploymentWorkbenchPresentationScope }>) {
+export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scope, initialSecret }:
+    Omit<WriteSetup, 'target'> & Readonly<{
+        target: ManagedWriteTarget | Extract<WriteSetup['target'], { kind: 'deployment_service' }>;
+        scope: DeploymentWorkbenchPresentationScope;
+        initialSecret?: SecretSource;
+    }>) {
     const [configured, setConfiguredState] = React.useState(false);
     const setConfigured = (value: true) => { setConfiguredState(value); onConfigured(); };
     const bindingReviewed = React.useRef(false);
@@ -98,7 +133,7 @@ export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scop
     const readOnly = code === 'read_role_setup_required';
     const ownServer = code !== 'write_connection_setup_required';
     const catalog = useSavedSecretCatalog({ scope: manager && ownServer ? lifetime?.scope ?? null : null, includeMaterial: false });
-    const [selection, setSelection] = React.useState<SecretSource | null>(null);
+    const [selection, setSelection] = React.useState<SecretSource | null>(initialSecret ?? null);
     const change = useDeploymentChangePress({ ...review, request(id) {
         bindingReviewed.current = true;
         review.request(id);

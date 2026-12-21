@@ -184,6 +184,7 @@ export function DeploymentBackupControls(props: Readonly<{
   facts: DeploymentBackupFacts | null;
   machineName: (machineId: string) => string;
   testID: string;
+  onRebindManagedDatabase?: () => void;
 }>) {
   const { operations, facts } = props;
   if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
@@ -196,7 +197,8 @@ export function DeploymentBackupControls(props: Readonly<{
     <>
       {operations.result ? <Item testID={`${props.testID}.result`} title={operations.result} mode="info" /> : null}
       {operations.change.outcome ? <DeployOutcomeBanner controller={operations.change.banner}
-        machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting" /> : null}
+        machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting"
+        onRebindManagedDatabase={operations.change.outcomeAt === BACKUP_RUN_AT ? props.onRebindManagedDatabase : undefined} /> : null}
       {facts === null || facts.status === 'unavailable' || (ready && !ready.history) ? (
         <SurfaceStateCard testID={`${props.testID}.history.unavailable`} size="line" kind="unavailable" title={t('projects.deployments.databaseHistoryUnavailable')} />
       ) : !ready ? (

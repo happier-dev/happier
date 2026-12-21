@@ -70,6 +70,7 @@ import { privateServiceExportReachLabel, privateServiceExportUnavailableReason }
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentManagedDataSheet, type DeploymentManagedDataInput } from './DeploymentManagedData';
+import { showManagedDatabaseWriteRebind } from './DeploymentWorkbenchReview';
 import { useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
@@ -164,6 +165,13 @@ export function DeploymentDatabasePage(
     ? [{ kind: 'backup' as const, serverId: backupServerId, environmentId: backupEnvironmentId }] : undefined,
   [backupEnvironmentId, backupServerId]);
   const lifetime = props.lifetime;
+  const rebindLifetime = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    if (!selectedManagedLink || !lifetime || !presented) return;
+    const operation = new AbortController();
+    rebindLifetime.current = operation;
+    return () => { operation.abort(); rebindLifetime.current = null; };
+  }, [lifetime, presented, props.environmentId, selectedManagedLink]);
   const projectSourceId = detail?.environment.projectSourceId ?? null;
   const actions = React.useMemo(
     () =>
@@ -194,6 +202,15 @@ export function DeploymentDatabasePage(
   const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
     configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
     actions, review: props.review, onSettled: backup.reload });
+  const rebindManagedDatabase = selectedManagedLink && lifetime && detail?.environment.capabilities.manage ? () => {
+    const signal = rebindLifetime.current?.signal;
+    if (!signal) return;
+    const environment = detail.environment;
+    void showManagedDatabaseWriteRebind({
+      kind: 'managed_deployment', targetLinkId: selectedManagedLink,
+      environment: { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId },
+    }, { accountLifetime: lifetime, isCurrent: () => !signal.aborted }, signal);
+  } : undefined;
   const restoreDrill = useDeploymentRestoreDrill(lifetime && activeSelfHosted ? detail?.environment.serverId ?? null : null);
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
@@ -712,7 +729,7 @@ export function DeploymentDatabasePage(
               }
             >
               <DeploymentBackupControls operations={backupOperations} facts={facts}
-                machineName={machineName} testID={id} />
+                machineName={machineName} testID={id} onRebindManagedDatabase={rebindManagedDatabase} />
             </ItemGroup>
           ) : null}
 

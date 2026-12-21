@@ -1050,6 +1050,9 @@ const deploymentSettingsTranslations = {
         action: "Letzte erfolgreiche Sicherung",
         empty: "Noch keine erfolgreiche Sicherung.",
         unavailable: "Der Sicherungsverlauf ist nicht verfügbar.",
+        savedLoginMismatch: "Die Sicherung konnte die gespeicherten Anmeldedaten nicht verwenden",
+        savedLoginMismatchBody: "Die gespeicherten Anmeldedaten passen nicht zu dieser Datenbank. Verknüpfe die Verbindung erneut und versuche es noch einmal.",
+        rebind: "Neu verknüpfen",
       },
       setup: {
         ownBody: "Richte die eingeschränkte Schreibanmeldung der Datenbank ein. Deine Änderungen bleiben in der Prüfung.",

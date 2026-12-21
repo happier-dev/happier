@@ -1074,6 +1074,9 @@ const deploymentSettingsTranslations = {
         action: "Dernière sauvegarde réussie",
         empty: "Aucune sauvegarde réussie pour l’instant.",
         unavailable: "L’historique des sauvegardes n’est pas disponible.",
+        savedLoginMismatch: "La sauvegarde n’a pas pu utiliser les identifiants enregistrés",
+        savedLoginMismatchBody: "Les identifiants enregistrés ne correspondent pas à cette base de données. Associez de nouveau la connexion avant de réessayer.",
+        rebind: "Associer de nouveau",
       },
       setup: {
         ownBody: "Configurez l’identifiant d’écriture limité de la base. Vos modifications restent en revue.",

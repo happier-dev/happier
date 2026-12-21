@@ -1060,6 +1060,9 @@ const deploymentSettingsTranslations = {
         action: "上次成功的備份",
         empty: "還沒有成功的備份。",
         unavailable: "備份記錄無法使用。",
+        savedLoginMismatch: "備份無法使用已儲存的登入憑證",
+        savedLoginMismatchBody: "已儲存的登入憑證與此資料庫不符。請重新綁定連線後再試。",
+        rebind: "重新綁定",
       },
       setup: {
         ownBody: "設定資料庫的受限寫入登入。你的變更會保留在審核中。",

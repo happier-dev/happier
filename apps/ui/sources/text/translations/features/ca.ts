@@ -1054,6 +1054,9 @@ const deploymentSettingsTranslations = {
         action: "Darrera còpia correcta",
         empty: "Encara no hi ha cap còpia correcta.",
         unavailable: "L’historial de còpies no està disponible.",
+        savedLoginMismatch: "La còpia de seguretat no ha pogut fer servir les credencials desades",
+        savedLoginMismatchBody: "Les credencials desades no corresponen a aquesta base de dades. Torna a vincular la connexió abans de tornar-ho a provar.",
+        rebind: "Torna a vincular",
       },
       setup: {
         ownBody: "Configura l’accés d’escriptura limitat de la base de dades. Els canvis queden en revisió.",

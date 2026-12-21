@@ -1052,6 +1052,9 @@ const deploymentSettingsTranslations = {
         action: "Ultimo backup riuscito",
         empty: "Ancora nessun backup riuscito.",
         unavailable: "La cronologia dei backup non è disponibile.",
+        savedLoginMismatch: "Il backup non ha potuto usare le credenziali salvate",
+        savedLoginMismatchBody: "Le credenziali salvate non corrispondono a questo database. Collega di nuovo la connessione prima di riprovare.",
+        rebind: "Collega di nuovo",
       },
       setup: {
         ownBody: "Configura l’accesso in scrittura limitato del database. Le modifiche restano in revisione.",

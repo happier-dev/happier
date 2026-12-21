@@ -3404,11 +3404,16 @@ it('subscribes to deployment target declarations once for a managed database pag
 it.each([
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'setup' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'configured' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-mismatch' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'target-mismatch' },
   { engine: 'mysql', title: 'MySQL 8', backup: 'provider' },
   { engine: 'redis', title: 'Redis 7', backup: 'provider' },
 ])('shows the backup options for a linked database (engine=$engine, backup=$backup)', async ({ engine, title, backup }) => {
   const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const configured = backup === 'configured' || backup === 'writer-mismatch' || backup === 'target-mismatch';
+  const openRecovery = vi.fn();
+  const refused = 'project-deployments.outcome.refused.other';
   const serverIdentityId = `srv_managed_backup_${engine}_${backup}`;
   const serverId = await homes.addHome({ name: `Managed backup ${engine}`, serverUrl: `https://managed-backup-${engine}-${backup}.test`,
     serverIdentityId, accountId: 'owner', currentAccount: true });
@@ -3417,15 +3422,15 @@ it.each([
   const controllerMachineId = `controller-${engine}`;
   const installationId = `installation-${engine}`;
   const header = createDeploymentEnvironmentHeaderV1({ serverId, controllerMachineId,
-    ...(backup === 'configured' ? { runtimeTargetLinkId: 'unrelated-runtime' } : {}) });
+    ...(configured ? { runtimeTargetLinkId: 'unrelated-runtime' } : {}) });
   const targetLink = createDeploymentTargetLinkHeaderV1({ id: `managed-${engine}`, environmentId: header.id, role: 'data', targetKind: 'example-provider',
     machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
   const runtimeLink = createDeploymentTargetLinkHeaderV1({ id: 'unrelated-runtime', environmentId: header.id,
     contentArtifactId: 'unrelated-runtime-artifact', activeDeploymentId: 'app-deployment' });
   const baseDetail = createDeploymentEnvironmentDetailV1({
-    environment: backup === 'configured' ? header : (({ runtimeTargetLinkId: _runtime, ...environment }) => environment)(header),
+    environment: configured ? header : (({ runtimeTargetLinkId: _runtime, ...environment }) => environment)(header),
     targetLinks: [{ targetLink, content: { data: { engine, version: engine === 'postgres' ? '17' : engine === 'mysql' ? '8' : '7' } } },
-      ...(backup === 'configured' ? [{ targetLink: runtimeLink, content: {} }] : [])],
+      ...(configured ? [{ targetLink: runtimeLink, content: {} }] : [])],
   });
   const detail = {
     ...baseDetail,
@@ -3438,7 +3443,7 @@ it.each([
         config: { bucket: 'test-backups' },
         credentialBindings: [],
         sources: [{ kind: 'dump' as const, sourceId: `dump:${targetLink.id}`, service: targetLink.id, consistency: 'logical' as const,
-          ...(backup === 'configured' ? { managedTargetLinkId: targetLink.id } : {}) }],
+          ...(configured ? { managedTargetLinkId: targetLink.id } : {}) }],
         ownership: { environmentId: baseDetail.environment.id, prefix: `env/${baseDetail.environment.id}` },
         retention: { kind: 'keep' as const, daily: 7 },
       },
@@ -3452,7 +3457,7 @@ it.each([
     body: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) },
   });
   const run = vi.fn();
-  if (backup === 'configured') {
+  if (configured) {
     await account.createArtifactDocument({ artifactId: runtimeLink.contentArtifactId,
       header: { kind: 'deployment-target-link.v1', title: 'Unrelated app' }, body: '{}' });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
@@ -3460,6 +3465,12 @@ it.each([
     })]);
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId: controllerMachineId, installationId, actionId: 'deployments.backups.run', tokenEpoch: 0,
+      failure: () => backup === 'configured' ? null : {
+        errorCode: 'target_mismatch', error: 'target_mismatch',
+        details: { step: 'native', code: 'target_mismatch' },
+        failureCause: { phase: 'deployment.backup.native', errorClass: 'Error',
+          errorCode: backup === 'writer-mismatch' ? 'write_connection_setup_required' : 'target_mismatch', httpStatus: null },
+      },
       execute: operand => {
         run(DeploymentBackupActionInputSchemasV1['deployments.backups.run'].parse(operand));
         return { kind: 'verified', operationId: 'manual-backup',
@@ -3469,19 +3480,37 @@ it.each([
   }
   const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(account.accountLifetime) });
-  const screen = await renderScreen(<DeploymentDatabasePage controller={controller} environmentId={detail.environment.id} database={targetLink.id}
-    demand={shown} phone={false} lifetime={account.accountLifetime} review={noReview} restore={async () => ({ kind: 'prepared', operationId: 'p', evidence: {} })}
-    setBindings={null} onBack={() => {}} onNavigate={() => {}} />);
+  const screen = await renderScreen(<ModalProvider><DeploymentDatabasePage controller={controller} environmentId={detail.environment.id} database={targetLink.id}
+    demand={shown} phone={false} lifetime={account.accountLifetime} review={{ ...noReview, openRecovery }} restore={async () => ({ kind: 'prepared', operationId: 'p', evidence: {} })}
+    setBindings={null} onBack={() => {}} onNavigate={() => {}} /></ModalProvider>);
   try {
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === title)).toBe(true); });
     expect(Boolean(screen.findByTestId(`${page}.backups.setUp`))).toBe(backup === 'setup');
     expect(Boolean(screen.findByTestId(`${page}.backups.providerManaged`))).toBe(backup === 'provider');
-    if (backup === 'configured') {
+    if (configured) {
       await screen.pressByTestIdAsync(`${page}.run`);
       await waitForHomeGovernance(async () => {
         expect(run).toHaveBeenCalledExactlyOnceWith({ serverId: serverIdentityId, environmentId: header.id,
           expectedRevision: header.revision, configRevision: 1, machineId: controllerMachineId, installationId, targetLinkId: targetLink.id });
       });
+    }
+    if (backup === 'writer-mismatch' || backup === 'target-mismatch') {
+      await waitForHomeGovernance(() => expect(screen.findByTestId(`${refused}.details`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${refused}.details`);
+      expect(screen.getTextContent()).toContain('target_mismatch');
+      expect(screen.findByTestId(`${page}.result`)).toBeNull();
+      // The modal test boundary mounts content without the platform sheet frame.
+      const picker = 'saved-secret-picker';
+      expect(screen.findByTestId(picker)).toBeNull();
+      await screen.pressByTestIdAsync(`${refused}.action`);
+      if (backup === 'writer-mismatch') {
+        expect(openRecovery).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+        expect(run).toHaveBeenCalledTimes(1);
+      } else {
+        expect(openRecovery).toHaveBeenCalledWith('settings', undefined);
+        expect(screen.findByTestId(picker)).toBeNull();
+      }
     }
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });

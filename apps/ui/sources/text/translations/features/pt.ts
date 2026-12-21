@@ -1055,6 +1055,9 @@ const deploymentSettingsTranslations = {
         action: "Última cópia de segurança bem-sucedida",
         empty: "Ainda não há nenhuma cópia de segurança bem-sucedida.",
         unavailable: "O histórico de cópias de segurança não está disponível.",
+        savedLoginMismatch: "A cópia de segurança não pôde usar as credenciais salvas",
+        savedLoginMismatchBody: "As credenciais salvas não correspondem a este banco de dados. Vincule a conexão novamente antes de tentar outra vez.",
+        rebind: "Vincular novamente",
       },
       setup: {
         ownBody: "Configure o acesso de escrita limitado da base de dados. As alterações ficam em revisão.",

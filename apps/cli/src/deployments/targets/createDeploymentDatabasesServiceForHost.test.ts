@@ -1,3 +1,4 @@
+import { projectDeploymentException } from '@/deployments/deploymentFailure';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { execFileSync, spawn } from 'node:child_process';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
@@ -971,16 +972,20 @@ describe('managed database attachment at the deployment owner', () => {
                     adapter: { async request(request) {
                         const path = new URL(request.url).pathname;
                         httpPaths.push(path);
+                        const readQueryPath = '/v1/projects/branch-main/database/query/read-only';
+                        const query = path === readQueryPath
+                            ? (JSON.parse(new TextDecoder().decode(request.body)) as { query: string }).query
+                            : undefined;
                         const response = path === '/v1/projects/branch-main/config/database/pooler'
                             ? [{ db_host: 'localhost', db_port: port, db_user: 'postgres.branch-main',
                                 db_name: 'postgres', pool_mode: 'session' }]
                             : path === '/v1/branches/branch-main'
                                 ? { ref: 'branch-main', db_host: 'legacy.branch.fixture.example', db_port: 5433 }
-                                : path === '/v1/projects/branch-main/database/query/read-only'
-                                    ? changed === 'backup archive' && !new TextDecoder().decode(request.body).includes('current_database()')
-                                        ? [{ kind: 'schema', name: 'public', schema: 'public', owner: 'pg_database_owner' }]
-                                        : [{ database: 'postgres' }]
-                                    : undefined;
+                                : query === 'SELECT current_database() AS database'
+                                    ? [{ database: 'postgres' }]
+                                    : changed === 'backup archive' && query?.trimStart().startsWith('WITH namespaces AS (')
+                                        ? [{ kind: 'schema', name: 'public', schema: 'public', owner: 'pg_database_owner', count: null }]
+                                        : undefined;
                         if (!response) throw new Error('Unexpected provider request');
                         return { status: 200, body: new TextEncoder().encode(JSON.stringify(response)), headers: {}, finalUrl: request.url };
                     }, openWebSocket: unused } }) });
@@ -1056,7 +1061,11 @@ describe('managed database attachment at the deployment owner', () => {
                     tls: { trust: 'verified' }, postgresScope: { includedSchemas: ['public'] },
                 });
                 retainedReaderHost = 'adjacent.branch.fixture.example';
-                await expect(port.resolveConnection(request)).rejects.toMatchObject({ code: 'target_mismatch' });
+                const attempt = port.resolveConnection(request).catch(error =>
+                    projectDeploymentException(error, { phase: 'deployment.backup.native' }));
+                await expect(attempt).resolves.toMatchObject({
+                    ok: false, errorCode: 'target_mismatch', failureCause: { errorCode: 'write_connection_setup_required' },
+                });
                 return;
             }
             if (!postgres) throw new Error('Expected the native PostgreSQL fixture');

@@ -603,7 +603,10 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                         const alternate = await endpoint?.readSupersededConnectionString?.();
                         const alternateAddress = alternate && readManagedDatabaseEndpoint({ connectionString: alternate }, target).address;
                         if (!alternateAddress || !matchesManagedDatabaseEndpoint(login, alternateAddress)) {
-                            throw new PluginError({ code: 'target_mismatch' });
+                            throw new PluginError({
+                                code: 'target_mismatch',
+                                details: { reason: 'write_connection_setup_required' },
+                            });
                         }
                         return { connectionString: value, tls: { trust: 'verified' }, postgresScope: await readBackupScope() };
                     });

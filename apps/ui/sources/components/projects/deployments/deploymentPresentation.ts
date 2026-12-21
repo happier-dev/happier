@@ -777,6 +777,12 @@ export function deploymentActorIsViewer(actor: ActionActorV1 | null | undefined,
   return actor?.actorKind === 'person' && actor.accountId === viewerAccountId;
 }
 
+export function readManagedDatabaseBackupRebind(code: string, cause: ActionFailureCauseV1 | undefined) {
+  if (code !== 'target_mismatch' || cause?.errorCode !== 'write_connection_setup_required') return null;
+  const copy = 'projects.deployments.settingsSections.databaseAccess.backup';
+  return { title: t(`${copy}.savedLoginMismatch`), remedy: t(`${copy}.savedLoginMismatchBody`), label: t(`${copy}.rebind`) };
+}
+
 /**
  * A refusal's recovery from its one owner, with the Machine it points at named as the person sees it everywhere else
  * ("NLDW3-5-36-33 · a729"), never by its raw id (QA-SWEEP-172 #201). The protocol owner names only the id it carries.

@@ -1047,6 +1047,9 @@ const deploymentSettingsTranslations = {
         action: "最後に成功したバックアップ",
         empty: "成功したバックアップはまだありません。",
         unavailable: "バックアップ履歴を利用できません。",
+        savedLoginMismatch: "バックアップに保存済みの認証情報を使用できませんでした",
+        savedLoginMismatchBody: "保存済みの認証情報がこのデータベースと一致しません。接続を再リンクしてからもう一度お試しください。",
+        rebind: "再リンク",
       },
       setup: {
         ownBody: "データベースの制限付き書き込みログインを設定します。変更はレビュー中のままです。",
