@@ -2,6 +2,8 @@ import { projectDeploymentReadAdmissionV1, isEnvironmentIssuesReadAdmissionV1 } 
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
@@ -417,6 +419,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     managedBootstrapCredential?: import('@happier-dev/protocol/actions/executor/types').ManagedBootstrapCredentialInvocationBinding;
     /** Trusted mounted renderer activity, carried only by this finite request. */
     activeMountedUi?: true;
+    /** The native selection outlives its finite Action and owns the shared detail snapshot. */
+    mountedSelectionSignal?: AbortSignal;
     /** The installed web bridge admitted this finite request from the active guest. */
     activeHostedWebUi?: true;
     /** Host-owned dynamic Resource identity, never a mounted surface or Action. */
@@ -2002,6 +2006,11 @@ async function executeClientContributedAction(
                         && declarationAuthority === 'present_user'
                         ? { ...hostContext, authority: declarationAuthority } : null;
                 const reviewedInput = confirmedInvocation?.input ?? (ownUiPress ? { action: identity, input: actionInput } : undefined);
+                const entrySelection = current.action.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                    && current.action.id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1
+                    && invocationSurface === 'ui' && !input.invocation && !hostContext.approvedActionReplay
+                    && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountLifetime?.scope)
+                    ? input.mountedSelectionSignal : undefined;
                 const targets = hostContext.sessionTargetsV1?.targets;
                 const claimSend = (ownUiPress || invocationSurface === 'ui' && confirmedInvocation) && targets?.length === 1
                     ? createConfirmedSessionSendClaimV1(targets[0], areServerProfileIdentifiersEquivalent) : undefined;
@@ -2054,6 +2063,7 @@ async function executeClientContributedAction(
                             ...(options.sessionAddress !== undefined && nestedHostAction?.context?.sessionTargetsV1
                                 ? { admittedParentSessionTargetsV1: nestedHostAction.context.sessionTargetsV1 } : {}),
                             action, input: value,
+                            ...(action === 'review.get' && entrySelection ? { mountedSelectionSignal: entrySelection } : {}),
                             ...(input.actionFile && options.machineId && isSameActionFileSource(input.actionFile, value)
                                 ? { actionFile: input.actionFile } : {}),
                             ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
@@ -2675,13 +2685,35 @@ async function executeHostAction(
         const pressed = input[claimPressedSessionSend]?.(input.input.sessionId, context.serverId ?? undefined);
         if (pressed) context = { ...context, presentUserSessionSend: pressed };
     }
+    const lifetime = input.actionAccountLifetime;
+    const selection = input.mountedSelectionSignal;
+    const requester = context[admittedAccountActionRequester];
+    const linkedReview = actionId === 'review.get' && selection && lifetime
+        && (!requester || areServerAccountScopesEqual(requester, lifetime.scope))
+        && (!context.expectedAccountId || context.expectedAccountId === lifetime.scope.accountId)
+        && (!context.serverId || areServerProfileIdentifiersEquivalent(context.serverId, lifetime.scope.serverId))
+        ? ReviewGetHttpBodyV1Schema.safeParse(input.input).data : undefined;
     const reviewedParent = readHostAdmittedReviewedParentV1(context.hostReviewedChild);
-    const result = reviewedParent ? await invokeHostReviewedChildV1({
+    const execute = (operand: PluginUiJsonValueV1 | undefined) => reviewedParent ? invokeHostReviewedChildV1({
         parent: reviewedParent, context,
-        child: { action: actionId, role: 'actions.execute', input: input.input ?? {} },
+        child: { action: actionId, role: 'actions.execute', input: operand ?? {} },
         admittedReview: { action: actionId, role: 'actions.execute', surface: 'plugin' },
         execute: (operand, childContext, childActionId) => binding.execute(childActionId, operand, childContext),
-    }) : await binding.execute(actionId, input.input, context);
+    }) : binding.execute(actionId, operand, context);
+    let result: ActionExecuteResult;
+    if (linkedReview && selection && lifetime) {
+        // The native selection has an exact Account even for a passive read.
+        // Keep all caller authority and address the one signed read to that Account.
+        context = { ...context, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId };
+        const { shareMountedEntryReviewGet } = await import('@/sync/engine/reviews/detail');
+        result = await shareMountedEntryReviewGet(lifetime, linkedReview.reviewId, selection, includeContentArtifact =>
+            execute(includeContentArtifact ? { ...linkedReview, includeContentArtifact: true } : linkedReview));
+        if (result.ok && isPluginActionInputRecord(result.result)) {
+            // The first caller asked for metadata. Only the host opens the bundled record.
+            const { contentArtifact: _hostRecord, contentArtifactUnchanged: _hostValidator, ...metadata } = result.result;
+            result = { ...result, result: metadata };
+        }
+    } else result = await execute(input.input);
     if (result.ok) {
         if (isSessionListActionId(actionId) && input.actionAccountLifetime) {
             // The host validated these rows before disclosure. Recent menus
@@ -3372,6 +3404,7 @@ export function createPluginSurfaceActionDispatchHandler(
                 ? { environmentDatabaseTarget: input.environmentDatabaseTarget } : {}),
             ...(source && options?.actionFile ? { actionFile: { source, file: options.actionFile } } : {}),
             ...(options?.activeMountedUi ? { activeMountedUi: true as const } : {}),
+            ...(options?.activeMountedUi && options.signal ? { mountedSelectionSignal: options.signal } : {}),
             ...(options?.activeHostedWebUi ? { activeHostedWebUi: true as const } : {}),
             ...(options?.onDaemonActionOperationAdmitted ? {
                 onDaemonActionOperationAdmitted: (_operation, requestId) => options.onDaemonActionOperationAdmitted?.(requestId),

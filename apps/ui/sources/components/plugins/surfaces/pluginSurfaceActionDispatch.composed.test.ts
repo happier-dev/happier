@@ -2794,6 +2794,91 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
         }
     });
 
+    it.each(['admitted', 'refused'] as const)('reads a cold forge Entry Review once when %s', async visibility => {
+        const { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema,
+            TriageReadEntryDetailResultV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/entryDetailProtocol');
+        const { createTriageReadEntryDetailActionHandler } = await import('../../../../../../packages/plugins/triage/src/actions/readEntryDetail');
+        const { createContext, detailInput, ENTRY_REF, INSTANCE_A, seedTwoConnections } = await import(
+            '../../../../../../packages/plugins/triage/src/actions/readEntryDetail.test-support');
+        const { setAdmittedReview } = await import('../../../../../../packages/plugins/triage/src/corpus/marks/setPinned');
+        const { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { createPluginReviewDetailHostReadStore } = await import('./pluginReviewDetailHostRead');
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
+        await publishManageMachine(lifetime.scope);
+        const pluginId = 'happier.triage';
+        const localId = TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1;
+        const reviewId = `triage-cold-${visibility}`;
+        const { collections } = await seedTwoConnections();
+        await setAdmittedReview({ collections, entryRef: ENTRY_REF, admittedReview: { reviewId, roundOrdinal: 1 },
+            displayAtMark: { title: 'example/repository#17', scopeLabel: 'example/repository' }, nowMs: 2_000 });
+        const action = createTriageReadEntryDetailActionHandler();
+        const activation = createClientActionActivation({ pluginId, localId, accountPlacement: true, invokingUi: true, accountLifetime: lifetime, readOnly: true, surfaces: ['ui', 'plugin'],
+            inputSchema: TriageReadEntryDetailInputV1Schema.jsonSchema, outputSchema: TriageReadEntryDetailResultV1Schema.jsonSchema,
+            accountHandler: (value, context) => {
+                // The two in-memory boundaries supply storage and the installed source catalog.
+                // The production Entry handler uses the real dispatch for its nested Review Get.
+                const fixture = createContext({ collections });
+                return action(TriageReadEntryDetailInputV1Schema.parse(value), { ...context, services: {
+                    ...context.services, storage: fixture.services.storage, targetedContributions: fixture.services.targetedContributions,
+                } });
+            } });
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Exact PR', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId, title: 'Exact PR' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: ['reviewer'], runs: [], reviewerQuality: [{ reviewerId: 'reviewer', displayName: 'Reviewer', score: 4, rationale: 'Ready' }] }] }),
+            ownerAccountId: lifetime.scope.accountId, access: 'owner', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 }, lifetime.scope.accountId);
+        const reviewReads: string[] = [];
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            if (endpoint.pathname !== '/v1/reviews/get') return createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+            reviewReads.push(endpoint.search);
+            if (visibility === 'refused') return Response.json({ error: 'review_not_found' }, { status: 404 });
+            return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request',
+                sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+                createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+                human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 1,
+                    reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+                ...(endpoint.searchParams.get('includeContentArtifact') === 'true' ? { contentArtifact: projectArtifactBoundaryReadRow(artifact) } : {}),
+            });
+        });
+        const mount = new AbortController();
+        const store = createPluginReviewDetailHostReadStore({ lifetime });
+        let release: (() => void) | undefined;
+        try {
+            await activation.composition.unload();
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
+            const execute = scopedHomeActionExecutor(lifetime.scope);
+            const result = await dispatchPluginSurfaceActionImpl({ action: { pluginId, localId }, input: detailInput(INSTANCE_A),
+                activeMountedUi: true, mountedSelectionSignal: mount.signal, invocationSurface: 'ui', originSurface: 'ui',
+                callerPluginId: pluginId, callerContributionLocalId: 'entry-details',
+                callerBinding: mountedCallerBinding({ pluginId, contributionLocalId: 'entry-details' }),
+                actionAccountLifetime: lifetime, clientAction: {}, signal: mount.signal, pluginUiProjection: activation.projection,
+                resolveContributedAction: resolveExactClientAction(activation.action),
+                hostAction: { execute, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId: lifetime.scope.serverId, serverIdentityId: home.serverIdentityId,
+                    expectedAccountId: lifetime.scope.accountId, runtimeAccountId: lifetime.scope.accountId } },
+            });
+            if (!result.ok) throw new Error(`Entry dispatch: ${JSON.stringify(result)}`);
+            const entry = TriageReadEntryDetailResultV1Schema.parse(result.result);
+            if (entry.kind !== 'read') throw new Error('Expected the exact Entry');
+            if (visibility === 'refused') {
+                expect(entry).not.toHaveProperty('admittedReview');
+            } else {
+                expect(entry.admittedReview).toEqual({ reviewId, roundOrdinal: 1 });
+                const selected = store.getEntry({ hostRead: 'review.get', input: entry.admittedReview! }).select({
+                    decode: content => JSON.parse(new TextDecoder().decode(content.bytes)) as unknown,
+                }, value => value);
+                release = selected.subscribe(() => {}, true);
+                await vi.waitFor(() => expect(selected.getSnapshot().value).toMatchObject({ review: { reviewId },
+                    roundQuality: { roundOrdinal: 1, score: 4 } }));
+            }
+            expect(reviewReads).toHaveLength(1);
+        } finally { mount.abort(); release?.(); store.dispose(); await activation.composition.unload(); lifetime.retire(); }
+    });
+
     it.each(['Account', 'daemon'] as const)('compiles only the selected Triage link schemas once across mounted %s dispatches', async placement => {
         const { Session } = await import('node:inspector/promises');
         const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');

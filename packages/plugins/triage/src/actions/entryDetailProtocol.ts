@@ -99,4 +99,4 @@ export type TriageReadEntryDetailResultV1 = ReturnType<
 >;
 
 /** The detail read's plugin-local contribution id. */
-export const TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 = 'entries/read-detail-v1';
+export { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';

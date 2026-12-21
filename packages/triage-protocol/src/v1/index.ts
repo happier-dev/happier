@@ -333,6 +333,7 @@ export type {
 } from './workspace.js';
 
 export {
+    TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1,
     TriageAdmittedReviewV1Schema,
     TriageDetailSurfaceInputV1JsonSchema,
     TriageDetailSurfaceInputV1Schema,

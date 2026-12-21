@@ -1,3 +1,4 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { openReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -17,10 +18,7 @@ export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: Review
 /** Metadata and person state use the existing Account-bound Action front door. */
 export async function readReviewDetail(scope: ServerAccountScope, reviewId: string, signal: AbortSignal,
     options?: Readonly<{ includeRecord: () => boolean; openedContent?: OpenedArtifactViewContent;
-        retainedDetail?: ReviewDetailData | null }>): Promise<ReviewDetailReadResult> {
-    const execute = scopedHomeActionExecutor(scope, {
-        hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
-    });
+        retainedDetail?: ReviewDetailData | null; admittedGet?: ActionExecuteResult }>): Promise<ReviewDetailReadResult> {
     let account: LazyActionAccountContext | undefined;
     let artifact: ReturnType<LazyActionAccountContext['readArtifactContent']> | undefined;
     let contentArtifact: ReturnType<typeof ReviewGetResponseV1Schema.parse>['contentArtifact'];
@@ -44,7 +42,9 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
         return opened?.value ?? null;
     })();
     try {
-        const result = await execute('review.get', {
+        const result = options?.admittedGet ?? await scopedHomeActionExecutor(scope, {
+            hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
+        })('review.get', {
             reviewId, ...(options?.includeRecord() === true ? { includeContentArtifact: true,
                 ...(knownContentArtifactTag ? { knownContentArtifactTag } : {}) } : {}),
         }, {
