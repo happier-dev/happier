@@ -24946,6 +24946,9 @@ export type ActionDtoShape_692c79b45d4817e9 = [
         nextCursor: null | string;
     }
 ][0];
+export type ActionDtoShape_6933090fbdbf003f = [
+    undefined | ActionDtoShape_7f348fc64d40e95c
+][0];
 export type ActionDtoShape_693ce93b213bfaa6 = [
     {
         kind: 'failed';
@@ -26660,6 +26663,18 @@ export type ActionDtoShape_70c13a295a995748 = [
         modelId: string;
         updatedAt: number;
         providerConnectionId?: null | undefined;
+    }
+][0];
+export type ActionDtoShape_70ceada30ef5593f = [
+    {
+        code: 'workflow_document_invalid' | 'workflow_document_invalid_definition' | 'workflow_document_invalid_json' | 'workflow_document_invalid_yaml' | 'workflow_document_unsupported_version';
+        issues: ActionDtoShape_f03635a610e4b76c[];
+        ok: false;
+        yamlLocation?: ActionDtoShape_6933090fbdbf003f;
+        normalizedDefinition?: ActionDtoShape_e26bf0a412e3e942;
+        version?: unknown;
+        title?: string | undefined;
+        description?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_70d7c111b6f855a2 = [
@@ -30247,6 +30262,12 @@ export type ActionDtoShape_7f33705b516832c7 = [
         workerTag?: string | undefined;
         scriptName?: string | undefined;
         pages?: ActionDtoShape_dd6511be2ff56d5a;
+    }
+][0];
+export type ActionDtoShape_7f348fc64d40e95c = [
+    {
+        line: number;
+        column: number;
     }
 ][0];
 export type ActionDtoShape_7f411f8b6d10e010 = [
@@ -58445,15 +58466,6 @@ export type ActionDtoShape_f883cfc96b0f10d7 = [
 ][0];
 export type ActionDtoShape_f888ff9e7e7232ed = [
     undefined | ActionDtoShape_109cfc41ac920f95[]
-][0];
-export type ActionDtoShape_f88960fbb66fbd46 = [
-    {
-        ok: false;
-        code: 'workflow_document_invalid' | 'workflow_document_invalid_definition' | 'workflow_document_invalid_json' | 'workflow_document_invalid_yaml' | 'workflow_document_unsupported_version';
-        issues: ActionDtoShape_f03635a610e4b76c[];
-        normalizedDefinition?: ActionDtoShape_e26bf0a412e3e942;
-        version?: unknown;
-    }
 ][0];
 export type ActionDtoShape_f8a1c1bcb271e615 = [
     undefined | ActionDtoShape_3b1c6aa1076ecd4d[]

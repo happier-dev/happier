@@ -363,6 +363,18 @@ export type MachineConnectionActionResultById = {
                     startupSource?: string | undefined;
                     serviceManaged?: boolean | null | undefined;
                     serviceLabel?: null | string | undefined;
+                    homeRoute?: undefined | {
+                        carrier: 'iroh';
+                        certificateReason?: 'missing' | undefined;
+                    } | {
+                        carrier: 'standard';
+                    } | {
+                        carrier: null;
+                        certificateReason: 'expired' | 'handshake_closed' | 'invalid_chain' | 'invalid_configuration' | 'invalid_key' | 'key_mismatch' | 'managed_identity_unavailable' | 'missing' | 'rejected' | 'unreadable';
+                    } | {
+                        carrier: null;
+                        proxyReason: 'invalid_home_proxy_configuration';
+                    };
                 };
                 service: {
                     installed: boolean;

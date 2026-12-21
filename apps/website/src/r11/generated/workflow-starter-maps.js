@@ -1804,9 +1804,15 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Open a pull request"
   },
   {
+   "nodeId": "#alwaysAtEnd",
+   "kind": "alwaysAtEnd",
+   "parentNodeId": null,
+   "label": "Always at the end"
+  },
+  {
    "nodeId": "settle-task",
    "kind": "if",
-   "parentNodeId": null,
+   "parentNodeId": "#alwaysAtEnd",
    "label": "Settle the Task claim"
   },
   {
@@ -1914,9 +1920,15 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Watch CI"
   },
   {
+   "nodeId": "#alwaysAtEnd",
+   "kind": "alwaysAtEnd",
+   "parentNodeId": null,
+   "label": "Always at the end"
+  },
+  {
    "nodeId": "settle-task",
    "kind": "if",
-   "parentNodeId": null,
+   "parentNodeId": "#alwaysAtEnd",
    "label": "Settle the Task claim"
   },
   {
