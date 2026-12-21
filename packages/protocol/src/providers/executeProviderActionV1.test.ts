@@ -214,3 +214,17 @@ describe('shared Provider Action recipient catalog admission', () => {
       ? { name: 'AbortError' } : { code: 'scope-retired' });
   });
 });
+
+it('settles a daemon handler failure through the Provider failure owner instead of an invalid response', async () => {
+  // The daemon RPC manager answers an unknown handler throw with its redacted message and typed
+  // failure cause, without a transport code (seen live: describe threw a ReferenceError).
+  const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null };
+  const execute = createProviderActionExecuteV1({ assertCurrent() {},
+    rpc: async () => ({ error: 'registry is not defined', failureCause }),
+    setDefault: async () => ({ status: 'unchanged' }),
+  });
+  const result = await execute(parseProviderActionRequestV1('providers.connections.describe', {
+    machineId: 'machine-a', connectionId: 'pc_1',
+  }), {});
+  expect(result).toMatchObject({ ok: false, errorCode: 'agent_error', details: { failureCause, machineId: 'machine-a' } });
+});

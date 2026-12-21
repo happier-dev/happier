@@ -3,7 +3,7 @@ import { normalizeActionExecutorThrownError } from '../actions/executor/normaliz
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { RPC_METHODS } from '../rpc/methods.js';
-import { createRpcCallError, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { readMachineRpcFailureReply, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
@@ -169,12 +169,10 @@ export function createProviderActionExecuteV1(host: Readonly<{
         // refusals. A shorter acknowledgement timer would discard those results.
         ...(method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION ? { operationTimeoutMs: null } : {}),
       });
-      // A successful Home ACK can carry the daemon manager's transport refusal.
+      // A successful Home ACK can carry the daemon manager's failure reply.
       // Decode it before validating this Action's Provider-domain response.
-      const reply = readRecord(result);
-      if (typeof reply.error === 'string' && typeof reply.errorCode === 'string') {
-        throw createRpcCallError({ ...reply, error: reply.error, errorCode: reply.errorCode });
-      }
+      const failed = readMachineRpcFailureReply(result);
+      if (failed) throw failed;
     } catch (caught) {
       if (caught instanceof PairingContentRelinkRequiredError) {
         return { ok: false, ...normalizeActionExecutorThrownError(caught) };
