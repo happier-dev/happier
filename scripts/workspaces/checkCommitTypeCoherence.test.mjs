@@ -470,6 +470,27 @@ test('full coherence transfers both unpublished trees and rejects a verdict for 
   const measure = workerCommitTypeCoherence({ repo, state, transport, log: () => {}, measureFullCoherenceMemory: true });
   await assert.rejects(() => measure({ base, tree, projects: ['apps/cli'] }), /Full coherence unavailable on nl3/u);
   assert.deepEqual(calls, ['nl3'], 'a measurement with no exact verdict does not try a second worker');
+
+  const attempts = [];
+  let recoverOnRetry = true;
+  let refusal = { code: 'HSTACK_SCOPE_OOM' };
+  const recover = workerCommitTypeCoherence({ repo, state, workers: ['nl1'], log: () => {},
+    transport: { ...transport, dispatch(worker, args) {
+      attempts.push(args.includes('--measure-full-coherence-memory'));
+      if (recoverOnRetry && attempts.length === 2) return transport.dispatch(worker, args);
+      return { status: 143, refusal };
+    } } });
+  const request = { base, tree, scope: 'full', projects: ['apps/cli', 'apps/server'] };
+  assert.deepEqual((await recover(request)).fresh, [diagnostic]);
+  assert.deepEqual(attempts, [false, true]);
+  attempts.length = 0;
+  recoverOnRetry = false;
+  await assert.rejects(() => recover(request), /unavailable on nl1/u);
+  assert.deepEqual(attempts, [false, true], 'a second OOM exhausts recovery');
+  attempts.length = 0;
+  refusal = undefined;
+  await assert.rejects(() => recover(request), /unavailable on nl1/u);
+  assert.deepEqual(attempts, [false], 'SIGTERM alone is not a proven OOM');
 });
 
 test('a gate coherence comparison releases its worker when compiler inputs reach HEAD', { timeout: 10_000 }, async t => {

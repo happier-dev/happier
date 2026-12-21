@@ -2304,7 +2304,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const workerRows = args.includes('--worker-rows');
   const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
   const changedTests = args.includes('--worker-changed-tests');
-  const capturesRefusal = workerRuntimeEntries || changedTests;
+  const capturesRefusal = workerRuntimeEntries || changedTests || args.includes('--worker-coherence');
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
   // The standalone exact runner has one terminal SSH dispatch and no result
@@ -2357,6 +2357,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       if (changedTests && retryableSshConnection(classifyDevTargetSshDiagnostic(detail))) {
         connectionFailure ??= { code: 'worker-unreachable', detail: redactFailureDiagnostic(detail, env) };
       }
+      if (detail.startsWith('[preferred-execution] HSTACK_SCOPE_OOM: ')) refusal = { code: 'HSTACK_SCOPE_OOM' };
       if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
       if (workerRuntimeEntries && (code || detail.startsWith('commit tree entry loads unavailable:'))) {
         diagnostic ??= redactFailureDiagnostic(detail, env);
@@ -2831,20 +2832,28 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
         // A missing or malformed worker verdict is incomplete.
       }
     };
-    const compare = turn => dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn, projects: projects.join('\n'),
+    const scopeOom = run => compilerClass === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
+      && run.refusal?.code === 'HSTACK_SCOPE_OOM';
+    const attemptComparison = (turn, measure) => dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn, projects: projects.join('\n'),
       unavailable: (code, worker) => ({ failure: { code }, worker }),
       args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`, `--compiler-admission-class=${compilerClass}`,
         ...(queueFirst ? ['--queue-first'] : []),
-        ...(measureFullCoherenceMemory ? ['--measure-full-coherence-memory'] : []),
+        ...(measure ? ['--measure-full-coherence-memory'] : []),
         ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
         ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
       retry: attempt => {
         if (readVerdict(attempt)) return false;
-        if (measureFullCoherenceMemory) return false;
+        if (measure || scopeOom(attempt)) return false;
         log(`[commit-coherence] ${attempt.worker} returned no exact verdict; trying another eligible worker`);
         return true;
       },
     });
+    const compare = async turn => {
+      const first = await attemptComparison(turn, measureFullCoherenceMemory);
+      if (measureFullCoherenceMemory || !scopeOom(first) || readVerdict(first)) return first;
+      log(`[commit-coherence] ${first.worker} scope exhausted memory, retrying once with full measurement admission`);
+      return attemptComparison(turn, true);
+    };
     const head = git(['rev-parse', 'HEAD']).trim();
     // Only the publication gate follows HEAD: its packet moves to the new parent.
     // A named pair keeps its verdict for the trees the caller asked about.

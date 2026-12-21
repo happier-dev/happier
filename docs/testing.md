@@ -2534,6 +2534,9 @@ under that same compiler grant and then compiles.
 A comparison scoped to one named compiler project uses that project's compiler
 class for placement and admission. Full comparisons and explicit full-memory
 measurements use `gate-type-coherence`. Tooling-only comparisons use `compilation`.
+If systemd confirms that a full comparison exhausted its job scope, the executor
+retries the same trees once through full-memory measurement admission. A signal
+alone does not qualify. Explicit measurements never retry.
 Only the publication gate's comparison follows HEAD: when a landing changes
 its compiler inputs, it stops so the packet can move to the new parent. A direct
 `checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree>` run judges the named

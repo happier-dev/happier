@@ -645,6 +645,14 @@ if [ "$lifetime_stdin" = 1 ]; then
 fi
 if [ -t 0 ]; then fg %1; else wait "$remote_child_pid"; fi
 command_status=$?
+# A scope OOM can terminate the admission client before it reports its own
+# payload's limit. Only the owning systemd unit can distinguish that from TERM.
+if [ "$command_status" = 143 ] || [ "$command_status" = 137 ]; then
+  unit=$(jobs_scope_unit "$$" "$wrapper_token")
+  if [ "$(systemctl --user show "$unit" --property=Result --value 2>/dev/null)" = oom-kill ]; then
+    printf '[preferred-execution] HSTACK_SCOPE_OOM: %s\n' "$unit" >&2
+  fi
+fi
 terminate_command
 remote_child_pid=
 exit "$command_status"
