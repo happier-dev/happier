@@ -6,6 +6,7 @@ import type { HomeSettingDraft } from '../../governance/homeSettingDraft';
 import {
     draftedTrustedProxies,
     draftedValue,
+    HOME_CERTIFICATE_HEADER_FIELDS,
     readHomeAccountTypes,
     readHomeAdmission,
     readHomeCertificateAutomatic,
@@ -188,4 +189,11 @@ export function homeCertificateSectionDescription(section: HomeCertificateSectio
         case 'accountType':
             return t('homeGovernance.certificate.accountTypeDescription');
     }
+}
+
+/** The identity headers a gateway sends, one `name: <field>` line each, for the Your gateway template. */
+export function homeCertificateHeaderTemplate(entries: HomeCertificateEntries): string {
+    return entries.headers
+        .map((entry) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HOME_CERTIFICATE_HEADER_FIELDS.get(entry.key) ?? 'value'}>`)
+        .join('\n');
 }

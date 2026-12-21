@@ -22,7 +22,7 @@ const {
     stageHomeCertificateAutomatic,
     stageTrustedProxies,
 } = await import('./homeCertificateSettings');
-const { homeCertificateIdentityOptions, homeCertificateSectionValue, homeCertificateStateLine } = await import('./homeCertificatePresentation');
+const { homeCertificateHeaderTemplate, homeCertificateIdentityOptions, homeCertificateSectionValue, homeCertificateStateLine } = await import('./homeCertificatePresentation');
 
 const MTLS = 'HAPPIER_FEATURE_AUTH_MTLS__';
 const entry = (key: string, overrides?: Partial<HomeSettingEntryV1>) => homeSettingEntryFixture(key, {
@@ -43,7 +43,7 @@ function certificateSettings(overrides: Readonly<Record<string, Partial<HomeSett
     } satisfies Record<string, Partial<HomeSettingEntryV1>>;
     const settings = homeSettingsProjectionFixture({
         revision: 3,
-        entries: Object.entries(keys).map(([key, base]) => entry(key, { ...base, ...overrides[key] } as Partial<HomeSettingEntryV1>)),
+        entries: Object.entries({ ...overrides, ...keys }).map(([key, base]) => entry(key, { ...base, ...overrides[key] } as Partial<HomeSettingEntryV1>)),
     });
     return { settings, entries: selectHomeCertificateEntries(settings)! };
 }
@@ -156,6 +156,14 @@ describe('Sign in automatically', () => {
 });
 
 describe('Certificate card words', () => {
+    it('names each identity header by its own field, even when the Home omits one', () => {
+        const { entries } = certificateSettings({
+            [`${MTLS}FORWARDED_EMAIL_HEADER`]: { value: 'x-client-email' },
+            [`${MTLS}FORWARDED_FINGERPRINT_HEADER`]: { value: 'x-client-fingerprint' },
+        });
+        expect(homeCertificateHeaderTemplate(entries)).toBe('x-client-email: <email>\nx-client-fingerprint: <fingerprint>');
+    });
+
     it('offers only the fields this Home declares, in the card order', () => {
         const { entries } = certificateSettings({
             [`${MTLS}IDENTITY_SOURCE`]: { declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['fingerprint', 'ad_sid', 'san_email', 'unknown_field'] } } },

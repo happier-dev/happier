@@ -24,6 +24,7 @@ import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
 import { homeAdmissionModeLabel } from '../../governance/homeGovernanceLabels';
 import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import {
+    homeCertificateHeaderTemplate,
     homeCertificateIdentityOptions,
     homeSignInMethodName,
     readHomeCertificateAccountType,
@@ -50,8 +51,6 @@ import type { HomeCertificateEditor } from './useHomeCertificateEditor';
 
 /** The address spellings that reach this computer itself: any local program, not only a gateway. */
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost', '127.0.0.0/8']);
-const HEADER_FIELDS = ['email', 'upn', 'subject', 'fingerprint', 'issuer'] as const;
-
 type SectionProps = Readonly<{
     context: HomeAdministrationContext;
     serverId: string;
@@ -128,10 +127,7 @@ function FieldErrors(props: Readonly<{ editor: HomeCertificateEditor; keys: read
 /** What the gateway must do before Happier trusts it, and what it sends (setup step 1; the top of Your gateway). */
 function GatewayReadyPart(props: SectionProps) {
     const { entries, testID } = props;
-    const headerTemplate = React.useMemo(
-        () => entries.headers.map((entry, index) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HEADER_FIELDS[index] ?? 'value'}>`).join('\n'),
-        [entries.headers],
-    );
+    const headerTemplate = React.useMemo(() => homeCertificateHeaderTemplate(entries), [entries]);
     const steps = React.useMemo(() => [
         { key: 'verify', title: t('homeGovernance.certificate.gatewayStepVerify') },
         { key: 'strip', title: t('homeGovernance.certificate.gatewayStepStrip') },
@@ -140,7 +136,7 @@ function GatewayReadyPart(props: SectionProps) {
     ], []);
     return (
         <>
-            <SetupSteps steps={steps} testID={`${testID}.steps`} />
+            <SetupSteps steps={steps} plain testID={`${testID}.steps`} />
             <BodyGroup title={t('homeGovernance.certificate.gatewaySends')}>
                 <Text style={styles.choiceTitle}>{t('homeGovernance.certificate.inputHeaders')}</Text>
                 <Text style={styles.hint}>{t('homeGovernance.certificate.inputHeadersDescription')}</Text>

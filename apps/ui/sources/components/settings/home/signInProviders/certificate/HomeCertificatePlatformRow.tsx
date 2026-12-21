@@ -166,7 +166,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                     icon={<Icon name="seal-check" />}
                     title={t('homeGovernance.certificate.title')}
                     subtitle={homeCertificateStateLine(state)}
-                    subtitleLeading={<StateLeading state={state} />}
+                    subtitleLeading={state.kind === 'not_set_up' || state.kind === 'off' ? undefined : <StateLeading state={state} />}
                     subtitleLines={0}
                 />
             )}

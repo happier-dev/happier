@@ -45,14 +45,14 @@ const AUTO_REDIRECT_ENABLED_KEY = 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLE
 const AUTO_REDIRECT_PROVIDER_KEY = 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID';
 const CERTIFICATE_METHOD_ID = 'mtls';
 
-/** What the gateway's identity headers are called (the legacy input), in the order the template lists them. */
-export const HOME_CERTIFICATE_HEADER_KEYS = [
-  HOME_CERTIFICATE_SETTING_KEYS.forwardedEmailHeader,
-  HOME_CERTIFICATE_SETTING_KEYS.forwardedUpnHeader,
-  HOME_CERTIFICATE_SETTING_KEYS.forwardedSubjectHeader,
-  HOME_CERTIFICATE_SETTING_KEYS.forwardedFingerprintHeader,
-  HOME_CERTIFICATE_SETTING_KEYS.forwardedIssuerHeader,
-] as const;
+/** The gateway's identity headers (the legacy input) and the certificate field each carries, in template order. */
+export const HOME_CERTIFICATE_HEADER_FIELDS: ReadonlyMap<string, 'email' | 'upn' | 'subject' | 'fingerprint' | 'issuer'> = new Map([
+  [HOME_CERTIFICATE_SETTING_KEYS.forwardedEmailHeader, 'email'],
+  [HOME_CERTIFICATE_SETTING_KEYS.forwardedUpnHeader, 'upn'],
+  [HOME_CERTIFICATE_SETTING_KEYS.forwardedSubjectHeader, 'subject'],
+  [HOME_CERTIFICATE_SETTING_KEYS.forwardedFingerprintHeader, 'fingerprint'],
+  [HOME_CERTIFICATE_SETTING_KEYS.forwardedIssuerHeader, 'issuer'],
+]);
 
 export type HomeCertificateEntries = Readonly<{
   autoProvision: HomeSettingEntryV1 | undefined;
@@ -81,7 +81,7 @@ export function selectHomeCertificateEntries(settings: HomeSettingsProjectionV1)
     trustedProxies: byKey.get(HOME_TRUSTED_PROXIES_KEY),
     autoRedirectEnabled: byKey.get(AUTO_REDIRECT_ENABLED_KEY),
     autoRedirectProvider: byKey.get(AUTO_REDIRECT_PROVIDER_KEY),
-    headers: HOME_CERTIFICATE_HEADER_KEYS.flatMap((key) => byKey.get(key) ?? []),
+    headers: [...HOME_CERTIFICATE_HEADER_FIELDS.keys()].flatMap((key) => byKey.get(key) ?? []),
   });
 }
 
