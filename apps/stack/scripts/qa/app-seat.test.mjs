@@ -578,6 +578,9 @@ test('Home seats advertise the caller public origin and default to their own ing
     `,
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
   });
+  // Start without a preinstalled slice. The existing-unit case above cannot
+  // catch a launcher which only installs memory limits on a fresh worker.
+  fixture.env.XDG_CONFIG_HOME = join(fixture.root, 'fresh-config');
   fixture.env.TEST_STACK_ENV_ARGS = join(fixture.root, 'stack-env-args.json');
   fixture.env.TEST_SERVICE_ARGS = join(fixture.root, 'service-args');
   fixture.env.TEST_LISTENER_PID = String(process.pid);
@@ -594,10 +597,13 @@ test('Home seats advertise the caller public origin and default to their own ing
     const pairs = publicOrigin ? [`HAPPIER_PUBLIC_SERVER_URL=${publicOrigin}`, 'HAPPIER_FEATURE_EXAMPLE=1'] : [];
     const result = fixture.start(mode, mode, ...pairs);
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(join(fixture.env.XDG_CONFIG_HOME, 'systemd/user/happier-qa.slice')), false,
+      'seat startup must leave slice policy to the worker administrator');
     const ingress = result.stdout.split('\n')[0];
     assert.equal(ingress, 'https://worker.test:9480');
     const expectedOrigin = publicOrigin || ingress;
     const serviceArgs = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8').trimEnd().split('\n');
+    assert.equal(serviceArgs.some(arg => /Memory(?:High|Max)=/.test(arg)), false);
     assert.deepEqual(serviceArgs.filter(arg => arg.startsWith('--server-public-url=')), [`--server-public-url=${expectedOrigin}`]);
     const envPairs = JSON.parse(readFileSync(fixture.env.TEST_STACK_ENV_ARGS, 'utf8'));
     assert.deepEqual(envPairs.filter(pair => pair.startsWith('HAPPIER_PUBLIC_SERVER_URL=')), [`HAPPIER_PUBLIC_SERVER_URL=${expectedOrigin}`]);
