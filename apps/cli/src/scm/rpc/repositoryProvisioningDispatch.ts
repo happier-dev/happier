@@ -387,7 +387,10 @@ export async function runScmRepositoryCloneRoute(input: {
         outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED }),
     });
     return await withRepositoryAccountSelection({
-        ...accountSelection, providerId: input.request.provider.id, signal: input.signal,
+        providerId: input.request.provider.id,
+        account: accountSelection.account,
+        operationId: accountSelection.operationId,
+        signal: input.signal,
     }, cloneWithRegistry) ?? unavailable();
 }
 
