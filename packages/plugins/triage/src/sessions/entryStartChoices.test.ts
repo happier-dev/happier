@@ -7,7 +7,7 @@ import {
 
 const ACTION = {
     actionId: 'start', label: 'Start', enabled: true, appliesTo: ['other'],
-    presetId: null, workspaceMode: 'reference_only',
+    profileId: null, workspaceMode: 'reference_only',
     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
 } satisfies TriageActionV1;
 
@@ -40,7 +40,7 @@ describe('the Start split consumes the existing Agent and placement owners', () 
         expect(defaults).toMatchObject({ status: 'ready', agent: { label: 'Claude Code' }, machine: null });
         expect(readMachineDisplayName).not.toHaveBeenCalled();
 
-        const pinned = await readTriageEntrySessionStartTargetV1(host, { action: { ...ACTION, presetId: 'profile' } });
+        const pinned = await readTriageEntrySessionStartTargetV1(host, { action: { ...ACTION, profileId: 'profile' } });
         expect(pinned).toMatchObject({ status: 'ready', agent: { label: 'Claude Code' },
             machine: { label: 'Work laptop', executionTarget: { serverId: 'home-b', machineId: 'machine-b' } } });
         expect(readMachineDisplayName).toHaveBeenCalledWith({ serverId: 'home-b', machineId: 'machine-b' }, undefined);
@@ -49,7 +49,7 @@ describe('the Start split consumes the existing Agent and placement owners', () 
 
     it('keeps profile preference and unavailable Machine labels honest', async () => {
         const { host } = fixture({ preferred: 'backend:codex', machineAvailable: false });
-        expect(await readTriageEntrySessionStartTargetV1(host, { action: { ...ACTION, presetId: 'profile' } }))
+        expect(await readTriageEntrySessionStartTargetV1(host, { action: { ...ACTION, profileId: 'profile' } }))
             .toMatchObject({ status: 'ready', agent: { label: 'Codex' }, machine: null });
     });
 

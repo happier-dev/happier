@@ -872,7 +872,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         terminalRuntime: resolveReviewedTerminalRuntime(manifest.preparedAuthoring.authoring.terminal),
         startingMode: 'remote',
         permissionMode: manifest.preparedAuthoring.authoring.permissionMode,
-        presetId: manifest.preparedAuthoring.authoring.presetId,
+        profileId: manifest.preparedAuthoring.authoring.profileId,
         ...(manifest.preparedAuthoring.authoring.resumeSessionId
           ? { resume: manifest.preparedAuthoring.authoring.resumeSessionId }
           : {}),

@@ -120,11 +120,11 @@ describe('review.start selected source transcript', () => {
     let starts = 0;
     let workflowStarts = 0;
     let supportsTranscript = true;
-    const runProfileSourceCustody = { kind: 'managed', immutableGenerationId: 'native-cli-review', installSource: 'archive' } as const;
+    const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'native-cli-review', installSource: 'archive' } as const;
     const executor = createActionExecutor({
       reviewEnginesList: async () => ({
-        items: [{ ...engine('codex'), runProfileId: 'generic-review' }],
-        selectionItems: [{ ...engine('codex'), label: 'Native CLI review', runProfileId: 'native-cli-review',
+        items: [{ ...engine('codex'), profileId: 'generic-review' }],
+        selectionItems: [{ ...engine('codex'), label: 'Native CLI review', profileId: 'native-cli-review',
           capabilities: { structuredNarration: false, sessionTranscript: supportsTranscript } }],
       }),
       sessionTranscriptGet: async ({ sessionId }) => { reads++; return { ok: true, sessionId, items: [],
@@ -133,7 +133,7 @@ describe('review.start selected source transcript', () => {
       executionRunStart: async () => { starts++; return { runId: 'run' }; },
       workflowAction: async () => { workflowStarts++; return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }; },
     });
-    const reviewer = { kind: 'engine', engineId: 'codex', runProfileId: 'native-cli-review', runProfileSourceCustody, includeSessionTranscript: true } as const;
+    const reviewer = { kind: 'engine', engineId: 'codex', profileId: 'native-cli-review', profileSourceCustody, includeSessionTranscript: true } as const;
     const session = { kind: 'session', session: { serverId: 'home', sessionId: 'other-reviewer' } } as const;
     const input = { sessionId: 'review-session', scope: 'repository', cwd: '/repo', instructions: 'Review.',
       sourceSession: { serverId: 'home', sessionId: 'source' },

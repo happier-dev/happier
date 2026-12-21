@@ -99,7 +99,7 @@ it('keeps finite native cleanup and its credentials alive after host terminal re
         lease: { pluginId: 'acme.finite', pluginVersion: '1.0.0', agentId: 'acme.finite/agents/default',
             localAgentId: 'default', occurrenceId: 'cleanup-occurrence', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'finite-cleanup', scope: 'detached', backendId: 'acme.finite/agents/default',
-            permissionMode: 'read_only', start: { runProfileId: 'delegate' } },
+            permissionMode: 'read_only', start: { profileId: 'delegate' } },
         supportsResume: false,
     }), () => { effects.push('credentials released'); });
     await host.provisionRuntime({ initialPrompt: 'start' });
@@ -506,7 +506,7 @@ it.each([
         lease: { pluginId: 'acme.agent', pluginVersion: '1.0.0', agentId: 'acme.agent/default',
             localAgentId: 'default', occurrenceId: 'profile-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'profile-run', scope: 'detached', backendId: 'acme.agent/default', permissionMode: 'no_tools',
-            start: { intent, ...(profileId ? { runProfileId: profileId } : {}), runClass: 'bounded', retentionPolicy: 'ephemeral' } },
+            start: { intent, ...(profileId ? { profileId } : {}), runClass: 'bounded', retentionPolicy: 'ephemeral' } },
     });
     try {
         await host.provisionRuntime({ initialPrompt: 'Prepared host input' });
@@ -561,7 +561,7 @@ it.each(['finite', 'retained'] as const)('persists the corrected Pi artifact thr
         lease: { pluginId: 'acme.pi', pluginVersion: '1.0.0', agentId: 'acme.pi/default',
             localAgentId: 'default', occurrenceId: 'pi-artifact-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId, scope: 'session_owned' as const, backendId: 'acme.pi/default',
-            permissionMode: 'read_only', start: { intent: 'memory_hints' as const, runProfileId: 'memory-hints', runClass: 'bounded' as const,
+            permissionMode: 'read_only', start: { intent: 'memory_hints' as const, profileId: 'memory-hints', runClass: 'bounded' as const,
                 retentionPolicy: 'ephemeral' as const } },
         createSessionContext: ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) =>
             createVoiceSessionContextLease({ services, signal, async dispose() {} }),
@@ -1906,7 +1906,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'session_owned',
                 backendId: 'acme.voice/agents/default',
                 permissionMode: 'read_only',
-                start: Object.freeze({ runProfileId: 'acme.session/assistant' }),
+                start: Object.freeze({ profileId: 'acme.session/assistant' }),
             }),
             sessionCapabilities: VOICE_INTERACTION_SESSION_CAPABILITIES,
             createSessionContext,
@@ -2006,7 +2006,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'session_owned',
                 backendId: 'acme.session-run/default',
                 permissionMode: 'read_only',
-                start: Object.freeze({ runProfileId: 'default' }),
+                start: Object.freeze({ profileId: 'default' }),
             }),
             supportsResume: true,
             createSessionContext: ({ services, signal }) =>
@@ -2079,7 +2079,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'detached',
                 permissionMode: 'read_only',
                 start: Object.freeze({
-                    runProfileId: 'happier.review.deepsec/repository-security-audit',
+                    profileId: 'happier.review.deepsec/repository-security-audit',
                 }),
             }),
             supportsResume: false,
@@ -2159,7 +2159,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 backendId: 'acme.sample.agent',
                 permissionMode: 'read_only',
                 start: Object.freeze({
-                    runProfileId: 'review',
+                    profileId: 'review',
                     localInputId: 'workflow-input-1',
                     resultContract: { kind: 'text' as const },
                 }),
@@ -2264,7 +2264,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 agentId: 'codex',
                 agent: { backendMode: 'acp' },
             }),
-            start: Object.freeze({ runProfileId: 'delegate' }),
+            start: Object.freeze({ profileId: 'delegate' }),
             modelSelection,
             configuration,
             providerBinding,
@@ -2331,7 +2331,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             scope: 'detached',
             backendId: 'codex',
             permissionMode: 'default',
-            start: Object.freeze({ runProfileId: 'delegate' }),
+            start: Object.freeze({ profileId: 'delegate' }),
             revalidateProviderBeforeOpen,
             sanitizeProviderDiagnosticText: (value) => value,
         });
@@ -2389,7 +2389,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             scope: 'detached' as const,
             backendId: 'codex',
             permissionMode: 'default',
-            start: Object.freeze({ runProfileId: 'delegate' }),
+            start: Object.freeze({ profileId: 'delegate' }),
             revalidateProviderBeforeOpen: async () => ({ ok: true as const }),
             sanitizeProviderDiagnosticText,
             isolation: { env: {
@@ -2566,7 +2566,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             }),
             options: Object.freeze({
                 cwd: '/repo', runId: 'run-invalid-event', scope: 'detached', backendId: 'acme.finite/default',
-                permissionMode: 'read_only', start: Object.freeze({ runProfileId: 'default' }),
+                permissionMode: 'read_only', start: Object.freeze({ profileId: 'default' }),
             }),
             supportsResume: false,
         });
@@ -2623,7 +2623,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'detached',
                 backendId: 'acme.finite/agents/default',
                 permissionMode: 'read_only',
-                start: Object.freeze({ runProfileId: 'delegate' }),
+                start: Object.freeze({ profileId: 'delegate' }),
             }),
             supportsResume: false,
         });
@@ -2684,7 +2684,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'detached',
                 backendId: 'acme.sample.agent',
                 permissionMode: 'read_only',
-                start: Object.freeze({ runProfileId: 'review' }),
+                start: Object.freeze({ profileId: 'review' }),
             }),
             supportsResume: false,
         });
@@ -2757,7 +2757,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'detached',
                 backendId: 'acme.sample.agent',
                 permissionMode: 'read_only',
-                start: Object.freeze({ runProfileId: 'review' }),
+                start: Object.freeze({ profileId: 'review' }),
             }),
             supportsResume: false,
         });
@@ -2818,7 +2818,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'detached',
                 backendId: 'acme.sample.agent',
                 permissionMode: 'read_only',
-                start: Object.freeze({ runProfileId: 'review' }),
+                start: Object.freeze({ profileId: 'review' }),
             }),
             supportsResume: false,
         });
@@ -2875,7 +2875,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 backendId: 'acme.sample.agent',
                 permissionMode: 'read_only',
                 happierSessionId: 'happier-session-1',
-                start: Object.freeze({ runProfileId: 'review' }),
+                start: Object.freeze({ profileId: 'review' }),
             }),
             supportsResume: false,
         });

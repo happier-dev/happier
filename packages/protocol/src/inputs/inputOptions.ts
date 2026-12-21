@@ -166,7 +166,7 @@ export function readReviewNarratorOptions(value: unknown) {
     const costConsent = ReviewEngineListItemSchema.shape.costConsent.safeParse(item.costConsent);
     const readiness = ReviewEngineListItemSchema.shape.readiness.safeParse(item.readiness);
     const retentionPolicy = ExecutionRunRetentionPolicySchema.safeParse(item.retentionPolicy);
-    const runProfileSourceCustody = PluginSourceCustodyV1Schema.safeParse(item.runProfileSourceCustody);
+    const profileSourceCustody = PluginSourceCustodyV1Schema.safeParse(item.profileSourceCustody);
     return normalizeResolvedOptions([item]).map((option) => ({
       ...option,
       value: tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value,
@@ -175,8 +175,8 @@ export function readReviewNarratorOptions(value: unknown) {
       ...(retentionPolicy.success ? { retentionPolicy: retentionPolicy.data } : {}),
       ...(readiness.success && readiness.data ? { readiness: readiness.data } : {}),
       ...(typeof item.unavailableCode === 'string' ? { unavailableCode: item.unavailableCode } : {}),
-      ...(typeof item.runProfileId === 'string' ? { runProfileId: item.runProfileId } : {}),
-      ...(runProfileSourceCustody.success ? { runProfileSourceCustody: runProfileSourceCustody.data } : {}),
+      ...(typeof item.profileId === 'string' ? { profileId: item.profileId } : {}),
+      ...(profileSourceCustody.success ? { profileSourceCustody: profileSourceCustody.data } : {}),
     }));
   });
 }
@@ -950,7 +950,7 @@ export async function resolveInputOptions(params: Readonly<{
     ...(draftRuntimeDescriptor ? { runtimeDescriptorV1: draftRuntimeDescriptor } : {}),
     ...readRecord(input.probe),
     ...(directory ? { cwd: directory } : {}),
-    ...(hasOwn(input, 'presetId') && input.presetId != null ? { presetId: input.presetId } : {}),
+    ...(hasOwn(input, 'profileId') && input.profileId != null ? { profileId: input.profileId } : {}),
     ...(hasOwn(input, 'connectedServices') && input.connectedServices != null ? { connectedServices: input.connectedServices } : {}),
     ...(hasOwn(input, 'runtimeDescriptorV1') && input.runtimeDescriptorV1 != null ? { runtimeDescriptorV1: input.runtimeDescriptorV1 } : {}),
   });
@@ -1175,7 +1175,7 @@ export async function resolveInputOptions(params: Readonly<{
       machineId,
       agentId: selectionArgs.agentId,
       ...(directory ? { directory } : {}),
-      ...(hasOwn(input, 'presetId') ? { presetId: input.presetId } : {}),
+      ...(hasOwn(input, 'profileId') ? { profileId: input.profileId } : {}),
       ...(hasOwn(input, 'capabilitySelection') ? { capabilitySelection: selection.data } : {}),
     }, serverId ? { ...ctx, serverId } : ctx);
     if (!result.ok) return result;

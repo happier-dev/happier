@@ -98,7 +98,7 @@ describe('resolveTriageActionReferencesV1', () => {
             [actionId]: () => { throw new PluginError({ code: failure.codes[0], details: { requestId: failure.requestId } }); },
         });
         const result = await resolveTriageActionReferencesV1(host, {
-            presetId: reference === 'profile' ? 'reference-id' : null,
+            profileId: reference === 'profile' ? 'reference-id' : null,
             target: { promptInvocationId: reference === 'prompt' ? 'reference-id' : null },
         });
         expect(result).toEqual({ status: 'referenceUnavailable', reference, id: 'reference-id', failure });
@@ -135,7 +135,7 @@ describe('resolveTriageActionReferencesV1', () => {
 
         await resolveTriageActionReferencesV1(host, {
             actionId: 'review-auth',
-            presetId: null,
+            profileId: null,
             target: {
                 kind: 'agent',
                 promptInvocationId: 'invocation-1',
@@ -160,7 +160,7 @@ describe('resolveTriageActionReferencesV1', () => {
         });
 
         const resolved = await resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             target: { promptInvocationId: 'invocation-1' },
         });
 
@@ -168,7 +168,7 @@ describe('resolveTriageActionReferencesV1', () => {
             status: 'resolved',
             profile: {
                 status: 'read',
-                presetId: 'profile-1',
+                profileId: 'profile-1',
                 preferences: { placement: 'ask', checkout: 'create_worktree' },
             },
             prompt: { status: 'resolved', invocationId: 'invocation-1', text: 'Review this change.' },
@@ -183,7 +183,7 @@ describe('resolveTriageActionReferencesV1', () => {
         const { host, asked } = createHost({});
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: null,
+            profileId: null,
             target: { promptInvocationId: null },
         })).toEqual({ status: 'resolved' });
         // Nothing was asked, because nothing was configured.
@@ -203,7 +203,7 @@ describe('resolveTriageActionReferencesV1', () => {
         });
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-deleted',
+            profileId: 'profile-deleted',
             target: { promptInvocationId: 'invocation-1' },
         })).toEqual({
             status: 'referenceMissing',
@@ -222,7 +222,7 @@ describe('resolveTriageActionReferencesV1', () => {
         });
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             target: { promptInvocationId: null },
         })).toEqual({
             status: 'referenceUnavailable',
@@ -238,7 +238,7 @@ describe('resolveTriageActionReferencesV1', () => {
         });
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-2',
+            profileId: 'profile-2',
             target: { promptInvocationId: 'invocation-gone' },
         })).toEqual({
             status: 'referenceMissing',
@@ -253,7 +253,7 @@ describe('resolveTriageActionReferencesV1', () => {
         });
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: null,
+            profileId: null,
             target: { promptInvocationId: 'invocation-empty' },
         })).toEqual({
             status: 'referenceInvalid',
@@ -372,7 +372,7 @@ describe('a profile hidden by a newer schema', () => {
         });
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-future',
+            profileId: 'profile-future',
             target: { promptInvocationId: null },
         })).toEqual({
             status: 'referenceNotVisible',
@@ -396,7 +396,7 @@ describe('a profile absent from a bounded answer', () => {
         });
 
         expect(await resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-2',
+            profileId: 'profile-2',
             target: { promptInvocationId: null },
         })).toEqual({
             status: 'referenceNotVisible',
@@ -455,7 +455,7 @@ describe('readTriagePromptInvocationsV1', () => {
         };
 
         const pending = resolveTriageActionReferencesV1(host, {
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             target: { promptInvocationId: 'prompt-1', promptArgsText: 'arg' },
         });
         await Promise.resolve();
@@ -469,7 +469,7 @@ describe('readTriagePromptInvocationsV1', () => {
         resolvePrompt({ status: 'resolved', text: 'Resolved prompt text' });
         await expect(pending).resolves.toMatchObject({
             status: 'resolved',
-            profile: { presetId: 'profile-1' },
+            profile: { profileId: 'profile-1' },
             prompt: { text: 'Resolved prompt text' },
         });
     });

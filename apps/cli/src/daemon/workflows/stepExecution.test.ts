@@ -231,7 +231,7 @@ describe('Workflow Session step execution', () => {
       input: { text: '', references: [], attachments: [], values: [] },
       execution: { conversation: { kind: 'existing_session', sessionId, machineId: 'machine-1' },
         environmentVariables: { PREDECESSOR_RUN: 'literal value' }, providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'incoming-native' },
-        presetId: 'incoming-profile', acpSessionModeId: 'incoming-mode', transcriptStorage: 'persisted',
+        profileId: 'incoming-profile', acpSessionModeId: 'incoming-mode', transcriptStorage: 'persisted',
         terminal: { mode: 'plain' }, windowsRemoteSessionLaunchMode: 'windows_terminal', windowsTerminalWindowName: 'Incoming window',
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         connectedServices: { v: 2, bindingsByServiceId: {} },
@@ -242,7 +242,7 @@ describe('Workflow Session step execution', () => {
     })).resolves.toEqual({ kind: 'completed', result: '' });
     expect(ready).toEqual([{ kind: 'session_ready', sessionId }]);
     expect(machineRpc.callMachineRpc.mock.calls[0]?.[0]?.request).toMatchObject({ type: 'resume-session', sessionId,
-      resume: 'incoming-native', environmentVariables: { PREDECESSOR_RUN: 'literal value' }, presetId: 'incoming-profile',
+      resume: 'incoming-native', environmentVariables: { PREDECESSOR_RUN: 'literal value' }, profileId: 'incoming-profile',
       agentModeId: 'incoming-mode', transcriptStorage: 'persisted', terminal: { mode: 'plain' },
       windowsRemoteSessionLaunchMode: 'windows_terminal', windowsTerminalWindowName: 'Incoming window',
       capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },

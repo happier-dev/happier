@@ -2192,7 +2192,7 @@ describe('createHappierMcpServer real host admission', () => {
           execution: { machineId: 'target-machine', directory: { kind: 'path', path: '/repo' } },
           organization: { folderId: null, tagIds: [] },
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-          modelSelection: null, presetId: null, requestedPermissionMode: null,
+          modelSelection: null, profileId: null, requestedPermissionMode: null,
           agentModeId: null, configuration: null, connectedServices: null,
           capabilitySelection: null, transcriptStorage: null, terminal: null,
           agentSessionStartupInstructionsMarkerV1: null, checkout: null,

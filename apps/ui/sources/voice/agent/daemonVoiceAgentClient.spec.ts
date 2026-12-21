@@ -172,13 +172,13 @@ describe('DaemonVoiceAgentClient', () => {
     daemonAction.mockResolvedValueOnce({ ok: true, runId: 'run_persona', created: true });
     const { DaemonVoiceAgentClient } = await import('./daemonVoiceAgentClient');
     await expect(new DaemonVoiceAgentClient(voiceScope).start({
-      sessionId: 's1', agentSource: 'session', agentId: 'codex', presetId: '  account-persona  ',
+      sessionId: 's1', agentSource: 'session', agentId: 'codex', launchProfileId: '  account-persona  ',
       permissionIntent: 'read-only', idleTtlSeconds: 300, initialContext: 'ctx',
     })).resolves.toMatchObject({ voiceAgentId: 'run_persona' });
     const startRequest = admittedRunStart();
-    expect(startRequest?.presetId).toBe('account-persona');
+    expect(startRequest?.launchProfileId).toBe('account-persona');
     expect(startRequest?.profileId).toBeUndefined();
-    expect(startRequest?.runProfileSourceCustody).toBeUndefined();
+    expect(startRequest?.profileSourceCustody).toBeUndefined();
   });
   it('starts an inherited Voice choice through the signed Run Action', async () => {
     daemonAction.mockResolvedValue({ ok: true, runId: 'run_inherited', created: true });

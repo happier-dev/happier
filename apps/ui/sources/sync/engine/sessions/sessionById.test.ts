@@ -2780,7 +2780,7 @@ it('publishes acquired turns beside a newer admitted Session tuple in the real s
   const turns = SessionTurnsProjectionV1Schema.parse({ v: 1, sessionId: session.id,
     latestTurnId: 'native-turn-1', updatedAt: 1795404941916, turns: [{
       turnId: 'native-turn-1', agentId: 'claude', status: 'completed', initiator: 'user', workDepth: 0,
-      automationLifecycleFacts: { presetId: null, changedFiles: true },
+      automationLifecycleFacts: { launchProfileId: null, changedFiles: true },
       startedAt: 1795363985942, updatedAt: 1795363992588, terminalAt: 1795363992588,
       lastRuntimeIssue: null, transcriptAnchors: { startUserMessageSeq: 2, userMessageSeqs: [2],
         startSeqInclusive: 2, endSeqInclusive: 12, finalAssistantMessageSeq: 9 },

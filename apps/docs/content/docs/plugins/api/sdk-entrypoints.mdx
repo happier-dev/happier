@@ -556,24 +556,6 @@ not make the currently private package publicly available. Start with the
 [quickstart](/plugins/quickstart), then use the route map above for explicit
 types and the relevant concept guide for lifecycle and product behavior.
 
-## Start a Run with a Session preset
-
-When invoking `execution.run.start`, pass `presetId` for the Session setup
-and `runProfileId` for the Run profile. For example, include these fields in
-your Action input alongside its required target and prompt:
-
-```json
-{
-  "presetId": "read-only-review",
-  "runProfileId": "acme.review/review"
-}
-```
-
-Use IDs available to the requester on that Home. The Session preset supplies
-launch settings such as the Agent, model and permission mode. The Run profile
-selects the installed plugin's execution contribution. See the
-[host Action reference](/plugins/api/host-actions) for the full input.
-
 ## Present Action failures (0.3 development source)
 
 Use the host's localized failure copy from native or hosted-web plugin UI:

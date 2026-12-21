@@ -28,7 +28,7 @@ import { createAutomation } from "@/app/automations/automationCrudService";
 import nacl from "tweetnacl";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
-import { projectAutomationSessionLifecyclePresetId } from "@happier-dev/protocol/automations/automationSessionLifecycle";
+import { projectAutomationSessionLifecycleLaunchProfileId } from "@happier-dev/protocol/automations/automationSessionLifecycle";
 import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { applySessionTurnMutation, updateSessionMetadataEnvelopeTuple } from "@/app/session/sessionWriteService";
@@ -169,10 +169,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         try {
             const { machine, installationId, privateKey } = await createSessionStartMachine(account.id);
-            const presetId = "draft-parity-qa";
+            const profileId = "draft-parity-qa";
             const template = initialTrigger(machine.id).triggers[0]!.trigger;
             const subject = { kind: "machine", serverId: sessionStartServerId, machineId: machine.id } as const;
-            const filter = { v: 1, all: [{ op: "eq", field: "/presetId", value: presetId }] } as const;
+            const filter = { v: 1, all: [{ op: "eq", field: "/launchProfileId", value: profileId }] } as const;
             const triggers = [template, { ...template, subject }, { ...template, filter }, { ...template, subject, filter },
                 { ...template, filter, events: ["sessionArchived"] },
                 { ...template, filter, events: ["userActionRequired"] },
@@ -195,7 +195,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 const headers = { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "4",
                     [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({
                         ...(launch === "Home" ? { machineId: machine.id } : {}),
-                        profileDigest: projectAutomationSessionLifecyclePresetId(presetId),
+                        profileDigest: projectAutomationSessionLifecycleLaunchProfileId(profileId),
                     }),
                     ...(launch === "CLI" ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: machine.id, proof }) } : {}),
                 };
@@ -268,7 +268,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 const body = { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: "plain",
                     sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
                     ownerMetadata: { t: "plain" as const, v: { v: 1 as const } }, dataEncryptionKey: null };
-                const profileDigest = projectAutomationSessionLifecyclePresetId("draft-parity-qa");
+                const profileDigest = projectAutomationSessionLifecycleLaunchProfileId("draft-parity-qa");
                 const headers = { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "4",
                     [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ ...(isForeign ? { machineId: machine.id } : {}), profileDigest }),
                     ...(!isForeign ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: machine.id,

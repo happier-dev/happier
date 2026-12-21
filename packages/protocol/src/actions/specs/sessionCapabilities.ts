@@ -35,7 +35,7 @@ export const CapabilityApplyTimingPairV1Schema = lazyZodSchema(() => z.strictObj
 }));
 const skillsOutput = lazyZodSchema(() => z.strictObject({ items: z.array(CapabilitySkillPreviewItemV1Schema), plan: SessionSkillPlanV1Schema }));
 export const SpawnCapabilitiesPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: identity, directory: z.optional(SessionDirectoryPathIntentV1Schema), agentId: identity, projectKey: z.optional(identity), presetId: z.optional(identity),
+  machineId: identity, directory: z.optional(SessionDirectoryPathIntentV1Schema), agentId: identity, projectKey: z.optional(identity), profileId: z.optional(identity),
   sessionPlacement: z.optional(SessionInPlaceWorkspaceSelectionV1Schema),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
 }));

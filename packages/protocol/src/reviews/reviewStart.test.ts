@@ -149,12 +149,12 @@ describe('ReviewStartInputSchema', () => {
     const parsed = reviewStart.ReviewStartInputSchema.parse({
       reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
-      runProfileId: 'acme.plugin/review',
-      runProfileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation-7', installSource: 'archive' },
+      profileId: 'acme.plugin/review',
+      profileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation-7', installSource: 'archive' },
     });
 
-    expect(parsed.runProfileId).toBe('acme.plugin/review');
-    expect(parsed.runProfileSourceCustody).toEqual({
+    expect(parsed.profileId).toBe('acme.plugin/review');
+    expect(parsed.profileSourceCustody).toEqual({
       kind: 'managed', immutableGenerationId: 'generation-7', installSource: 'archive',
     });
   });
@@ -163,7 +163,7 @@ describe('ReviewStartInputSchema', () => {
     expect(reviewStart.ReviewStartInputSchema.safeParse({
       reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
-      runProfileId: 'acme.plugin/review',
+      profileId: 'acme.plugin/review',
     }).success).toBe(false);
   });
 
@@ -172,8 +172,8 @@ describe('ReviewStartInputSchema', () => {
       reviewers: [{ kind: 'engine', engineId: 'acme.review' }],
       instructions: 'Review.',
       runLocation: 'current_session',
-      runProfileId: 'acme.plugin/review',
-      runProfileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation-7', installSource: 'archive' },
+      profileId: 'acme.plugin/review',
+      profileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation-7', installSource: 'archive' },
     }).success).toBe(true);
   });
 

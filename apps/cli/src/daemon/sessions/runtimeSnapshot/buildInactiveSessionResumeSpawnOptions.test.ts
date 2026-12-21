@@ -131,7 +131,7 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
       execution: { machineId: 'machine-1', directory: { kind: 'path', path: '/work/project' } }, organization: { folderId: null, tagIds: [] },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: null, presetId: null, requestedPermissionMode: 'read-only', agentModeId: null,
+      modelSelection: null, profileId: null, requestedPermissionMode: 'read-only', agentModeId: null,
       configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
       terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null, checkoutCreationDraft,
     } });
@@ -145,7 +145,7 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
       execution: { machineId: 'machine-1', directory: { kind: 'managed' } }, organization: { folderId: null, tagIds: [] },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: null, presetId: null, requestedPermissionMode: 'read-only', agentModeId: null,
+      modelSelection: null, profileId: null, requestedPermissionMode: 'read-only', agentModeId: null,
       configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
       terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
     } });
@@ -223,7 +223,7 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
         },
         modelSelection: null,
-        presetId: 'profile-shared',
+        profileId: 'profile-shared',
         secretReferenceOverlay: {
           v: 1,
           bindings: {
@@ -265,7 +265,7 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
     expect(result).toMatchObject({
       sessionCreationTag,
       sessionCreationCorrespondence: correspondence,
-      presetId: 'profile-shared',
+      profileId: 'profile-shared',
       secretReferenceOverlay: correspondence.recipe.secretReferenceOverlay,
     });
     if (currentAgentId === 'acp:review-bot') {

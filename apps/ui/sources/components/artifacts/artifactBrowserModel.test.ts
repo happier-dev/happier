@@ -297,7 +297,7 @@ describe('artifactBrowserModel', () => {
         const prompt = artifact('p1', { kind: 'prompt_doc.v2', title: 'Code review' });
         const board = artifact('b1', { kind: 'work-board.v1', title: 'Q4 launch' });
         const workflow = artifact('w1', { kind: 'workflow-definition.v1', title: 'Morning triage' });
-        const profile = artifact('lp1', { kind: 'launch-profile.v1', title: 'Fast', presetId: 'profile-7' });
+        const profile = artifact('lp1', { kind: 'launch-profile.v1', title: 'Fast', profileId: 'profile-7' });
         const memory = artifact('m1', { kind: 'memory_doc.v1', title: 'Bot memory' });
         const approval = artifact('ap1', { kind: 'approval_request.v1', title: 'Approve deploy' });
         const draft = artifact('d1', { title: 'Draft' }, { draft: true });
@@ -308,7 +308,7 @@ describe('artifactBrowserModel', () => {
         expect(resolveArtifactOpenRoute(prompt)).toBe('/settings/prompts/docs/p1');
         expect(resolveArtifactOpenRoute(board)).toBe('/boards/b1');
         expect(resolveArtifactOpenRoute(workflow)).toBe('/workflows/w1');
-        expect(resolveArtifactOpenRoute(profile)).toBe('/settings/session-presets/profile-7');
+        expect(resolveArtifactOpenRoute(profile)).toBe('/settings/profiles/profile-7');
         expect(resolveArtifactOpenRoute(memory)).toBe('/settings/prompts/memory/m1');
         // A kind this host does not know is still an ordinary document, opened in the Artifacts view.
         expect(resolveArtifactOpenRoute(artifact('x1', { kind: 'published.v1', title: 'Report' }))).toBe('/artifacts/x1');
@@ -341,7 +341,7 @@ describe('artifactBrowserModel', () => {
             artifact('shared-prompt', { kind: 'prompt_doc.v2', title: 'Shared review' }, { access: 'view' }),
             artifact('board', { kind: 'work-board.v1', title: 'Q4 launch' }),
             artifact('role', { kind: 'role.v1', title: 'Reviewer' }),
-            artifact('profile', { kind: 'launch-profile.v1', title: 'Fast', presetId: 'profile-7' }),
+            artifact('profile', { kind: 'launch-profile.v1', title: 'Fast', profileId: 'profile-7' }),
             // A launch profile without its profile opens in the Artifacts view, so Artifacts is where it lives.
             artifact('orphan-profile', { kind: 'launch-profile.v1', title: 'Orphan' }),
             // Nothing lists memories (each opens as its own page), so Artifacts stays where they are found.
@@ -512,9 +512,9 @@ describe('artifactBrowserModel', () => {
 
     it('never previews a launch profile\'s stored envelope as document text', () => {
         const stored = JSON.stringify({ kind: 'launch-profile.v1', v: 2, profile: { id: 'p1', name: 'Fast reviewer' } });
-        expect(readArtifactPreview(artifact('lp', { kind: 'launch-profile.v1', title: 'Fast reviewer', presetId: 'p1', excerpt: stored.slice(0, 60) })))
+        expect(readArtifactPreview(artifact('lp', { kind: 'launch-profile.v1', title: 'Fast reviewer', profileId: 'p1', excerpt: stored.slice(0, 60) })))
             .toEqual({ kind: 'none' });
-        expect(readArtifactPreview(artifact('lp', { kind: 'launch-profile.v1', title: 'Fast reviewer', presetId: 'p1' }, { body: stored })))
+        expect(readArtifactPreview(artifact('lp', { kind: 'launch-profile.v1', title: 'Fast reviewer', profileId: 'p1' }, { body: stored })))
             .toEqual({ kind: 'none' });
     });
 });

@@ -33,7 +33,7 @@ function authoringDraft(overrides?: Partial<SessionAuthoringDraft>): SessionAuth
         displayText: 'Summarize the release notes',
         agentTarget: AGENT_TARGET,
         transcriptStorage: null,
-        presetId: null,
+        profileId: null,
         environmentVariables: null,
         resumeSessionId: null,
         permissionMode: 'default',

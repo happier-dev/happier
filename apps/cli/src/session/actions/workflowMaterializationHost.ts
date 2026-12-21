@@ -33,7 +33,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
   machineId?: string;
   agentTarget?: Parameters<typeof buildBackendTargetKeyV2>[0];
   sessionRoles?: RoleSelection['sessionRoles'];
-  presetId?: string | null;
+  profileId?: string | null;
   connectedServices?: RoleSelection['defaultConnectedServices'];
   modelId?: string;
   teamModelSelection?: AgentStartContextV1['baseline']['appliedTeamModelSelection'] | null;
@@ -43,7 +43,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
   const modelId = teamModelSelection?.ref.modelId ?? origin.modelId;
   return {
     sessionRoles: origin.sessionRoles,
-    ...(sameMachine && typeof origin.presetId === 'string' ? { defaultPresetId: origin.presetId } : {}),
+    ...(sameMachine && typeof origin.profileId === 'string' ? { defaultProfileId: origin.profileId } : {}),
     defaultConnectedServices: sameMachine ? origin.connectedServices : undefined,
     ...(teamModelSelection ? { defaultModelSelection: teamModelSelection } : {}),
     ...(origin.agentTarget ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(origin.agentTarget),
@@ -54,7 +54,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
 export function projectWorkflowConversationRoleSelection(origin: WorkflowSessionConversation, machineId: string): RoleSelection {
   return projectWorkflowOriginRoleSelection({
     machineId: origin.machineId, agentTarget: origin.agentTarget, sessionRoles: origin.sessionRoles,
-    presetId: origin.runtimeSelection?.presetId, connectedServices: origin.runtimeSelection?.connectedServices,
+    profileId: origin.runtimeSelection?.profileId, connectedServices: origin.runtimeSelection?.connectedServices,
     modelId: origin.runtimeSnapshot?.modelSelection?.value?.modelId,
     teamModelSelection: origin.runtimeSnapshot?.teamModelSelection,
   }, machineId);
@@ -207,10 +207,10 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
         },
       });
       let launchProfiles: ReturnType<typeof readAccountLaunchProfiles> | undefined;
-      const readLaunchProfile = async (presetId: string) => {
+      const readLaunchProfile = async (profileId: string) => {
         const { readAccountLaunchProfiles } = await import("@/settings/profiles/readProfilesFromAccountSettings");
         launchProfiles ??= readAccountLaunchProfiles(current.settings, params.credentials, target.signal, undefined, operation);
-        const matching = (await launchProfiles).visibleProfiles.filter((candidate) => candidate.id === presetId);
+        const matching = (await launchProfiles).visibleProfiles.filter((candidate) => candidate.id === profileId);
         return matching.length === 1 && matching[0]!.enabled !== false ? matching[0]! : null;
       };
       const materialization = await createWorkflowMaterializationHostV1({ ...params,
@@ -255,8 +255,8 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
             context: { surface: 'cli', signal: target.signal }, executionMachineId: target.machineId,
             serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl });
         },
-        readLaunchProfile: (presetId) => params.serverHttpBaseUrl
-          ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(presetId)) : readLaunchProfile(presetId),
+        readLaunchProfile: (profileId) => params.serverHttpBaseUrl
+          ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(profileId)) : readLaunchProfile(profileId),
       })(target);
       return { ...materialization, agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(current.settings) };
     };

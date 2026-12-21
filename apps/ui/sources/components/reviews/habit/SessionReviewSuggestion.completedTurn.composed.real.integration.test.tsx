@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol';
-import { projectAutomationSessionLifecyclePresetId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -25,7 +25,7 @@ import { parseStoredSessionTurns, type SessionTurnStoredRow } from '../../../../
 import { publishRuntimeTurnChangeSet, type RuntimeTranscriptProjectionSession } from '../../../../../cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { buildAcpAgentMessageEnvelope } from '../../../../../cli/src/api/session/acpMessageEnvelope';
 import { createSessionTurnLifecycle, type SessionTurnLifecycleMutationPort } from '../../../../../cli/src/agent/runtime/session/turn/lifecycle';
-import { buildReviewHabitTriggerRequest, readReviewHabitPreset } from './reviewHabit';
+import { buildReviewHabitTriggerRequest, readReviewHabitLaunchProfile } from './reviewHabit';
 import { SessionReviewSuggestion } from './SessionReviewSuggestion';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -41,8 +41,8 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
     const accountId = 'retained-suggestion-account';
     const sessionId = 'retained-suggestion-session';
     const machineId = 'retained-suggestion-machine';
-    const initialPresetId = 'first-profile';
-    const matchingPresetId = 'review-profile';
+    const initialProfileId = 'first-profile';
+    const matchingProfileId = 'review-profile';
     const serverId = await homes.addHome({
         name: 'Retained Suggestion', serverUrl: baseUrl, accountId, hostedEscrowEnabled: false,
     });
@@ -61,7 +61,7 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
     const startedAt = Date.now();
     let observedAt = startedAt;
     let latestTurnId: string | undefined;
-    let presetId = initialPresetId;
+    let profileId = initialProfileId;
     let eventSequence = 0;
     const changeFacts = new Map<string, boolean | null>();
 
@@ -103,7 +103,7 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
         });
     };
     const lifecycle = createSessionTurnLifecycle({
-        session: { sessionId, getMetadataSnapshot: () => ({ presetId }), enqueueSessionTurnMutation },
+        session: { sessionId, getMetadataSnapshot: () => ({ profileId }), enqueueSessionTurnMutation },
     });
     const observe = async (kind: 'turn-start' | 'turn-complete', turnId: string) => {
         lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventSchema.parse({
@@ -166,7 +166,7 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
         expect(storage.getState().sessions[sessionId]?.sessionTurns?.turns.find(turn => turn.turnId === turnId)).toMatchObject({
             turnId, status, ...(changedFiles === undefined ? {} : {
                 automationLifecycleFacts: {
-                    changedFiles, presetId: projectAutomationSessionLifecyclePresetId(presetId),
+                    changedFiles, launchProfileId: projectAutomationSessionLifecycleLaunchProfileId(profileId),
                 },
             }),
         });
@@ -186,11 +186,11 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
         connection = await restoreServerAccountForTest({ serverUrl: baseUrl, accountId, request });
         await sync.awaitBootstrapForegroundAcquisition();
         await hydrate('latest-clean', 'completed', false);
-        for (const [habitPresetId, enabled] of [
-            ['other-profile', true], [initialPresetId, false], [matchingPresetId, true],
+        for (const [launchProfileId, enabled] of [
+            ['other-profile', true], [initialProfileId, false], [matchingProfileId, true],
         ] as const) {
             const input = buildReviewHabitTriggerRequest({
-                kind: 'account', project: { machineId, directory: '/repo' }, presetId: habitPresetId,
+                kind: 'account', project: { machineId, directory: '/repo' }, launchProfileId,
             }, [{ kind: 'engine', engineId: 'claude' }]);
             if (!input) throw new Error('Expected the authored Account Habit');
             const saved = await addWorkflowTrigger({ ...input, trigger: { ...input.trigger, enabled } });
@@ -198,7 +198,7 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
             expect(reopened?.automationId).toBe(saved.set.automationId);
             const trigger = reopened?.triggers.find(item => item.id === saved.triggerId);
             expect(trigger).toMatchObject({ kind: 'sessionLifecycle', enabled });
-            expect(trigger?.kind === 'sessionLifecycle' && readReviewHabitPreset(trigger.filter)).toBe(habitPresetId);
+            expect(trigger?.kind === 'sessionLifecycle' && readReviewHabitLaunchProfile(trigger.filter)).toBe(launchProfileId);
         }
         const start = homes.requests.length;
         const startingHabitReads = habitReads;
@@ -223,14 +223,14 @@ it('reads a changed-turn Review suggestion on reveal and hides it for an enabled
         console.info('retained_session_review_suggestion_completed_turn_cost', { hidden, revealed });
         expect({ hidden, total }).toEqual({ hidden: { reviews: 0, habits: 0 }, total: { reviews: 1, habits: 2 } });
 
-        presetId = matchingPresetId;
+        profileId = matchingProfileId;
         await observe('turn-start', 'matching-profile');
         await complete('matching-profile', 'src/matching.ts');
         await act(async () => { await hydrate('matching-profile', 'completed', true); });
         await flushHookEffects();
         expect(screen.findHostByTestId('session-review-suggestion')).toBeNull();
 
-        presetId = initialPresetId;
+        profileId = initialProfileId;
         await observe('turn-start', 'nonmatching-profile');
         await complete('nonmatching-profile', 'src/nonmatching.ts');
         await act(async () => { await hydrate('nonmatching-profile', 'completed', true); });

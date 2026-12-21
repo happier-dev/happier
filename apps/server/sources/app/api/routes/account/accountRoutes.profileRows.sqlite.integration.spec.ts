@@ -263,7 +263,7 @@ describe('Account Profile rows (SQLite)', () => {
             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
         const profile = { ...record.definition.profile, id };
         const content = { kind: 'launch-profile.v1', profile, secretBindings: {} };
-        const artifactHeader = { kind: 'launch-profile.v1', presetId: id, name: profile.name };
+        const artifactHeader = { kind: 'launch-profile.v1', profileId: id, name: profile.name };
         try {
             const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {
                 id: artifactId, header: encodePlainArtifactStoredContent(artifactHeader),
@@ -609,7 +609,7 @@ describe('Account Profile rows (SQLite)', () => {
                         revision: { headerVersion: resource.headerVersion, bodyVersion: resource.bodyVersion } };
                 },
             } });
-            await expect(publisher.publish({ presetId: retained.id })).resolves.toEqual({ artifactId: publishedId });
+            await expect(publisher.publish({ profileId: retained.id })).resolves.toEqual({ artifactId: publishedId });
             expect(await readRecord(retained.id)).toEqual({ record: { ...retained, definition: { kind: 'artifact', artifactId: publishedId } }, revision: 1 });
             const published = await app.inject({ method: 'GET', url: `/v1/artifacts/${publishedId}`, headers });
             const resource = published.json<{ header: string; body: string }>();
@@ -619,7 +619,7 @@ describe('Account Profile rows (SQLite)', () => {
             expect(opened).toMatchObject({ profile: { id: retained.id, environmentVariables: [] }, secretBindings: {} });
             expect(opened).not.toHaveProperty('promptStack');
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion).toBe(0);
-            expect(await publisher.publish({ presetId: retained.id })).toEqual({ artifactId: publishedId });
+            expect(await publisher.publish({ profileId: retained.id })).toEqual({ artifactId: publishedId });
         } finally { await app.close(); }
     });
 });

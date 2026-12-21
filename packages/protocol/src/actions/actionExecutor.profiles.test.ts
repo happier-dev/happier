@@ -59,7 +59,7 @@ async function artifactEditStore() {
   let storedBody = JSON.stringify({ kind: 'launch-profile.v1', profile: currentProfile, secretBindings: {} });
   let capturedRevision: unknown;
   const resource: ArtifactSharingResourceV1 = { artifactId: 'published-artifact', access: 'edit', revision: openedRevision,
-    header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
+    header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
     body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }) };
   const openedArtifacts = new Map([[resource.artifactId, resource]]);
   const store = catalogStore(openedArtifacts, async input => {
@@ -92,9 +92,9 @@ describe('Profile entity Actions', () => {
         deliveryMode: 'brokered' },
     } as const;
     const profile = { ...authored, preferredAgentTargetKey: preferredModelSelection.ref.agentTargetKey, preferredModelSelection };
-    expect(await executor.execute('session_presets.create', { profile, expectedRevision: 'absent' }, context))
+    expect(await executor.execute('launch_profiles.create', { profile, expectedRevision: 'absent' }, context))
       .toMatchObject({ ok: true, result: { status: 'updated', id: profile.id } });
-    expect(await executor.execute('session_presets.read', { id: profile.id }, context))
+    expect(await executor.execute('launch_profiles.read', { id: profile.id }, context))
       .toMatchObject({ ok: true, result: { profile: { preferredModelSelection } } });
   });
 
@@ -108,13 +108,13 @@ describe('Profile entity Actions', () => {
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }),
     });
-    await expect(executor.execute('action.spec.get', { id: 'session_presets.prompt_stack.update' }, context))
+    await expect(executor.execute('action.spec.get', { id: 'launch_profiles.prompt_stack.update' }, context))
       .resolves.toMatchObject({ ok: false, details: { issues: [{ code: 'unknown_action', path: ['id'] }] } });
     const stack = [{ id: 'doc', enabled: true, placement: 'system_append', ref: { kind: 'doc', artifactId: 'guide' } }];
-    await expect(executor.execute('session_presets.save', { id: authored.id, expectedRevision: 4,
+    await expect(executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: 4,
       profile: { ...authored, promptStack: stack } }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-    await expect(executor.execute('session_presets.save', { id: authored.id, expectedRevision: 4,
+    await expect(executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: 4,
       profile: authored, skillSeeds: ['lint'] }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(store.rows.get(authored.id)).toEqual({ record, revision: 4 });
@@ -131,15 +131,15 @@ describe('Profile entity Actions', () => {
     store.rows.set(id, { record, revision: 7 });
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
-    expect(await executor.execute('session_presets.save', { id, expectedRevision: 7, profile }, context))
+    expect(await executor.execute('launch_profiles.save', { id, expectedRevision: 7, profile }, context))
       .toEqual({ ok: true, result: { status: 'updated', id, revision: 8 } });
     const expected = { ...record, definition: { kind: 'inline', profile } };
     expect(store.rows.get(id)).toEqual({ record: expected, revision: 8 });
     expect(store.writes).toEqual([{ record: expected, expectedRevision: 7, operation: 'update' }]);
-    expect(await executor.execute('session_presets.create', { profile, expectedRevision: 'absent' }, context))
+    expect(await executor.execute('launch_profiles.create', { profile, expectedRevision: 'absent' }, context))
       .toMatchObject({ ok: false });
     const unknownId = ` ${'unknown-converted-'.repeat(20)} `;
-    const refused = await executor.execute('session_presets.save', { id: unknownId, expectedRevision: 7,
+    const refused = await executor.execute('launch_profiles.save', { id: unknownId, expectedRevision: 7,
       profile: { ...profile, id: unknownId } }, context);
     expect(refused.ok).toBe(true);
     if (!refused.ok) throw new Error('Existing-save ingress incorrectly refused retained identity before the owner');
@@ -161,18 +161,18 @@ describe('Profile entity Actions', () => {
     });
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations }) });
-    const result = await executor.execute('session_presets.read', { id: builtin.id }, context);
+    const result = await executor.execute('launch_profiles.read', { id: builtin.id }, context);
     expect(result).toMatchObject({ ok: true, result: { status: 'present', profile: AiLaunchProfileV1Schema.parse(builtin), location: { kind: 'builtin' } } });
     if (!result.ok) throw new Error('Builtin read failed');
     expect(result.result).not.toHaveProperty('record');
     expect(result.result).not.toHaveProperty('revision');
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].safeParse(result.result).success).toBe(true);
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(result.result).success).toBe(true);
   });
 
   it('attaches private secret references only for actual current builtins and visible granted Profiles', async () => {
     const profile = { ...authored, id: 'granted-profile', name: 'Granted' };
     const artifact: ArtifactSharingResourceV1 = { artifactId: 'artifact-granted',
-      header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
+      header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'view',
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const store = catalogStore(new Map([[artifact.artifactId, artifact]]));
@@ -182,12 +182,12 @@ describe('Profile entity Actions', () => {
     const input = { expectedRevision: 'absent', envName: 'TOKEN',
       selection: { kind: 'resource', resourceId: 'resource-a', expectedResourceRevision: 7 } };
     for (const id of ['unknown-profile', 'anthropic']) {
-      expect(await executor.execute('session_presets.secrets.select', { ...input, id }, context))
+      expect(await executor.execute('launch_profiles.secrets.select', { ...input, id }, context))
         .toMatchObject({ ok: true, result: { status: 'invalid', reason: 'profile-not-found', id } });
     }
     expect(store.rows.size).toBe(0);
     expect(store.writes).toEqual([]);
-    expect(await executor.execute('session_presets.secrets.select', { ...input, id: 'azure-openai' }, context))
+    expect(await executor.execute('launch_profiles.secrets.select', { ...input, id: 'azure-openai' }, context))
       .toMatchObject({ ok: true, result: { status: 'updated', id: 'azure-openai' } });
     expect(store.rows.get('azure-openai')?.record).toMatchObject({
       definition: { kind: 'legacy', profile: { id: 'azure-openai' } },
@@ -195,7 +195,7 @@ describe('Profile entity Actions', () => {
     });
     expect(store.writes[0]).toMatchObject({ operation: 'attach-builtin', expectedRevision: 'absent',
       savedSecretRevisions: [{ resourceId: 'resource-a', expectedRevision: 7 }] });
-    expect(await executor.execute('session_presets.secrets.select', { ...input, id: profile.id }, context))
+    expect(await executor.execute('launch_profiles.secrets.select', { ...input, id: profile.id }, context))
       .toMatchObject({ ok: true, result: { status: 'updated', id: profile.id } });
     expect(store.rows.get(profile.id)?.record).toMatchObject({
       definition: { kind: 'artifact', artifactId: artifact.artifactId },
@@ -208,7 +208,7 @@ describe('Profile entity Actions', () => {
   it('refuses an Artifact body edit when only the private membership revision was captured', async () => {
     const store = await artifactEditStore();
     const before = store.storedBody();
-    expect(await store.executor.execute('session_presets.save', { id: store.profile.id, expectedRevision: 0,
+    expect(await store.executor.execute('launch_profiles.save', { id: store.profile.id, expectedRevision: 0,
       profile: { ...store.profile, name: 'Edited' } }, context))
       .toMatchObject({ ok: true, result: { status: 'unavailable' } });
     expect(store.storedBody()).toBe(before);
@@ -218,13 +218,13 @@ describe('Profile entity Actions', () => {
     const store = await artifactEditStore();
     const before = store.storedBody();
     const profile = { ...store.profile, name: 'Edited' };
-    expect(await store.executor.execute('session_presets.save', { id: profile.id, expectedRevision: 0,
+    expect(await store.executor.execute('launch_profiles.save', { id: profile.id, expectedRevision: 0,
       expectedArtifactRevision: store.openedRevision, profile }, context))
       .toMatchObject({ ok: true, result: { status: 'conflict' } });
     expect(store.storedBody()).toBe(before);
     expect(store.capturedRevision()).toEqual(store.openedRevision);
     store.refreshOpenedResource();
-    expect(await store.executor.execute('session_presets.save', { id: profile.id, expectedRevision: 0,
+    expect(await store.executor.execute('launch_profiles.save', { id: profile.id, expectedRevision: 0,
       expectedArtifactRevision: store.currentRevision, profile: { ...store.currentProfile, name: 'Edited' } }, context))
       .toMatchObject({ ok: true, result: { status: 'updated' } });
     expect(store.capturedRevision()).toEqual(store.currentRevision);
@@ -235,42 +235,42 @@ describe('Profile entity Actions', () => {
   it('finds a granted Profile without manufacturing a private membership or row revision', async () => {
     const profile = { ...authored, id: 'granted', name: 'Granted' };
     const artifact: ArtifactSharingResourceV1 = { artifactId: 'artifact-granted',
-      header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
+      header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'view',
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const store = catalogStore(new Map([[artifact.artifactId, artifact]]));
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
-    const result = await executor.execute('session_presets.search', { query: 'grant' }, context);
+    const result = await executor.execute('launch_profiles.search', { query: 'grant' }, context);
     expect(result).toEqual({ ok: true, result: { status: 'listed', complete: true, records: [], profiles: [{
       profile: mapAiLaunchProfileToListItemV1(profile, { agentIds: ['codex'] }),
       location: { kind: 'artifact', artifactId: artifact.artifactId, headerVersion: 2, bodyVersion: 3 },
     }] } });
     if (!result.ok) throw new Error('Search failed');
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.search'].safeParse(result.result).success).toBe(true);
-    const read = await executor.execute('session_presets.read', { id: profile.id }, context);
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.search'].safeParse(result.result).success).toBe(true);
+    const read = await executor.execute('launch_profiles.read', { id: profile.id }, context);
     expect(read).toMatchObject({ ok: true, result: { status: 'present',
       profile: { ...profile, artifactId: artifact.artifactId, shared: true, viewOnly: true, revision: artifact.revision },
       location: { kind: 'artifact', artifactId: artifact.artifactId, ...artifact.revision, access: artifact.access } } });
     if (!read.ok) throw new Error('Granted Profile read failed');
     expect(read.result).not.toHaveProperty('record');
     expect(read.result).not.toHaveProperty('revision');
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].safeParse(read.result).success).toBe(true);
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(read.result).success).toBe(true);
     expect(store.rows.size).toBe(0);
     expect(store.writes).toEqual([]);
   });
 
   it('recognizes the Profile edit contract and refuses an unsupported editor host truthfully', async () => {
     const executor = createActionExecutor({  });
-    await expect(executor.execute('session_presets.edit' as ActionId, { id: 'profile-1', expectedRevision: 1 },
+    await expect(executor.execute('launch_profiles.edit' as ActionId, { id: 'profile-1', expectedRevision: 1 },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 
   it('requires approval for publication and credential/reference mutations', () => {
-    expect(getActionSpec('session_presets.publish').safety).toBe('danger');
-    for (const id of ['session_presets.delete', 'session_presets.secrets.select', 'session_presets.legacy.convert',
-      'session_presets.legacy.resolve_conflict'] as const) {
+    expect(getActionSpec('launch_profiles.publish').safety).toBe('danger');
+    for (const id of ['launch_profiles.delete', 'launch_profiles.secrets.select', 'launch_profiles.legacy.convert',
+      'launch_profiles.legacy.resolve_conflict'] as const) {
       expect(getActionSpec(id as ActionId).safety).toBe('danger');
       expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
         context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
@@ -283,20 +283,20 @@ describe('Profile entity Actions', () => {
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations: fromAction.operations }) });
     const expected = await fromEditor.operations.save({ profile: authored });
-    expect(await executor.execute('session_presets.create', { profile: authored, expectedRevision: 'absent' }, context))
+    expect(await executor.execute('launch_profiles.create', { profile: authored, expectedRevision: 'absent' }, context))
       .toEqual({ ok: true, result: expected });
     expect([...fromAction.rows.values()]).toEqual([...fromEditor.rows.values()]);
 
     const profile = { ...authored, name: 'Edited', updatedAt: 2 };
     const saved = await fromEditor.operations.save({ profile, expectedRevision: 0 });
-    expect(await executor.execute('session_presets.save', { id: profile.id, profile, expectedRevision: 0 }, context))
+    expect(await executor.execute('launch_profiles.save', { id: profile.id, profile, expectedRevision: 0 }, context))
       .toEqual({ ok: true, result: saved });
     expect([...fromAction.rows.values()]).toEqual([...fromEditor.rows.values()]);
-    expect(await executor.execute('session_presets.save', { id: profile.id,
+    expect(await executor.execute('launch_profiles.save', { id: profile.id,
       profile: { ...profile, name: 'Stale' }, expectedRevision: 0 }, context))
       .toMatchObject({ ok: true, result: { status: 'conflict', id: profile.id, revision: 1 } });
     expect(fromAction.rows.get(profile.id)?.record.definition).toEqual({ kind: 'inline', profile });
-    expect(await executor.execute('session_presets.create', { profile: authored, expectedRevision: 'absent' }, context))
+    expect(await executor.execute('launch_profiles.create', { profile: authored, expectedRevision: 'absent' }, context))
       .toMatchObject({ ok: true, result: { status: 'conflict', id: profile.id, revision: 1 } });
   });
 
@@ -306,22 +306,22 @@ describe('Profile entity Actions', () => {
     const executor = createActionExecutor({
       presentUserActionConfirmation: async () => true,
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
-    const read = await executor.execute('session_presets.read', { id: authored.id }, context);
+    const read = await executor.execute('launch_profiles.read', { id: authored.id }, context);
     expect(read).toMatchObject({ ok: true, result: { status: 'present', revision: 0, record: { id: authored.id },
       profile: { ...authored, enabled: true, promptStack: [], secretBindings: {}, profileRecordRevision: 0 },
       location: { kind: 'account_row', revision: 0 } } });
     if (!read.ok) throw new Error('Private Profile read failed');
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].safeParse(read.result).success).toBe(true);
-    expect(await executor.execute('session_presets.search', { query: 'priv' }, context))
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(read.result).success).toBe(true);
+    expect(await executor.execute('launch_profiles.search', { query: 'priv' }, context))
       .toMatchObject({ ok: true, result: { status: 'listed', complete: true, records: [{ revision: 0 }] } });
-    await executor.execute('session_presets.enabled.set', { id: authored.id, expectedRevision: 0, enabled: false }, context);
+    await executor.execute('launch_profiles.enabled.set', { id: authored.id, expectedRevision: 0, enabled: false }, context);
     expect(store.rows.get(authored.id)?.record.enabled).toBe(false);
-    expect(await executor.execute('session_presets.duplicate', { id: authored.id, expectedRevision: 1,
+    expect(await executor.execute('launch_profiles.duplicate', { id: authored.id, expectedRevision: 1,
       newProfileId: 'copy-1', name: 'Copy', now: 3 }, context))
       .toMatchObject({ ok: true, result: { status: 'updated', id: 'copy-1' } });
     expect(store.rows.get('copy-1')?.record).toMatchObject({ id: 'copy-1', enabled: false,
       definition: { kind: 'inline', profile: { id: 'copy-1', name: 'Copy' } } });
-    await executor.execute('session_presets.delete', { id: authored.id, expectedRevision: 1 }, context);
+    await executor.execute('launch_profiles.delete', { id: authored.id, expectedRevision: 1 }, context);
     expect([...store.rows.keys()]).toEqual(['copy-1']);
   });
 
@@ -329,15 +329,15 @@ describe('Profile entity Actions', () => {
     const store = catalogStore();
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
-    expect(getActionSpec('session_presets.secrets.select').inputSchema.safeParse({ id: authored.id,
+    expect(getActionSpec('launch_profiles.secrets.select').inputSchema.safeParse({ id: authored.id,
       expectedRevision: 0, envName: 'API_KEY', selection: { kind: 'resource', resourceId: 'saved-secret:secret-1',
         expectedResourceRevision: 1 } }).success).toBe(true);
-    expect(await executor.execute('session_presets.secrets.select', { id: authored.id, expectedRevision: 0,
+    expect(await executor.execute('launch_profiles.secrets.select', { id: authored.id, expectedRevision: 0,
       envName: 'API_KEY', selection: { kind: 'resource', resourceId: 'saved-secret:secret-1',
         expectedResourceRevision: 1, value: 'credential-must-not-cross' } }, context)).toMatchObject({ ok: false });
-    expect(await executor.execute('session_presets.save', { operation: 'save', payload: {} }, context))
+    expect(await executor.execute('launch_profiles.save', { operation: 'save', payload: {} }, context))
       .toMatchObject({ ok: false });
-    expect(await executor.execute('session_presets.save', { id: authored.id, expectedRevision: 0,
+    expect(await executor.execute('launch_profiles.save', { id: authored.id, expectedRevision: 0,
       profile: { ...authored, v: authored.v + 1 } }, context)).toMatchObject({ ok: false });
     expect(store.rows.size).toBe(0);
   });
@@ -350,9 +350,9 @@ describe('Profile entity Actions', () => {
       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
       observeActionExecution: async observation => { observations.push(observation); } });
     const profile = { ...authored, extraEnvironmentVariables: [{ name: 'PRIVATE_CONFIG', value: 'PRIVATE_PROFILE_SENTINEL' }] };
-    expect(await executor.execute('session_presets.create', { profile, expectedRevision: 'absent' }, context))
+    expect(await executor.execute('launch_profiles.create', { profile, expectedRevision: 'absent' }, context))
       .toMatchObject({ ok: true, result: { status: 'updated' } });
-    expect(await executor.execute('session_presets.read', { id: profile.id }, context))
+    expect(await executor.execute('launch_profiles.read', { id: profile.id }, context))
       .toMatchObject({ ok: true, result: { status: 'present', record: { definition: { profile } } } });
     expect(observations.length).toBeGreaterThan(0);
     expect(JSON.stringify(observations)).not.toContain('PRIVATE_PROFILE_SENTINEL');

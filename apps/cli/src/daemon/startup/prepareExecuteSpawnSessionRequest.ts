@@ -97,7 +97,7 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     | 'sessionCreationCorrespondence'
     | 'sessionId'
     | 'existingSessionId'
-    | 'presetId'
+    | 'profileId'
     | 'permissionMode'
     | 'permissionModeUpdatedAt'
     | 'agentModeId'
@@ -147,9 +147,9 @@ export async function prepareExecuteSpawnSessionRequest(
 ): Promise<PreparedExecuteSpawnSessionRequest | SpawnSessionResult> {
     const requested = params.request.options;
     const hostPreset = requested.spawnActionContext?.admittedPresetSecretBindingsV1;
-    if (requested.presetId && !readNonBlankOpaqueIdentifier(requested.existingSessionId)
+    if (requested.profileId && !readNonBlankOpaqueIdentifier(requested.existingSessionId)
         && !requested.nativeForkSource && !(requested.resume && requested.spawnActionContext) && !hostPreset
-        && params.request.admittedScopedProfile?.id !== requested.presetId) {
+        && params.request.admittedScopedProfile?.id !== requested.profileId) {
         return projectSpawnValidationFailure('invalid_params', 'A fresh Preset start requires Session start admission.');
     }
     let options = requested;
@@ -175,7 +175,7 @@ export async function prepareExecuteSpawnSessionRequest(
         hasMachineId: typeof options.machineId === 'string' && options.machineId.trim().length > 0,
         hasBackendTarget: options.backendTarget !== undefined,
         hasAgentTarget: options.agentTarget !== undefined,
-        hasProfileId: typeof options.presetId === 'string' && options.presetId.trim().length > 0,
+        hasProfileId: typeof options.profileId === 'string' && options.profileId.trim().length > 0,
         hasInitialTranscriptAfterSeq: typeof options.initialTranscriptAfterSeq === 'number',
         hasResume: typeof options.resume === 'string' && options.resume.trim().length > 0,
         hasWindowsRemoteSessionLaunchMode: options.windowsRemoteSessionLaunchMode !== undefined,
@@ -435,7 +435,7 @@ export async function prepareExecuteSpawnSessionRequest(
         ...(sessionCreationTag ? { sessionCreationTag } : {}),
         sessionId,
         existingSessionId,
-        presetId: runtimeOptions.presetId,
+        profileId: runtimeOptions.profileId,
         ...(restored?.retainedPresetLaunch ? { retainedPresetLaunch: restored.retainedPresetLaunch } : {}),
         ...(admittedPreset ? { admittedPreset } : {}),
         ...(runtimeOptions.sessionCreationCorrespondence ? { sessionCreationCorrespondence: runtimeOptions.sessionCreationCorrespondence } : {}),

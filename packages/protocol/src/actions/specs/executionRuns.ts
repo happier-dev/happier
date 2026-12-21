@@ -40,7 +40,7 @@ export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendT
 
 export const IntentStartCommonSchema = lazyZodSchema(() => z.looseObject({
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  launchProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),
   backendTargetKeys: z.array(BackendTargetKeyInputSchema).check(z.minLength(1)),
   instructions: z.string().check(z.trim(), z.minLength(1)),

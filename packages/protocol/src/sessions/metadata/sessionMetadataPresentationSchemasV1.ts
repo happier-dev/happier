@@ -20,7 +20,7 @@ export const SessionOwnerWorkspaceV1Schema = lazyZodSchema(() => z.strictObject(
   name: z.optional(OptionalOwnerStringSchema),
   os: z.optional(OptionalOwnerStringSchema),
   machineId: z.optional(OptionalOwnerIdentifierSchema),
-  presetId: z.optional(OptionalOwnerIdentifierSchema),
+  profileId: z.optional(OptionalOwnerIdentifierSchema),
   homeDir: z.optional(OptionalOwnerStringSchema),
   happyHomeDir: z.optional(OptionalOwnerStringSchema),
   happyLibDir: z.optional(OptionalOwnerStringSchema),

@@ -353,7 +353,7 @@ function mountDoc(sec) {
 
 /* ── Your library: the Artifacts browser ───────────────────────────────────────────────────────
    Mirrors ArtifactsBrowserScreen + artifactKindPresentation + artifactsBrowserTranslations: "Search artifacts"
-   (titles), Kind (Documents & files · All kinds · Boards · Widgets · Prompts · Workflows · Roles · Session presets ·
+   (titles), Kind (Documents & files · All kinds · Boards · Widgets · Prompts · Workflows · Roles · Launch profiles ·
    Memory), Source (Saved by you · Shared with you), Grid | List | Folders, cards that show the thing itself, and
    the opened artifact beside the list on wide screens (its own page on a phone) with Edit · History · Share.
    Provenance labels: "Saved by you", "Shared with you", "From <file>", "Saved by agent session". Folders are
@@ -370,7 +370,7 @@ const K = {
   workflow: ['Workflow', '<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="12" r="2.2"/><path d="M8.2 6H12a2 2 0 0 1 2 2v2.4M8.2 18H12a2 2 0 0 0 2-2v-2.4M14 12h1.8"/>'],
   role: ['Role', '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c.6-3.4 3-5.4 6-5.4s5.4 2 6 5.4"/><path d="M16 4.8a3.2 3.2 0 0 1 0 6.4M18 14.8c1.6.7 2.6 2.4 3 5.2"/>'],
   memory: ['Memory', '<path d="M7 3.5h10v17l-5-3.6-5 3.6z"/>'],
-  launch: ['Session preset', '<circle cx="12" cy="8" r="3.4"/><path d="M5 20.5c.8-3.8 3.6-6 7-6s6.2 2.2 7 6"/>'],
+  launch: ['Launch profile', '<circle cx="12" cy="8" r="3.4"/><path d="M5 20.5c.8-3.8 3.6-6 7-6s6.2 2.2 7 6"/>'],
 };
 const kIcon = (k, s = 15) => SVG(K[k][1], s, 1.7);
 // Documents & files is the browser's home filter; the rest are its Kind choices.
@@ -382,7 +382,7 @@ const LIB_KINDS = [
   ['prompt', 'Prompts'],
   ['workflow', 'Workflows'],
   ['role', 'Roles'],
-  ['launch', 'Session presets'],
+  ['launch', 'Launch profiles'],
   ['memory', 'Memory'],
 ];
 const HOME_KINDS = ['document', 'code', 'pdf', 'image', 'memory'];
@@ -400,7 +400,7 @@ const LIB = [
   { id: 'mem', k: 'memory', t: 'Payments conventions', src: 'you', prov: 'Saved by agent session', when: 'Last week', size: '4 KB', folder: 'Payments' },
   { id: 'lp', k: 'launch', t: 'Codex on build-vps', src: 'you', prov: 'Saved by you', when: '2 weeks ago', size: '1 KB', folder: null },
 ];
-const OPEN_LABEL = { prompt: 'Open prompt', workflow: 'Open workflow', role: 'Open role', launch: 'Open Session preset', memory: 'Open memory', board: 'Open board', widget: 'Open widget' };
+const OPEN_LABEL = { prompt: 'Open prompt', workflow: 'Open workflow', role: 'Open role', launch: 'Open launch profile', memory: 'Open memory', board: 'Open board', widget: 'Open widget' };
 
 /* What each card shows: the thing itself, small. */
 const lines = (n, cls = '') => Array.from({ length: n }, (_, i) => `<i class="bab-ln${cls}" style="--w:${[92, 78, 86, 64, 88, 70][i % 6]}%"></i>`).join('');
@@ -734,7 +734,7 @@ export default {
         { icon: 'workflow', label: 'Workflows' },
         { icon: 'team', label: 'Roles' },
         { icon: 'bookmark', label: 'Memory' },
-        { icon: 'rocket', label: 'Session presets' },
+        { icon: 'rocket', label: 'Launch profiles' },
         { icon: 'folder', label: 'Your folders' },
       ],
     },
@@ -893,7 +893,7 @@ export default {
         ],
         [
           'What does search look at?',
-          'Titles. Filter by kind (documents and files, boards, widgets, prompts, workflows, roles, Session presets or memory) and by source, Saved by you or Shared with you, to narrow it down.',
+          'Titles. Filter by kind (documents and files, boards, widgets, prompts, workflows, roles, launch profiles or memory) and by source, Saved by you or Shared with you, to narrow it down.',
         ],
         [
           'Do my folders change what other people see?',

@@ -42,7 +42,7 @@ describe('existing session model probe context', () => {
             runtimeDescriptorV1,
         };
         const first = resolveNewSessionModelCapabilityProbeContext(params);
-        expect(first?.capabilityParams).toMatchObject({ runtimeDescriptorV1, presetId: 'session-profile' });
+        expect(first?.capabilityParams).toMatchObject({ runtimeDescriptorV1, profileId: 'session-profile' });
         expect(resolveNewSessionModelCapabilityProbeContext({ ...params, runtimeDescriptorV1: { ...runtimeDescriptorV1 } })).toBe(first);
         const second = resolveNewSessionModelCapabilityProbeContext({
             ...params, runtimeDescriptorV1: { ...runtimeDescriptorV1, agent: { backendMode: 'appServer' } },

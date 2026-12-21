@@ -55,7 +55,7 @@ const START_REQUEST = Object.freeze({
         label: 'Compose in worktree',
         enabled: true,
         appliesTo: ['pullRequest'],
-        presetId: 'profile-worktree',
+        profileId: 'profile-worktree',
         workspaceMode: 'repository',
         target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
     },
@@ -615,7 +615,7 @@ describe('Review New Session selection', () => {
             });
             expect(draft).toEqual({
                 hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
-                draft: { presetId: 'profile-worktree', checkoutIntent: 'preparedReviewWorkspace',
+                draft: { profileId: 'profile-worktree', checkoutIntent: 'preparedReviewWorkspace',
                     executionTarget: { serverId: 'server-a', machineId: 'machine-a' }, directory: projects[0]!.rootPath },
             });
             draftSizes.push(new TextEncoder().encode(JSON.stringify([placement, draft])).byteLength);
@@ -704,7 +704,7 @@ describe('single-entry compose checkout handoff', () => {
 
         expect(seeds).toHaveLength(1);
         expect(seeds[0]).toMatchObject({
-            presetId: 'profile-worktree',
+            profileId: 'profile-worktree',
             checkoutIntent: 'createWorktree',
             attachments: [{
                 attachmentLocalId: 'entry',
@@ -858,7 +858,7 @@ describe('an unresolved Start now', () => {
             .hostAction?.projection === 'serverStartDraft')).toEqual([]);
         expect(startInputs).toEqual([]);
         expect(seeds).toEqual([expect.objectContaining({
-            prompt, presetId: 'profile-worktree', checkoutIntent,
+            prompt, profileId: 'profile-worktree', checkoutIntent,
             attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })],
         })]);
         expect(openedPreparations).toHaveLength(checkoutIntent === 'preparedReviewWorkspace' ? 1 : 0);

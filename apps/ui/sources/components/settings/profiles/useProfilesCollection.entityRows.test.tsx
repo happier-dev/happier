@@ -440,7 +440,7 @@ describe('Profile editor entity writer', () => {
     });
 
     it('honors the profile delete waiver without an additional local confirmation', async () => {
-        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session_presets.delete': ['ui'] } } };
+        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } } };
         getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
         mutation.mockImplementation(async (_url, init) => {
             const request = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
@@ -463,7 +463,7 @@ describe('Profile editor entity writer', () => {
     });
 
     it('deletes a reviewed new-session Profile through its entity writer without another confirmation', async () => {
-        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session_presets.delete': ['ui'] } } };
+        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } } };
         getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
         mutation.mockImplementation(async (_url, init) => {
             const request = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
@@ -497,7 +497,7 @@ describe('Profile editor entity writer', () => {
     });
 
     it('retains a selected new-session Profile when its reviewed removal revision conflicts', async () => {
-        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session_presets.delete': ['ui'] } } };
+        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } } };
         getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
         mutation.mockImplementation(async (_url, init) => {
             const request = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
@@ -570,7 +570,7 @@ describe('Profile editor entity writer', () => {
     it.each([true, false])('atomically captures and retires the builtin no-entity enablement preference on first attachment (key present: %s)', async hasPreference => {
         accountSettings = { profileEnabledById: { ...(hasPreference ? { 'azure-openai': false } : {}), 'gemini-api-key': false },
             favoriteProfiles: ['keep-favorite'], lastUsedAgent: 'codex', futurePreference: { retain: 'opaque' },
-            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session_presets.secrets.select': ['ui'] } }) };
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'launch_profiles.secrets.select': ['ui'] } }) };
         getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
         rowDeleted = true;
         const snapshot = getProfileCatalogSnapshot(homeScope);
@@ -855,7 +855,7 @@ describe('Profile editor entity writer', () => {
         // Exercise the already-loaded owner: its initial empty source import
         // must not stand in for observing a retained source at deletion time.
         await sync.applyAuthoringMemoryDelta({}, { expectedSettingsScope: homeScope });
-        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session_presets.delete': ['ui'] } },
+        accountSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'launch_profiles.delete': ['ui'] } },
             lastUsedProfile: profile.id, favoriteProfiles: [profile.id, 'neighbor'],
             opaquePreference: { retained: true } };
         accountSettingsVersion = 14;
@@ -980,7 +980,7 @@ describe('Profile editor entity writer', () => {
 
     it('keeps an inherited Artifact binding absent after selecting None and receiving the private row ACK', async () => {
         accountSettings = { actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, approvalWaivedSurfaces: { 'session_presets.secrets.select': ['ui'] },
+            v: 1, approvalWaivedSurfaces: { 'launch_profiles.secrets.select': ['ui'] },
         }) };
         getStorage().setState({ settings: settingsParse(accountSettings), settingsVersion: accountSettingsVersion });
         const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', profile,

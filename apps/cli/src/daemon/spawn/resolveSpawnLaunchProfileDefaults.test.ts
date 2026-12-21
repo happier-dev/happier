@@ -80,7 +80,7 @@ describe('selected Profile environment at daemon launch', () => {
 const baseOptions: SpawnSessionOptions = {
   directory: '/repo',
   existingSessionId: 'session',
-  presetId: 'team-focused',
+  profileId: 'team-focused',
   backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
 };
 
@@ -109,7 +109,7 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
       envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], createdAt: 0, updatedAt: 0 });
     const rawSettings = { profiles: [legacy], secretBindingsByProfileId: { [legacy.id]: { TOKEN: 'retained-secret-reference' } } };
     const result = await resolveSpawnLaunchProfileDefaults({
-      options: { ...baseOptions, existingSessionId: 'session', presetId: legacy.id },
+      options: { ...baseOptions, existingSessionId: 'session', profileId: legacy.id },
       effectiveBackendTarget: baseOptions.backendTarget!, rawSettings,
       profilesSnapshot: readProfilesFromAccountSettings(rawSettings),
     });
@@ -131,7 +131,7 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
       createdAt: 0, updatedAt: 0,
     });
     const { existingSessionId: _sessionId, ...freshOptions } = baseOptions;
-    const options = { ...freshOptions, presetId: legacy.id, environmentVariables };
+    const options = { ...freshOptions, profileId: legacy.id, environmentVariables };
     const admittedPreset = { requirements: [{ name: 'TOKEN', required: true }], bindings: { TOKEN: { ref: 'retained-secret-reference' } } };
     expect(projectAdmittedSpawnProfileValues(options, admittedPreset, readProfilesFromAccountSettings({ profiles: [legacy] })))
       .toMatchObject({ ok: true, options, environment: { CUSTOM_ENDPOINT: expectedEndpoint }, admittedPreset });
@@ -216,7 +216,7 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
   it('restores the selected Role of a released Session and refuses a background Role', async () => {
     const readRole = async (roleId: string) => resolveRoleSelectionV1({ roleId });
     const admitted = await resolveSpawnLaunchProfileDefaults({
-      options: { ...baseOptions, presetId: 'builtin:work' }, rawSettings: {}, readRole,
+      options: { ...baseOptions, profileId: 'builtin:work' }, rawSettings: {}, readRole,
     });
     expect(admitted).toMatchObject({ ok: true, retainedRole: { roleId: 'assistant' } });
     const refused = await resolveSpawnLaunchProfileDefaults({
@@ -310,7 +310,7 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
 
   it('refuses a retained Profile missing from the Account and built-ins', async () => {
     expect(await resolveSpawnLaunchProfileDefaults({
-      options: { ...baseOptions, presetId: 'missing-private-preset' },
+      options: { ...baseOptions, profileId: 'missing-private-preset' },
       effectiveBackendTarget: baseOptions.backendTarget!,
       rawSettings: {},
     })).toMatchObject({ ok: false, result: { errorDetail: { code: 'profile_launch_unavailable' } } });

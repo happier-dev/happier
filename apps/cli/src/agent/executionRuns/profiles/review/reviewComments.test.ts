@@ -678,7 +678,7 @@ describe('canonical review Run comments', () => {
       optionsSchema: { type: 'object', properties: { acceptCharge: { type: 'boolean', title: 'Accept estimate' } } },
     }] : []);
     if (paid) {
-      initial.runProfileId = 'paid-review';
+      initial.profileId = 'paid-review';
       initial.intentInput = { ...initial.intentInput, acceptCharge: true,
         engines: { claude: { acceptCharge: true, effort: 'high' }, [reviewerEngineId]: { acceptCharge: true, effort: 'high' } },
         reviewers: [{ kind: 'engine', engineId: reviewerEngineId, options: { acceptCharge: true, effort: 'high' } }] };
@@ -695,14 +695,14 @@ describe('canonical review Run comments', () => {
     }));
     if (paid) {
       expect(result).toMatchObject({ ok: true });
-      expect(started[0]).toMatchObject({ runProfileId: 'paid-review' });
-      const runProfileSourceCustody = { kind: 'development', registeredRootId: '/private/review-plugin' } as const;
-      const header = projectExecutionRunPublicState({ ...initial, runProfileSourceCustody });
-      expect(header).toMatchObject({ runProfileId: 'paid-review', runProfileSourceCustody });
+      expect(started[0]).toMatchObject({ profileId: 'paid-review' });
+      const profileSourceCustody = { kind: 'development', registeredRootId: '/private/review-plugin' } as const;
+      const header = projectExecutionRunPublicState({ ...initial, profileSourceCustody });
+      expect(header).toMatchObject({ profileId: 'paid-review', profileSourceCustody });
       const sessionUpdate = projectExecutionRunSessionUpdateState(header);
-      expect(sessionUpdate).not.toHaveProperty('runProfileId');
-      expect(sessionUpdate).not.toHaveProperty('runProfileSourceCustody');
-      expect(JSON.stringify(sessionUpdate)).not.toContain(runProfileSourceCustody.registeredRootId);
+      expect(sessionUpdate).not.toHaveProperty('profileId');
+      expect(sessionUpdate).not.toHaveProperty('profileSourceCustody');
+      expect(JSON.stringify(sessionUpdate)).not.toContain(profileSourceCustody.registeredRootId);
       expect(started[0]?.intentInput).toMatchObject({ acceptCharge: freshConsent,
         engines: { claude: { acceptCharge: freshConsent, effort: 'high' }, [reviewerEngineId]: { acceptCharge: freshConsent, effort: 'high' } },
         reviewers: [{ options: { acceptCharge: freshConsent, effort: 'high' } }] });

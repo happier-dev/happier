@@ -43,7 +43,7 @@ function formalAction(actionId: string, label: string): TriageActionV1 {
     label,
     enabled: true,
     appliesTo: ['pullRequest'],
-    presetId: null,
+    profileId: null,
     workspaceMode: 'pull_request',
     target: {
       kind: 'reviewStart',

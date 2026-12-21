@@ -77,7 +77,7 @@ const RunnerStrictAuthoringV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniO
   permissionMode: true,
   modelSelection: true,
   transcriptStorage: true,
-  presetId: true,
+  profileId: true,
   environmentVariables: true,
   connectedServices: true,
   checkoutCreationDraft: true,
@@ -94,12 +94,12 @@ const RunnerStrictAuthoringV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniO
 }), {
   // The synchronized document owns defaults; a reviewed launch must spell out
   // these runtime selections so omission cannot be reinterpreted downstream.
-  presetId: z.pipe(z.unknown(), z.transform((value, context): string | null => {
+  profileId: z.pipe(z.unknown(), z.transform((value, context): string | null => {
     if (value === undefined) {
       context.issues.push({ code: 'custom', message: 'Reviewed authoring field is required', input: context.value });
       return z.NEVER;
     }
-    const parsed = SessionAuthoringValueV1Schema.shape.presetId.safeParse(value);
+    const parsed = SessionAuthoringValueV1Schema.shape.profileId.safeParse(value);
     if (!parsed.success) {
       context.issues.push({ code: 'custom', message: 'Invalid reviewed profile selection', input: context.value });
       return z.NEVER;
@@ -163,7 +163,7 @@ const RunnerStrictAuthoringV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniO
     'organizationPlacement',
     'modelSelection',
     'transcriptStorage',
-    'presetId',
+    'profileId',
     'environmentVariables',
     'capabilitySelection',
     'connectedServices',

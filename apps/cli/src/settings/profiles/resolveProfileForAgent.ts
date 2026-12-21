@@ -29,7 +29,7 @@ export class RemovedLegacyProfileError extends Error {
   readonly profileId: string;
 
   constructor(profileId: string) {
-    super(`Profile "${profileId}" now uses Default Environment. Re-run the command and omit --preset.`);
+    super(`Profile "${profileId}" now uses Default Environment. Re-run the command and omit --profile.`);
     this.name = 'RemovedLegacyProfileError';
     this.profileId = profileId;
   }
@@ -40,7 +40,7 @@ export class MigratedLegacyProfileError extends Error {
   readonly profileId: string;
 
   constructor(profileId: string) {
-    super(`Profile "${profileId}" was migrated. Select its provider connection, or omit --preset for Default Environment.`);
+    super(`Profile "${profileId}" was migrated. Select its provider connection, or omit --profile for Default Environment.`);
     this.name = 'MigratedLegacyProfileError';
     this.profileId = profileId;
   }
@@ -51,7 +51,7 @@ export class ProviderProfileSetupRequiredError extends Error {
   readonly profileId: string;
 
   constructor(profileId: string) {
-    super(`Profile "${profileId}" is now configured as a Provider. Enable its provider connection and select a model instead of using --preset.`);
+    super(`Profile "${profileId}" is now configured as a Provider. Enable its provider connection and select a model instead of using --profile.`);
     this.name = 'ProviderProfileSetupRequiredError';
     this.profileId = profileId;
   }
@@ -109,7 +109,7 @@ export function resolveProfileForAgent(params: Readonly<{
   const exactSlim = slimProfiles.find((profile) => profile.id === params.query);
   const slimNameMatches = exactSlim ? [] : slimProfiles.filter((profile) => profile.name.toLocaleLowerCase() === params.query.toLocaleLowerCase());
   if (slimNameMatches.length > 1) {
-    throw new Error(`Ambiguous preset name "${params.query}". Matches: ${formatCandidatesList(slimNameMatches)}. Use --preset <id>.`);
+    throw new Error(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(slimNameMatches)}. Use --profile <id>.`);
   }
   const slim = exactSlim ?? slimNameMatches[0];
   const migrationSourceProfileId = migrationSourceProfileIdForQuery(params.query);
@@ -127,17 +127,17 @@ export function resolveProfileForAgent(params: Readonly<{
   }
   const resolved = resolveBackendProfile({ query: params.query, customProfiles: legacyProfiles });
   if (slim && resolved.ok && !exactSlim) {
-    throw new Error(`Ambiguous preset name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --preset <id>.`);
+    throw new Error(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --profile <id>.`);
   }
   if (slim) return assertCompatible(slim);
 
   if (!resolved.ok) {
     if (resolved.reason === 'ambiguous_name') {
       throw new Error(
-        `Ambiguous preset name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --preset <id>.`,
+        `Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --profile <id>.`,
       );
     }
-    throw new Error(`Unknown preset "${params.query}". Run "happier profiles list" to see available Session presets.`);
+    throw new Error(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
   }
 
   const profile = resolved.profile;

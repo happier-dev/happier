@@ -120,6 +120,6 @@ export function readNestedSessionStartKindV1(actionId: string): NonNullable<Appr
 }
 
 export function readStartLaunchProfileIdV1(actionId: string, input: unknown): string | undefined {
-  const presetId = readSessionStartOperandV1(actionId, input)?.input.presetId;
-  return typeof presetId === 'string' ? presetId : undefined;
+  const profileId = readSessionStartOperandV1(actionId, input)?.input.profileId;
+  return typeof profileId === 'string' ? profileId : undefined;
 }

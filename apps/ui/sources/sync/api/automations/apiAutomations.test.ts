@@ -314,6 +314,25 @@ describe('apiAutomations', () => {
         ]);
     });
 
+    it('loads a stored Session lifecycle filter on its stored Preset field beside an ordinary row', async () => {
+        // Repo-dev rows written before the Session preset rename store the digest under /launchProfileId.
+        const storedLifecycle = { ...eventSummary, id: 'automation-lifecycle-1', triggers: [{
+            id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true,
+            createdAt: 1_786_257_600_000, updatedAt: 1_786_257_600_000,
+            kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' as const },
+            remainingOccurrences: null, status: { state: 'waiting' as const, runId: null },
+            filter: { v: 1, all: [
+                { op: 'eq', field: '/launchProfileId', value: 'jiUnOuvhqH-8zFbi0QMSi4PVhviOQ6TSF2F7XVUJA98' },
+                { op: 'eq', field: '/changedFiles', value: true },
+            ] },
+        }] };
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ automations: [storedLifecycle, eventSummary], nextCursor: null })) as unknown as typeof fetch);
+
+        await expect(listAutomationDefinitions(credentials)).resolves.toMatchObject({
+            automations: [{ id: 'automation-lifecycle-1' }, { id: eventSummary.id }],
+        });
+    });
+
     it('admits managed Workflow runs through the current route without a capability probe', async () => {
         const fetchSpy = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
             run: { ...runSummary, automationId: 'workflow-managed' },

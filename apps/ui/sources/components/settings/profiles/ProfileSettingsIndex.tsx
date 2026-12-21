@@ -25,7 +25,7 @@ import { ProfileBulkSelection, profileSelectionToggle, useProfileBulkSelection }
 import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 
 /**
- * `/settings/session-presets`. With profiles off, the page is the one switch that turns them on. Beside the
+ * `/settings/profiles`. With profiles off, the page is the one switch that turns them on. Beside the
  * rail a profile is always selected, so the index lands on one. Where no rail shows, the index is the
  * profile list and each profile pushes its detail.
  */

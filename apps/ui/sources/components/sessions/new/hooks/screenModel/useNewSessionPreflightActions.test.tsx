@@ -77,7 +77,7 @@ describe('New Session preflight Action admission', () => {
         let modelRevision = 0;
         daemon.mockImplementation(async (request: Readonly<{ method: string; serverId?: string; payload: { method?: string; params: Record<string, unknown> } }>) => {
             expect(request.serverId).toBe(serverId);
-            expect(request.payload.params).toMatchObject({ cwd: '/repo', presetId: 'profile-a', runtimeDescriptorV1, connectedServices });
+            expect(request.payload.params).toMatchObject({ cwd: '/repo', profileId: 'profile-a', runtimeDescriptorV1, connectedServices });
             if (request.payload.method === 'probeModels') {
                 const refreshed = request.payload.params.bypassCache === true;
                 if (refreshed) modelRevision += 1;
@@ -91,7 +91,7 @@ describe('New Session preflight Action admission', () => {
         });
         const request = { backendTarget: { kind: 'backend' as const, backendId: 'acme-review' },
             runtimeCarrierAgentId: 'acme-review', selectedMachineId: 'machine', capabilityServerId: serverId, cwd: ' /repo ',
-            probeContext: { cacheKeySuffixParts: ['exact-runtime'], capabilityParams: { presetId: 'profile-a', runtimeDescriptorV1, connectedServices } } };
+            probeContext: { cacheKeySuffixParts: ['exact-runtime'], capabilityParams: { profileId: 'profile-a', runtimeDescriptorV1, connectedServices } } };
         const hook = await renderHook(() => ({ models: useNewSessionPreflightModelsState(request),
             modes: useNewSessionPreflightSessionModesState(request), config: useNewSessionPreflightConfigOptionsState(request) }));
         await waitForHomeGovernance(() => {

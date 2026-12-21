@@ -146,7 +146,7 @@ describe('foreground CLI runner authority scope', () => {
     let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     const authorizations: NonNullable<Awaited<ReturnType<typeof prepareForegroundAgentRuntimeBootstrapForLease>>>[] = [];
     let releaseObserved = false;
-    let admittedPresetId: unknown = null;
+    let admittedProfileId: unknown = null;
     let admittedModelSelection: unknown = null;
     let foregroundBirthRequested = false;
     let optionsEnvironment: Readonly<Record<string, string | undefined>> | null = null;
@@ -246,7 +246,7 @@ describe('foreground CLI runner authority scope', () => {
                 botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
             } } }),
           }));
-          admittedPresetId = admission.presetId;
+          admittedProfileId = admission.profileId;
           admittedModelSelection = admission.selection;
           foregroundBirthRequested = admission.sessionBirth !== undefined;
           if (policyHandoff) return respond(200, { ok: false,
@@ -455,7 +455,7 @@ describe('foreground CLI runner authority scope', () => {
         } finally { terminal.dispose(); }
         return;
       }
-      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--preset', 'ignored-profile', '--preset', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--preset', 'ignored-profile', '--preset', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : policyHandoff ? ['--native-flag', 'native value'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
+      const invoke = () => explicitProfile ? handleConfiguredAcpCatalogCliCommand({ args: ['acp-catalog', '--backend', definitionId!, '--profile', 'ignored-profile', '--profile', profile.id], rawArgv: [], terminalRuntime: null }) : profileRouting ? dispatchCli({ args: ['--profile', 'ignored-profile', '--profile', profile.id], rawArgv: diagnosticDebug ? ['happier', '--api-token', 'foreground-fixture-token', 'session-diagnostic-fixture'] : [], terminalRuntime: null }) : runBackendSessionCliCommand({ resolveSessionRuntimePreferences: null, context: { args: nativeForkPolicy ? nativeForkArgs : policyHandoff ? ['--native-flag', 'native value'] : admittedPermission ? ['--permission-mode', 'read-only', '--permission-mode-updated-at', '1'] : agentTarget || modelSelection ? ['--model', 'fixture-native-model', ...(providerConnectionId ? ['--provider-connection', providerConnectionId] : [])] : [], rawArgv: [], terminalRuntime: null },
         backendIdForSessionRuntime: agentId, runtimeAuthorityAgentId: agentId,
         ...(fileStoreAgent ? { agentIdForAccountSettings: agentId } : {}),
         ...(agentTarget || admittedPermission ? { resolveExtraOptions: () => ({
@@ -569,7 +569,7 @@ describe('foreground CLI runner authority scope', () => {
         expect(optionsEnvironment).toMatchObject({ TEAM_FLAG: 'profile' });
       }
       if (profileRouting) {
-        expect(admittedPresetId).toBe(profile.id);
+        expect(admittedProfileId).toBe(profile.id);
       }
       if (presetModel) expect(admittedModelSelection).toBeUndefined();
       if (modelSelection) {

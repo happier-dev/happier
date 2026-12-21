@@ -8715,7 +8715,7 @@ the existing catalog, Profile, Project and Session owners and adds no mapping
 store. Existing library skills without an applicable rule or Session selection
 stay Off. These source contracts still require the composed program live check.
 
-Session preset publication likewise uses only the admitted Profile-row port.
+Launch Profile publication likewise uses only the admitted Profile-row port.
 It replaces the captured row's definition under its existing revision check;
 enablement, prompt attachments and private binding masks stay on that row. The
 published Artifact contains no private bindings. The unused raw-Settings
@@ -8733,23 +8733,29 @@ complete success. The editor retains its draft; reload the current row before
 reapplying it rather than retrying the old row revision. This development-only
 owner correction introduces no new wire or persisted format.
 
-The retained Account row reader in 0.3 opens older private `skillSeeds` and
-`promptStack` attachments. The transfer and catalog owners convert them before
-clearing those attachments. Skill seeds become explicit includes in the Preset's
-capability selection, preserving the existing explicit exclusions. A retained
-prompt stack becomes ordered instructions in a private Role selected by the
-Preset. Current `session_presets.save` writes the Preset's authored setup. Resume
-consumes the stored Session selection.
+Launch Profile rows also carry private `skillSeeds`, defaulting to an empty list
+when older stored rows omit the field. `launch_profiles.save` edits those seeds;
+the generated save command accepts repeated `--skill` names, resolved through
+the canonical Account skill Artifact inventory. New Session admission adds the
+seeds to `capabilitySelection.skills.forceIncludeSkillIds`, retaining explicit
+Session exclusions. Resume consumes the stored Session selection without
+reapplying the Profile seeds. Seeds stay on the private row and do not become
+reach rules or published Profile Artifact content. These are 0.3 development
+source contracts; the Profile catalog adds seeds from classified enabled legacy
+stack entries while retaining those entries for inherited exclusion identity.
+New Profile Save stacks, including first Artifact membership attachments, use
+the current prompt-stack authoring placement contract. Existing rows and
+captured duplication retain their stored placements through the row owner.
 
-The 0.3 addressed Preset read accepts optional `includeTransferControl: true`.
+The 0.3 addressed Profile read accepts optional `includeTransferControl: true`.
 Requests containing only `id` keep the existing row response. The opt-in response
 contains `row` and `transferControl` captured together for the authenticated
-Account, so clients can open an active Preset using one request. When an older
+Account, so clients can open an active Profile using one request. When an older
 server rejects the opt-in shape or lacks the route (HTTP 400 or 404), clients
 use the existing catalog reader. Inactive, absent and legacy rows still use
 that reader. Authentication and typed content failures remain visible.
 
-In unreleased 0.3, Session preset rows and published Profile Artifacts store
+In unreleased 0.3, Launch Profile rows and published Profile Artifacts store
 `preferredModelSelection` using the Session Start model selection schema.
 Existing V1 preferences remain valid. Profiles written with a V2 preference
 require matching development readers, including the daemon and clients that
@@ -11155,7 +11161,7 @@ The current converter preserves a new-Session predecessor's native Agent
 Session, rather than treating that native token as a Happier Session id.
 Predecessor environment values use the existing Agent launch-environment schema
 in the Workflow's private execution selection; they are not rewritten into
-Session preset secret references or synced Session draft fields. Agent-start
+Launch Profile secret references or synced Session draft fields. Agent-start
 environment policy still applies. For a fresh Session, a requested checkout name
 and base ref use the existing `new_worktree` selection and SCM creation-intent
 owner; omitted values keep the incumbent generated name and committed-revision
@@ -11521,10 +11527,11 @@ Accepted development snapshots require `workDepth`, `authoredDefinition`,
 `materializedLeaves`, `frozenChildren` and explicitly nullable display metadata.
 There is no pre-materializer snapshot fallback. Fresh
 Session and detached Agent steps receive the accepted depth plus one; protected
-Workflow input and provenance depths must agree. `presetId` selects a Session
-preset. Detached steps freeze portable preset defaults at admission and refuse
-nonportable preset behavior. Dispatch does not look up execution-profile
-custody. The implementation lane tracks loaded-runtime and package validation.
+Workflow input and provenance depths must agree. `profileId` denotes a Launch
+Profile, never a plugin execution-run profile. Detached steps freeze portable
+Launch Profile defaults at admission and refuse nonportable profile behavior;
+dispatch does not look up execution-profile custody. Loaded-runtime and package
+validation of this finalization remains tracked by the implementation lane.
 
 In unreleased 0.3, a conditional Agent step in an accepted Workflow snapshot can
 carry an optional `unavailableEngine` admission result. The selected arm reports

@@ -422,7 +422,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     // A transient prompt feeds the incumbent controller; it is not Account action configuration.
     const action: TriageActionV1 = {
       actionId: 'orchestrate-issue', label: 'Orchestrate this', enabled: true,
-      appliesTo: ['issue'], presetId: null, workspaceMode: 'repository',
+      appliesTo: ['issue'], profileId: null, workspaceMode: 'repository',
       target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
     };
     return controller.prepareAction({
@@ -476,7 +476,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     if (action === null) return { kind: 'missing' as const };
     // The link index's order carries no Session recency. Follow the reader's
     // selected Session, or the most recently active linked Session.
-    const teamModelFromSessionId = action.presetId === null && readTriageActionIntentV1(action) === 'fix'
+    const teamModelFromSessionId = action.profileId === null && readTriageActionIntentV1(action) === 'fix'
       ? props.taskSessionId ?? props.linkedSessions.reduce<TriageLinkedSessionProjectionV1 | undefined>(
           (latest, session) => !latest || (session.updatedAtMs ?? -1) > (latest.updatedAtMs ?? -1) ? session : latest,
           undefined,
@@ -553,7 +553,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         if (comparison?.kind !== 'pullRequest') { setComparisonFailure(null); return; }
         const action: TriageActionV1 = {
           actionId: 'walk-comparison', label: 'Walk through', enabled: true,
-          appliesTo: ['pullRequest'], presetId: null, workspaceMode: 'reference_only',
+          appliesTo: ['pullRequest'], profileId: null, workspaceMode: 'reference_only',
           target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         };
         // The entry stays mounted across source re-admission, which can replace its launch controller.

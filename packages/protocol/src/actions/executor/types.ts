@@ -43,7 +43,6 @@ import type { PluginAccountAdministrationActionId } from '../pluginAccountAdmini
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
 import type { ParsedApprovalArtifactBodyV1 } from '../../approvals/approvalArtifactHeaderV1.js';
 import type { SessionCapabilitiesActionPortV1 } from './sessionCapabilities.js';
-import type { LaunchProfilePublisherV1 } from '../../launchProfiles/publishLaunchProfile.js';
 import type { SessionCapabilitiesGetInputV1, SpawnCapabilitiesPreviewInputV1 } from '../specs/sessionCapabilities.js';
 import type { TeamMembershipHistoryActionIdV1, TeamMembershipHistoryInputV1 } from '../../teams/membershipHistoryPreparationV1.js';
 import type { SessionConnectedServiceAuthSwitchRpcParams } from '../../connect/sessionConnectedServiceAuthSwitch.js';
@@ -2239,7 +2238,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<ActionExecuteResult>;
   /** The mounted client's pending-navigation owner; absent on headless hosts. */
   nextPendingSession?: (context: ActionExecutorContext) => Promise<SessionPendingNextOutput>;
-  launchProfilePublish?: LaunchProfilePublisherV1['publish'];
+  launchProfilePublish?: (input: Readonly<{ profileId: string }>, options?: Readonly<{ signal?: AbortSignal; context?: ActionExecutorContext }>) => Promise<Readonly<{ artifactId: string }>>;
   profileActionExecute?: (request: ProfileActionRequestV1, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   mcpServerAction?: (request: McpServerActionRequestV1) => Promise<ActionExecuteResult>;
   /** Qualifies an explicitly selected Account Saved Secret before approval captures the input. */

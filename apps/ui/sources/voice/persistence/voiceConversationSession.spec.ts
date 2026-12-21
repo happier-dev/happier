@@ -136,7 +136,7 @@ function sessionCreationCorrespondence(input: Pick<ReturnType<typeof SessionSpaw
     recipe: {
       execution: { machineId: input.executionTarget.machineId, directory: input.directory },
       organization: { folderId: null, tagIds: [] }, agentTarget: input.agentTarget,
-      modelSelection: input.modelSelection ?? null, presetId: null, requestedPermissionMode: input.permissionMode ?? null, agentModeId: null,
+      modelSelection: input.modelSelection ?? null, profileId: null, requestedPermissionMode: input.permissionMode ?? null, agentModeId: null,
       configuration: null, connectedServices: input.connectedServices ?? null, capabilitySelection: null,
       transcriptStorage: input.transcriptStorage ?? 'persisted', terminal: null,
       agentSessionStartupInstructionsMarkerV1: input.agentSessionStartupInstructionsV1

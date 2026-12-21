@@ -1,4 +1,3 @@
-import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import { isChangeTitleToolLikeName } from '@happier-dev/protocol/tools/v2/aliases';
 import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -64,7 +63,8 @@ export function createSessionAgentTitleWriteGuard(
     || write.context.actionCaller?.kind !== 'session') return undefined;
 
   return (metadata) => {
-    const profileId = readSessionPresetIdFromMetadata(metadata) ?? null;
+    const profileId = metadata && typeof metadata === 'object' && 'profileId' in metadata
+      && typeof metadata.profileId === 'string' ? metadata.profileId : null;
     const { sessionTitleUpdates } = resolveEffectiveCodingPromptBehaviorV1({
       settings: readSettings(),
       profileId,

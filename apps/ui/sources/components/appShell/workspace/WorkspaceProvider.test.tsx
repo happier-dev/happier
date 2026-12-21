@@ -1746,7 +1746,7 @@ describe('consumed workspace navigation owner', () => {
 
     it.each([
         ['/settings/agents', '/settings/agents/claude', 'Claude', '/settings/agents/codex', 'Codex'],
-        ['/settings/session-presets', '/settings/session-presets/first', 'First profile', '/settings/session-presets/second', 'Second profile'],
+        ['/settings/profiles', '/settings/profiles/first', 'First profile', '/settings/profiles/second', 'Second profile'],
         ['/settings/providers', '/settings/providers/first', 'First connection', '/settings/providers/second', 'Second connection'],
     ] as const)('keeps %s as the tab identity after its automatic detail landing, until explicit navigation', async (rootHref, landingHref, landingTitle, explicitHref, explicitTitle) => {
         boundary.platform = 'web';

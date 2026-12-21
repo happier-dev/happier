@@ -30,7 +30,7 @@ describe('ordinary Add instructions compose handoff on a failed Worker deploymen
             label: 'Investigate',
             enabled: true,
             appliesTo: ['issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: {
                 kind: 'agent',
@@ -134,7 +134,7 @@ describe('ordinary Add instructions compose handoff on a failed Worker deploymen
                 context: { kind: 'failure', subject },
                 evidence: [{ kind: 'failure', subject }],
                 sessionChoice: { kind: 'new' },
-                agentChoice: { kind: 'profile', presetId: 'standalone-profile' },
+                agentChoice: { kind: 'profile', profileId: 'standalone-profile' },
                 delivery: 'compose',
             },
         });
@@ -152,7 +152,7 @@ describe('ordinary Add instructions compose handoff on a failed Worker deploymen
         const payload = openNewSessionPayloads[0] as Record<string, unknown>;
         expect('candidates' in payload).toBe(false);
         expect(payload).toMatchObject({
-            presetId: 'standalone-profile',
+            profileId: 'standalone-profile',
             projectQuery: { kind: 'saved' },
             ...(placementKind === 'single'
                 ? { placement: { kind: 'exactTarget', serverId: 'server-a', machineId: controllerMachineId, directory: '/repos/worker-a' } }

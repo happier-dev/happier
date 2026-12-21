@@ -766,7 +766,7 @@ afterEach(async () => {
 const PREPARATION_UNSUPPORTED_COPY = 'This source cannot prepare a review workspace, so actions that need one cannot start here.';
 
 describe('Edit action… opens the one actions editor through the Triage page', () => {
-    const FIX_ONLY = [{ actionId: 'fix', label: 'Fix', enabled: true, appliesTo: ['pullRequest'], presetId: null,
+    const FIX_ONLY = [{ actionId: 'fix', label: 'Fix', enabled: true, appliesTo: ['pullRequest'], profileId: null,
         workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null,
             seededFallbackInstruction: 'Fix this.', delivery: 'compose' } }];
     // The page every surface opens the editor on: core pages, the Triage list and its detail, and the standalone detail.
@@ -925,7 +925,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'pull_request',
             target: { kind: 'agent', promptInvocationId: 'review-prompt', delivery: 'send' },
         }]);
@@ -943,7 +943,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Start',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1107,7 +1107,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Delete remotely',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1158,7 +1158,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Ask where',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         }]);
@@ -1206,7 +1206,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Start',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1265,7 +1265,7 @@ describe('the entry action controls on the mounted detail header', () => {
         } });
         harness.setActions([{
             actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
-            presetId: 'profile-1', workspaceMode: 'pull_request',
+            profileId: 'profile-1', workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
         }]);
         resolveDirectStart(harness);
@@ -1294,7 +1294,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Send',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1339,7 +1339,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Send',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
         }]);
@@ -1381,7 +1381,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
@@ -1407,7 +1407,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Repair pull request',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'pull_request',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this pull request.', delivery: 'send' },
         }]);
@@ -1463,7 +1463,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Direct fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
@@ -1501,7 +1501,7 @@ describe('the entry action controls on the mounted detail header', () => {
             // The resolved checkout's OWN machine, not the surface's.
             executionTarget: { serverId: 'server-a', machineId: 'machine-b' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.claude', localId: 'claude' } },
-            presetId: 'profile-1',
+            profileId: 'profile-1',
         });
         expect(destination?.kind === 'new' ? destination.materialization : null)
             .toEqual({ kind: 'selectedProject', directory });
@@ -1515,7 +1515,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Direct fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
@@ -1781,7 +1781,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Worktree fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
@@ -1816,7 +1816,7 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(draftsOpened).toBe(0);
         expect(harness.startRequests).toEqual([]);
         expect(newSessionSeeds).toEqual([expect.objectContaining({
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             checkoutIntent: 'createWorktree',
             placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-b', directory: '/checkouts/repository' },
         })]);
@@ -1840,7 +1840,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
@@ -1893,7 +1893,7 @@ describe('the entry action controls on the mounted detail header', () => {
                 label: 'Fix',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                presetId: null,
+                profileId: null,
                 workspaceMode: 'repository',
                 target: {
                     kind: 'reviewStart',
@@ -1907,7 +1907,7 @@ describe('the entry action controls on the mounted detail header', () => {
                 label: 'Run code review',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                presetId: 'profile-1',
+                profileId: 'profile-1',
                 workspaceMode: 'repository',
                 target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
             },
@@ -1916,7 +1916,7 @@ describe('the entry action controls on the mounted detail header', () => {
                 label: 'Configured catalogue loaded',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                presetId: null,
+                profileId: null,
                 workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
             },
@@ -1966,7 +1966,7 @@ describe('the entry action controls on the mounted detail header', () => {
         const harness = createHarness({ formalReviewReady: true, readCatalogFailure: () => refusal });
         harness.setActions([{
             actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
-            presetId: 'profile-1', workspaceMode: 'pull_request',
+            profileId: 'profile-1', workspaceMode: 'pull_request',
             target: gesture === 'Review'
                 ? { kind: 'reviewStart', promptInvocationId: 'review-prompt' }
                 : { kind: 'agent', promptInvocationId: 'review-prompt', delivery: 'send' },
@@ -1997,7 +1997,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Formal review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: placement === 'resolved' ? 'profile-1' : null,
+            profileId: placement === 'resolved' ? 'profile-1' : null,
             workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
         }]);
@@ -2094,7 +2094,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Investigate with custom agent',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'pull_request',
             target: { kind: 'agent', promptInvocationId: 'review-prompt', delivery: 'send' },
         }]);
@@ -2122,7 +2122,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Partial-registry fix',
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
@@ -2189,7 +2189,7 @@ describe('the entry action controls on the mounted detail header', () => {
             label: 'Formal review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
         }]);

@@ -29,8 +29,8 @@ export type ExecutionRunBackendStartContext = Readonly<{
    */
   runClass?: import('@happier-dev/protocol').ExecutionRunClass;
   ioMode?: import('@happier-dev/protocol').ExecutionRunIoMode;
-  runProfileId?: string;
-  runProfileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1;
+  profileId?: string;
+  profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1;
   acpSessionModeId?: string;
   runtimeDescriptorV1?: import('@happier-dev/protocol').PortableRuntimeDescriptorV1;
   /**

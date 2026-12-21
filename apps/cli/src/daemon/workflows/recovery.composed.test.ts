@@ -808,7 +808,7 @@ describe('workflow Run startup/reconnect recovery', () => {
           scenario === 'wrong_birth' ? 'unrelated-startup' : creationKey),
         recipe: { execution: { machineId, directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
           agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'agent' } },
-          modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
           connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
           agentSessionStartupInstructionsMarkerV1: null, checkout: null },
       });
@@ -985,7 +985,7 @@ describe('workflow Run startup/reconnect recovery', () => {
         scenario === 'startup_wrong_birth' ? 'unrelated-startup' : creationKey),
       recipe: { execution: { machineId, directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
         agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'agent' } },
-        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
         connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
         agentSessionStartupInstructionsMarkerV1: null, checkout: null } });
     const hostInput = { id: 'host-event', localId, seq: 1, createdAt: 100, updatedAt: 100,

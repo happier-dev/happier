@@ -144,9 +144,9 @@ export async function readSessionStartPresetV1(id: string,
     if (!deps.profileActionExecute) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
-    const response = await deps.profileActionExecute(parseProfileActionRequestV1('session_presets.read', { id }), context);
+    const response = await deps.profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id }), context);
     if (!response.ok) return response;
-    const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].safeParse(response.result);
+    const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(response.result);
     if (!read.success || read.data.status !== 'present') {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
@@ -154,9 +154,9 @@ export async function readSessionStartPresetV1(id: string,
 }
 
 /** Open Preset authoring once under the original requester before host placement. */
-export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewActionAuthoringInputV2, 'presetId' | 'roleId' | 'secretReferenceOverlay'>,
+export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewActionAuthoringInputV2, 'profileId' | 'roleId' | 'secretReferenceOverlay'>,
     deps: Pick<ActionExecutorDeps, 'profileActionExecute'>, context: ActionExecutorContext) {
-    const opened = input.presetId ? await readSessionStartPresetV1(input.presetId, deps, context) : undefined;
+    const opened = input.profileId ? await readSessionStartPresetV1(input.profileId, deps, context) : undefined;
     if (opened && !opened.ok) return opened;
     const preset = opened?.profile;
     if (preset?.enabled === false) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
@@ -209,7 +209,7 @@ const RunStartConfigOptionsSchema = z.record(z.string(), SpawnConfigOptionValueS
 const spawnPolicyFields = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewInputV2BaseSchema, {
     executionTarget: true, directory: true, agentTarget: true, roleId: true,
     modelSelection: true, teamCredentialBindings: true, permissionMode: true, agentModeId: true, configuration: true,
-    presetId: true, environmentVariables: true, connectedServices: true, capabilitySelection: true, transcriptStorage: true,
+    profileId: true, environmentVariables: true, connectedServices: true, capabilitySelection: true, transcriptStorage: true,
 }).shape));
 type SpawnStartFactsInput = {
     [Key in keyof z.infer<typeof spawnPolicyFields>]?: z.infer<typeof spawnPolicyFields>[Key] | Unresolved;
@@ -275,10 +275,10 @@ export function projectActionWorkflowSelectionInputV1(
             ? projectStartConnectedServicesV1(selected.connectedServices, actionId === 'session.spawn_new' ? 'spawn_new' : 'execution_run')
             : selected[key];
     }
-    if (projected.presetId === undefined && selected.presetId !== undefined
-        && (actionId === 'session.spawn_new' || selected.presetId !== null)) {
-        projected.presetId = selected.presetId;
-    }
+    const profileField = actionId === 'session.spawn_new' ? 'profileId' : 'launchProfileId';
+    if (projected[profileField] === undefined && selected.profileId !== undefined
+        && (actionId === 'session.spawn_new' || selected.profileId !== null))
+        projected[profileField] = selected.profileId;
     if (projected.agentModeId === undefined && projected.acpSessionModeId === undefined && selected.acpSessionModeId !== undefined)
         projected.agentModeId = selected.acpSessionModeId;
     // Review inherits model references per reviewer; a native reset applies to every target.
@@ -407,8 +407,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             agentModeId: facts.agentModeId === undefined ? selected.acpSessionModeId : facts.agentModeId,
             configOptions: facts.configOptions === undefined ? options === null ? null : options ? Object.fromEntries(Object.entries(options.overrides)
                 .map(([name, option]) => [name, { value: option.value, updatedAtMs: option.updatedAt }])) : undefined : facts.configOptions,
-            presetId: actionId !== 'session.spawn_new' && selected.presetId !== undefined ? selected.presetId
-                : facts.presetId === undefined ? selected.presetId : facts.presetId,
+            profileId: actionId !== 'session.spawn_new' && selected.profileId !== undefined ? selected.profileId
+                : facts.profileId === undefined ? selected.profileId : facts.profileId,
             connectedServices: facts.connectedServices === undefined ? selected.connectedServices : facts.connectedServices,
             capabilitySelection: facts.capabilitySelection === undefined ? selected.capabilitySelection : facts.capabilitySelection,
             transcriptStorage: facts.transcriptStorage ?? selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, selected.transcriptStorage),
@@ -424,13 +424,13 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         const effort = readProviderReasoningEffortSelection(selected.sessionConfigOptionOverrides?.overrides);
         const projected = projectAgentStartSelectionV1(input, { engine: { agentTargetKey: buildBackendTargetKeyV2(selected.agentTarget),
                 ...(selected.modelSelection ? { modelId: selected.modelSelection.ref.modelId } : {}), ...(effort !== undefined ? { effort } : {}) },
-            ...(kind === 'spawn_new' && selected.presetId ? { presetId: selected.presetId } : {}),
+            ...(kind === 'spawn_new' && selected.profileId ? { profileId: selected.profileId } : {}),
         }, kind, baseline, selected.modelSelection);
         // A native Execution Action profile is plugin-owned execution policy, not
         // the portable Launch Profile used to materialize Workflow Agent settings.
         return kind === 'spawn_new' ? projected : { ...projected,
-            ...(input.runProfileId === undefined ? {} : { runProfileId: input.runProfileId }),
-            ...(input.runProfileSourceCustody === undefined ? {} : { runProfileSourceCustody: input.runProfileSourceCustody }),
+            ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
+            ...(input.profileSourceCustody === undefined ? {} : { profileSourceCustody: input.profileSourceCustody }),
         };
     };
     if (action.kind === 'spawn_new') {
@@ -531,8 +531,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
                 && (reviewer.modelId !== undefined || reviewer.modelSelection !== undefined || reviewer.teamCredentialModel !== undefined);
             const nativeSelection = selected ? { ...params.effectiveSelection, selection: {
                 ...selected,
-                ...(reviewer.kind === 'engine' && typeof nativeInput.presetId === 'string'
-                    ? { presetId: nativeInput.presetId } : {}),
+                ...(reviewer.kind === 'engine' && typeof nativeInput.launchProfileId === 'string'
+                    ? { profileId: nativeInput.launchProfileId } : {}),
             }, overrideEngine: preservesReviewerModel ? false : overrideEngine } : undefined;
             const resolved = resolveActionAgentStartRequestsV1({
                 actionId: reviewer.kind === 'model' ? 'session.spawn_new' : 'execution.run.start',
@@ -700,7 +700,7 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         ...(input.permissionMode !== undefined ? { permissionMode: typeof input.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(input.permissionMode) ?? unresolved : unresolved } : {}),
         ...(input.agentModeId !== undefined || input.acpSessionModeId !== undefined ? { agentModeId: selection(z.string().check(z.minLength(1)), input.agentModeId ?? input.acpSessionModeId) } : {}),
         ...(configOptions !== undefined ? { configOptions } : {}),
-        ...(input.presetId !== undefined ? { presetId: selection(SessionSpawnNewInputV2Schema.shape.presetId._zod.def.innerType, input.presetId) } : {}),
+        ...(input.launchProfileId !== undefined ? { profileId: selection(SessionSpawnNewInputV2Schema.shape.profileId._zod.def.innerType, input.launchProfileId) } : {}),
         ...(connected !== undefined ? { connectedServices: connected.ok && connected.defaultServiceIds.length === 0 ? connected.bindings : unresolved } : {}),
         ...(input.capabilitySelection !== undefined ? { capabilitySelection: selection(SessionSpawnNewInputV2Schema.shape.capabilitySelection._zod.def.innerType, input.capabilitySelection) } : {}),
         ...(input.transcriptStorage !== undefined ? { transcriptStorage: selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, input.transcriptStorage) } : {}),
@@ -729,7 +729,7 @@ export function spawnStartFactsV1(input: Readonly<SpawnStartFactsInput>): AgentS
         permissionMode: input.permissionMode ?? (configurationUnresolved ? unresolved : configuration?.permissionIntent.value ?? undefined),
         agentModeId: input.agentModeId ?? (configurationUnresolved ? unresolved : configuration?.mode.value ?? undefined),
         configOptions: configurationUnresolved ? unresolved : configuration?.options,
-        presetId: input.presetId, connectedServices: input.connectedServices,
+        profileId: input.profileId, connectedServices: input.connectedServices,
         hasEnvironmentVariables: input.environmentVariables !== undefined && input.environmentVariables !== null,
         capabilitySelection: input.capabilitySelection, transcriptStorage: input.transcriptStorage,
     };
@@ -802,6 +802,7 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
         : input;
     const selected = kind === 'spawn_new' ? projectCapturedSessionSpawnModel(roleSelection, context) : roleSelection;
     const target = readAgentStartTargetV1(kind === 'spawn_new' ? selected.agentTarget : selected.runnerAgentTarget ?? selected.backendTarget);
+    const profileField = kind === 'spawn_new' ? 'profileId' : 'launchProfileId';
     const machineId = kind === 'spawn_new' && selected.executionTarget && typeof selected.executionTarget === 'object'
         && 'machineId' in selected.executionTarget ? selected.executionTarget.machineId : selected.machineId;
     const authoredModel = kind === 'spawn_new' ? readAuthoredSessionModelSelection({
@@ -812,14 +813,14 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
     try {
         const inherited = resolveAgentStartBaselineSelectionV1({
             targetKey: target ? buildBackendTargetKeyV2(target) : undefined,
-            presetId: selected.presetId, connectedServices: selected.connectedServices,
+            profileId: selected[profileField], connectedServices: selected.connectedServices,
             connectedServicesDefaultServiceIds: selected.connectedServicesDefaultServiceIds,
             modelSelection: authoredModel ?? selected.modelSelection,
             teamCredentialModel: selected.teamCredentialModel, childSelection: selected.childSelection,
         }, machineId !== undefined && machineId !== baseline.machineId ? undefined
             : baseline.directParentCustody ? { directParentCustody: true } : baseline.configuration);
         return { ...selected,
-            ...(inherited.presetId !== undefined ? { presetId: inherited.presetId } : {}),
+            ...(inherited.profileId !== undefined ? { [profileField]: inherited.profileId } : {}),
             ...(inherited.connectedServices !== undefined ? { connectedServices: projectStartConnectedServicesV1(inherited.connectedServices, kind) } : {}),
         };
     } catch (error) {
@@ -840,7 +841,7 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
 }
 export function projectAgentStartSelectionV1(input: Readonly<Record<string, unknown>>, selection: Readonly<{
     engine: RoleEngineV1;
-    presetId?: string;
+    profileId?: string;
     intent?: Extract<ReturnType<typeof admitAgentStartV1>, {
         ok: true;
     }>['stamped']['intent'];
@@ -852,8 +853,12 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
     delete result.modelId;
     delete result.teamCredentialModel;
     delete result.teamCredentialSessionBindingConsent;
-    if (stamped.presetId !== undefined) {
-        delete result.presetId;
+    if (kind === 'spawn_new' && stamped.profileId !== undefined) {
+        delete result.profileId;
+        delete result.profileSourceCustody;
+    }
+    else if (kind === 'execution_run' && stamped.profileId !== undefined) {
+        delete result.launchProfileId;
     }
     if (kind === 'spawn_new') {
         const configuration = SessionSpawnNewInputV2Schema.shape.configuration.safeParse(input.configuration);
@@ -887,8 +892,8 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
         }
     }
     else if (modelSelection === null || input.modelSelection === null) result.modelSelection = null;
-    if (stamped.presetId)
-        result.presetId = stamped.presetId;
+    if (stamped.profileId)
+        result[kind === 'spawn_new' ? 'profileId' : 'launchProfileId'] = stamped.profileId;
     if (stamped.intent && kind === 'execution_run')
         result.intent = stamped.intent;
     if (stamped.engine.effort) {

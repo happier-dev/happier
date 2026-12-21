@@ -401,7 +401,7 @@ type SessionBirthMetadataFieldsV1 = Pick<SessionOwnerMetadataV1, 'work'>
 export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   machineId?: string;
   directoryKind?: 'path' | 'managed';
-  presetId?: string | null;
+  profileId?: string | null;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
   placementOrigin?: MachinePoolSelectionOriginV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
@@ -530,13 +530,13 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
     const { options } = input;
     const correspondence = options.sessionCreationCorrespondence;
     const machineId = options.machineId || correspondence?.recipe.execution.machineId;
-    const presetId = correspondence ? correspondence.recipe.presetId : options.presetId;
+    const presetId = correspondence ? correspondence.recipe.profileId : options.profileId;
     let metadata: SessionMetadata = {
         ...(input.directory !== undefined ? { path: input.directory, ...(input.host ? { host: input.host } : {}) } : {}),
         // The private allocation is never a folder to show: say so at birth, not only once a runner starts.
         ...(options.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}),
         ...(machineId ? { machineId } : {}),
-        ...(presetId === undefined ? {} : { presetId }),
+        ...(presetId === undefined ? {} : { profileId: presetId }),
         ...(correspondence ? { sessionCreationCorrespondenceV1: correspondence } : {}),
         ...buildVoiceConversationBirthMetadataV1(options.sessionCreationCorrespondence?.recipe),
         ...(options.sessionCreationCorrespondence?.recipe.sideChatUiRouteV1

@@ -276,8 +276,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
    * defaults at admission; explicit sparse fields remain authoritative while
    * profile-owned environment names stay canonical.
    */
-  presetId?: string;
-  /** The approved version of `presetId`; the Profile's launch owner refuses any other. */
+  profileId?: string;
+  /** The approved version of `profileId`; the Profile's launch owner refuses any other. */
   profileRevision?: LaunchProfileRevisionV1;
   /** Value-free Saved Secret binding overrides for this launch only. */
   secretReferenceOverlay?: SecretReferenceOverlayV1;

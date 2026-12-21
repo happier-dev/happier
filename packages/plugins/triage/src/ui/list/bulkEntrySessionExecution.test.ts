@@ -64,7 +64,7 @@ function action(delivery: 'compose' | 'send'): TriageActionV1 {
         label: `Bulk ${delivery}`,
         enabled: true,
         appliesTo: ['pullRequest'],
-        presetId: null,
+        profileId: null,
         workspaceMode: 'reference_only',
         target: { kind: 'agent', promptInvocationId: null, delivery },
     });

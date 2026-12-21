@@ -62,7 +62,7 @@ const preparedAuthoring: RunnerPreparedAuthoringV1 = {
         executionTarget: { kind: 'temporary_computer', serverId: 'srv_runner', artifactTarget: 'linux-x64', workspace: { kind: 'choose_on_endpoint' } },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.codex', localId: 'codex' } },
         permissionMode: 'default', modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.codex/codex', providerConnectionId: null, modelId: 'gpt-5' }, updatedAt: 1 },
-        transcriptStorage: 'persisted', presetId: null, environmentVariables: null,
+        transcriptStorage: 'persisted', profileId: null, environmentVariables: null,
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         connectedServices: null, acpSessionModeId: null, sessionConfigOptionOverrides: null,
         checkoutCreationDraft: null, resumeSessionId: null, terminal: null,

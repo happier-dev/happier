@@ -35,12 +35,12 @@ function fixture() {
             invocations.set(invocationId, raw);
             return { status: 'updated', invocationId, token: raw.token, revision: 1 };
         }
-        if (id === 'session_presets.read') {
+        if (id === 'launch_profiles.read') {
             const profile = profiles.get(String(raw.id));
             return profile ? { status: 'present', profile, revision: 1, location: { kind: 'account_row', revision: 1 } }
                 : { status: 'invalid', reason: 'profile-not-found' };
         }
-        if (id === 'session_presets.duplicate') {
+        if (id === 'launch_profiles.duplicate') {
             const source = profiles.get(String(raw.id));
             if (!source) return { status: 'invalid', reason: 'profile-not-found' };
             const profile = { ...source, id: raw.newProfileId, name: raw.name,
@@ -49,7 +49,7 @@ function fixture() {
             profiles.set(String(profile.id), profile);
             return { status: 'updated', id: profile.id, revision: 1 };
         }
-        if (id === 'session_presets.create' || id === 'session_presets.save') {
+        if (id === 'launch_profiles.create' || id === 'launch_profiles.save') {
             const profile = raw.profile as Record<string, unknown>;
             profiles.set(String(profile.id), profile);
             return { status: 'updated', id: profile.id, revision: 1 };
@@ -71,19 +71,19 @@ describe('Save as this action’s default', () => {
         f.invocations.set('shared-invocation', { target: { kind: 'doc', artifactId: 'shared-prompt' } });
         expect(await administerTriageAction({ v: 1, kind: 'update', expectedRevision: catalog.revision,
             actionId: source.actionId, label: source.label, enabled: source.enabled,
-            appliesTo: source.appliesTo, presetId: source.presetId,
+            appliesTo: source.appliesTo, profileId: source.profileId,
             workspaceMode: 'reference_only', target: { ...source.target, promptInvocationId: 'shared-invocation' } }, f.deps))
             .toMatchObject({ status: 'applied' });
         const input = TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'saveDefaults', actionId: 'fix',
-            label: 'Repair carefully', promptText: 'Fix this with a regression test.', presetId: 'shared',
+            label: 'Repair carefully', promptText: 'Fix this with a regression test.', profileId: 'shared',
             placement: { fixed: { serverId: 'home', machineId: 'machine' }, directory: '/work' },
             checkout: 'create_worktree', launchMode: 'start' });
         if (input.kind !== 'saveDefaults') throw new Error('Expected composer defaults input');
         expect(await administerTriageAction(input, f.deps)).toMatchObject({ status: 'applied' });
         const first = (await readTriageActionsForSurface({ v: 1 }, f.deps)).actions.find(a => a.actionId === 'fix')!;
         expect(first).toMatchObject({ label: 'Repair carefully', target: { kind: 'agent', delivery: 'send' } });
-        expect(first.presetId).not.toBe('shared');
-        expect(f.profiles.get(first.presetId!)).toMatchObject({ placement: input.placement, checkout: 'create_worktree',
+        expect(first.profileId).not.toBe('shared');
+        expect(f.profiles.get(first.profileId!)).toMatchObject({ placement: input.placement, checkout: 'create_worktree',
             extraEnvironmentVariables: [{ name: 'FLAVOR', value: 'retained' }] });
         expect(f.profiles.get('shared')).not.toHaveProperty('placement');
         expect([...f.documents.entries()].find(([id]) => id !== 'shared-prompt')?.[1].markdown).toBe(input.promptText);
@@ -91,17 +91,17 @@ describe('Save as this action’s default', () => {
         expect(f.invocations.has(first.target.promptInvocationId!)).toBe(true);
         expect(first.target.promptInvocationId).not.toBe('shared-invocation');
 
-        expect(await administerTriageAction({ ...input, promptText: 'Explain the repair.', presetId: first.presetId,
+        expect(await administerTriageAction({ ...input, promptText: 'Explain the repair.', profileId: first.profileId,
             placement: { fixed: { serverId: 'home', machineId: 'machine' }, directoryIntent: { kind: 'managed' } },
             checkout: 'reuse_workspace', launchMode: 'review' }, f.deps)).toMatchObject({ status: 'applied' });
         const next = (await readTriageActionsForSurface({ v: 1 }, f.deps)).actions.find(a => a.actionId === 'fix')!;
-        expect(next.presetId).toBe(first.presetId);
+        expect(next.profileId).toBe(first.profileId);
         expect(next.target).toMatchObject({ promptInvocationId: first.target.promptInvocationId, delivery: 'compose' });
         expect(f.documents.size).toBe(2);
         expect(f.invocations.size).toBe(2);
         expect([...f.documents.entries()].find(([id]) => id !== 'shared-prompt')?.[1].markdown).toBe('Explain the repair.');
         expect(f.documents.get('shared-prompt')?.markdown).toBe('Keep this shared prompt.');
-        expect(f.profiles.get(first.presetId!)).toMatchObject({ checkout: 'reuse_workspace',
+        expect(f.profiles.get(first.profileId!)).toMatchObject({ checkout: 'reuse_workspace',
             placement: { fixed: { serverId: 'home', machineId: 'machine' }, directoryIntent: { kind: 'managed' } } });
 
         const seeds: OpenNewSessionRequest[] = [];
@@ -138,7 +138,7 @@ describe('Save as this action’s default', () => {
         const launched = await runTriageConfiguredHandoffV1(host as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0],
             handoff, { entries: [entry], signal: new AbortController().signal });
         expect(launched.handoff).toEqual({ kind: 'composed', destination: { kind: 'newSessionDraft' } });
-        expect(seeds).toEqual([expect.objectContaining({ prompt: 'Explain the repair.', presetId: first.presetId,
+        expect(seeds).toEqual([expect.objectContaining({ prompt: 'Explain the repair.', profileId: first.profileId,
             directoryIntent: { kind: 'managed' },
             actionDefault: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, configuredActionId: 'fix', label: 'Repair carefully', launchMode: 'review' } })]);
     });
@@ -146,7 +146,7 @@ describe('Save as this action’s default', () => {
     it('does not report a successful catalog save when a host default write fails', async () => {
         const f = fixture();
         const input = TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'saveDefaults', actionId: 'fix',
-            label: 'Repair', promptText: 'Fix it.', presetId: null, placement: 'ask', checkout: 'ask', launchMode: 'review' });
+            label: 'Repair', promptText: 'Fix it.', profileId: null, placement: 'ask', checkout: 'ask', launchMode: 'review' });
         if (input.kind !== 'saveDefaults') throw new Error('Expected composer defaults input');
         f.deps.actions = { execute: async () => { throw new Error('storage_disconnected'); } } as unknown as ActionsService;
         await expect(administerTriageAction(input, f.deps)).rejects.toThrow('storage_disconnected');
@@ -159,10 +159,10 @@ describe('Save as this action’s default', () => {
         const source = catalog.actions.find(action => action.actionId === 'fix')!;
         expect(await administerTriageAction({ v: 1, kind: 'update', expectedRevision: catalog.revision,
             actionId: source.actionId, label: source.label, enabled: source.enabled,
-            appliesTo: source.appliesTo, presetId: source.presetId, workspaceMode, target: source.target }, f.deps))
+            appliesTo: source.appliesTo, profileId: source.profileId, workspaceMode, target: source.target }, f.deps))
             .toMatchObject({ status: 'applied' });
         const input = TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'saveDefaults', actionId: 'fix',
-            label: 'Repair', promptText: 'Fix it.', presetId: 'shared',
+            label: 'Repair', promptText: 'Fix it.', profileId: 'shared',
             placement: { fixed: { serverId: 'home', machineId: 'machine' }, directoryIntent: { kind: 'managed' } },
             checkout: 'reuse_workspace', launchMode: 'review' });
         expect(await administerTriageAction(input, f.deps)).toMatchObject({ status: 'rejected', reason: 'workspaceMode' });
@@ -170,6 +170,6 @@ describe('Save as this action’s default', () => {
         expect(f.invocations.size).toBe(0);
         expect([...f.profiles.keys()]).toEqual(['shared']);
         expect((await readTriageActionsForSurface({ v: 1 }, f.deps)).actions.find(action => action.actionId === 'fix'))
-            .toMatchObject({ label: source.label, workspaceMode, presetId: source.presetId });
+            .toMatchObject({ label: source.label, workspaceMode, profileId: source.profileId });
     });
 });

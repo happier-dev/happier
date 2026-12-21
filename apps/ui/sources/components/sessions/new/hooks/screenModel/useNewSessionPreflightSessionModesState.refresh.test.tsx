@@ -193,7 +193,7 @@ describe('useNewSessionPreflightSessionModesState (refresh)', () => {
             cwd: '/repo',
             probeContext: {
                 cacheKeySuffixParts: ['appServer'],
-                capabilityParams: { presetId: 'profile-a' },
+                capabilityParams: { profileId: 'profile-a' },
             },
         } as any));
 

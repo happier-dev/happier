@@ -416,14 +416,14 @@ function unavailableNotice(reason: string, failure?: Extract<TriageEntrySessionS
     case 'profileMissing':
       return notice(
         'warning',
-        'plugins.triage.surface.session.presetMissing',
-        'This action\u2019s session preset no longer exists, so nothing was started. Pick another one in Configure actions.',
+        'plugins.triage.surface.session.profileMissing',
+        'This action\u2019s launch profile no longer exists, so nothing was started. Pick another one in Configure actions.',
       );
     case 'profileUnavailable':
       return notice(
         'warning',
-        'plugins.triage.surface.session.presetUnavailable',
-        'Happier could not read your session presets, so nothing was started. Try again in a moment.',
+        'plugins.triage.surface.session.profileUnavailable',
+        'Happier could not read your launch profiles, so nothing was started. Try again in a moment.',
       );
     case 'promptMissing':
       return notice(

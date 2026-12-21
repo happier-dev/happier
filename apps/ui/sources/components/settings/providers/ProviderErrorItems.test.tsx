@@ -252,7 +252,7 @@ describe('ProviderErrorItems', () => {
             action: { label: 'settingsProviders.errors.actions.reviewCurrentState' },
         });
         await React.act(async () => { await recovery(screen)?.props.onPress?.(); });
-        expect(push).toHaveBeenCalledWith('/settings/session-presets');
+        expect(push).toHaveBeenCalledWith('/(app)/settings/profiles');
         expect(replayMutation).not.toHaveBeenCalled();
     });
 

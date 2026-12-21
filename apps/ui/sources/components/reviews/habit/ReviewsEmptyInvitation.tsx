@@ -44,7 +44,7 @@ export function ReviewsEmptyInvitation(
     step: 'profile' | 'reviewer';
   }> | null>(null);
   const setup = setupOwner && setupOwner.lifetime === lifetime ? setupOwner.step : null;
-  const [presetId, setPresetId] = React.useState<string | null>(null);
+  const [profileId, setProfileId] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const cancel = React.useCallback(() => setSetupOwner(null), []);
   const { retry } = read;
@@ -53,7 +53,7 @@ export function ReviewsEmptyInvitation(
       setSetupOwner(null);
       const project = projectReviewHabitPlacement(reviewer);
       const request = project
-        ? buildReviewHabitTriggerRequest({ kind: 'account', project, ...(presetId ? { presetId } : {}) }, [
+        ? buildReviewHabitTriggerRequest({ kind: 'account', project, ...(profileId ? { launchProfileId: profileId } : {}) }, [
             reviewer,
           ])
         : null;
@@ -68,7 +68,7 @@ export function ReviewsEmptyInvitation(
         setSaving(false);
       }
     },
-    [lifetime, presetId, retry],
+    [lifetime, profileId, retry],
   );
   const offerHabit =
     lifetime !== null && read.status === 'ready' && habit === null;
@@ -97,7 +97,7 @@ export function ReviewsEmptyInvitation(
               label: t('reviewWalkthrough.detail.reviewAfterEachTurn'),
               onPress: () => {
                 if (!lifetime?.isCurrent()) return;
-                setPresetId(null);
+                setProfileId(null);
                 setSetupOwner({ lifetime, step: 'profile' });
               },
               disabled: saving || setup !== null,
@@ -106,7 +106,7 @@ export function ReviewsEmptyInvitation(
       }
       actionFooter={
         setup === 'profile' && lifetime ? <>
-          <ReviewHabitLaunchProfileField accountLifetime={lifetime} presetId={presetId} onChange={setPresetId} />
+          <ReviewHabitLaunchProfileField accountLifetime={lifetime} profileId={profileId} onChange={setProfileId} />
           <RoundButton testID="review-habit-profile-continue" title={t('common.continue')}
             onPress={() => setSetupOwner({ lifetime, step: 'reviewer' })} />
           <RoundButton title={t('common.cancel')} onPress={cancel} />

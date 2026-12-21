@@ -29,7 +29,7 @@ export function buildWorkflowSelectionFromServerStartSpawnDraftV1(
     agentTarget: spawn.agentTarget,
     ...(spawn.modelSelection === undefined ? {} : { modelSelection: spawn.modelSelection }),
     ...(spawn.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: spawn.teamCredentialBindings }),
-    ...(spawn.presetId === undefined ? {} : { presetId: spawn.presetId }),
+    ...(spawn.profileId === undefined ? {} : { profileId: spawn.profileId }),
     ...(spawn.approvalProfileId === undefined ? {} : { approvalProfileId: spawn.approvalProfileId }),
     ...(spawn.permissionMode === undefined ? {} : { permissionMode: spawn.permissionMode }),
     ...(spawn.agentModeId === undefined ? {} : { acpSessionModeId: spawn.agentModeId }),

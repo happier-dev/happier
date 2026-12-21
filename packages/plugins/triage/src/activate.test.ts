@@ -339,7 +339,7 @@ describe('Triage activation', () => {
       kv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, { v: 1, actions: [custom, formalReview,
         ...TRIAGE_DEFAULT_ACTIONS_V1.map(action => ({ ...action,
           ...(action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
-            ? { label: 'Repair in current profile', presetId: 'profile-a', target: { ...fix.target, delivery: 'send' } } : {}) }))] });
+            ? { label: 'Repair in current profile', profileId: 'profile-a', target: { ...fix.target, delivery: 'send' } } : {}) }))] });
       const host: TriageSessionHandoffHostV1 = { executeAction: (ref, input) => plugin.invokeAction(ref.localId, input, { surface: 'ui' }) };
       const choices = await readTriageSessionHandoffChoicesV1(host);
       expect(choices.kind).toBe('choices');
@@ -377,9 +377,9 @@ describe('Triage activation', () => {
     await withRegisteredPlugin(async ({ plugin, kv }) => {
       const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
       if (fix === undefined || fix.target.kind !== 'agent') throw new Error('Expected the canonical Fix seed');
-      const current = (presetId: string) => ({ v: 1, actions: TRIAGE_DEFAULT_ACTIONS_V1.map(action =>
+      const current = (profileId: string) => ({ v: 1, actions: TRIAGE_DEFAULT_ACTIONS_V1.map(action =>
         action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
-          ? { ...fix, presetId, target: { ...fix.target, delivery: 'send' } } : action) });
+          ? { ...fix, profileId, target: { ...fix.target, delivery: 'send' } } : action) });
       kv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, current('profile-a'));
       const choices = await readTriageSessionHandoffChoicesV1({ executeAction: (ref, input) =>
         plugin.invokeAction(ref.localId, input, { surface: 'ui' }) });
@@ -456,7 +456,7 @@ describe('Triage activation', () => {
       const enabled = TriageAdministerActionResultV1Schema.parse(await plugin.invokeAction(
         TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1, { v: 1, kind: 'update', actionId: original.actionId,
           expectedRevision: after.revision, label: original.label, enabled: true, appliesTo: original.appliesTo,
-          presetId: original.presetId, workspaceMode: original.workspaceMode,
+          profileId: original.profileId, workspaceMode: original.workspaceMode,
           target: { kind: 'agent', promptInvocationId: original.target.promptInvocationId, delivery: original.target.delivery },
         }, { surface }));
       expect(enabled.status).toBe('applied');

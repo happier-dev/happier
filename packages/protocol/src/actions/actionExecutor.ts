@@ -774,7 +774,7 @@ export async function prepareVoiceNamedModelSpawn(
       agentTarget: spawn.agentTarget,
       executionTarget: spawn.executionTarget,
       directory: spawn.directory,
-      presetId: spawn.presetId,
+      profileId: spawn.profileId,
       connectedServices: spawn.connectedServices,
     },
   }, optionsContext);
@@ -3145,7 +3145,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { freshSessionHasAuthoredModel: true as const } : {}),
         }
       : undefined;
-    const profileId = typeof parsedStart.presetId === 'string' ? parsedStart.presetId : undefined;
+    const profileId = typeof parsedStart.profileId === 'string' ? parsedStart.profileId : undefined;
     const discussionStart = isDiscussionInviteActionIdV1(actionId);
     const reservesWorkflowParticipant = readWorkflowDiscussionReservation(actionId, ctx.actionCaller);
     const includesSessionStart = directSessionStart || profileId !== undefined && !reservesWorkflowParticipant;
@@ -6291,7 +6291,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return outcome.ok ? { ok: true, result: HOME_RUNTIME_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(outcome.result) } : outcome;
       }
 
-      if (actionId === 'session_presets.publish') {
+      if (actionId === 'launch_profiles.publish') {
         if (!deps.launchProfilePublish) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const input = (parsed.data as z.infer<typeof LaunchProfilePublishInputV1Schema>);
         return { ok: true, result: await deps.launchProfilePublish(input, { context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) }) };
@@ -8297,7 +8297,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!spawnArgs) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
-          const approvedProfile = ctx.approvedLaunchProfile?.profileId === admittedSpawnInput.presetId
+          const approvedProfile = ctx.approvedLaunchProfile?.profileId === admittedSpawnInput.profileId
             ? ctx.approvedLaunchProfile : undefined;
           const args = { ...spawnArgs, admittedInput: approvedProfile
             ? { ...admittedSpawnInput, profileRevision: approvedProfile.revision } : admittedSpawnInput,

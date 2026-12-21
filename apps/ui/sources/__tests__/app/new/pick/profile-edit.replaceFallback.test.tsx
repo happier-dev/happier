@@ -174,7 +174,7 @@ describe('ProfileEditScreen replace fallback', () => {
         expect(routerMock.replace).toHaveBeenCalledWith({
             pathname: '/new', params: {
                 ...BUNDLED_AGENT_ROUTE_PARAMS.claude, dataId: 'draft-1', machineId: 'machine-2',
-                presetId: 'profile-new', spawnServerId: runtime.serverId,
+                profileId: 'profile-new', spawnServerId: runtime.serverId,
             },
         });
     });

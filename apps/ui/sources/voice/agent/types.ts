@@ -51,7 +51,7 @@ export type VoiceAgentSendTurnOptions = Readonly<{
 export type VoiceAgentStartParams = Readonly<{
   sessionId: string;
   /** Account Launch Profile; distinct from plugin-owned execution Profile custody. */
-  presetId?: string | null;
+  launchProfileId?: string | null;
   agentSource?: VoiceAgentAgentSource;
   agentId?: string;
   /** Exact Session target, including configured ACP definitions; never substitute the saved Agent. */

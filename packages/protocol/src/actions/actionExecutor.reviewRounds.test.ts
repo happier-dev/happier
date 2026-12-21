@@ -305,8 +305,8 @@ describe('Review round preparation', () => {
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
     if (choice !== null) await records.settle({ ...firstRound, outcome: 'completed', finishedAt: 2, runs: [] });
     const reviewInput = ReviewStartInputSchema.parse({ sessionId: 'target-session', scope: 'repository',
-      instructions: 'Find defects.', runProfileId: 'paid-profile',
-      runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' }, acceptCharge: true,
+      instructions: 'Find defects.', profileId: 'paid-profile',
+      profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' }, acceptCharge: true,
       engines: { codex: { acceptCharge: true, effort: 'high' } },
       reviewers: [{ kind: 'engine', engineId: 'codex', options: { acceptCharge: true, effort: 'high' } }] });
     const built = buildReviewStepsWorkflowV1(reviewInput, firstRound);
@@ -336,10 +336,10 @@ describe('Review round preparation', () => {
       reviewEnginesList: async input => {
         inventoryReads++;
         expect(input.engineIds).toEqual(['codex']);
-        expect(input.profileSelections).toEqual([{ engineId: 'codex', runProfileId: 'paid-profile',
-          runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } }]);
+        expect(input.profileSelections).toEqual([{ engineId: 'codex', profileId: 'paid-profile',
+          profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } }]);
         return { items: [], selectionItems: [{ engineId: 'codex', value: 'codex', label: 'Paid reviewer', enabled: true,
-          runProfileId: 'paid-profile', capabilities: { structuredNarration: false },
+          profileId: 'paid-profile', capabilities: { structuredNarration: false },
           costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } }] };
       },
       executionRunStart: async (_sessionId, input) => {
@@ -352,7 +352,7 @@ describe('Review round preparation', () => {
         project: { machineId: 'review-machine', directory: '/review-repo' } } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ runProfileId: 'paid-profile', intentInput: {
+    expect(starts[0]).toMatchObject({ profileId: 'paid-profile', intentInput: {
       acceptCharge: choice === null || choice === true,
       engines: { codex: { acceptCharge: choice === null || choice === true, effort: 'high' } },
     } });

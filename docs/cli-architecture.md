@@ -5262,7 +5262,7 @@ History and Actions consume the resulting Session title without reading message
 bodies to derive another name.
 
 For a session-sourced Local Voice Agent, the bound coding root owns the Agent,
-currently applied model, connected-account selection and Session Preset. Its
+currently applied model, connected-account selection and Launch Profile. Its
 hidden Voice conversation owns transcript and RPC custody. Carrier creation
 uses the root's declared Agent and rematerializes its connected selection;
 reuse requires the same Agent target and connected selection.

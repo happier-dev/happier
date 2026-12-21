@@ -106,7 +106,7 @@ describe('the sole configured Session handoff operand', () => {
             { ...choices, actions: [{ label: 'Repair', selection: { ...selection,
                 sessionChoice: { kind: 'existing', session: { selector: 'self', authority: 'owner' } } } }] },
             { ...choices, actions: [{ label: 'Repair', selection: { ...selection,
-                agentChoice: { kind: 'configured', presetId: 'caller-default' } } }] },
+                agentChoice: { kind: 'configured', profileId: 'caller-default' } } }] },
             { v: 1, kind: 'unavailable', reason: 'catalogUnavailable', actions: [] },
         ]) expect(TriageSessionHandoffChoicesV1Schema.safeParse(invalid).success).toBe(false);
     });

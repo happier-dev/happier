@@ -12,7 +12,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
     useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    pathname: '/settings/session-presets/default-environment',
+    pathname: '/settings/profiles/default-environment',
 }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());

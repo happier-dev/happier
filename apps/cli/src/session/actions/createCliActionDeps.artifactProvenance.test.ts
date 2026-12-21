@@ -103,10 +103,10 @@ describe('CLI admitted Artifact attribution', () => {
     });
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'bound-session', mode: 'plain', ctx: null,
       serverId: 'home', serverHttpBaseUrl: 'https://home.example.test' });
-    await expect(deps.launchProfilePublish!({ presetId: 'work' }, { context: { surface: 'cli', authority: 'present_user',
+    await expect(deps.launchProfilePublish!({ profileId: 'work' }, { context: { surface: 'cli', authority: 'present_user',
       runtimeAccountId: 'untrusted-account' } })).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
     expect(http.post).not.toHaveBeenCalled();
-    await expect(deps.launchProfilePublish!({ presetId: 'work' }, { context: { surface: 'cli', authority: 'present_user',
+    await expect(deps.launchProfilePublish!({ profileId: 'work' }, { context: { surface: 'cli', authority: 'present_user',
       runtimeAccountId: 'launch-account', defaultSessionId: 'target-session',
       actionCaller: { kind: 'session', sessionId: 'admitted-launch-session', starterDepth: 0, turnDepth: 0 } } }))
       .resolves.toMatchObject({ artifactId: expect.any(String) });

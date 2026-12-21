@@ -34,7 +34,7 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
     case 'role':
       return plural ? 'roles' : 'role';
     case 'launchProfile':
-      return plural ? 'session presets' : 'session preset';
+      return plural ? 'launch profiles' : 'launch profile';
     case 'board':
       return plural ? 'boards' : 'board';
     case 'widget':

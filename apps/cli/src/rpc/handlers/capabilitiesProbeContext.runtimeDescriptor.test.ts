@@ -19,7 +19,7 @@ it('cancels a custodian preflight while its Profile Settings read is in flight',
       return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
     });
     onTestFinished(() => get.mockRestore());
-    const outcome = await resolveProbeBackendContext({ presetId: 'work' }, { signal: cancellation.signal }).catch(error => error);
+    const outcome = await resolveProbeBackendContext({ profileId: 'work' }, { signal: cancellation.signal }).catch(error => error);
     expect(selectedHome).toBe('https://probe-home.test/v2/account/settings');
     expect(cancelledAtHome).toBe(true);
     expect(outcome).toMatchObject({ name: 'AbortError' });

@@ -759,7 +759,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                         ...(!backends[engineId]!.available ? { available: false, unavailableCode: 'notInstalled', readiness: 'notInstalled' } : {}),
                         ...(engineId === signedOutEngineId ? { readiness: 'needsSignIn' } : {}),
                         capabilities: { structuredNarration: true, sessionTranscript: reviewTranscriptAvailable && engineId !== 'codex' },
-                        ...(reviewProfileIds[engineId] ? { runProfileId: reviewProfileIds[engineId] } : {}),
+                        ...(reviewProfileIds[engineId] ? { profileId: reviewProfileIds[engineId] } : {}),
                         ...reviewRunners[engineId],
                         ...(engineId === reviewCostEngineId && reviewCostConsent ? { costConsent: reviewCostConsent } : {}),
                     })) } },
@@ -1090,10 +1090,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const { PLUGIN_MANIFEST: manifest } = await scenario.load();
         const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'review');
         if (!profile) throw new Error('Expected the vendor’s Review profile');
-        const runProfileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
+        const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
         backends[engineId] = { available: true, intents: ['review'] };
-        reviewProfileIds = { [engineId]: runProfileId };
-        executionRunProfiles = [{ ...profile, id: runProfileId, compatibleAgents: [engineId],
+        reviewProfileIds = { [engineId]: profileId };
+        executionRunProfiles = [{ ...profile, id: profileId, compatibleAgents: [engineId],
             sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' }, available: true }];
 
         const launch = { intent: 'review' as const,
@@ -1140,14 +1140,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../../packages/plugins/review-panels/src/manifest');
         const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'review');
         if (!profile) throw new Error('Expected the RoboRev Review profile');
-        const runProfileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
+        const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
         const guidance = profile.optionsInputHints?.fields.find(field => field.path === 'panel')?.description;
         if (!guidance) throw new Error('Expected the RoboRev panel guidance');
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         backends[engineId] = { available: true, intents: ['review'] };
-        reviewProfileIds = { [engineId]: runProfileId };
+        reviewProfileIds = { [engineId]: profileId };
         executionRunProfiles = [{
-            ...profile, id: runProfileId, compatibleAgents: [engineId],
+            ...profile, id: profileId, compatibleAgents: [engineId],
             sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
             available: true,
         }];
@@ -1196,12 +1196,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it('requests the selected reviewer Profile and custody from the Review launcher draft', async () => {
-        const runProfileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
-        const selected = { engineId: 'claude', runProfileId: 'fixture.claude/security', runProfileSourceCustody };
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const selected = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
         reviewProfileIds = { claude: 'fixture.claude/review' };
-        executionRunProfiles = [reviewProfileIds.claude, selected.runProfileId].map(id => ({
-            id, title: id === selected.runProfileId ? 'Security' : 'Review', intent: 'review', available: true,
-            compatibleAgents: ['claude'], sourceCustody: runProfileSourceCustody,
+        executionRunProfiles = [reviewProfileIds.claude, selected.profileId].map(id => ({
+            id, title: id === selected.profileId ? 'Security' : 'Review', intent: 'review', available: true,
+            compatibleAgents: ['claude'], sourceCustody: profileSourceCustody,
             defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
         }));
         const reviewers = [{ kind: 'engine', ...selected }, { kind: 'engine', engineId: 'codex' }];
@@ -1218,26 +1218,26 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('starts with the reopened alternate reviewer Profile, its options and its own consent', async () => {
         const defaultProfileId = 'fixture.claude/review';
         const selectedProfileId = 'fixture.claude/security';
-        const runProfileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
         const consent = { optionKey: 'confirmedCostWarning', title: 'Accept the security reviewer estimate' };
         executionRunProfiles = [
             { id: defaultProfileId, title: 'Review', option: 'ordinaryFocus', label: 'Ordinary focus' },
             { id: selectedProfileId, title: 'Security', option: 'securityFocus', label: 'Security focus' },
         ].map(({ option, label, ...profile }) => ({
-            ...profile, intent: 'review', available: true, compatibleAgents: ['claude'], sourceCustody: runProfileSourceCustody,
+            ...profile, intent: 'review', available: true, compatibleAgents: ['claude'], sourceCustody: profileSourceCustody,
             defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
             optionsSchema: { type: 'object', additionalProperties: false, properties: { [option]: { type: 'string' } } },
             optionsInputHints: { fields: [{ path: option, title: label, widget: 'text' }] },
         }));
         const defaultRow = ReviewEngineListItemSchema.parse({ engineId: 'claude', value: 'claude', label: 'Claude', enabled: true,
-            capabilities: { structuredNarration: true }, runProfileId: defaultProfileId, runProfileSourceCustody });
-        const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, runProfileId: selectedProfileId, costConsent: consent });
-        const selection = { engineId: 'claude', runProfileId: selectedProfileId, runProfileSourceCustody };
+            capabilities: { structuredNarration: true }, profileId: defaultProfileId, profileSourceCustody });
+        const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, profileId: selectedProfileId, costConsent: consent });
+        const selection = { engineId: 'claude', profileId: selectedProfileId, profileSourceCustody };
         reviewInventoryBoundary = async request => {
             const body = record(request.body);
             const { profileSelections } = record(body.input);
             const selected = Array.isArray(profileSelections) && profileSelections.some(entry =>
-                record(entry).engineId === selection.engineId && record(entry).runProfileId === selection.runProfileId);
+                record(entry).engineId === selection.engineId && record(entry).profileId === selection.profileId);
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
                 v: 1, actionId: 'review.engines.list', requestId: body.requestId,
                 execution: { ok: true, result: { items: [defaultRow], ...(selected ? { selectionItems: [selectedRow] } : {}) } },
@@ -1292,20 +1292,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
     it('gates standalone Start while the addressed Profile cost is unresolved', async () => {
         const { ReviewStartBody } = await import('./ReviewStartBody');
-        const runProfileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
-        const selection = { engineId: 'claude', runProfileId: 'fixture.claude/security', runProfileSourceCustody };
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const selection = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
         const reviewer = { kind: 'engine', ...selection, options: { securityFocus: 'orders' } };
         const consent = { optionKey: 'confirmedCostWarning', title: 'Accept the security reviewer estimate' };
         const defaultRow = ReviewEngineListItemSchema.parse({ engineId: 'claude', value: 'claude', label: 'Claude', enabled: true,
-            capabilities: { structuredNarration: true }, runProfileId: 'fixture.claude/review', runProfileSourceCustody });
+            capabilities: { structuredNarration: true }, profileId: 'fixture.claude/review', profileSourceCustody });
         const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, enabled: true, available: true, reviewScopes: ['worktree'],
-            unavailableCode: undefined, runProfileId: selection.runProfileId, costConsent: consent });
+            unavailableCode: undefined, profileId: selection.profileId, costConsent: consent });
         let settleSelection = () => {};
         const selectionResponse = new Promise<void>(resolve => { settleSelection = resolve; });
         reviewInventoryBoundary = async request => {
             const body = record(request.body);
             const { profileSelections } = record(body.input);
-            const selected = Array.isArray(profileSelections) && profileSelections.some(entry => record(entry).runProfileId === selection.runProfileId);
+            const selected = Array.isArray(profileSelections) && profileSelections.some(entry => record(entry).profileId === selection.profileId);
             if (selected) await selectionResponse;
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
                 v: 1, actionId: 'review.engines.list', requestId: body.requestId,
@@ -1328,8 +1328,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it('keeps healthy reviewer choices available beside a stale retained Profile', async () => {
-        const runProfileSourceCustody = { kind: 'managed', immutableGenerationId: 'old-generation', installSource: 'archive' } as const;
-        const stale = { engineId: 'claude', runProfileId: 'fixture.claude/security', runProfileSourceCustody };
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'old-generation', installSource: 'archive' } as const;
+        const stale = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
         const items = ['claude', 'codex'].map(engineId => ReviewEngineListItemSchema.parse({
             engineId, label: engineId, enabled: true, capabilities: { structuredNarration: true },
         }));
@@ -3584,7 +3584,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const profile = AIBackendProfileSchema.parse({ id: 'work', name: 'Work', envVarRequirements: [{ name: 'ANTHROPIC_API_KEY', required: true, kind: 'secret' }] });
         secretAvailable = true;
         publishProfile(profile);
-        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, metadata: { ...state.sessions.session_1!.metadata!, presetId: 'work' } } } }));
+        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, metadata: { ...state.sessions.session_1!.metadata!, profileId: 'work' } } } }));
         await mount();
         await screen.pressByTestIdAsync('execution-run-secret-overlay-edit');
         const params = record(modal.show.mock.calls.at(-1)?.[0]);
@@ -3597,7 +3597,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const profile = AIBackendProfileSchema.parse({ id: 'work', name: 'Work', envVarRequirements: [{ name: 'ANTHROPIC_API_KEY', required: true, kind: 'secret' }] });
         secretAvailable = true;
         publishProfile(profile);
-        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, metadata: { ...state.sessions.session_1!.metadata!, presetId: 'work' } } } }));
+        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, metadata: { ...state.sessions.session_1!.metadata!, profileId: 'work' } } } }));
         const secretReferenceOverlay = { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: secretRef, revision: 1 } } };
         const props = { intent: 'review' as const, onRunStarted: vi.fn(), comparisonReview: { cwd: '/repo',
             comparison: { kind: 'workingTree' as const }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } };

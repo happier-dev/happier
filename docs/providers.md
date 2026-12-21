@@ -1654,7 +1654,7 @@ omission. Explicit bindings and explicit native/reset selections win. A leaf
 using another Agent, or a Workflow without an origin Session, retains its own
 explicit choice or that Agent's Account defaults.
 
-Session-caller start admission freezes omitted Session Preset and Connected
+Session-caller start admission freezes omitted Launch Profile and Connected
 choices from the authenticated baseline for the same Agent on the same Machine.
 The rule covers Session spawn, attached execution Runs, Review, planning,
 delegation, Voice, Approval reviewer Roles and Workflow leaves carrying a Session
@@ -1665,8 +1665,8 @@ Account-default choice retains precedence. Fan-out resolves each child's choices
 after selecting its Agent; it never applies one child's inherited binding to
 another Agent. Inherited account/pool identities are re-admitted against current
 credential authority at start; failure cannot silently select native or an
-Account default. Run `presetId` carries the Session Preset. The plugin Run profile
-travels in `runProfileId` with `runProfileSourceCustody`.
+Account default. Run `launchProfileId` carries the Launch Profile separately from
+the plugin execution `profileId`.
 
 When the attached Run owner refuses preparation or revalidation with
 `provider_authorization_changed`, the Provider error's
@@ -4679,7 +4679,7 @@ After conversion, a person's current retained Profile preference takes precedenc
 
 Migration descriptors are plugin-owned provider facts. New writes use provider connections; compatibility readers are boundary-owned and narrowly preserve the deployed legacy shapes.
 
-In development 0.3, resume and respawn restore an omitted Session Preset identity from the Session owner metadata. An explicit empty identity selects Default Environment. The daemon then uses its existing Account-scoped Profile defaults and saved-secret materialization owners; retained legacy Profile environments are restored through that same defaults owner. Missing, disabled, or migrated Profiles refuse the launch. Saved-secret materialization retains its canonical policy: required bindings and exact one-shot references fail closed when unavailable; optional defaults may be omitted. Persisted Provider resume selection remains authoritative over current Profile model defaults. This requires the updated CLI daemon and adds no new wire or persisted format.
+In development 0.3, resume and respawn restore an omitted Launch Profile identity from the Session owner metadata. An explicit empty identity selects Default Environment. The daemon then uses its existing Account-scoped Profile defaults and saved-secret materialization owners; retained legacy Profile environments are restored through that same defaults owner. Missing, disabled, or migrated Profiles refuse the launch. Saved-secret materialization retains its canonical policy: required bindings and exact one-shot references fail closed when unavailable; optional defaults may be omitted. Persisted Provider resume selection remains authoritative over current Profile model defaults. This requires the updated CLI daemon and adds no new wire or persisted format.
 
 Connected Account resume admission verifies Session files when materialization
 relocates the Agent's native home. Credential-only launches, including brokered

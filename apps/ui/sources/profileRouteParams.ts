@@ -6,13 +6,13 @@ export function normalizeOptionalParam(value?: string | string[]) {
 }
 
 export function consumeProfileIdParam(params: {
-    presetIdParam?: string | string[];
+    profileIdParam?: string | string[];
     selectedProfileId: string | null;
 }): {
     nextSelectedProfileId: string | null | undefined;
     shouldClearParam: boolean;
 } {
-    const nextProfileIdFromParams = normalizeOptionalParam(params.presetIdParam);
+    const nextProfileIdFromParams = normalizeOptionalParam(params.profileIdParam);
 
     if (typeof nextProfileIdFromParams !== 'string') {
         return { nextSelectedProfileId: undefined, shouldClearParam: false };

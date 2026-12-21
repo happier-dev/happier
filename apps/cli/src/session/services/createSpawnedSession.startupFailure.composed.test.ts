@@ -108,7 +108,7 @@ describe('durable creation after daemon startup refusal', () => {
             execution: { machineId, directory: { kind: 'path', path: home } },
             organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-            modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
+            modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
             configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
             terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         } });

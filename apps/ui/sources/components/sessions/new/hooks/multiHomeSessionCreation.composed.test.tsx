@@ -2273,7 +2273,7 @@ describe('multi-Home Session creation composition', () => {
             expect(screen.findByType(NewSessionWizard).props.footer.composerDocument?.attachments).toEqual([
                 expect.objectContaining({ value: expression }),
             ]);
-            await act(async () => { screen.findByType(NewSessionWizard).props.profiles.openProfileEdit({ presetId: 'profile-edit' }); });
+            await act(async () => { screen.findByType(NewSessionWizard).props.profiles.openProfileEdit({ profileId: 'profile-edit' }); });
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
             await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } });
         } finally { await screen.unmount(); }

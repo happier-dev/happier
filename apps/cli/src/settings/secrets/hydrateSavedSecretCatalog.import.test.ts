@@ -835,7 +835,7 @@ describe('SavedSecret material-demand legacy import', () => {
       if (path === '/v1/artifacts/selected' && missingNativeArtifact) return { status: 404, data: { error: 'not_found' } };
       if (path === '/v1/artifacts/selected') return { status: 200, data: { id: 'selected', ownerAccountId: 'foreign-account',
         access: 'view', encryptionMode: 'plain', headerVersion: 2, bodyVersion: 4,
-        header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: 'p', name: 'Selected' }),
+        header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'p', name: 'Selected' }),
         body: encodePlainArtifactStoredContent({ body: artifactBody }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         seq: 1, createdAt: 1, updatedAt: 1 } };
       if (path === '/v1/artifacts') return { status: 200, data: [] };

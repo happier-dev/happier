@@ -134,7 +134,7 @@ export function buildMachineResumeRequest(
       ? { sessionCreationCorrespondence: options.sessionCreationCorrespondence }
       : {}),
     ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
-    ...(options.presetId ? { presetId: options.presetId } : {}),
+    ...(options.profileId ? { profileId: options.profileId } : {}),
     ...(options.secretReferenceOverlay
       ? { secretReferenceOverlay: options.secretReferenceOverlay }
       : {}),

@@ -177,7 +177,7 @@ describe('foreground requester Account admission through protected custody', () 
           resolveExternalAgentSessionPurposeBindingSnapshot: async ({ authorizedPurposes, signal }) =>
             await bobPurpose.owner.resolveCurrentSessionPurposeBindingSnapshot({ authorizedPurposes, signal }),
           connectedServicesMaterializationBaseDir: join(fixture.home, 'bob-materialized') };
-        const request = { ...agentRequest, sessionId, existingSessionId: sessionId, presetId: 'bob-profile', profileRecordRevision: 1,
+        const request = { ...agentRequest, sessionId, existingSessionId: sessionId, profileId: 'bob-profile', profileRecordRevision: 1,
           accountSettingsScopeKey: snapshot.scopeKey, accountSettingsVersion: snapshot.settingsVersion };
         const prepared = await fixture.prepare(request, dependencies);
         expect(prepared.ok, prepared.ok ? undefined : JSON.stringify(prepared.error)).toBe(true);

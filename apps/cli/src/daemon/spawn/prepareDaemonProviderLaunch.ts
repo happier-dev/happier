@@ -122,7 +122,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
 
     const appliedPluginRuntimeLease = await input.pluginRuntimeLease.acquire();
 
-    if (typeof input.options.presetId === 'string' && input.options.presetId.trim().length > 0) {
+    if (typeof input.options.profileId === 'string' && input.options.profileId.trim().length > 0) {
         const reservedEnvironmentVariableNames = new Set(
             input.catalogAgentId
                 ? readLeasedAgentProviderRequirements({
@@ -141,7 +141,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 : {
                     rawSettings: readProfileSettingsFromAccountSnapshot(accountSnapshot),
                     profileCatalog: accountSnapshot?.profileCatalog,
-                    profileId: input.options.presetId,
+                    profileId: input.options.profileId,
                     artifactsById: input.launchProfileArtifacts,
                     reservedEnvironmentVariableNames,
                 });

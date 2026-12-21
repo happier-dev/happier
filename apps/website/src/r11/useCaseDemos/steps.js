@@ -378,9 +378,9 @@ const CR_MAP = sheet(
 /* ── Solo builders ─────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 const SOLO_PROFILE = sheet(
-  'New Session with the saved Session preset Feature branch: MacBook Pro, the shipfast repository, a new worktree, Claude Code with Opus, and the Implementer role.',
+  'New Session with the saved launch profile Feature branch: MacBook Pro, the shipfast repository, a new worktree, Claude Code with Opus, and the Implementer role.',
   'New session',
-  'Session preset · Feature branch',
+  'Launch profile · Feature branch',
   `${group({
     rows: [
       row({
@@ -613,7 +613,7 @@ const SH_REPAIR = sheet(
 /* ── Multi-client delivery: Harbor & Co ───────────────────────────────────────────────────────────────────────────── */
 
 const MC_PROJECT = sheet(
-  'New Project from the Client site template for Harbor & Co, with the saved Session preset Client build and the Harbor & Co Team as the only members.',
+  'New Project from the Client site template for Harbor & Co, with the saved launch profile Client build and the Harbor & Co Team as the only members.',
   'New project',
   'From template · Client site',
   `${group({
@@ -630,7 +630,7 @@ const MC_PROJECT = sheet(
       }),
       row({
         g: 'sliders',
-        title: 'Session preset',
+        title: 'Launch profile',
         right: field('Client build', { sub: 'Codex · new worktree' }),
       }),
     ],

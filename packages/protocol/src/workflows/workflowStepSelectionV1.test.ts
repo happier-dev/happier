@@ -34,12 +34,12 @@ describe('workflow step selection', () => {
     const { selection } = selectionOwner.resolveWorkflowStepSelectionV1({
       defaults: { agentTarget: agent },
       roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agent) },
-        ...(field === 'profile' ? { defaultPresetId: 'origin-launch' } : { defaultConnectedServices: connectedServices }),
+        ...(field === 'profile' ? { defaultProfileId: 'origin-launch' } : { defaultConnectedServices: connectedServices }),
       },
     });
     expect(() => StrictJsonValueSchema.parse(selection)).not.toThrow();
-    expect(selection).not.toHaveProperty(field === 'profile' ? 'connectedServices' : 'presetId');
-    expect(selection).toMatchObject(field === 'profile' ? { presetId: 'origin-launch' } : { connectedServices });
+    expect(selection).not.toHaveProperty(field === 'profile' ? 'connectedServices' : 'profileId');
+    expect(selection).toMatchObject(field === 'profile' ? { profileId: 'origin-launch' } : { connectedServices });
   });
 
   it('accepts the full admitted parent binding shape and refuses direct Team custody with a typed error', () => {
@@ -75,15 +75,15 @@ describe('workflow step selection', () => {
       'external.auth/subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'origin-profile' },
     } };
     const roleSelection = { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agent) },
-      defaultPresetId: 'origin-launch',
+      defaultProfileId: 'origin-launch',
       defaultConnectedServices: connectedServices,
       availableAgentTargetKeys: [buildBackendTargetKeyV2(agent), buildBackendTargetKeyV2(otherAgent)] };
     const defaults = { roleId: 'judge' };
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, roleSelection }).selection.connectedServices)
       .toEqual(connectedServices);
-    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, roleSelection }).selection.presetId)
+    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, roleSelection }).selection.profileId)
       .toBe('origin-launch');
-    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, roleSelection, step: { presetId: null } }).selection.presetId)
+    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, roleSelection, step: { profileId: null } }).selection.profileId)
       .toBeNull();
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, roleSelection, step: { connectedServices: null } }).selection.connectedServices)
       .toBeNull();
@@ -96,7 +96,7 @@ describe('workflow step selection', () => {
       .toEqual(connectedServices);
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { agentTarget: otherAgent }, roleSelection }).selection.connectedServices)
       .toBeUndefined();
-    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { agentTarget: otherAgent }, roleSelection }).selection.presetId)
+    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { agentTarget: otherAgent }, roleSelection }).selection.profileId)
       .toBeUndefined();
   });
   it.each(['split', 'qualified'] as const)('does not inherit a Connected service over an explicit %s Team model', (form) => {
@@ -147,12 +147,12 @@ describe('workflow step selection', () => {
     expect(() => selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step })).toThrow(/target_unavailable/);
   });
   it('inherits per field, preserves explicit null and never mutates its inputs', () => {
-    const defaults = { agentTarget: agent, presetId: 'default-profile', permissionMode: 'default' as const, modelSelection: model };
-    const step = { presetId: null, connectedServices: null, permissionMode: 'read-only' as const };
+    const defaults = { agentTarget: agent, profileId: 'default-profile', permissionMode: 'default' as const, modelSelection: model };
+    const step = { profileId: null, connectedServices: null, permissionMode: 'read-only' as const };
     const before = structuredClone({ defaults, step });
     const { selection } = selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step });
     expect(StrictJsonValueSchema.parse(selection)).toEqual({
-      ...defaults, presetId: null, connectedServices: null, permissionMode: 'read-only',
+      ...defaults, profileId: null, connectedServices: null, permissionMode: 'read-only',
     });
     expect({ defaults, step }).toEqual(before);
   });
@@ -162,17 +162,17 @@ describe('workflow step selection', () => {
       roleId: 'workflow-reviewer', name: 'Reviewer', instructions: 'Review the work.',
       engine: { agentTargetKey: 'happier.agent.codex/codex' }, enabled: true,
       runsAs: { kind: 'background_run' as const, intent: 'review' },
-      presetId: 'role-profile', workspaceWrites: 'deny' as const, secondOpinion: 'off' as const,
+      profileId: 'role-profile', workspaceWrites: 'deny' as const, secondOpinion: 'off' as const,
     };
-    const defaults = { agentTarget: agent, modelSelection: model, presetId: 'workflow-profile' };
+    const defaults = { agentTarget: agent, modelSelection: model, profileId: 'workflow-profile' };
     // A settings-owned role must not collide with ORC's built-in reviewer.
     const roleSelection = { settingsRoles: { 'workflow-reviewer': resolvedRole } };
     const resolved = selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step: { roleId: 'workflow-reviewer' }, roleSelection });
-    expect(resolved.selection).toEqual({ agentTarget: otherAgent, presetId: 'workflow-profile' });
+    expect(resolved.selection).toEqual({ agentTarget: otherAgent, profileId: 'workflow-profile' });
     expect(resolved.role).toEqual(resolvedRole);
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step: { agentTarget: otherAgent } }).selection)
-      .toEqual({ agentTarget: otherAgent, presetId: 'workflow-profile' });
-    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { roleId: 'workflow-reviewer' }, roleSelection }).selection.presetId)
+      .toEqual({ agentTarget: otherAgent, profileId: 'workflow-profile' });
+    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { roleId: 'workflow-reviewer' }, roleSelection }).selection.profileId)
       .toBe('role-profile');
     expect(() => selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { roleId: 'workflow-reviewer' } }))
       .toThrow(/role_target_unavailable/);
@@ -193,8 +193,8 @@ describe('workflow step selection', () => {
   });
 
   it('inherits unset optional fields', () => {
-    const defaults = { agentTarget: agent, presetId: 'profile' };
-    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step: { agentTarget: undefined, presetId: undefined } }).selection)
+    const defaults = { agentTarget: agent, profileId: 'profile' };
+    expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step: { agentTarget: undefined, profileId: undefined } }).selection)
       .toEqual(defaults);
   });
 
@@ -228,9 +228,9 @@ describe('workflow step selection', () => {
   });
 
   it('preserves explicit non-engine clears and does not merge model or effort across engine arms', () => {
-    const defaults = { agentTarget: agent, modelSelection: model, sessionConfigOptionOverrides: effort('high'), presetId: 'p', terminal: { mode: 'plain' as const } };
+    const defaults = { agentTarget: agent, modelSelection: model, sessionConfigOptionOverrides: effort('high'), profileId: 'p', terminal: { mode: 'plain' as const } };
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults, step: { agentTarget: otherAgent, terminal: null } }).selection)
-      .toEqual({ agentTarget: otherAgent, presetId: 'p', terminal: null });
+      .toEqual({ agentTarget: otherAgent, profileId: 'p', terminal: null });
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: {}, step: { agentTarget: otherAgent, sessionConfigOptionOverrides: effort('low') } }).selection)
       .toEqual({ agentTarget: otherAgent, sessionConfigOptionOverrides: { v: 1, updatedAt: 0, overrides: { reasoning_effort: { value: 'low', updatedAt: 0 } } } });
   });

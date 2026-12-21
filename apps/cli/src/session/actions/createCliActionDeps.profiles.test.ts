@@ -71,7 +71,7 @@ describe('CLI Profile entity Action front door', () => {
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
-    expect(await executor.execute('session_presets.duplicate', { id: record.id, expectedRevision: 3,
+    expect(await executor.execute('launch_profiles.duplicate', { id: record.id, expectedRevision: 3,
       newProfileId: 'login-copy', name: 'Copy', now: 20 }, { serverId: 'profile-home', surface: 'cli', bypassApprovals: true }))
       .toMatchObject({ ok: true, result: { status: 'updated', id: 'login-copy', revision: 0 } });
     expect(saved).toMatchObject({ operation: 'clone-legacy', expectedRevision: 'absent',
@@ -102,13 +102,13 @@ describe('CLI Profile entity Action front door', () => {
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
-    expect(await executor.execute('session_presets.select', { id: null },
+    expect(await executor.execute('launch_profiles.select', { id: null },
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true }))
       .toMatchObject({ ok: true, result: { status: 'selected', id: null } });
     expect(selected).toBeNull();
     const acknowledgedRevision = revision;
     memoryPost.mockResolvedValueOnce({ status: 409, data: { status: 'conflict', revision: revision + 1 } });
-    expect(await executor.execute('session_presets.select', { id: null },
+    expect(await executor.execute('launch_profiles.select', { id: null },
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true }))
       .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'authoring_memory_revision_conflict' } });
     expect(revision).toBe(acknowledgedRevision);
@@ -149,7 +149,7 @@ describe('CLI Profile entity Action front door', () => {
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
-    const favoriteResult = await executor.execute('session_presets.favorite.set', { id: 'private', favorite: true },
+    const favoriteResult = await executor.execute('launch_profiles.favorite.set', { id: 'private', favorite: true },
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true });
     expect(favoriteResult.ok ? true : favoriteResult).toBe(true);
     expect(favoriteResult)
@@ -196,7 +196,7 @@ describe('CLI Profile entity Action front door', () => {
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
       serverId: 'profile-home', serverHttpBaseUrl, savedSecretOperationContext: operation }));
-    const result = await executor.execute('session_presets.enabled.set',
+    const result = await executor.execute('launch_profiles.enabled.set',
       { subject: { kind: 'builtin', id: 'azure-openai' }, enabled: false, expectedSettingsVersion: 5 },
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true, signal: cancellation.signal });
     expect(acknowledged, JSON.stringify({ result, requests: get.mock.calls.map(([url]) => url) })).toBe(true);
@@ -243,11 +243,11 @@ describe('CLI Profile entity Action front door', () => {
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
     const context = { serverId: 'profile-home', surface: 'cli' as const, bypassApprovals: true };
-    const readResult = await executor.execute('session_presets.read', { id: 'private' }, context);
+    const readResult = await executor.execute('launch_profiles.read', { id: 'private' }, context);
     expect(readResult.ok ? true : readResult).toBe(true);
     expect(readResult)
       .toMatchObject({ ok: true, result: { status: 'present', revision: 3, record: { enabled: false } } });
-    const bindingResult = await executor.execute('session_presets.secrets.select', { id: 'private', expectedRevision: 3, envName: 'TOKEN',
+    const bindingResult = await executor.execute('launch_profiles.secrets.select', { id: 'private', expectedRevision: 3, envName: 'TOKEN',
       selection: { kind: 'resource', resourceId: 'secret-selected', expectedResourceRevision: 7 } }, context);
     expect(bindingResult, JSON.stringify(bindingResult))
       .toMatchObject({ ok: true, result: { status: 'updated', id: 'private', revision: 4 } });
@@ -300,7 +300,7 @@ describe('CLI Profile entity Action front door', () => {
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
-    const result = await executor.execute('session_presets.publish', { presetId: 'private' },
+    const result = await executor.execute('launch_profiles.publish', { profileId: 'private' },
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { artifactId } });
     expect(artifactId).toBeTypeOf('string');

@@ -29,7 +29,7 @@ function preparedFixture() {
       permissionMode: 'default',
       modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.codex/codex', providerConnectionId: null, modelId: 'gpt-5' }, updatedAt: 1 },
       transcriptStorage: 'persisted',
-      presetId: null,
+      profileId: null,
       environmentVariables: null,
       capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
       connectedServices: null,
@@ -187,7 +187,7 @@ describe('Runner prepared authoring commitment', () => {
     }).success).toBe(false);
 
     for (const changedAuthoring of [
-      { ...preparedAuthoring.authoring, presetId: 'changed-profile' },
+      { ...preparedAuthoring.authoring, profileId: 'changed-profile' },
       { ...preparedAuthoring.authoring, environmentVariables: { RUNNER_PROFILE_TOKEN: 'changed-secret' } },
       { ...preparedAuthoring.authoring, capabilitySelection: { mcp: {
         v: 1 as const,
@@ -255,7 +255,7 @@ describe('Runner prepared authoring commitment', () => {
     for (const modified of [
       { ...input, composer: { ...input.composer, text: 'Delete the project' } },
       { ...input, authoring: { ...input.authoring, permissionMode: 'bypassPermissions' } },
-      { ...input, authoring: { ...input.authoring, presetId: 'review-profile' } },
+      { ...input, authoring: { ...input.authoring, profileId: 'review-profile' } },
       { ...input, authoring: { ...input.authoring, environmentVariables: { RUNNER_PROFILE_TOKEN: 'reviewed-secret' } } },
       { ...input, authoring: { ...input.authoring, capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } } } },
       { ...input, authoring: { ...input.authoring, connectedServices: { v: 2, bindingsByServiceId: {
@@ -279,7 +279,7 @@ describe('Runner prepared authoring commitment', () => {
     const input = preparedFixture();
     for (const field of [
       'transcriptStorage',
-      'presetId',
+      'profileId',
       'environmentVariables',
       'capabilitySelection',
       'connectedServices',

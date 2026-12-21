@@ -19,7 +19,7 @@ import type { LazyActionAccountContext } from './actionAccountContext';
 
 /** Each invocation keeps the one Home/Account context already admitted by the Action host. */
 export function createUiProfileActionExecuteV1(account: LazyActionAccountContext,
-    options?: Readonly<{ onRpcDispatched?: () => void; legacySourceMachineId?: string }>,
+    options?: Readonly<{ onRpcDispatched?: () => void }>,
 ): NonNullable<ActionExecutorDeps['profileActionExecute']> {
     return async (request, context) => {
         const assertCurrent = () => { context.signal?.throwIfAborted(); account.assertCurrent(); };
@@ -43,16 +43,15 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
             },
         });
         const resolveOperations = async () => {
-            if (request.actionId === 'session_presets.search'
-                || (request.actionId === 'session_presets.select' && request.input.id !== null)) {
+            if (request.actionId === 'launch_profiles.search'
+                || (request.actionId === 'launch_profiles.select' && request.input.id !== null)) {
                 await (await resolveMemory()).bootstrap();
             }
             return operations ??= createUiProfileOperationsInContext({
                 scope: account.accountLifetime.scope, context: account, signal: context.signal,
                 builtinNames: DEFAULT_PROFILES.map(getProfileDisplayName), isCurrent,
-                legacySourceMachineId: options?.legacySourceMachineId,
                 ...(selectionMemory ? { selectionMemory } : {}),
-                ...((request.actionId === 'session_presets.read' || request.actionId === 'session_presets.edit') ? {
+                ...((request.actionId === 'launch_profiles.read' || request.actionId === 'launch_profiles.edit') ? {
                     addressedProfileId: request.input.id,
                     readSelectionMemory: async () => {
                         await (await resolveMemory()).bootstrap();

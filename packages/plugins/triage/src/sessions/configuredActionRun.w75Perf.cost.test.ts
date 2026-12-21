@@ -11,7 +11,7 @@ describe('Triage runTriageConfiguredHandoffV1 W75 perf cost contract', () => {
       label: 'Repair',
       enabled: true,
       appliesTo: ['issue'],
-      presetId: null,
+      profileId: null,
       workspaceMode: 'reference_only',
       target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair.', delivery: 'send' },
     } as const satisfies TriageActionV1;

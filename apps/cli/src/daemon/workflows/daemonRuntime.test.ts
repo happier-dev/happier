@@ -1930,7 +1930,7 @@ describe('production daemon detached Workflow admission', () => {
     let preset = presetCase || guestPresetSession ? LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
       id: 'release-review', name: 'Release review', createdAt: 1, updatedAt: 1,
       codingPromptBehaviorOverrides: overrides }) : null;
-    const authoredPresetSelection = preset ? { presetId: preset.id,
+    const authoredPresetSelection = preset ? { profileId: preset.id,
       initialToolCalls: 'hidden' as const, permissionModeUpdatedAt: 123 } : {};
     let profileReads = 0;
     const custodianAccountId = bobWorkflow ? 'alice' : stoppedGuest || guestPresetSession ? 'other-machine-owner' : accountId;
@@ -2081,9 +2081,9 @@ describe('production daemon detached Workflow admission', () => {
       if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return await nativeCallExactMachineRpc(request);
       throw new Error(`Unexpected sibling Session RPC: ${request.method}`);
     });
-    const define = (presetId: string): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {}, blocks: guestPresetSession ? [{
+    const define = (profileId: string): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {}, blocks: guestPresetSession ? [{
       kind: 'step', id: 'guest-session', document: { text: 'Session first', references: [], attachments: [] }, input: [],
-      execution: { conversation: { kind: 'fresh' }, agentTarget, presetId, connectedServices: null }, result: { kind: 'text' },
+      execution: { conversation: { kind: 'fresh' }, agentTarget, profileId, connectedServices: null }, result: { kind: 'text' },
     }] : bobWorkflow ? [{ kind: 'step', id: 'inspect', document: { text: 'Inspect.', references: [], attachments: [] },
       input: [], execution: { conversation: { kind: 'fresh' }, agentTarget, permissionMode: 'read-only', connectedServices: null },
       result: { kind: 'text' },
@@ -2227,7 +2227,7 @@ describe('production daemon detached Workflow admission', () => {
     if (!materialized.ok) throw new Error(materialized.error.code);
     expect(materialized.snapshot.materializedLeaves).toMatchObject(guestPresetSession ? [
       { blockId: 'guest-session', executionTarget: { kind: 'session' }, selection: {
-        agentTarget, presetId: preset?.id, codingPromptBehaviorOverrides: overrides,
+        agentTarget, profileId: preset?.id, codingPromptBehaviorOverrides: overrides,
       } },
     ] : [
       ...(stoppedGuest || bobWorkflow ? [] : [{ executionTarget: { kind: 'session' } }]),
@@ -2319,7 +2319,7 @@ describe('production daemon detached Workflow admission', () => {
         }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
           expect(input).toMatchObject({ backendTarget: agentTarget, connectedServices: bobWorkflow ? null : pool, cwd: directory,
-            ...(presetCase ? { presetId: authoredPresetSelection.presetId,
+            ...(presetCase ? { launchProfileId: authoredPresetSelection.profileId,
               codingPromptBehaviorOverrides: overrides ?? {} } : {}) });
           const requester = options?.rpcContext?.requesterSessionBootstrap;
           requesterIdentities.push(selectHostRequesterExecutionIdentity({
@@ -2351,7 +2351,7 @@ describe('production daemon detached Workflow admission', () => {
       ...(guestPresetSession ? { sessionStartup: async ({ request, actionAdmission }: Parameters<import('./sessionStepExecutor').WorkflowSessionStartup>[0]) => {
         // Boundary to the native startup operation. The coordinator and conversation owner built this request from the accepted leaf.
         workflowStartup.push({ requestAccountMatches: request.credentials.token === credentials.token,
-          presetId: request.presetId, input: actionAdmission?.input,
+          profileId: request.profileId, input: actionAdmission?.input,
           requester: actionAdmission?.context.requesterWorkAttributionV1 });
         return { sessionId };
       } } : {}),
@@ -2379,7 +2379,7 @@ describe('production daemon detached Workflow admission', () => {
       expect(result, JSON.stringify({ result, nativeRequests, receiverRefusals,
         progress: storage.rows().map(reopenProgress) })).toMatchObject({ state: 'succeeded' });
       expect(workflowStartup).toEqual([expect.objectContaining({ requestAccountMatches: true,
-        presetId: preset?.id, input: expect.objectContaining({ presetId: preset?.id,
+        profileId: preset?.id, input: expect.objectContaining({ profileId: preset?.id,
           codingPromptBehaviorOverrides: overrides }), requester: requesterWorkAttributionV1 })]);
       return;
     }

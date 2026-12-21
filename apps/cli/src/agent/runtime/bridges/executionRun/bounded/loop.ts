@@ -61,8 +61,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     ? resolveExecutionRunIntentProfileFromCatalog(
         args.profileCatalog,
         params.intent,
-        params.runProfileId,
-        params.runProfileSourceCustody,
+        params.profileId,
+        params.profileSourceCustody,
       )
     : resolveExecutionRunIntentProfile(params.intent);
   const shouldMaterializeInTranscript = params.sessionId !== null

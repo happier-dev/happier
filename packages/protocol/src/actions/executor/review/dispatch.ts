@@ -424,8 +424,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             if (selection.kind !== 'engine' || selection.includeSessionTranscript !== true) return false;
             const engineInput = { ...reviewInput, ...selection,
               ...(!workflowComposition ? ctx.reviewReviewerLaunchInputs?.[index] : undefined) };
-            return selectReviewEngineItemV1(selection.engineId, engineInput.runProfileId,
-              defaultOptions, profileOptions, engineInput.runProfileSourceCustody)?.capabilities.sessionTranscript !== true;
+            return selectReviewEngineItemV1(selection.engineId, engineInput.profileId,
+              defaultOptions, profileOptions, engineInput.profileSourceCustody)?.capabilities.sessionTranscript !== true;
           })) return { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' };
         }
         if (transcript && !transcript.ok) return transcript;
@@ -622,9 +622,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             }
           : opts;
         let executionRunDispatchOpts = executionRunOpts;
-        const runScopedAgentBindings = reviewInput.roleId !== undefined || reviewInput.presetId !== undefined
+        const runScopedAgentBindings = reviewInput.roleId !== undefined || reviewInput.launchProfileId !== undefined
           || reviewInput.teamCredentialModel !== undefined
-          || engineSelections.some(({ selection }) => selection.roleId !== undefined || selection.presetId !== undefined
+          || engineSelections.some(({ selection }) => selection.roleId !== undefined || selection.launchProfileId !== undefined
             || selection.teamCredentialModel !== undefined);
         const hasSecretOverlay = reviewInput.secretReferenceOverlay !== undefined
           || engineSelections.some(({ selection }) => selection.secretReferenceOverlay !== undefined);
@@ -666,7 +666,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const explicitProfileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
         const selectedReviewEngineItems = inv.reviewEngineAdmission?.selectedItems
           ?? new Map(admittedEngineSelections.map(({ reviewerId, selection, engineInput }) => [reviewerId,
-            selectReviewEngineItemV1(selection.engineId, engineInput.runProfileId, narratorOptions, explicitProfileOptions, engineInput.runProfileSourceCustody)] as const));
+            selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions, engineInput.profileSourceCustody)] as const));
         const narrationRequested = reviewInput.outputs?.includes('walkthrough') === true;
         const narrationPolicy = resolveReviewNarratorPolicy({
           selectedEngineIds: engineSelections.map(entry => entry.reviewerId),
@@ -755,7 +755,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 intent: engineInput.intent ?? 'review',
                 ...(engineInput.runnerAgentTarget ? { runnerAgentTarget: engineInput.runnerAgentTarget } : {}),
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),
-                ...(engineInput.presetId ? { presetId: engineInput.presetId } : {}),
+                ...(engineInput.launchProfileId ? { launchProfileId: engineInput.launchProfileId } : {}),
                 display: { groupId: reviewGroupId },
                 ...(machineTarget?.project ? { cwd: machineTarget.project.directory }
                   : detached && typeof engineInput.cwd === 'string' ? { cwd: engineInput.cwd } : {}),
@@ -790,10 +790,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                     }
                   : {}),
                 launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
-                ...(engineInput.runProfileId && engineInput.runProfileSourceCustody
+                ...(engineInput.profileId && engineInput.profileSourceCustody
                   ? {
-                      runProfileId: engineInput.runProfileId,
-                      runProfileSourceCustody: engineInput.runProfileSourceCustody,
+                      profileId: engineInput.profileId,
+                      profileSourceCustody: engineInput.profileSourceCustody,
                     }
                   : {}),
                 ...(engineInput.secretReferenceOverlay

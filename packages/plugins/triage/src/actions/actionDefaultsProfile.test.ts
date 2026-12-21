@@ -58,42 +58,42 @@ describe('action-owned Profile defaults', () => {
     it('keeps a private managed-directory default tied to its fixed target', async () => {
         const f = fixture();
         const placement = { fixed: { serverId: 'server-1', machineId: 'machine-1' }, directoryIntent: { kind: 'managed' as const } };
-        const result = await saveTriageActionDefaultProfileV1({ presetId: 'shared', placement, checkout: 'reuse_workspace' }, f.deps);
-        expect(f.rows.get(result.presetId)?.record).toMatchObject({ definition: { kind: 'inline', profile: { placement } } });
+        const result = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement, checkout: 'reuse_workspace' }, f.deps);
+        expect(f.rows.get(result.profileId)?.record).toMatchObject({ definition: { kind: 'inline', profile: { placement } } });
         expect(f.rows.get('shared')?.record.definition).toEqual(f.original.definition);
     });
 
     it('retains selected Profile settings, Role and capabilities without mutating the reusable source', async () => {
         const f = fixture();
         const original = structuredClone(f.original);
-        const result = await saveTriageActionDefaultProfileV1({ presetId: 'shared', placement: 'ask', checkout: 'create_worktree' }, f.deps);
-        expect(result).toEqual({ presetId: 'owned-1' });
+        const result = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement: 'ask', checkout: 'create_worktree' }, f.deps);
+        expect(result).toEqual({ profileId: 'owned-1' });
         expect(f.rows.get('shared')?.record).toEqual(original);
-        expect(f.rows.get(result.presetId)?.record).toMatchObject({ secretBindings: f.original.secretBindings,
+        expect(f.rows.get(result.profileId)?.record).toMatchObject({ secretBindings: f.original.secretBindings,
             definition: { kind: 'inline', profile: {
-                ...f.sourceProfile, id: result.presetId, name: expect.any(String),
+                ...f.sourceProfile, id: result.profileId, name: expect.any(String),
                 createdAt: expect.any(Number), updatedAt: expect.any(Number), placement: 'ask', checkout: 'create_worktree',
             } } });
     });
 
     it('reuses the selected owned Profile on later saves', async () => {
         const f = fixture();
-        const input = { presetId: 'shared', placement: 'ask' as const, checkout: 'create_worktree' as const };
+        const input = { profileId: 'shared', placement: 'ask' as const, checkout: 'create_worktree' as const };
         const first = await saveTriageActionDefaultProfileV1(input, f.deps);
-        const next = await saveTriageActionDefaultProfileV1({ ...input, presetId: first.presetId,
-            ownedPresetId: first.presetId, checkout: 'reuse_workspace' }, f.deps);
+        const next = await saveTriageActionDefaultProfileV1({ ...input, profileId: first.profileId,
+            ownedProfileId: first.profileId, checkout: 'reuse_workspace' }, f.deps);
         expect(next).toEqual(first);
         expect(f.rows.size).toBe(2);
-        expect(f.rows.get(first.presetId)?.record).toMatchObject({ definition: { profile: { checkout: 'reuse_workspace',
+        expect(f.rows.get(first.profileId)?.record).toMatchObject({ definition: { profile: { checkout: 'reuse_workspace',
             startsAs: f.sourceProfile.startsAs, capabilitySelection: f.sourceProfile.capabilitySelection } },
             secretBindings: f.original.secretBindings });
     });
 
     it('snapshots an explicitly reselected shared Profile after its defaults changed', async () => {
         const f = fixture();
-        const input = { presetId: 'shared', placement: 'ask' as const, checkout: 'ask' as const };
+        const input = { profileId: 'shared', placement: 'ask' as const, checkout: 'ask' as const };
         const first = await saveTriageActionDefaultProfileV1(input, f.deps);
-        const firstSnapshot = structuredClone(f.rows.get(first.presetId)?.record);
+        const firstSnapshot = structuredClone(f.rows.get(first.profileId)?.record);
         const changedSource = ProfileRecordV1Schema.parse({ ...f.original,
             definition: { kind: 'inline', profile: { ...f.sourceProfile,
                 extraEnvironmentVariables: [{ name: 'FLAVOR', value: 'changed' }], updatedAt: 2 } },
@@ -101,35 +101,35 @@ describe('action-owned Profile defaults', () => {
         });
         f.rows.set('shared', { record: changedSource, revision: 3 });
 
-        const next = await saveTriageActionDefaultProfileV1({ ...input, ownedPresetId: first.presetId }, f.deps);
+        const next = await saveTriageActionDefaultProfileV1({ ...input, ownedProfileId: first.profileId }, f.deps);
 
-        expect(next.presetId).not.toBe(first.presetId);
-        expect(f.rows.get(next.presetId)?.record).toMatchObject({ secretBindings: { TOKEN: 'changed-secret' },
+        expect(next.profileId).not.toBe(first.profileId);
+        expect(f.rows.get(next.profileId)?.record).toMatchObject({ secretBindings: { TOKEN: 'changed-secret' },
             definition: { kind: 'inline', profile: { extraEnvironmentVariables: [{ name: 'FLAVOR', value: 'changed' }] } } });
-        expect(f.rows.get(first.presetId)?.record).toEqual(firstSnapshot);
+        expect(f.rows.get(first.profileId)?.record).toEqual(firstSnapshot);
         expect(f.rows.get('shared')?.record).toEqual(changedSource);
     });
 
     it('creates a modern Profile for machine defaults and replaces the snapshot when its source changes', async () => {
         const f = fixture();
-        const first = await saveTriageActionDefaultProfileV1({ presetId: null, placement: 'automatic', checkout: 'ask' }, f.deps);
-        expect(first).toEqual({ presetId: 'owned-1' });
-        expect(f.rows.get(first.presetId)?.record).toMatchObject({ definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, placement: 'automatic', checkout: 'ask' } } });
-        expect(await saveTriageActionDefaultProfileV1({ presetId: first.presetId, placement: 'automatic', checkout: 'ask',
-            ownedPresetId: first.presetId }, f.deps)).toEqual(first);
+        const first = await saveTriageActionDefaultProfileV1({ profileId: null, placement: 'automatic', checkout: 'ask' }, f.deps);
+        expect(first).toEqual({ profileId: 'owned-1' });
+        expect(f.rows.get(first.profileId)?.record).toMatchObject({ definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, placement: 'automatic', checkout: 'ask' } } });
+        expect(await saveTriageActionDefaultProfileV1({ profileId: first.profileId, placement: 'automatic', checkout: 'ask',
+            ownedProfileId: first.profileId }, f.deps)).toEqual(first);
         expect(f.rows.size).toBe(2);
-        const next = await saveTriageActionDefaultProfileV1({ presetId: 'shared', placement: 'ask', checkout: 'ask',
-            ownedPresetId: first.presetId }, f.deps);
-        expect(next).toEqual({ presetId: 'owned-2' });
+        const next = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement: 'ask', checkout: 'ask',
+            ownedProfileId: first.profileId }, f.deps);
+        expect(next).toEqual({ profileId: 'owned-2' });
     });
 
     it('preserves legacy machine-login and backend compatibility while saving launch preferences', async () => {
         const f = fixture(true);
         const original = structuredClone(f.original);
         if (original.definition.kind !== 'legacy') throw new Error('Expected legacy source');
-        const result = await saveTriageActionDefaultProfileV1({ presetId: 'shared', placement: 'ask', checkout: 'create_worktree' }, f.deps);
+        const result = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement: 'ask', checkout: 'create_worktree' }, f.deps);
         expect(f.rows.get('shared')?.record).toEqual(original);
-        expect(f.rows.get(result.presetId)?.record).toMatchObject({ secretBindings: f.original.secretBindings,
+        expect(f.rows.get(result.profileId)?.record).toMatchObject({ secretBindings: f.original.secretBindings,
             convertedSetup: f.original.convertedSetup, definition: { kind: 'legacy', profile: {
                 authMode: 'machineLogin', requiresMachineLogin: 'codex',
                 requiresMachineLoginTargetKey: original.definition.profile.requiresMachineLoginTargetKey,
@@ -140,7 +140,7 @@ describe('action-owned Profile defaults', () => {
 
     it('surfaces the Profile owner refusal without replacing missing defaults', async () => {
         const f = fixture();
-        await expect(saveTriageActionDefaultProfileV1({ presetId: 'missing', placement: 'ask', checkout: 'ask' }, f.deps))
+        await expect(saveTriageActionDefaultProfileV1({ profileId: 'missing', placement: 'ask', checkout: 'ask' }, f.deps))
             .rejects.toMatchObject({ code: 'profile-not-found' });
         expect(f.rows.size).toBe(1);
     });
@@ -149,15 +149,15 @@ describe('action-owned Profile defaults', () => {
         const f = fixture();
         const body = JSON.stringify({ kind: 'launch-profile.v1', profile: { ...f.sourceProfile, extraEnvironmentVariables: [] }, secretBindings: { TOKEN: 'secret-token' } });
         f.artifacts.set('shared-body', { artifactId: 'shared-body', access: 'edit', body,
-            header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' }, revision: { headerVersion: 2, bodyVersion: 3 } });
+            header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' }, revision: { headerVersion: 2, bodyVersion: 3 } });
         if (membership) f.rows.set('shared', { record: { ...f.original, definition: { kind: 'artifact', artifactId: 'shared-body' } }, revision: 2 });
         else f.rows.delete('shared');
         const source = f.operations.read({ id: 'shared' });
         if (source.status !== 'present') throw new Error('Expected readable Artifact source');
-        const result = await saveTriageActionDefaultProfileV1({ presetId: 'shared', placement: 'ask', checkout: 'ask' }, f.deps);
+        const result = await saveTriageActionDefaultProfileV1({ profileId: 'shared', placement: 'ask', checkout: 'ask' }, f.deps);
         expect(f.artifacts.get('shared-body')?.body).toBe(body);
-        expect(f.rows.get(result.presetId)?.record).toMatchObject({ definition: { kind: 'inline', profile: {
-            id: result.presetId, placement: 'ask', checkout: 'ask', preferredAgentTargetKey: source.profile.preferredAgentTargetKey,
+        expect(f.rows.get(result.profileId)?.record).toMatchObject({ definition: { kind: 'inline', profile: {
+            id: result.profileId, placement: 'ask', checkout: 'ask', preferredAgentTargetKey: source.profile.preferredAgentTargetKey,
         } }, secretBindings: membership ? f.original.secretBindings : { TOKEN: 'secret-token' } });
     });
 });

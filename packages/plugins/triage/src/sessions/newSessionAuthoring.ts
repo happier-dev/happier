@@ -66,7 +66,7 @@ export async function requestTriageNewSessionAuthoringV1(
         creationReview?: TriageNewSessionSeedV1['creationReview'];
         attachments?: readonly TriageEntryAttachmentDraftV1[];
         promptText: string | null;
-        presetId: string | null;
+        profileId: string | null;
         agentTarget?: NonNullable<Parameters<typeof requestTriageNewSessionSeed>[1]['agentTarget']>;
         teamModelFromSessionId?: TriageNewSessionSeedV1['teamModelFromSessionId'];
         permissionMode?: TriageNewSessionSeedV1['permissionMode'];
@@ -129,7 +129,7 @@ export async function requestTriageNewSessionAuthoringV1(
             ...(delivery.kind === 'compose' && delivery.text !== undefined ? { prompt: delivery.text } : {}),
             ...(input.actionDefault === undefined ? {} : { actionDefault: input.actionDefault }),
             ...(input.creationReview === undefined ? {} : { creationReview: input.creationReview }),
-            ...(input.presetId === null ? {} : { presetId: input.presetId }),
+            ...(input.profileId === null ? {} : { profileId: input.profileId }),
             ...(input.agentTarget === undefined ? {} : { agentTarget: input.agentTarget }),
             ...(input.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: input.teamModelFromSessionId }),
             ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),

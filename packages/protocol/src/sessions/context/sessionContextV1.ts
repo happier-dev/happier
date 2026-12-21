@@ -3,7 +3,6 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
-import { readSessionPresetIdFromMetadata } from '../metadata/sessionControlMetadataAliases.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackSystemAppendInputV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
@@ -71,16 +70,8 @@ export function migrateRetainedSessionWorkContextV1(value: unknown): Record<stri
 }
 
 export function migrateRetainedSessionMetadataContextV1(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const metadata = value as Record<string, unknown>;
-  if (!('work' in metadata) && !('profileId' in metadata)) return value;
-  const presetId = readSessionPresetIdFromMetadata(metadata);
-  const { profileId: _releasedPresetId, ...current } = metadata;
-  return {
-    ...current,
-    ...(presetId === undefined ? {} : { presetId }),
-    ...('work' in metadata ? { work: migrateRetainedSessionWorkContextV1(metadata.work) } : {}),
-  };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !('work' in value)) return value;
+  return { ...value, work: migrateRetainedSessionWorkContextV1(value.work) };
 }
 
 /** The Account default is creation-only. Retained Sessions use their own choice or kind baseline. */

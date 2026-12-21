@@ -85,7 +85,7 @@ describe('Coordination Voice parity', () => {
       'actions.policy.get', 'actions.policy.set', 'actions.policy.reset',
       'projects.sources.list', 'projects.sources.update',
       'artifact.access.grants.list', 'artifact.access.grants.set', 'artifact.access.grants.remove',
-      'home.policy.set', 'teams.policy.set', 'session_presets.read', 'session_presets.search',
+      'home.policy.set', 'teams.policy.set', 'launch_profiles.read', 'launch_profiles.search',
       'deployments.environments.list', 'workflow.subjects.list', 'workflow.validate', 'workflow.run.start',
       'workflow.activity.list', 'workflow.run.list', 'workflow.run.summaries', 'workflow.run.get',
       'workflow.run.wait', 'workflow.run.read_state.set', 'workflow.run.pause', 'workflow.run.resume',

@@ -542,7 +542,7 @@ describe('sendBackendLongLivedRun (resume)', () => {
   it('returns the retained profile refusal before invoking the provider', async () => {
     const deliverInput = vi.fn(async () => ({ status: 'admitted' as const }));
     const { runtime } = createTestExecutionRunHostRuntime({ deliverInput });
-    const run = createLongLivedResumableRun({ status: 'running', runProfileId: 'retired-profile' });
+    const run = createLongLivedResumableRun({ status: 'running', profileId: 'retired-profile' });
     const controller: ExecutionRunBackendController = {
       kind: 'backend', controllerOccurrenceId: 'profile-refusal', backend: runtime, backendSupportsResume: true,
       runtimeId: 'native', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,

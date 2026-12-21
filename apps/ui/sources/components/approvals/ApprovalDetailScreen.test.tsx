@@ -4031,9 +4031,9 @@ describe('ApprovalDetailScreen', () => {
 
   it.each([true, false])('shows the reviewed Profile values or withholds Approve when complete=%s', async (complete) => {
     const profile = { v: 2, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2 };
-    currentArtifact = await createBuiltInApprovalArtifact({ actionId: 'session_presets.save',
+    currentArtifact = await createBuiltInApprovalArtifact({ actionId: 'launch_profiles.save',
       actionArgs: { id: profile.id, expectedRevision: 'absent', profile },
-      summary: 'Save launch profile', preview: { actionId: 'session_presets.save', actionArgs: { id: profile.id } },
+      summary: 'Save launch profile', preview: { actionId: 'launch_profiles.save', actionArgs: { id: profile.id } },
     });
     if (!complete) currentArtifact = { ...currentArtifact, body: JSON.stringify({
       ...JSON.parse(currentArtifact.body), actionArgs: { id: profile.id, expectedRevision: 'absent' },

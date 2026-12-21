@@ -334,9 +334,9 @@ describe('typed workflow definition edits', () => {
       [{ kind: 'remove_block', blockId: 'step-1' }, removeWorkflowBlock(draft, 'step-1').draft],
       [{ kind: 'move_block', blockId: 'step-2', direction: 'up' }, moveWorkflowBlock(draft, 'step-2', 'up')],
       [{ kind: 'set_step_prompt', blockId: 'step-1', text: 'New prompt' }, setWorkflowStepText(draft, 'step-1', 'New prompt')],
-      [{ kind: 'set_step_setting', blockId: 'step-1', field: 'presetId', value: null }, setWorkflowStepExecutionField(draft, 'step-1', 'presetId', null)],
+      [{ kind: 'set_step_setting', blockId: 'step-1', field: 'profileId', value: null }, setWorkflowStepExecutionField(draft, 'step-1', 'profileId', null)],
       [{ kind: 'set_step_setting', blockId: 'step-1', field: 'timeoutMs', value: 1000 }, setWorkflowStepTimeout(draft, 'step-1', 1000)],
-      [{ kind: 'set_default', field: 'presetId', value: null }, setWorkflowDefaultField(draft, 'presetId', null)],
+      [{ kind: 'set_default', field: 'profileId', value: null }, setWorkflowDefaultField(draft, 'profileId', null)],
       [{ kind: 'set_inputs', inputs }, setWorkflowInputs(draft, inputs)],
       [{ kind: 'set_final_output', finalOutput }, setWorkflowFinalOutput(draft, finalOutput)],
       [{ kind: 'rename', name: 'Renamed' }, { ...draft, name: 'Renamed' }],
@@ -396,8 +396,8 @@ describe('typed workflow definition edits', () => {
   });
 
   it('preserves clear versus null and rejects unknown operation and setting fields', () => {
-    const draft = setWorkflowStepExecutionField(fixture(), 'step-1', 'presetId', 'profile-1');
-    expect(applyWorkflowDefinitionEditsV1(draft, [{ kind: 'set_step_setting', blockId: 'step-1', field: 'presetId' }]))
+    const draft = setWorkflowStepExecutionField(fixture(), 'step-1', 'profileId', 'profile-1');
+    expect(applyWorkflowDefinitionEditsV1(draft, [{ kind: 'set_step_setting', blockId: 'step-1', field: 'profileId' }]))
       .toMatchObject({ ok: true, draft: fixture() });
     for (const op of [
       { kind: 'rename', name: 'New', unexpected: true },

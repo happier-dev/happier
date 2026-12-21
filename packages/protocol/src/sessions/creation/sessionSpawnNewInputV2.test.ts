@@ -596,12 +596,12 @@ describe('SessionSpawnNewInputV2Schema', () => {
     } as const;
     expect(SessionSpawnNewInputV2Schema.parse({
       ...input,
-      presetId: 'profile-1',
+      profileId: 'profile-1',
       secretReferenceOverlay,
     }).secretReferenceOverlay).toEqual(secretReferenceOverlay);
     expect(SessionSpawnNewInputV2Schema.safeParse({
       ...input,
-      presetId: 'profile-1',
+      profileId: 'profile-1',
       secretReferenceOverlay: {
         v: 1,
         bindings: { API_KEY: { value: 'plaintext-is-not-a-reference' } },
@@ -609,7 +609,7 @@ describe('SessionSpawnNewInputV2Schema', () => {
     }).success).toBe(false);
     expect(SessionSpawnNewInputV2Schema.safeParse({
       ...input,
-      presetId: 'profile-1',
+      profileId: 'profile-1',
       secretReferenceOverlay: {
         v: 1,
         bindings: { API_KEY: { ref: 'happier:shared-secret:v1:resource_1' } },

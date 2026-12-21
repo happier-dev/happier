@@ -90,17 +90,17 @@ describe('resolveSessionRuntimeSnapshot', () => {
       recipe: { execution: { machineId: 'machine', directory: { kind: 'path', path: '/repo' } },
         organization: { folderId: null, tagIds: [] },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        modelSelection: null, presetId: 'original-profile', secretReferenceOverlay, requestedPermissionMode: null,
+        modelSelection: null, profileId: 'original-profile', secretReferenceOverlay, requestedPermissionMode: null,
         agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
     });
     const retainedOverlay = { v: 1 as const, bindings: { TOKEN: { ref: 'retained-secret' } } };
     const recovered = resolveSessionRuntimeSnapshot({ resolutionMode: 'retained_live_process',
       incomingOptions: { directory: '/repo', existingSessionId: 'session', ...(retainedOptions
-        ? { presetId: 'retained-profile', secretReferenceOverlay: retainedOverlay } : {}) },
+        ? { profileId: 'retained-profile', secretReferenceOverlay: retainedOverlay } : {}) },
       persistedMetadata: { sessionCreationCorrespondenceV1: correspondence },
     }).spawnOptions;
-    expect(recovered.presetId).toBe(retainedOptions ? 'retained-profile' : 'original-profile');
+    expect(recovered.profileId).toBe(retainedOptions ? 'retained-profile' : 'original-profile');
     expect(recovered.secretReferenceOverlay).toEqual(retainedOptions ? retainedOverlay : secretReferenceOverlay);
   });
 
@@ -113,7 +113,7 @@ describe('resolveSessionRuntimeSnapshot', () => {
         execution: { machineId: 'machine', directory: { kind: 'path', path: '/repo' } },
         organization: { folderId: null, tagIds: [] },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        modelSelection: null, presetId: 'original-preset', requestedPermissionMode: null,
+        modelSelection: null, profileId: 'original-preset', requestedPermissionMode: null,
         agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         codingPromptBehaviorOverrides: { planStepsGuidance: false },
@@ -134,7 +134,7 @@ describe('resolveSessionRuntimeSnapshot', () => {
       persistedMetadata: { sessionCreationCorrespondenceV1: correspondence },
     }).spawnOptions;
     expect(recovered.sessionCreationCorrespondence).toEqual(correspondence);
-    expect(recovered.presetId).toBe('original-preset');
+    expect(recovered.profileId).toBe('original-preset');
     expect(recovered.environmentVariables).toBeUndefined();
   });
 
@@ -142,16 +142,11 @@ describe('resolveSessionRuntimeSnapshot', () => {
     const { resolveSessionRuntimeSnapshot } = await import('./resolveSessionRuntimeSnapshot');
     const incomingOptions: SpawnSessionOptions = { directory: '/repo', existingSessionId: 'session' };
     const persistedMetadata = { profileId: 'focused' };
-    expect(resolveSessionRuntimeSnapshot({ incomingOptions, persistedMetadata }).spawnOptions.presetId).toBe('focused');
-    expect(resolveSessionRuntimeSnapshot({ incomingOptions: { ...incomingOptions, presetId: '' }, persistedMetadata }).spawnOptions.presetId).toBe('');
-    expect(resolveSessionRuntimeSnapshot({
-      incomingOptions,
-      persistedMetadata: { ...persistedMetadata, presetId: null },
-      trackedSpawnOptions: { ...incomingOptions, presetId: 'tracked' },
-    }).spawnOptions.presetId).toBeUndefined();
+    expect(resolveSessionRuntimeSnapshot({ incomingOptions, persistedMetadata }).spawnOptions.profileId).toBe('focused');
+    expect(resolveSessionRuntimeSnapshot({ incomingOptions: { ...incomingOptions, profileId: '' }, persistedMetadata }).spawnOptions.profileId).toBe('');
     expect(resolveSessionRuntimeSnapshot({ incomingOptions,
-      trackedSpawnOptions: { ...incomingOptions, presetId: 'tracked' },
-    }).spawnOptions.presetId).toBe('tracked');
+      trackedSpawnOptions: { ...incomingOptions, profileId: 'tracked' },
+    }).spawnOptions.profileId).toBe('tracked');
   });
 
   it('cold-resumes a released Session while its Preset instructions still await conversion', async () => {
@@ -162,15 +157,15 @@ describe('resolveSessionRuntimeSnapshot', () => {
       incomingOptions: { directory: releasedPresetSessionMetadata.path, existingSessionId: 'released-session' },
       persistedMetadata: releasedPresetSessionMetadata,
       effectiveBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      readRetainedPreset: async presetId => {
-        opened.push(presetId);
+      readRetainedPreset: async profileId => {
+        opened.push(profileId);
         return { ok: true, facts: openedPreset };
       },
     });
     expect(opened).toEqual([releasedPresetSessionMetadata.profileId]);
     expect(result).toMatchObject({
       ok: true,
-      options: { presetId: releasedPresetSessionMetadata.profileId, permissionMode: 'read-only' },
+      options: { profileId: releasedPresetSessionMetadata.profileId, permissionMode: 'read-only' },
       retainedPresetLaunch: { environment: { SCOPE_PROFILE: '  release-b  ' } },
     });
   });

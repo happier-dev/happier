@@ -740,7 +740,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
   });
 
   it.each([
-    'projects.trust.revoke', 'friends.remove', 'daemon.filesystem.transfer.cancel', 'session_presets.publish',
+    'projects.trust.revoke', 'friends.remove', 'daemon.filesystem.transfer.cancel', 'launch_profiles.publish',
     'session.pending.resetStart.set', 'follow.remove', 'session.delivery.mute.remove',
     'sessions.external.operation.discard', 'plugins.permissions.grants.revoke', 'ui.voice_global.reset',
   ] as const)('keeps the host’s recoverable %s intent direct under Account Ask (UI-17)', actionId => {
@@ -2649,10 +2649,10 @@ describe('isApprovalRequiredByActionsSettings', () => {
       'app.updates.skip',
       'machines.agents.install',
       'machines.capabilities.install',
-      'session_presets.enabled.set',
-      'session_presets.favorite.set',
-      'session_presets.save',
-      'session_presets.delete',
+      'launch_profiles.enabled.set',
+      'launch_profiles.favorite.set',
+      'launch_profiles.save',
+      'launch_profiles.delete',
       'artifact.folders.create',
       'artifact.folders.rename',
       'artifact.folders.move',
@@ -2716,7 +2716,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
 
   it.each([
     'account.delete',
-    'session_presets.delete',
+    'launch_profiles.delete',
     'session.draft.delete',
   ] as const)(
     'retains declared Account, profile and saved-draft deletion confirmation: %s',

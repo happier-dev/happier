@@ -383,7 +383,7 @@ describe('createSessionMetadata', () => {
                 launchControlMetadata,
             });
 
-            expect(metadata.presetId).toBe('work');
+            expect(metadata.profileId).toBe('work');
             expect(metadata).not.toHaveProperty('mcpSelectionV1');
             expect(JSON.stringify(launchControlMetadata)).not.toContain('must-never-enter-metadata');
         } finally {

@@ -3229,7 +3229,7 @@ grants Home privilege. The rendered operator/owner flow remains integration work
 
 Role reads and mutations, including Account role creation, overrides and applying
 roles to reporting Sessions, are projected to MCP through their existing Action
-rows. Session preset publication likewise has an MCP binding. These projections
+rows. Launch-profile publication likewise has an MCP binding. These projections
 retain the existing authority and confirmation policy; they do not make a Home
 family's withheld operations available by default.
 
@@ -6315,7 +6315,7 @@ remain in the editor. Binary documents retain their exact bytes and media type.
 
 `artifact.export` also accepts
 `{ portable: { kind: 'role' | 'launch-profile', document } }`. The document must
-pass its canonical Role or value-free Session preset schema. This arm runs on
+pass its canonical Role or value-free Launch Profile schema. This arm runs on
 the answering client and uses the existing browser download/native share owner
 used by “Send a copy”; it neither grants access nor writes an Artifact. Its
 receipt contains `exported: true` and the file name. UI controls enter the same
@@ -6403,7 +6403,7 @@ under the existing access, Account-mode and envelope checks; failed reads remain
 unavailable. Grant list remains a read and does not turn failure into a receipt.
 `getArtifactUseTargetV1` selects both recipient intent and the existing kind
 owner's sharing validation in one Protocol policy: prompt document, prompt
-bundle, workflow, role, Session preset, Board or generic Artifact opening.
+bundle, workflow, role, launch profile, Board or generic Artifact opening.
 UI and CLI grant executors consume this policy without their own adapter lists.
 That intent confers no access. Plugin-hosted artifacts retain their separate
 availability and budget owners.
@@ -8605,7 +8605,7 @@ In 0.3 development source, public review-comment operations, accepted-findings
 Apply and current-Session presentation (including Work controls) use this same
 Voice projection and executor. Triage's Orchestrate-this start also admits Voice
 through its existing confirmed contributed Action. Account Role mutations,
-Apply roles to reports, Session preset publishing and the Session approval-reviewer
+Apply roles to reports, Launch Profile publishing and the Session approval-reviewer
 toggle Action remain excluded from Voice. Session Role/notes edits and Role reads
 retain their declared Voice bindings; surface parity does not waive approval or
 provide a missing mounted presentation owner.
@@ -9314,9 +9314,9 @@ person's Account settings explicitly waive the MCP row of that Action (owner
 2026-10-12 and 2026-10-29); approval profiles and an Agent waiver do not. Other recognized
 callers (UI, CLI, Voice and the rest) retain their ordinary approval policy.
 `resolveActionApprovalRouting` decides this once.
-A literal leaf launch reads the Session preset catalog only when the launch
-explicitly selects a `presetId`. Connected Account profile IDs identify their
-own credential bindings.
+Literal leaf launch does not hydrate Launch Profiles;
+only an explicitly selected launch `profileId` requires that catalog. Connected
+Account profile ids do not select a Launch Profile.
 Run-scoped MCP views retain that same Role owner. This in-process
 adapter reaches the current Run protocol owner
 directly; it does not negotiate through a remote Machine catalog. The bound local
@@ -9333,13 +9333,13 @@ before resuming or starting the Run. An unavailable host start context returns t
 content-free `details.issues` path `host`; Run refusals retain their authoritative
 creation certainty through the existing failure projector.
 
-In 0.3 development source, Session-caller starts inherit an omitted Session preset
+In 0.3 development source, Session-caller starts inherit an omitted Launch Profile
 and `connectedServices` from the authenticated baseline when the resolved child
 Agent and Machine are the same. This applies to `session.spawn_new`, attached
 execution Runs, Review, planning, delegation, Voice, Approval reviewer Roles and
 Workflow leaves carrying that baseline. A model reference alone does not clear
-Connected authentication. Run `presetId` names the Session Preset.
-Run `runProfileId` names a plugin execution profile. Explicit bindings,
+Connected authentication. Run `launchProfileId` names the Launch Profile;
+Run `profileId` still names a plugin execution Profile. Explicit bindings,
 native resets and Account-default choices retain precedence. An explicit binding
 object overrides inheritance; `{v:2,bindingsByServiceId:{}}` selects native
 authentication. Root and different-Agent Session starts use Account defaults
@@ -9350,12 +9350,12 @@ content-free `connectedServices` selection for explicit reuse; a missing field
 means unavailable selection evidence, not native authentication. Pool reads and
 inheritance preserve the pool id without pinning its current member.
 
-In unreleased 0.3, `session_presets.create` and `session_presets.save` accept the
+In unreleased 0.3, `launch_profiles.create` and `launch_profiles.save` accept the
 same model selection in `profile.preferredModelSelection` that
 `session.spawn_new` accepts in `modelSelection`. For a brokered Team model, use
 `v: 2` with the exact Team model reference, including `source: 'team_resource'`
-and `deliveryMode: 'brokered'`. To use the saved preference, pass the Preset's
-`presetId` to `session.spawn_new` and omit the explicit model choice. Start
+and `deliveryMode: 'brokered'`. To use the saved preference, pass the Profile's
+`profileId` to `session.spawn_new` and omit the explicit model choice. Start
 admits the Team selection against the caller's current Team access and the
 chosen Machine. An explicit model choice takes precedence.
 

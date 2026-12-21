@@ -253,7 +253,7 @@ describe('the draft a person is editing', () => {
             withTriagePromptTokenV1(newTriageActionDraftV1(), '  /review  '),
             '  profile-7  ',
         );
-        expect(withValues.presetId).toBe('profile-7');
+        expect(withValues.profileId).toBe('profile-7');
         expect(withValues.target).toEqual({
             kind: 'agent',
             promptInvocationId: '/review',
@@ -261,7 +261,7 @@ describe('the draft a person is editing', () => {
         });
 
         const cleared = withTriageProfileIdV1(withTriagePromptTokenV1(withValues, '   '), '');
-        expect(cleared.presetId).toBeNull();
+        expect(cleared.profileId).toBeNull();
         expect(cleared.target).toEqual({
             kind: 'agent',
             promptInvocationId: null,
@@ -299,7 +299,7 @@ describe('the draft a person is editing', () => {
             label: 'Discuss',
             enabled: false,
             appliesTo: ['pullRequest', 'issue', 'errorIssue', 'other'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });

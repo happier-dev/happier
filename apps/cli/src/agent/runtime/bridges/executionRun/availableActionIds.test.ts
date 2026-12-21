@@ -27,7 +27,7 @@ describe('getExecutionRunAvailableActionIds', () => {
     expect(review.proposedComments).toHaveLength(1);
     const run: ExecutionRunState = {
       runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', sessionId: 'session_1', depth: 0,
-      intent: 'review', runProfileId: `${pluginId}/review`, runProfileSourceCustody: sourceCustody,
+      intent: 'review', profileId: `${pluginId}/review`, profileSourceCustody: sourceCustody,
       backendTarget: { kind: 'builtInAgent', agentId: 'coderabbit' }, backendId: 'coderabbit',
       instructions: 'Review', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
       runClass: 'bounded', ioMode: 'streaming', startedAtMs: 1, status: 'succeeded',
@@ -49,14 +49,14 @@ describe('getExecutionRunAvailableActionIds', () => {
         actions: [{ kind: 'contributionAction', action: 'acme-review-promote' }],
       },
     ]);
-    const run: ExecutionRunState & Readonly<{ runProfileId: string }> = {
+    const run: ExecutionRunState & Readonly<{ profileId: string }> = {
       runId: 'run_1',
       callId: 'call_1',
       sidechainId: 'sidechain_1',
       sessionId: 'session_1',
       depth: 0,
       intent: 'review',
-      runProfileId: 'acme-review-profile',
+      profileId: 'acme-review-profile',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
       backendId: 'claude',
       instructions: 'Review this change',

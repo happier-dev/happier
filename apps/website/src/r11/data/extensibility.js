@@ -135,7 +135,7 @@ const RUNGS = [
     id: 'settings',
     name: 'In Settings',
     effort: 'Minutes · no code',
-    text: 'Many additions are a form. Connect your own model endpoint, register an ACP agent, save a Session preset, turn a prompt into an Action or give it a key.',
+    text: 'Many additions are a form. Connect your own model endpoint, register an ACP agent, save a launch profile, turn a prompt into an Action or give it a key.',
     demo: providerForm,
     links: [
       ['/features/providers', 'Your own models'],

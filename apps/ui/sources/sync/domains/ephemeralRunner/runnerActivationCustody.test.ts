@@ -141,7 +141,7 @@ describe('Runner activation custody retirement', () => {
                     executionTarget: { kind: 'temporary_computer', serverId: scope.serverId, artifactTarget: 'linux-x64', workspace: binding.workspace },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     permissionMode: 'default', modelSelection: null, transcriptStorage: 'persisted',
-                    presetId: null, environmentVariables: null,
+                    profileId: null, environmentVariables: null,
                     capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
                     connectedServices: null, checkoutCreationDraft: null, resumeSessionId: null, terminal: null,
                     windowsRemoteSessionLaunchMode: null, windowsRemoteSessionConsole: null, windowsTerminalWindowName: null,

@@ -933,11 +933,11 @@ const coordinatorHTML = `<div class="aui aui--sheet" role="img" aria-label="Make
   </div>
 </div>`;
 
-const launchProfileHTML = `<div class="aui aui--sheet" role="img" aria-label="New session from the saved Session preset Review on build-01: Codex on build-01, read-only, with the reusable Reviewer role adjusted for this session.">
+const launchProfileHTML = `<div class="aui aui--sheet" role="img" aria-label="New session from the saved Launch Profile Review on build-01: Codex on build-01, read-only, with the reusable Reviewer role adjusted for this session.">
   <div class="aui-body">
     <div class="aui-sheet__h"><b>New session</b><small>Payments API</small></div>
     ${auiGroup({ rows: [
-      auiRow({ title: 'Session preset', right: auiField('Review on build-01') }),
+      auiRow({ title: 'Launch profile', right: auiField('Review on build-01') }),
       auiRow({ g: 'm:codex', title: 'Codex', sub: 'High reasoning', meta: 'From profile' }),
       auiRow({ g: 'server', title: 'build-01', sub: 'Read-only', meta: 'From profile' }),
     ] })}
@@ -1090,7 +1090,7 @@ export default {
     {
       type: 'spotlights',
       id: 'orchestration-setup',
-      label: 'Coordinators, Session presets and roles',
+      label: 'Coordinators, launch profiles and roles',
       items: [
         {
           id: 'make-coordinator',
@@ -1109,16 +1109,15 @@ export default {
         {
           id: 'launch-profiles',
           flip: true,
-          eyebrow: 'SESSION PRESETS & ROLES',
-          title: 'Start from a saved preset and a reusable&nbsp;role',
-          text: 'A Session preset fills in the agent, machine and permissions in New Session. A Role from Settings brings its instructions, and you can adjust it for one session without changing the saved one.',
+          eyebrow: 'LAUNCH PROFILES & ROLES',
+          title: 'Start from a saved profile and a reusable&nbsp;role',
+          text: 'A Launch Profile fills in the agent, machine and permissions in New Session. A Role from Settings brings its instructions, and you can adjust it for one session without changing the saved one.',
           points: [
-            '<b>Code and Work are ready to use.</b> Code starts with your usual defaults. Work starts in a private folder and keeps tool steps out of the way.',
-            '<b>Review before you send.</b> New Session shows every setting the preset filled in.',
+            '<b>Review before you send.</b> New Session shows every setting the profile filled in.',
             '<b>Update a role once.</b> Apply the change to the workers under a lead in one step.',
           ],
           pic: { html: launchProfileHTML, ar: 1.12, w: 460 },
-          cap: 'A saved preset and the Reviewer role, edited for this session.',
+          cap: 'A saved profile and the Reviewer role, edited for this session.',
         },
       ],
     },
@@ -1306,7 +1305,7 @@ export default {
           specs: [
             ['Sessions', '<code>spawn</code> · <code>send</code> · <code>history</code> · <code>wait</code> · <code>delegate</code>'],
             ['Attach', '<code>attach &lt;id&gt;</code> · <code>resume &lt;id&gt;</code> · <code>Ctrl-]</code> detaches'],
-            ['Launch', '<code>--preset</code> · <code>--reasoning-effort</code>'],
+            ['Launch', '<code>--launch-profile</code> · <code>--reasoning-effort</code>'],
             ['Agents', '<code>agents list</code> · <code>install</code> · <code>update</code> · <code>probe</code>'],
           ],
           code: {

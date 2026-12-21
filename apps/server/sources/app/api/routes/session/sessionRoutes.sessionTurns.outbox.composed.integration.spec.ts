@@ -189,7 +189,7 @@ describe('Session turn outbox → real HTTP admission', () => {
         const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'fixture', serverUrl,
             sessionId: session.id, getSocket: () => null, requestReconnect: () => undefined });
         const cases = [
-            { changedFiles: true, presetId: 'a'.repeat(64) },
+            { changedFiles: true, launchProfileId: 'a'.repeat(64) },
             { changedFiles: false },
             { changedFiles: null },
             {},

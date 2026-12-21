@@ -684,7 +684,7 @@ describe('workflow Session step executor', () => {
 
   const reuseSelection = WorkflowSessionAuthoringSelectionSchema.parse({
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-    presetId: 'reviewer', acpSessionModeId: 'plan',
+    profileId: 'reviewer', acpSessionModeId: 'plan',
     sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning: { value: 'PRIVATE_CONFIG', updatedAt: 1 } } },
     capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: ['mcp-1'], forceExcludeServerIds: [] } },
     connectedServices: { v: 2, bindingsByServiceId: {} }, transcriptStorage: 'direct',
@@ -3915,7 +3915,7 @@ describe('workflow Session step executor', () => {
     const agentTarget = { kind: 'agent' as const,
       identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
-      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, presetId: 'origin-non-default' },
+      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'origin-non-default' },
     } };
     const read = readiness.get.getMockImplementation()!;
     readiness.get.mockImplementation(async (url: string) => url.includes('/v1/artifacts')
@@ -4236,7 +4236,7 @@ describe('workflow Session step executor', () => {
     const launch = {
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
       directory: { kind: 'path' as const, path: '/review' }, agentTarget, modelSelection,
-      presetId: 'chosen-profile', permissionMode: 'default' as const, agentModeId: 'plan',
+      profileId: 'chosen-profile', permissionMode: 'default' as const, agentModeId: 'plan',
       configuration: { mode: { value: 'plan', updatedAtMs: 9 }, model: { value: 'chosen-model', updatedAtMs: 12 },
         permissionIntent: { value: 'default' as const, updatedAtMs: 10 }, workspaceWrites: 'deny' as const,
         options: { reasoning_effort: { value: 'high', updatedAtMs: 11 } } },
@@ -4249,7 +4249,7 @@ describe('workflow Session step executor', () => {
     expect(launches).toEqual([expect.objectContaining({
       originKind: 'run_step', originRunId: 'run-model', directory: '/review',
       backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, modelSelection,
-      presetId: 'chosen-profile', permissionMode: restricted ? 'read-only' : 'default', agentModeId: 'plan', workspaceWrites: 'deny',
+      profileId: 'chosen-profile', permissionMode: restricted ? 'read-only' : 'default', agentModeId: 'plan', workspaceWrites: 'deny',
       sessionConfigOptionOverrides: expect.objectContaining({ overrides: { reasoning_effort: { value: 'high', updatedAt: 11 } } }),
       connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false,
       initialTitle: 'Chosen participant', transcriptStorage: 'direct',
@@ -4295,7 +4295,7 @@ describe('workflow Session step executor', () => {
       credentials, accountId: 'account-1', serverId: 'server-1',
       callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null,
     });
-    const defaults = { agentTarget, presetId: profile.id };
+    const defaults = { agentTarget, profileId: profile.id };
     const definition = { version: 1, defaults, blocks: [{
         kind: 'step', id: 'release-review', document: { text: 'Review the release.', references: [], attachments: [] },
     }] } satisfies WorkflowDefinitionV1;
@@ -4308,7 +4308,7 @@ describe('workflow Session step executor', () => {
     } as const;
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...invocation, ...await materializationFor(workspace) });
     if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${JSON.stringify(accepted.error)}`);
-    expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ presetId: profile.id, permissionMode: 'read-only' });
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
 
     installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2,
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'default' },
@@ -4363,7 +4363,6 @@ describe('workflow Session step executor', () => {
       createdAt: 1, updatedAt: 1,
     }) : undefined;
     if (profile) installWorkflowLaunchProfileAccount(credentials, profile);
-    else if (policy === 'composed-replay-profile') installWorkflowRoleAccount(credentials);
     const frozenRole = policy === 'waive' && !denied && boundSessionId === 'new-session'
       ? { ...resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }).builder!,
         roleId: 'plugin:external.roles/frozen-reviewer', instructions: 'Frozen Discussion review instructions', workspaceWrites: 'deny' as const }
@@ -4397,7 +4396,7 @@ describe('workflow Session step executor', () => {
         : { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
       ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: 'builtin:full-trust' } : {}),
-      ...(profile ? { presetId: profile.id } : {}) };
+      ...(profile ? { profileId: profile.id } : {}) };
     const mixed = policy === 'composed-mixed';
     let creationKey = 'workflow:discussion-run:invocation-1';
     const discussionId = 'discussion-1';
@@ -4626,7 +4625,7 @@ describe('workflow Session step executor', () => {
         expect(reservations).toEqual([]); expect(launches).toEqual([]); expect(births).toEqual([]);
         expect(invitationCards).toBe(1);
         if (profile) {
-          expect(stored?.actionArgs).toMatchObject({ participant: { launch: { presetId: profile.id } } });
+          expect(stored?.actionArgs).toMatchObject({ participant: { launch: { profileId: profile.id } } });
           expect(stored).not.toHaveProperty('launchProfile');
         }
         if (policy === 'composed-stop') {
@@ -4690,7 +4689,7 @@ describe('workflow Session step executor', () => {
         else expect(await running).toMatchObject({ result: { state: 'succeeded' } });
         expect(store.list().find(row => row.blockId === 'review')).toMatchObject({ recordId: held?.recordId, lifecycle: 'completed' });
         expect(reservations).toHaveLength(1); expect(launches).toHaveLength(1); expect(births).toHaveLength(1);
-        if (profile) expect(launches[0]).toMatchObject({ presetId: profile.id, permissionMode: 'read-only' });
+        if (profile) expect(launches[0]).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
         if (policy === 'composed-replay-profile') expect(births[0]).toMatchObject({ ownerMetadata: {
           v: { runtime: { approvalProfileId: 'builtin:full-trust' } },
         } });
@@ -4797,7 +4796,7 @@ describe('workflow Session step executor', () => {
     installWorkflowLaunchProfileAccount({ token: 'token', encryption: null }, profile);
     const offered = { kind: 'model' as const, launch: {
       executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-      directory: { kind: 'path' as const, path: '/review' }, agentTarget, roleId: 'builder', presetId: profile.id,
+      directory: { kind: 'path' as const, path: '/review' }, agentTarget, roleId: 'builder', profileId: profile.id,
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
       teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'provider_model' as const },
         resourceId: 'credential-1', expectedResourceRevision: 7, deliveryMode: 'brokered' as const, teamId: 'team-1' }],
@@ -4829,7 +4828,7 @@ describe('workflow Session step executor', () => {
       workspace: { machineId: 'machine-1', directory: '/review', checkoutRootPath: '/review' },
       creationKey: 'workflow:role-run:review' })).resolves.toMatchObject({ sessionId: 'new-session' });
     expect(launches).toEqual([expect.objectContaining({
-      directory: '/review', presetId: 'role-profile', permissionMode: 'read-only', modelSelection: expect.objectContaining({
+      directory: '/review', profileId: 'role-profile', permissionMode: 'read-only', modelSelection: expect.objectContaining({
         ref: expect.objectContaining({ modelId: 'role-model' }),
       }), sessionConfigOptionOverrides: expect.objectContaining({ overrides: expect.objectContaining({
         reasoning_effort: expect.objectContaining({ value: 'high' }),

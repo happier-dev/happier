@@ -86,7 +86,7 @@ describe('Triage runtime: configured Actions survive cold reads', () => {
   it('saves an edited Action and reads its exact configuration after restarting its runtime', async () => {
     const before = await read();
     const label = `Cold configuration ${randomUUID()}`;
-    const draft = { label, enabled: true, appliesTo: ['deploymentEnvironment'], presetId: null,
+    const draft = { label, enabled: true, appliesTo: ['deploymentEnvironment'], profileId: null,
       workspaceMode: 'repository', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } };
     const saved = await write({ v: 1, kind: 'create', expectedRevision: before.revision, ...draft });
     expect(saved.status).toBe('applied');

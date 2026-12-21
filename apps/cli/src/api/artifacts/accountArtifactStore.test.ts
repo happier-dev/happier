@@ -3751,7 +3751,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     }, secretBindings: {} });
     const prior = content('Prior name');
     let stored = { id: 'profile-artifact', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
-      header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: 'work', name: 'Current name', title: 'Current name', custom: 'keep' }),
+      header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'work', name: 'Current name', title: 'Current name', custom: 'keep' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(content('Current name')) }),
       headerVersion: 3, bodyVersion: 4, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 };
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: JSON.stringify(prior) }), createdAt: 1, sizeBytes: 50 }], retentionCount: 10 })

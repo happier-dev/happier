@@ -9,7 +9,7 @@ import {
   AutomationSessionLifecycleEventSchema,
   AutomationSessionLifecycleFactsSchema,
   projectAutomationSessionLifecycleStructuralConfiguration,
-  projectAutomationSessionLifecyclePresetId,
+  projectAutomationSessionLifecycleLaunchProfileId,
   matchesAutomationSessionLifecycleFilter,
 } from './automationSessionLifecycle.js';
 import {
@@ -19,10 +19,10 @@ import {
 import { AutomationRunCauseSchema } from './automationRunCause.js';
 import { SESSION_LIFECYCLE_U2_STARTER_TEMPLATES_V1 } from '../workflows/builtins/sessionLifecycleU2Templates.js';
 
-describe('Session lifecycle Automation filters', () => {
-  it('keeps authored Preset selection private and projects one matching filter', () => {
+describe('Session lifecycle habit filters', () => {
+  it('keeps authored profile selection private and projects one matching filter', () => {
     const filter = { v: 1, all: [
-      { field: '/presetId', op: 'in', values: ['profile-a', 'profile-b'] },
+      { field: '/launchProfileId', op: 'in', values: ['profile-a', 'profile-b'] },
       { field: '/changedFiles', op: 'eq', value: true },
     ] };
     const authored = AutomationSessionLifecycleConfigurationSchema.parse({
@@ -34,10 +34,10 @@ describe('Session lifecycle Automation filters', () => {
     expect(JSON.stringify(projected)).not.toContain('profile-a');
     expect(JSON.stringify(projected)).not.toContain('profile-b');
     expect(matchesAutomationSessionLifecycleFilter(projected.filter, {
-      presetId: projectAutomationSessionLifecyclePresetId('profile-b'), changedFiles: true,
+      launchProfileId: projectAutomationSessionLifecycleLaunchProfileId('profile-b'), changedFiles: true,
     })).toBe(true);
     expect(matchesAutomationSessionLifecycleFilter(projected.filter, {
-      presetId: projectAutomationSessionLifecyclePresetId('profile-c'), changedFiles: true,
+      launchProfileId: projectAutomationSessionLifecycleLaunchProfileId('profile-c'), changedFiles: true,
     })).toBe(false);
   });
 

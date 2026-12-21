@@ -22,7 +22,7 @@ import { useNewSessionPickerReturnHost } from '@/components/sessions/new/navigat
 import { resolveSpawnServerRouteParam } from '@/components/sessions/new/navigation/spawnServerRouteParam';
 
 type SecretRequirementRoutePayload = Readonly<{
-    presetId: string;
+    profileId: string;
     revertOnCancel: boolean;
     result: SecretRequirementModalResult;
 }>;
@@ -57,7 +57,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
         backendTarget?: string;
         backendTargetKey?: string;
         dataId?: string;
-        presetId?: string;
+        profileId?: string;
         secretEnvVarName?: string;
         secretEnvVarNames?: string;
         machineId?: string;
@@ -66,7 +66,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
         selectedSecretIdByEnvVarName?: string;
     }>();
 
-    const presetId = typeof params.presetId === 'string' ? params.presetId : '';
+    const profileId = typeof params.profileId === 'string' ? params.profileId : '';
     const machineId = typeof params.machineId === 'string' ? params.machineId : null;
     const revertOnCancel = params.revertOnCancel === '1';
 
@@ -77,7 +77,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
         backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
     }), ["backendEnabledByTargetKey"]);
 
-    const profile = presetId ? resolveProfileById(presetId, profiles) : null;
+    const profile = profileId ? resolveProfileById(profileId, profiles) : null;
 
     const secretEnvVarName = typeof params.secretEnvVarName === 'string'
         ? params.secretEnvVarName.trim().toUpperCase()
@@ -119,12 +119,12 @@ export default React.memo(function SecretRequirementPickerScreen() {
     const didSendResultRef = React.useRef(false);
 
     const sendResultToNewSession = React.useCallback((result: SecretRequirementModalResult) => {
-        if (!presetId) return;
+        if (!profileId) return;
         if (didSendResultRef.current) return;
         didSendResultRef.current = true;
 
         const payload: SecretRequirementRoutePayload = {
-            presetId,
+            profileId,
             revertOnCancel,
             result,
         };
@@ -155,7 +155,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
                 ...roundTripBackendParams,
                 ...(typeof params.dataId === 'string' && params.dataId.trim().length > 0 ? { dataId: params.dataId } : {}),
                 ...(typeof params.machineId === 'string' && params.machineId.trim().length > 0 ? { machineId: params.machineId } : {}),
-                ...(typeof params.presetId === 'string' && params.presetId.trim().length > 0 ? { presetId: params.presetId } : {}),
+                ...(typeof params.profileId === 'string' && params.profileId.trim().length > 0 ? { profileId: params.profileId } : {}),
                 ...(typeof params.spawnServerId === 'string' && params.spawnServerId.trim().length > 0 ? { spawnServerId: params.spawnServerId } : {}),
                 secretRequirementResultId: id,
             },
@@ -173,9 +173,9 @@ export default React.memo(function SecretRequirementPickerScreen() {
         params.backendTargetKey,
         params.dataId,
         params.machineId,
-        params.presetId,
+        params.profileId,
         params.spawnServerId,
-        presetId,
+        profileId,
         revertOnCancel,
         router,
         settings.backendEnabledByTargetKey,
@@ -200,12 +200,12 @@ export default React.memo(function SecretRequirementPickerScreen() {
     const hasUsableRouteState = Boolean(profile && secretEnvVarName);
     React.useEffect(() => {
         if (hasUsableRouteState) return;
-        if (presetId) {
+        if (profileId) {
             void sendResultToNewSession({ action: 'cancel' });
             return;
         }
         safeRouterBack({ router, navigation, fallbackHref: pickerFallbackHref });
-    }, [hasUsableRouteState, navigation, pickerFallbackHref, presetId, router, sendResultToNewSession]);
+    }, [hasUsableRouteState, navigation, pickerFallbackHref, profileId, router, sendResultToNewSession]);
 
     if (!profile || !secretEnvVarName) {
         return (

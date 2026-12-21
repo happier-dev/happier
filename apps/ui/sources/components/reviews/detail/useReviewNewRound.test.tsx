@@ -96,7 +96,7 @@ it.each([false, true])('opens the actual native New round with exact inventory a
   if (!scope) throw new Error('Expected the mounted Account scope');
   run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
     intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: paid ? 'claude' : 'opencode' },
-    ...(paid ? { runProfileId: 'paid-profile', runProfileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } } : {}),
+    ...(paid ? { profileId: 'paid-profile', profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } } : {}),
     permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
   const inventoryInputs: unknown[] = [];
@@ -107,12 +107,12 @@ it.each([false, true])('opens the actual native New round with exact inventory a
       expect(context.target.machineId).toBe('selected-machine');
       expect(input).toMatchObject({ sessionId: null, machineId: 'selected-machine',
         engineIds: [paid ? 'claude' : 'opencode'],
-        ...(paid ? { profileSelections: [{ engineId: 'claude', runProfileId: 'paid-profile',
-          runProfileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } }] } : {}) });
+        ...(paid ? { profileSelections: [{ engineId: 'claude', profileId: 'paid-profile',
+          profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } }] } : {}) });
       if (paid && inventoryInputs.length === 1) throw Object.assign(new Error('Catalog unavailable'), { code: 'target_unavailable' });
       const item = { engineId: paid ? 'claude' : 'opencode', value: paid ? 'claude' : 'opencode',
         label: paid ? 'Paid reviewer' : 'OpenCode', enabled: true, capabilities: { structuredNarration: false },
-        ...(paid ? { runProfileId: 'paid-profile', costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } } : {}) };
+        ...(paid ? { profileId: 'paid-profile', costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } } : {}) };
       return { items: paid ? [] : [item], ...(paid ? { selectionItems: [item] } : {}) };
     },
   });

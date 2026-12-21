@@ -41,7 +41,7 @@ describe('Claude foreground admission through the applied runtime', () => {
       environment.patch({ CLAUDE_CONFIG_DIR: explicitOverride ? native : undefined,
         HAPPIER_CLAUDE_CONFIG_DIR: undefined, HOME: suppliedHome, USERPROFILE: suppliedHome });
       try {
-        const admission = await fixture.prepare({ presetId: undefined,
+        const admission = await fixture.prepare({ profileId: undefined,
           accountSettingsScopeKey: undefined, accountSettingsVersion: undefined });
         expect(admission, admission.ok ? undefined : JSON.stringify(admission.error)).toMatchObject({ ok: true });
         if (!admission.ok) throw new Error(admission.error.code);

@@ -705,7 +705,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       executionTarget: { serverId: h.requester.bootstrap.attribution.serverId, machineId: 'machine' },
       directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
-      presetId: acquire.startPreset,
+      profileId: acquire.startPreset,
       ...(acquire.startApprovalProfileId === null ? { approvalProfileId: null } : {}),
     } : {
       selection: { kind: 'preset', homeId, id: 'team-preset', revision: 1 },
@@ -1357,7 +1357,7 @@ it.each(['requester-preset', 'custodian-preset'] as const)(
     } } });
     const [ask] = run.approvals('requester');
     expect(await run.readApproval(ask?.id)).toMatchObject({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
-      actionArgs: { presetId: startPreset, roleId: 'assistant', initialToolCalls: 'hidden',
+      actionArgs: { profileId: startPreset, roleId: 'assistant', initialToolCalls: 'hidden',
         codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } },
       executionOriginV1: { accountId: 'requester', caller: { kind: 'session', sessionId: run.h.sessionId } },
     });
@@ -1392,7 +1392,7 @@ it.each(['omitted', 'cleared'] as const)("replays the guest's admitted Preset af
     execution: { ok: true, result: { status: 'executed', execution: { ok: true } } },
   } });
   expect(run.spawned).toEqual([{ accountId: 'requester', request: expect.objectContaining({
-    presetId: 'requester-preset',
+    profileId: 'requester-preset',
     profileRevision: { record: 1 },
     ...(approval === 'cleared' ? { approvalProfileId: null } : {}),
     initialSessionRolesV1: expect.objectContaining({ roleId: 'assistant',

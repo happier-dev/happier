@@ -284,7 +284,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     return current;
   };
   const invocation = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session',
-    ...(options.projectSecret === 'profile' ? { references: { presetId: 'native-profile' } } : {}),
+    ...(options.projectSecret === 'profile' ? { references: { profileId: 'native-profile' } } : {}),
     ...(options.projectSecret === 'overlay' ? { references: { secretReferenceOverlay: { v: 1, bindings: {
       TOKEN: { ref: refs.invocation, revision: 1 },
       REMOVED: { ref: formatSharedSavedSecretRefV1('removed-secret'), revision: 1 },

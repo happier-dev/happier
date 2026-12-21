@@ -183,7 +183,7 @@ const WORKFLOW_SESSION_AUTHORING_SELECTION_SHAPE = {
   // definition must distinguish omission from an explicit null, so this consumes
   // the underlying selection schema without that default.
   modelSelection: zMini.optional(zMini.nullable(zMini.lazy(() => SessionModelSelectionSchema))),
-  presetId: zMini.optional(SessionAuthoringSelectionFieldsV1.presetId),
+  profileId: zMini.optional(SessionAuthoringSelectionFieldsV1.profileId),
   approvalProfileId: zMini.optional(SessionAuthoringSelectionFieldsV1.approvalProfileId),
   permissionMode: zMini.optional(SessionAuthoringSelectionFieldsV1.permissionMode),
   acpSessionModeId: zMini.optional(SessionAuthoringSelectionFieldsV1.acpSessionModeId),
@@ -265,7 +265,7 @@ export function findWorkflowUnsupportedSelectionFieldV1(selection: Readonly<Work
   return WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.find(field => selection[field] !== undefined) ?? null;
 }
 
-function projectStoredWorkflowSessionSelection(raw: unknown): unknown {
+function projectStoredCapabilitySelection(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const { mcpSelection, ...canonical } = raw as Record<string, unknown>;
   const capabilitySelection = readCapabilitySelectionCarrierV1(raw);
@@ -275,8 +275,8 @@ function projectStoredWorkflowSessionSelection(raw: unknown): unknown {
   };
 }
 
-defineStoredReadProjection(WorkflowSessionAuthoringSelectionSchema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredWorkflowSessionSelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionAuthoringSelectionSchema)))));
-defineStoredReadProjection(WorkflowStepExecutionSelectionSchema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredWorkflowSessionSelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowStepExecutionSelectionSchema)))));
+defineStoredReadProjection(WorkflowSessionAuthoringSelectionSchema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredCapabilitySelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionAuthoringSelectionSchema)))));
+defineStoredReadProjection(WorkflowStepExecutionSelectionSchema, () => (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(projectStoredCapabilitySelection), createStoredReadSchema(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowStepExecutionSelectionSchema)))));
 
 export const WorkflowLeafExecutionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session') }),
@@ -332,7 +332,7 @@ export const WorkflowStepSelectionV1Schema = lazyZodSchema(() => (<T extends z.Z
 export type WorkflowStepSelectionV1 = z.infer<typeof WorkflowStepSelectionV1Schema>;
 /** Retained pre-flat Runs keep their admitted engine choice at the stored-read boundary. */
 function projectStoredStepSelection(raw: unknown): unknown {
-  const projected = projectStoredWorkflowSessionSelection(raw);
+  const projected = projectStoredCapabilitySelection(raw);
   if (!projected || typeof projected !== 'object' || Array.isArray(projected)) return projected;
   const record = projected as Record<string, unknown>;
   const literal = WorkflowLiteralEngineSelectionV1Schema.safeParse(record.engine);

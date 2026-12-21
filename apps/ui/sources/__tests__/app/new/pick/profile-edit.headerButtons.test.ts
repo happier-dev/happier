@@ -45,7 +45,7 @@ function useEditorNavigation() {
 }
 const alertSpy = vi.fn<IModal['alert']>();
 let profileData = '';
-let presetId: string | undefined;
+let profileId: string | undefined;
 let draftId = 'draft-before';
 
 vi.mock('expo-constants', () => ({ default: { statusBarHeight: 0 } }));
@@ -78,7 +78,7 @@ await installPickerCommonModuleMocks({
             Stack: { Screen },
             useNavigation: useEditorNavigation,
             // Installed Expo decodes into a fresh object on every render.
-            useLocalSearchParams: () => ({ profileData, presetId, draftId }),
+            useLocalSearchParams: () => ({ profileData, profileId, draftId }),
         };
     },
     text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
@@ -137,7 +137,7 @@ async function respondToProfileRequest(url: Parameters<RuntimeFetch>[0], init?: 
 beforeEach(async () => {
     const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profileMutations');
     profileData = JSON.stringify({ ...createEmptyCustomProfile(), id: 'p1', name: 'Test profile' });
-    presetId = undefined;
+    profileId = undefined;
     draftId = 'draft-before';
     profileRows.clear();
     profileRequests.clear();
@@ -248,7 +248,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         };
         publish(7);
         profileData = '';
-        presetId = 'p1';
+        profileId = 'p1';
         const screen = await renderProfileEditor();
         await editName(screen);
         await act(async () => publish(8));
@@ -295,7 +295,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         await chooseDecision('common.save');
         expect(savedProfiles(), profileFailureContext()).toEqual([expect.objectContaining({ id: 'p1', v: 2, name: 'Edited profile' })]);
         expect(navigationMock.goBack).not.toHaveBeenCalled();
-        expect(routerMock.replace).toHaveBeenCalledWith({ pathname: '/new', params: expect.objectContaining({ presetId: 'p1' }) });
+        expect(routerMock.replace).toHaveBeenCalledWith({ pathname: '/new', params: expect.objectContaining({ profileId: 'p1' }) });
     });
 
     it('opens the guided migration before editing a builtin from the picker', async () => {
@@ -304,7 +304,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         if (!builtIn) throw new Error('Expected canonical built-in profile');
         // Match the current picker's Edit producer and its named Profile lookup.
         profileData = '';
-        presetId = builtIn.id;
+        profileId = builtIn.id;
         const screen = await renderProfileEditor();
         const { LegacyProfileMigrationFlow } = await import('@/components/profiles/migration/LegacyProfileMigrationFlow');
         await vi.waitFor(() => expect(screen.findAllByType(LegacyProfileMigrationFlow), profileFailureContext()).toHaveLength(1));

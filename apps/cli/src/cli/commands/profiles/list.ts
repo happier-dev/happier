@@ -8,7 +8,7 @@ import { readAccountLaunchProfiles, readProfilesFromAccountSettings } from '@/se
 import { mapProfileToListItem, type ProfilesListItem } from '@/settings/profiles/profileListProjection';
 
 function printProfilesHuman(profiles: ReadonlyArray<ProfilesListItem>, authenticated: boolean): void {
-  console.log(sectionTitle(`Session presets (${profiles.length})`));
+  console.log(sectionTitle(`Agent profiles (${profiles.length})`));
   for (const profile of profiles) {
     const suffix = profile.isBuiltIn ? gray('built-in') : cyan('custom');
     console.log(`- ${emphasis(profile.id)} (${profile.name}) ${gray(`[${suffix}]`)}`);
@@ -31,7 +31,7 @@ function printProfilesHuman(profiles: ReadonlyArray<ProfilesListItem>, authentic
   }
 
   if (!authenticated) {
-    console.log(dim('Log in to see your saved Session presets.'));
+    console.log(dim('Log in to see custom profiles.'));
   }
 }
 

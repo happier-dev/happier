@@ -169,7 +169,7 @@ function buildExistingSessionAuthoringDraftFromSnapshotData(params: Readonly<{
         displayText: params.message,
         agentTarget: params.snapshot.agentTarget,
         transcriptStorage: params.snapshot.transcriptStorage,
-        presetId: params.snapshot.presetId,
+        profileId: params.snapshot.profileId,
         approvalProfileId: params.snapshot.approvalProfileId,
         environmentVariables: null,
         resumeSessionId: null,
@@ -220,7 +220,7 @@ export function mergeExistingSessionAuthoringDraftInheritedFields(
         organizationPlacement: current.organizationPlacement ?? fallback.organizationPlacement,
         agentTarget: current.agentTarget ?? fallback.agentTarget,
         transcriptStorage: current.transcriptStorage ?? fallback.transcriptStorage,
-        presetId: current.presetId ?? fallback.presetId,
+        profileId: current.profileId ?? fallback.profileId,
         approvalProfileId: current.approvalProfileId === undefined ? fallback.approvalProfileId : current.approvalProfileId,
         environmentVariables: current.environmentVariables ?? fallback.environmentVariables,
         resumeSessionId: current.resumeSessionId ?? fallback.resumeSessionId,
@@ -409,7 +409,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         displayText: params.displayText,
         agentTarget: params.agentTarget ? AgentExecutionTargetV1Schema.parse(params.agentTarget) : null,
         transcriptStorage: params.transcriptStorage ?? null,
-        presetId: params.presetId === '' ? '' : normalizeOptionalString(params.presetId),
+        profileId: params.profileId === '' ? '' : normalizeOptionalString(params.profileId),
         ...(params.authoredAgentChoice ? { authoredAgentChoice: params.authoredAgentChoice } : {}),
         approvalProfileId: params.approvalProfileId,
         ...(params.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.multiProviderPoolId }),
@@ -467,7 +467,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     displayText?: string | null;
     agentTarget?: SessionAuthoringDraft['agentTarget'];
     transcriptStorage?: SessionAuthoringDraft['transcriptStorage'];
-    presetId?: SessionAuthoringDraft['presetId'];
+    profileId?: SessionAuthoringDraft['profileId'];
     authoredAgentChoice?: SessionAuthoringDraft['authoredAgentChoice'];
     approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
     multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
@@ -518,7 +518,7 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         displayText: params.displayText ?? params.prompt,
         agentTarget: params.agentTarget ?? null,
         transcriptStorage: params.transcriptStorage ?? null,
-        presetId: params.authoredAgentChoice?.kind === 'role' ? null : params.presetId ?? null,
+        profileId: params.authoredAgentChoice?.kind === 'role' ? null : params.profileId ?? null,
         ...(params.authoredAgentChoice ? { authoredAgentChoice: params.authoredAgentChoice } : {}),
         approvalProfileId: params.approvalProfileId,
         multiProviderPoolId: params.multiProviderPoolId,
@@ -617,7 +617,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         displayText: resolveNewSessionSourcePrompt(source) ?? '',
         agentTarget,
         transcriptStorage: source.source.transcriptStorage ?? null,
-        presetId: resolveNewSessionSourceProfileId(source) ?? null,
+        profileId: resolveNewSessionSourceProfileId(source) ?? null,
         authoredAgentChoice: source.source.authoredAgentChoice,
         approvalProfileId: source.source.approvalProfileId,
         multiProviderPoolId: source.source.multiProviderPoolId,
@@ -729,7 +729,7 @@ export function hydrateSessionAuthoringDraftFromAutomationTemplate(params: Reado
         displayText: params.template.displayText ?? '',
         agentTarget,
         transcriptStorage: params.template.transcriptStorage ?? null,
-        presetId: normalizeOptionalString(params.template.presetId),
+        profileId: normalizeOptionalString(params.template.profileId),
         environmentVariables: params.template.environmentVariables ?? null,
         resumeSessionId: readNonBlankOpaqueIdentifier(params.template.resume),
         permissionMode: normalizeOptionalString(params.template.permissionMode),
@@ -781,7 +781,7 @@ export function buildAutomationTemplateFromSessionAuthoringDraft(draft: SessionA
         ...(normalizeOptionalString(draft.displayText) ? { displayText: draft.displayText.trim() } : {}),
         ...(draft.agentTarget ? { agentTarget: draft.agentTarget } : {}),
         ...(draft.transcriptStorage ? { transcriptStorage: draft.transcriptStorage } : {}),
-        ...(normalizeOptionalString(draft.presetId) ? { presetId: draft.presetId!.trim() } : {}),
+        ...(normalizeOptionalString(draft.profileId) ? { profileId: draft.profileId!.trim() } : {}),
         ...(draft.environmentVariables ? { environmentVariables: draft.environmentVariables } : {}),
         ...(readNonBlankOpaqueIdentifier(draft.resumeSessionId)
             ? { resume: readNonBlankOpaqueIdentifier(draft.resumeSessionId)! }
@@ -846,7 +846,7 @@ function resolveSharedSessionAuthoringSpawnFields(draft: SessionAuthoringDraft) 
         initialSessionFacts: draft.initialSessionFacts,
         memoryEnabled: draft.memoryEnabled,
         promptStack: draft.promptStack,
-        presetId: typeof draft.presetId === 'string' ? draft.presetId.trim() : '',
+        profileId: typeof draft.profileId === 'string' ? draft.profileId.trim() : '',
         approvalProfileId: draft.approvalProfileId,
         resumeSessionId: readNonBlankOpaqueIdentifier(draft.resumeSessionId),
         agentModeId: normalizeOptionalString(draft.acpSessionModeId),
@@ -1070,7 +1070,7 @@ export function buildSessionAuthoringDraftFromServerStartSpawnDraftV1(params: Re
                 displayText: params.displayText ?? params.prompt,
                 agentTarget: resolvedAgentTarget.entry.agentTarget,
                 transcriptStorage: spawn.transcriptStorage ?? null,
-                presetId: spawn.presetId ?? null,
+                profileId: spawn.profileId ?? null,
                 approvalProfileId: spawn.approvalProfileId,
                 multiProviderPoolId: spawn.multiProviderPoolId,
                 environmentVariables: null,
@@ -1131,7 +1131,7 @@ export type SessionServerStartSpawnDraftEdits = Readonly<Partial<Pick<
     SessionServerStartSpawnDraftV1,
     | 'executionTarget' | 'directory' | 'agentTarget' | 'permissionMode'
     | 'allowedTools' | 'unlistedTools' | 'organizationPlacement'
-    | 'presetId' | 'approvalProfileId' | 'modelSelection' | 'capabilitySelection' | 'connectedServices' | 'teamCredentialBindings'
+    | 'profileId' | 'approvalProfileId' | 'modelSelection' | 'capabilitySelection' | 'connectedServices' | 'teamCredentialBindings'
     | 'agentModeId' | 'configuration'
 >> & {
     sessionConfigOptionOverrides?: SessionAuthoringDraft['sessionConfigOptionOverrides'];
@@ -1223,7 +1223,7 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         organizationPlacement: normalizeOrganizationPlacement(params.draft.organizationPlacement),
         ...(params.draft.agentTarget ? { agentTarget: params.draft.agentTarget } : {}),
         ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}),
-        ...(fields.presetId ? { presetId: fields.presetId } : {}),
+        ...(fields.profileId ? { profileId: fields.profileId } : {}),
         ...(params.draft.authoredAgentChoice?.kind === 'role' ? { roleId: params.draft.authoredAgentChoice.roleId } : {}),
         ...(fields.approvalProfileId === undefined ? {} : { approvalProfileId: fields.approvalProfileId }),
         permissionMode: params.permissionMode,
@@ -1309,7 +1309,7 @@ export function applyWorkflowSelectionToServerStartSpawnDraftV1(params: Readonly
         displayText: '',
         agentTarget,
         transcriptStorage: selection.transcriptStorage ?? params.spawn.transcriptStorage ?? null,
-        presetId: selection.presetId ?? params.spawn.presetId ?? null,
+        profileId: selection.profileId ?? params.spawn.profileId ?? null,
         approvalProfileId: selection.approvalProfileId === undefined ? params.spawn.approvalProfileId : selection.approvalProfileId,
         environmentVariables: null,
         resumeSessionId: readRetainedProviderSessionIdV1(providerSelection) ?? null,
@@ -1528,7 +1528,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         ...(canonicalAgentId ? { agentType: canonicalAgentId } : {}),
         agentTarget: params.draft.agentTarget,
         ...(backendTarget ? { backendTarget } : {}),
-        selectedProfileId: params.draft.presetId,
+        selectedProfileId: params.draft.profileId,
         ...(params.draft.authoredAgentChoice ? { authoredAgentChoice: params.draft.authoredAgentChoice } : {}),
         approvalProfileId: params.draft.approvalProfileId,
         ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
@@ -1633,7 +1633,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(windowsRemoteSessionLaunchModeOverride ? { windowsRemoteSessionLaunchModeOverride } : {}),
         ...(params.entryIntent ? { entryIntent: params.entryIntent } : {}),
         ...(params.draft.checkoutCreationDraft ? { checkoutCreationDraft: params.draft.checkoutCreationDraft } : {}),
-        selectedProfileId: params.draft.presetId ?? null,
+        selectedProfileId: params.draft.profileId ?? null,
         ...(params.draft.authoredAgentChoice ? { authoredAgentChoice: params.draft.authoredAgentChoice } : {}),
         approvalProfileId: params.draft.approvalProfileId,
         multiProviderPoolId: params.draft.multiProviderPoolId,

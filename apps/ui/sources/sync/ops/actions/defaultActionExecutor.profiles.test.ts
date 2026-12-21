@@ -422,8 +422,8 @@ describe('UI Profile Action front door', () => {
         await f.mountHome();
         f.settingsAfterWrite.pending = true;
         let settled: Awaited<ReturnType<typeof f.executor.execute>> | undefined;
-        const running = f.executor.execute('session_presets.delete', { id: 'existing', expectedRevision: 4 }, {
-            ...f.context, presentUserConfirmation: { actionId: 'session_presets.delete' },
+        const running = f.executor.execute('launch_profiles.delete', { id: 'existing', expectedRevision: 4 }, {
+            ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.delete' },
         })
             .then(result => { settled = result; });
         try {
@@ -450,12 +450,12 @@ describe('UI Profile Action front door', () => {
         const definition = ProfileRecordV1Schema.parse(content?.t === 'plain' ? content.v : undefined).definition;
         if (definition.kind !== 'inline') throw new Error('Expected an inline fixture');
         f.delayedProfileReceipt.pending = true;
-        const saving = f.executor.execute('session_presets.save', { id: 'editable', expectedRevision: 4,
+        const saving = f.executor.execute('launch_profiles.save', { id: 'editable', expectedRevision: 4,
             profile: { ...definition.profile, name: 'Earlier save' } }, f.context);
         try {
             await vi.waitFor(() => expect(f.delayedProfileReceipt.committed).toBe(true));
-            const deleted = await f.executor.execute('session_presets.delete', { id: 'editable', expectedRevision: 5 }, {
-                ...f.context, presentUserConfirmation: { actionId: 'session_presets.delete' },
+            const deleted = await f.executor.execute('launch_profiles.delete', { id: 'editable', expectedRevision: 5 }, {
+                ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.delete' },
             });
             expect(deleted).toMatchObject({ ok: true, result: { status: 'updated', revision: 6 } });
             // Hold only the reread following the delayed receipt. The deletion is already committed and acknowledged.
@@ -476,7 +476,7 @@ describe('UI Profile Action front door', () => {
         await f.mountHome();
         f.catalogAfterWrite.pending = true;
         let settled: Awaited<ReturnType<typeof f.executor.execute>> | undefined;
-        const running = f.executor.execute('session_presets.save', { id: 'editable', expectedRevision: 4,
+        const running = f.executor.execute('launch_profiles.save', { id: 'editable', expectedRevision: 4,
             profile: { ...profile, name: 'Saved Artifact draft', artifactId: 'owned-definition' },
             expectedArtifactRevision: { headerVersion: 1, bodyVersion: 1 } }, f.context).then(result => { settled = result; });
         try {
@@ -499,7 +499,7 @@ describe('UI Profile Action front door', () => {
         const definition = ProfileRecordV1Schema.parse(content?.t === 'plain' ? content.v : undefined).definition;
         if (definition.kind !== 'inline') throw new Error('Expected an inline fixture');
         let settled: Awaited<ReturnType<typeof f.executor.execute>> | undefined;
-        const running = f.executor.execute('session_presets.save', { id: 'editable', expectedRevision: 4,
+        const running = f.executor.execute('launch_profiles.save', { id: 'editable', expectedRevision: 4,
             profile: { ...definition.profile, name: 'Saved while cleaning' } }, f.context).then(result => { settled = result; });
         try {
             await vi.waitFor(() => expect(settled).toMatchObject({ ok: true, result: { status: 'updated', revision: 5 } }));
@@ -523,10 +523,10 @@ describe('UI Profile Action front door', () => {
         if (profile.kind !== 'inline') throw new Error('Expected an inline fixture');
         const id = operation === 'create' ? 'created' : 'editable';
         const revision = operation === 'create' ? 1 : 5;
-        const running = f.executor.execute(operation === 'delete' ? 'session_presets.delete' : 'session_presets.save', operation !== 'delete'
+        const running = f.executor.execute(operation === 'delete' ? 'launch_profiles.delete' : 'launch_profiles.save', operation !== 'delete'
             ? { id, profile: { ...profile.profile, id, name: 'Saved draft' }, expectedRevision: operation === 'create' ? 'absent' : 4 }
             : { id: 'editable', expectedRevision: 4 }, { ...f.context,
-                ...(operation === 'delete' ? { presentUserConfirmation: { actionId: 'session_presets.delete' as const } } : {}),
+                ...(operation === 'delete' ? { presentUserConfirmation: { actionId: 'launch_profiles.delete' as const } } : {}),
             }).then(result => { settled = result; });
         try {
             await vi.waitFor(() => expect(f.catalogAfterWrite.readStarted).toBe(true));
@@ -545,7 +545,7 @@ describe('UI Profile Action front door', () => {
     it.each([false, true])('settles mounted save approval with its original revision (concurrent edit: %s)', async concurrentEdit => {
         const f = await fixture();
         f.setProfile();
-        f.requireUiApproval('session_presets.save');
+        f.requireUiApproval('launch_profiles.save');
         await f.mountHome();
         const onApprovalPending = vi.fn();
         const hook = await renderHook(() => ({ save: useApplyProfileSave({ onApprovalPending }), collection: useProfilesCollection() }));
@@ -640,16 +640,16 @@ describe('UI Profile Action front door', () => {
         f.enableApprovalTransport();
         await f.mountHome();
         const controller = new AbortController();
-        const agent = f.executor.execute('session_presets.delete', { id: 'editable', expectedRevision: 4 }, {
+        const agent = f.executor.execute('launch_profiles.delete', { id: 'editable', expectedRevision: 4 }, {
             ...f.context, surface: 'agent', authority: 'account_automation',
             defaultSessionId: 'agent-session', defaultSessionMachineId: 'agent-machine', actionRequestId: 'agent-delete-profile',
-            presentUserConfirmation: { actionId: 'session_presets.delete' }, signal: controller.signal,
+            presentUserConfirmation: { actionId: 'launch_profiles.delete' }, signal: controller.signal,
         });
         try {
             await vi.waitFor(() => expect(f.approvalArtifacts.list()).toHaveLength(1));
             const artifact = f.approvalArtifacts.list()[0]!;
             expect(StoredApprovalRequestSchema.parse(JSON.parse(f.approvalArtifacts.readPlainBody(artifact.id)!)))
-                .toMatchObject({ status: 'open', actionId: 'session_presets.delete', requestedSurface: 'agent' });
+                .toMatchObject({ status: 'open', actionId: 'launch_profiles.delete', requestedSurface: 'agent' });
             expect(f.profileMutations).toEqual([]);
         } finally { controller.abort(); await agent; }
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
@@ -661,7 +661,7 @@ describe('UI Profile Action front door', () => {
             await vi.waitFor(() => expect(f.profileMutations).toMatchObject([{ operation: 'remove', id: 'editable' }]));
             let receipt: unknown;
             await act(async () => { receipt = await deleting; });
-            expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.delete'].parse(receipt)).toMatchObject({ status: 'updated' });
+            expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(receipt)).toMatchObject({ status: 'updated' });
             expect(f.approvalArtifacts.list()).toHaveLength(1);
             expect(f.navigation.push).not.toHaveBeenCalled();
         } finally { await hook.unmount(); await deleting; confirm.mockRestore(); }
@@ -724,7 +724,7 @@ describe('UI Profile Action front door', () => {
     it('cancels the mounted delete confirmation without deleting the reviewed Profile', async () => {
         const f = await fixture();
         f.setProfile();
-        f.requireUiApproval('session_presets.delete');
+        f.requireUiApproval('launch_profiles.delete');
         await f.mountHome();
         const hook = await renderHook(useDeleteAiLaunchProfile);
         let removing: Promise<unknown> | undefined;
@@ -743,7 +743,7 @@ describe('UI Profile Action front door', () => {
     it.each(['save', 'delete', 'enabled.set', 'favorite.set', 'secrets.select'] as const)('mounted %s refuses a disabled Action before its writer', async operation => {
         const f = await fixture();
         f.setProfile({ enabled: true, promptStack: [], secretBindings: { API_KEY: formatSharedSavedSecretRefV1('private-key') } });
-        f.disableUiAction(`session_presets.${operation}`);
+        f.disableUiAction(`launch_profiles.${operation}`);
         await f.mountHome();
         const hook = await renderHook(() => ({ save: useApplyProfileSave(), remove: useDeleteAiLaunchProfile(),
             bindings: useCurrentSecretBindingsByProfileIdMutable()[1], collection: useProfilesCollection() }));
@@ -822,8 +822,8 @@ describe('UI Profile Action front door', () => {
         const f = await fixture();
         f.setProfile({ enabled: true, promptStack: [], secretBindings: { KEEP: null } });
         const selected = { kind: 'resource', resourceId: 'private-key', expectedResourceRevision: 3 } as const;
-        const bindingContext = { ...f.context, presentUserConfirmation: { actionId: 'session_presets.secrets.select' as const } };
-        const result = await f.executor.execute('session_presets.secrets.select', { id: 'editable', expectedRevision: 4,
+        const bindingContext = { ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.secrets.select' as const } };
+        const result = await f.executor.execute('launch_profiles.secrets.select', { id: 'editable', expectedRevision: 4,
             selections: [{ envName: 'API_KEY', selection: selected }, { envName: 'SECOND_KEY', selection: selected }] }, bindingContext);
         expect(result).toEqual({ ok: true, result: { status: 'updated', id: 'editable', revision: 5 } });
         expect(f.profileMutations).toHaveLength(1);
@@ -832,7 +832,7 @@ describe('UI Profile Action front door', () => {
             KEEP: null, API_KEY: formatSharedSavedSecretRefV1('private-key'), SECOND_KEY: formatSharedSavedSecretRefV1('private-key'),
         } } } });
         const acknowledged = structuredClone(f.profileRows());
-        expect(await f.executor.execute('session_presets.secrets.select', { id: 'editable', expectedRevision: 4,
+        expect(await f.executor.execute('launch_profiles.secrets.select', { id: 'editable', expectedRevision: 4,
             selections: [{ envName: 'API_KEY', selection: { kind: 'none' } }] }, bindingContext))
             .toMatchObject({ ok: true, result: { status: 'conflict', id: 'editable', revision: 5 } });
         expect(f.profileRows()).toEqual(acknowledged);
@@ -845,10 +845,10 @@ describe('UI Profile Action front door', () => {
             f.setProfile({ enabled: true, promptStack: [], secretBindings: { KEEP: null } });
             const before = structuredClone(f.profileRows());
             const selected = { kind: 'resource', resourceId: 'private-key', expectedResourceRevision: failure === 'stale_resource' ? 2 : 3 } as const;
-            const result = await f.executor.execute('session_presets.secrets.select', { id: 'editable', expectedRevision: 4,
+            const result = await f.executor.execute('launch_profiles.secrets.select', { id: 'editable', expectedRevision: 4,
                 selections: [{ envName: 'API_KEY', selection: selected }, { envName: failure === 'invalid_environment' ? 'bad-name' : 'SECOND_KEY',
                     selection: { ...selected, expectedResourceRevision: failure === 'stale_resource' ? 2 : 4 } }] }, {
-                ...f.context, presentUserConfirmation: { actionId: 'session_presets.secrets.select' },
+                ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.secrets.select' },
             });
             if (failure === 'conflicting_resource_proofs') expect(result).toMatchObject({ ok: true, result: { status: 'invalid' } });
             else expect(result.ok).toBe(false);
@@ -862,8 +862,8 @@ describe('UI Profile Action front door', () => {
         f.setProfile(undefined, 'private');
         f.seedRememberedProfile('private', 'present');
         const neighbor = f.neighboringMemory();
-        const deleted = await f.executor.execute('session_presets.delete', { id: 'private', expectedRevision: 4 }, {
-            ...f.context, presentUserConfirmation: { actionId: 'session_presets.delete' },
+        const deleted = await f.executor.execute('launch_profiles.delete', { id: 'private', expectedRevision: 4 }, {
+            ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.delete' },
         });
         expect(deleted).toMatchObject({ ok: true, result: { status: 'updated', id: 'private', revision: 5 } });
         expect(f.profileRows()).toEqual([{ id: 'private', revision: 5, content: null }]);
@@ -877,8 +877,8 @@ describe('UI Profile Action front door', () => {
         f.setProfile(undefined, 'private');
         f.seedRememberedProfile('private', 'present');
         f.failMemoryWrites();
-        const result = await f.executor.execute('session_presets.delete', { id: 'private', expectedRevision: 4 }, {
-            ...f.context, presentUserConfirmation: { actionId: 'session_presets.delete' },
+        const result = await f.executor.execute('launch_profiles.delete', { id: 'private', expectedRevision: 4 }, {
+            ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.delete' },
         });
         expect(result).toMatchObject({ ok: true, result: { status: 'updated', id: 'private', revision: 5,
             authoringMemoryCleanup: { status: 'unavailable', reason: 'authoring_memory_cleanup_failed' } } });
@@ -904,8 +904,8 @@ describe('UI Profile Action front door', () => {
             expect(await readProfileCatalogInContext(account, undefined, { readSourceBaseline: true }))
                 .toMatchObject({ status: 'ready', source: 'destination', diagnostics: [] });
         } finally { account.dispose(); }
-        const publicationContext = { ...f.context, presentUserConfirmation: { actionId: 'session_presets.publish' as const } };
-        const result = await f.executor.execute('session_presets.publish', { presetId: 'editable' }, publicationContext);
+        const publicationContext = { ...f.context, presentUserConfirmation: { actionId: 'launch_profiles.publish' as const } };
+        const result = await f.executor.execute('launch_profiles.publish', { profileId: 'editable' }, publicationContext);
         expect(result.ok ? null : result).toBeNull();
         if (!result.ok) throw new Error('Current Profile row was not published');
         const reference = LaunchProfileArtifactReferenceV1Schema.parse(result.result);
@@ -925,7 +925,7 @@ describe('UI Profile Action front door', () => {
             v: 1, id: 'editable', definition: { kind: 'artifact', artifactId: reference.artifactId }, ...attachments,
         }) } }]);
         expect(f.profileMutations).toMatchObject([{ id: 'editable', operation: 'update', expectedRevision: 4 }]);
-        await expect(f.executor.execute('session_presets.publish', { presetId: 'editable' }, publicationContext))
+        await expect(f.executor.execute('launch_profiles.publish', { profileId: 'editable' }, publicationContext))
             .resolves.toEqual({ ok: true, result: reference });
         expect(f.artifacts().size).toBe(1);
         expect(f.profileRows().find(row => row.id === 'editable')?.revision).toBe(5);
@@ -937,7 +937,7 @@ describe('UI Profile Action front door', () => {
         const f = await fixture();
         f.holdAcknowledgement();
         let finished = false;
-        const pending = f.executor.execute('session_presets.select', { id: null }, f.context).then(result => { finished = true; return result; });
+        const pending = f.executor.execute('launch_profiles.select', { id: null }, f.context).then(result => { finished = true; return result; });
         await vi.waitFor(() => expect(f.requests).toContain('POST /v1/account/authoring-memory/lastUsedProfile'));
         expect(finished).toBe(false);
         f.release();
@@ -948,7 +948,7 @@ describe('UI Profile Action front door', () => {
     });
     it('does not pretend that an unmounted editor draft was discarded', async () => {
         const f = await fixture();
-        const result = await f.executor.execute('session_presets.draft.discard', { draftId: 'missing-draft' }, f.context);
+        const result = await f.executor.execute('launch_profiles.draft.discard', { draftId: 'missing-draft' }, f.context);
         expect(result).toEqual({ ok: true, result: { status: 'unavailable', reason: 'profile_editor_not_mounted' } });
         expect(f.navigation.push).not.toHaveBeenCalled();
         expect(f.navigation.replace).not.toHaveBeenCalled();
@@ -959,7 +959,7 @@ describe('UI Profile Action front door', () => {
         const f = await fixture();
         const retained = { t: 'encrypted', c: 'unopened-account-content' };
         f.setMemoryEnvelope(retained);
-        const result = await f.executor.execute('session_presets.select', { id: null }, f.context);
+        const result = await f.executor.execute('launch_profiles.select', { id: null }, f.context);
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.errorCode).not.toBe('unsupported_action');
         expect(f.memory()).toEqual(retained);
@@ -979,16 +979,16 @@ describe('UI Profile Action front door', () => {
         const f = await fixture();
         f.setProfile();
         await f.mountHome();
-        const stale = await f.executor.execute('session_presets.edit', { id: 'editable', expectedRevision: 3 }, f.context);
+        const stale = await f.executor.execute('launch_profiles.edit', { id: 'editable', expectedRevision: 3 }, f.context);
         expect(stale).toEqual({ ok: true, result: { status: 'conflict', id: 'editable', revision: 4 } });
         expect(f.navigation.push).not.toHaveBeenCalled();
-        const result = await f.executor.execute('session_presets.edit', { id: 'editable', expectedRevision: 4 }, f.context);
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'editable', expectedRevision: 4 }, f.context);
         expect(result).toMatchObject({ ok: true, result: { status: 'opened', id: 'editable' } });
         if (!result.ok) throw new Error('Profile editor did not open');
-        const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.edit'].parse(result.result);
+        const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].parse(result.result);
         if (opened.status !== 'opened') throw new Error('Profile editor did not open');
-        expect(f.navigation.push).toHaveBeenCalledWith(`/settings/session-presets/editable?draftId=${encodeURIComponent(opened.draftId)}`);
-        await expect(f.executor.execute('session_presets.draft.discard', { draftId: opened.draftId }, f.context))
+        expect(f.navigation.push).toHaveBeenCalledWith(`/settings/profiles/editable?draftId=${encodeURIComponent(opened.draftId)}`);
+        await expect(f.executor.execute('launch_profiles.draft.discard', { draftId: opened.draftId }, f.context))
             .resolves.toMatchObject({ ok: true, result: { status: 'unavailable' } });
     });
     it('opens an actually visible current builtin without inventing private Profile membership', async () => {
@@ -996,12 +996,12 @@ describe('UI Profile Action front door', () => {
         f.seedVisibleBuiltin();
         await f.mountHome();
         expect(f.profileRows()).toEqual([]);
-        const result = await f.executor.execute('session_presets.edit', { id: 'azure-openai', expectedRevision: 'absent' }, f.context);
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'azure-openai', expectedRevision: 'absent' }, f.context);
         expect(result).toMatchObject({ ok: true, result: { status: 'opened', id: 'azure-openai' } });
         if (!result.ok) throw new Error('Visible builtin editor did not open');
-        const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.edit'].parse(result.result);
+        const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].parse(result.result);
         if (opened.status !== 'opened') throw new Error('Visible builtin editor did not open');
-        expect(f.navigation.push).toHaveBeenCalledWith(`/settings/session-presets/azure-openai?draftId=${encodeURIComponent(opened.draftId)}`);
+        expect(f.navigation.push).toHaveBeenCalledWith(`/settings/profiles/azure-openai?draftId=${encodeURIComponent(opened.draftId)}`);
         expect(f.profileRows()).toEqual([]);
         expect(f.profileMutations).toEqual([]);
         expect(f.settingsMutations).toEqual([]);
@@ -1011,13 +1011,13 @@ describe('UI Profile Action front door', () => {
         f.seedGrantedProfile('edit');
         await f.mountHome();
         expect(f.profileRows()).toEqual([]);
-        const result = await f.executor.execute('session_presets.edit', { id: 'granted', expectedRevision: 'absent',
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 'absent',
             expectedArtifactRevision: { headerVersion: 3, bodyVersion: 5 } }, f.context);
         expect(result).toMatchObject({ ok: true, result: { status: 'opened', id: 'granted' } });
         if (!result.ok) throw new Error('Granted source editor did not open');
-        const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.edit'].parse(result.result);
+        const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].parse(result.result);
         if (opened.status !== 'opened') throw new Error('Granted source editor did not open');
-        expect(f.navigation.push).toHaveBeenCalledWith(`/settings/session-presets/granted?draftId=${encodeURIComponent(opened.draftId)}`);
+        expect(f.navigation.push).toHaveBeenCalledWith(`/settings/profiles/granted?draftId=${encodeURIComponent(opened.draftId)}`);
         expect(f.profileRows()).toEqual([]);
         expect(f.profileMutations).toEqual([]);
         expect(f.settingsMutations).toEqual([]);
@@ -1026,13 +1026,13 @@ describe('UI Profile Action front door', () => {
         const f = await fixture();
         f.seedGrantedProfile('edit');
         await f.mountHome();
-        const missing = await f.executor.execute('session_presets.edit', { id: 'granted', expectedRevision: 'absent' }, f.context);
+        const missing = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 'absent' }, f.context);
         expect(missing).toMatchObject({ ok: true, result: { status: 'unavailable' } });
-        const stale = await f.executor.execute('session_presets.edit', { id: 'granted', expectedRevision: 'absent',
+        const stale = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 'absent',
             expectedArtifactRevision: { headerVersion: 3, bodyVersion: 4 } }, f.context);
         expect(stale).toMatchObject({ ok: true });
         if (!stale.ok) throw new Error('Stale Artifact pin was not a typed editor refusal');
-        const refused = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.edit'].parse(stale.result);
+        const refused = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].parse(stale.result);
         expect(['conflict', 'unavailable']).toContain(refused.status);
         expect(f.navigation.push).not.toHaveBeenCalled();
         expect(f.profileRows()).toEqual([]);
@@ -1044,11 +1044,11 @@ describe('UI Profile Action front door', () => {
         f.seedGrantedProfile('view', true);
         await f.mountHome();
         const before = f.profileRows();
-        const result = await f.executor.execute('session_presets.edit', { id: 'granted', expectedRevision: 4,
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 4,
             expectedArtifactRevision: { headerVersion: 3, bodyVersion: 5 } }, f.context);
         expect(result).toMatchObject({ ok: true });
         if (!result.ok) throw new Error('View-only body grant was not a typed editor refusal');
-        const refused = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.edit'].parse(result.result);
+        const refused = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].parse(result.result);
         if (refused.status === 'invalid') expect(refused.reason).toBe('read-only');
         else expect(refused.status).toBe('unavailable');
         expect(f.navigation.push).not.toHaveBeenCalled();
@@ -1061,7 +1061,7 @@ describe('UI Profile Action front door', () => {
         f.seedGrantedProfile('edit', true);
         await f.mountHome();
         const before = f.profileRows();
-        const result = await f.executor.execute('session_presets.edit', { id: 'granted', expectedRevision: 4 }, f.context);
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 4 }, f.context);
         expect(result).toMatchObject({ ok: true, result: { status: 'unavailable' } });
         expect(f.navigation.push).not.toHaveBeenCalled();
         expect(f.profileRows()).toEqual(before);
@@ -1081,12 +1081,12 @@ describe('UI Profile Action front door', () => {
         await act(async () => { nameField()!.props.onChangeText('Unsaved'); });
         expect(nameField()?.props.value).toBe('Unsaved');
         await act(async () => {
-            await expect(f.executor.execute('session_presets.draft.discard', { draftId }, f.context))
+            await expect(f.executor.execute('launch_profiles.draft.discard', { draftId }, f.context))
                 .resolves.toEqual({ ok: true, result: { status: 'discarded', draftId } });
         });
         expect(nameField()?.props.value).toBe('Editable');
         await act(async () => { screen.unmount(); });
-        await expect(f.executor.execute('session_presets.draft.discard', { draftId }, f.context))
+        await expect(f.executor.execute('launch_profiles.draft.discard', { draftId }, f.context))
             .resolves.toMatchObject({ ok: true, result: { status: 'unavailable' } });
         expect(f.settingsMutations).toEqual([]);
     });
@@ -1140,7 +1140,7 @@ describe('UI Profile Action front door', () => {
         if (row.definition.kind !== 'inline') throw new Error('Expected inline Profile');
         const reference = formatSharedSavedSecretRefV1('private-key');
         const profile = { ...row.definition.profile, extraEnvironmentVariables: [{ name: 'API_KEY', value: '', isSecret: true }] };
-        expect(await f.executor.execute('session_presets.save', { id: row.id, profile, expectedRevision: 4,
+        expect(await f.executor.execute('launch_profiles.save', { id: row.id, profile, expectedRevision: 4,
             secretBindings: { API_KEY: reference } }, { ...f.context, surface: 'mcp' }))
             .toMatchObject({ ok: true, result: { status: 'updated', revision: 5 } });
         const context = await captureLazyActionAccountContext(f.context.serverId);
@@ -1185,7 +1185,7 @@ describe('UI Profile Action front door', () => {
     it('keeps the mounted save draft until its in-place confirmation settles', async () => {
         const f = await fixture();
         f.setProfile();
-        f.requireUiApproval('session_presets.save');
+        f.requireUiApproval('launch_profiles.save');
         await f.mountHome();
         const screen = await renderScreen(React.createElement(ProfileDetailScreen, { target: { kind: 'profile', profileId: 'editable' } }));
         const nameField = () => screen.root.findAll(node => node.props.testID === 'profile-slim-name'
@@ -1216,12 +1216,12 @@ describe('UI Profile Action front door', () => {
             catalog: { source: 'manual', manualModelPolicy: 'allowed' } } }, role: 'named', displayName: 'Company', displayNameMode: 'custom',
             deployment: { kind: 'external' }, revision: 0, createdAt: 1, updatedAt: 1 },
             credentialMoves: [], routingEnvironmentVariableNames: ['OPENAI_BASE_URL'], manualModelIds: [] };
-        const result = await f.executor.execute('session_presets.legacy.preview', {
+        const result = await f.executor.execute('launch_profiles.legacy.preview', {
             machineId: 'missing-machine', sourceProfileId: 'company', reviewedMapping,
         }, f.context);
         expect(result).toMatchObject({ ok: true, result: { status: 'error' } });
         if (!result.ok) throw new Error('Legacy preview did not enter its typed port');
-        const preview = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.legacy.preview'].parse(result.result);
+        const preview = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.legacy.preview'].parse(result.result);
         if (preview.status !== 'error') throw new Error('Missing Machine unexpectedly accepted preview');
         expect(ProviderErrorV1Schema.parse(preview.error)).toMatchObject({ code: 'provider_machine_grant_stale', machineId: 'missing-machine', sourceProfileId: 'company' });
         expect(f.requests.some(path => path.includes('/machines'))).toBe(true);

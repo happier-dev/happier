@@ -289,7 +289,7 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
             permissionMode: input.authoring.permissionMode,
             modelSelection: input.authoring.modelSelection,
             transcriptStorage: input.authoring.transcriptStorage,
-            presetId: input.authoring.presetId,
+            profileId: input.authoring.profileId,
             environmentVariables: input.authoring.environmentVariables,
             capabilitySelection: input.authoring.capabilitySelection,
             connectedServices: input.authoring.connectedServices,

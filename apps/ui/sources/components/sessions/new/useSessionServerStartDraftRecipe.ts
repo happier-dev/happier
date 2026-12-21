@@ -40,7 +40,7 @@ function selectionFromDraft(draft: SessionServerStartSpawnDraftV1): RecipeSelect
         agentTarget: draft.agentTarget,
         modelSelection: draft.modelSelection ?? null,
         ...(draft.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: draft.teamCredentialBindings }),
-        ...(draft.presetId ? { presetId: draft.presetId } : {}),
+        ...(draft.profileId ? { profileId: draft.profileId } : {}),
         ...(draft.approvalProfileId === undefined ? {} : { approvalProfileId: draft.approvalProfileId }),
         permissionMode: draft.permissionMode,
         acpSessionModeId: draft.agentModeId ?? null,
@@ -105,7 +105,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const [selection, setSelection] = React.useState<RecipeSelection>(() => (
         existingDraft
             ? selectionFromDraft(existingDraft)
-            : { permissionMode: props.seed.permissionMode ?? 'default', ...(props.seed.presetId ? { presetId: props.seed.presetId } : {}) }
+            : { permissionMode: props.seed.permissionMode ?? 'default', ...(props.seed.profileId ? { profileId: props.seed.profileId } : {}) }
     ));
     const [edited, setEdited] = React.useState<ReadonlySet<keyof RecipeSelection>>(() => new Set());
     // A new recipe starts on the seeded Agent, else the one default-Agent owner's
@@ -177,7 +177,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
                 displayText: '',
                 agentTarget,
                 transcriptStorage: null,
-                presetId: props.seed.presetId ?? null,
+                profileId: props.seed.profileId ?? null,
                 approvalProfileId: selection.approvalProfileId,
                 environmentVariables: null,
                 resumeSessionId: null,
@@ -212,7 +212,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
                     permissionMode,
                     ...(changed('modelSelection') ? { modelSelection: selection.modelSelection ?? undefined } : {}),
                     ...(changed('teamCredentialBindings') ? { teamCredentialBindings: selection.teamCredentialBindings } : {}),
-                    ...(changed('presetId') ? { presetId: selection.presetId ?? undefined } : {}),
+                    ...(changed('profileId') ? { profileId: selection.profileId ?? undefined } : {}),
                     ...(changed('approvalProfileId') ? { approvalProfileId: selection.approvalProfileId } : {}),
                     ...(changed('acpSessionModeId') ? { agentModeId: selection.acpSessionModeId ?? undefined } : {}),
                     ...(changed('capabilitySelection') ? { capabilitySelection: selection.capabilitySelection ?? undefined } : {}),

@@ -137,7 +137,7 @@ export type SessionAgentStartOverridesV1 = Readonly<{
   permissionMode?: boolean;
   agentModeId?: boolean;
   configOptions?: boolean;
-  presetId?: boolean;
+  profileId?: boolean;
   environmentVariables?: boolean;
   connectedServices?: boolean;
   capabilitySelection?: boolean;

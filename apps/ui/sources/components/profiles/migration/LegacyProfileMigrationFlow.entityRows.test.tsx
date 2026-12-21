@@ -99,7 +99,7 @@ const { resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings
 const serverIdentityId = 'srv_profile_migration_home';
 const accountId = 'profile-migration-account';
 const migrationPreferences = { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-    approvalWaivedSurfaces: { 'session_presets.legacy.convert': ['ui'] },
+    approvalWaivedSurfaces: { 'launch_profiles.legacy.convert': ['ui'] },
 }) };
 const selectedMachineId = 'machine-selected';
 const machineLoginTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
@@ -483,8 +483,8 @@ describe('Legacy Profile guided source preparation', () => {
             import('@/components/sessions/new/placement/SessionPlacementChips'),
         ]);
         const { HeaderHeightContext } = await import('expo-router/build/react-navigation/elements/index');
-        routeBoundary.params = entry === 'picker-builtin' ? { presetId: record.id }
-            : entry === 'picker-copy' ? { cloneFromPresetId: record.id } : {};
+        routeBoundary.params = entry === 'picker-builtin' ? { profileId: record.id }
+            : entry === 'picker-copy' ? { cloneFromProfileId: record.id } : {};
         routeBoundary.reset();
         const wrapper = ({ children }: React.PropsWithChildren) => <HeaderHeightContext.Provider value={0}>{children}</HeaderHeightContext.Provider>;
         const screen = await renderScreen(entry === 'settings-builtin' ? <ProfileDetailScreen target={{ kind: 'profile', profileId: record.id }} />
@@ -578,7 +578,7 @@ describe('Legacy Profile guided source preparation', () => {
             import('expo-router/build/react-navigation/elements/index'),
             import('expo-router'),
         ]);
-        routeBoundary.params = { cloneFromPresetId: source.id };
+        routeBoundary.params = { cloneFromProfileId: source.id };
         routeBoundary.reset();
         // Supply the measured native-header context, preserving the SDK hook
         // and the actual route/editor below it.
@@ -618,7 +618,7 @@ describe('Legacy Profile guided source preparation', () => {
             expect(transferWrites).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
-            await act(async () => { router.setParams({ cloneFromPresetId: undefined }); });
+            await act(async () => { router.setParams({ cloneFromProfileId: undefined }); });
         }
     });
 
@@ -658,7 +658,7 @@ describe('Legacy Profile guided source preparation', () => {
             import('expo-router'),
             import('react-native'),
         ]);
-        routeBoundary.params = { presetId: original.id };
+        routeBoundary.params = { profileId: original.id };
         routeBoundary.reset();
         vi.mocked(router.replace).mockClear();
         vi.mocked(router.push).mockClear();
@@ -704,7 +704,7 @@ describe('Legacy Profile guided source preparation', () => {
         } finally {
             nativeAlert.mockRestore();
             await screen.unmount();
-            await act(async () => { router.setParams({ presetId: undefined }); });
+            await act(async () => { router.setParams({ profileId: undefined }); });
         }
     });
 });

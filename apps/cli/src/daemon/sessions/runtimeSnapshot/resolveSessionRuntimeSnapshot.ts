@@ -14,7 +14,6 @@ import {
 } from '@/daemon/spawn/resolveSpawnLaunchProfileDefaults';
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import { hasStoredSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -93,7 +92,7 @@ export type ResolveSessionRuntimeSnapshotParams = Readonly<{
 export type ResolveSessionRuntimeSnapshotResult = Readonly<{
   snapshot: SessionRuntimeSnapshot;
   spawnOptions: SpawnSessionOptions;
-  retainedPresetId?: string;
+  retainedProfileId?: string;
 }>;
 
 type CandidateSource = 'persisted' | 'tracked' | 'incoming';
@@ -545,12 +544,11 @@ export function resolveSessionRuntimeSnapshot(
     delete spawnOptions.sessionCreationCorrespondence;
   }
   const retainedRecipe = persistedCorrespondence?.success ? persistedCorrespondence.data.recipe : undefined;
-  const metadataPresetId = readSessionPresetIdFromMetadata(params.persistedMetadata);
-  const presetId = retainedLiveRuntimeOptions?.presetId ?? (retainedRecipe
-    ? retainedRecipe.presetId
-    : params.incomingOptions.presetId
-      ?? (metadataPresetId !== undefined ? metadataPresetId : params.trackedSpawnOptions?.presetId));
-  spawnOptions.presetId = presetId ?? undefined;
+  const retainedProfileId = typeof params.persistedMetadata?.profileId === 'string' ? params.persistedMetadata.profileId : undefined;
+  const profileId = retainedLiveRuntimeOptions?.profileId ?? (retainedRecipe
+    ? retainedRecipe.profileId
+    : params.incomingOptions.profileId ?? retainedProfileId ?? params.trackedSpawnOptions?.profileId);
+  spawnOptions.profileId = profileId ?? undefined;
   const secretReferenceOverlay = params.incomingOptions.secretReferenceOverlay
     ?? params.trackedSpawnOptions?.secretReferenceOverlay
     ?? retainedRecipe?.secretReferenceOverlay;
@@ -573,15 +571,13 @@ export function resolveSessionRuntimeSnapshot(
   return {
     snapshot,
     spawnOptions,
-    ...(!retainedLiveRuntimeOptions && !retainedRecipe && typeof metadataPresetId === 'string' && presetId === metadataPresetId
-      ? { retainedPresetId: metadataPresetId }
-      : {}),
+    ...(!retainedLiveRuntimeOptions && !retainedRecipe && retainedProfileId && profileId === retainedProfileId ? { retainedProfileId } : {}),
   };
 }
 
 type PresetLaunchInputs = Parameters<typeof resolveSpawnLaunchProfileDefaults>[0];
 type RetainedPresetFacts = Pick<PresetLaunchInputs, 'rawSettings' | 'profileCatalog' | 'artifactsById' | 'profilesSnapshot' | 'readRole'>;
-export type ReadRetainedPreset = (presetId: string) => Promise<
+export type ReadRetainedPreset = (profileId: string) => Promise<
   | { ok: true; facts: RetainedPresetFacts }
   | { ok: false; result: SpawnSessionResult }
 >;
@@ -595,11 +591,11 @@ export async function resolveColdSessionRuntimeSnapshot(params: ResolveSessionRu
   | { ok: true; options: SpawnSessionOptions; retainedPresetLaunch?: RetainedPresetLaunch }
   | { ok: false; result: SpawnSessionResult }
 > {
-  const { snapshot, spawnOptions, retainedPresetId } = resolveSessionRuntimeSnapshot(params);
-  if (!retainedPresetId || !params.readRetainedPreset || params.incomingOptions.adoptSessionHolder) {
+  const { snapshot, spawnOptions, retainedProfileId } = resolveSessionRuntimeSnapshot(params);
+  if (!retainedProfileId || !params.readRetainedPreset || params.incomingOptions.adoptSessionHolder) {
     return { ok: true, options: spawnOptions };
   }
-  const opened = await params.readRetainedPreset(retainedPresetId);
+  const opened = await params.readRetainedPreset(retainedProfileId);
   if (!opened.ok) return opened;
   const launch = await resolveSpawnLaunchProfileDefaults({
     ...opened.facts,

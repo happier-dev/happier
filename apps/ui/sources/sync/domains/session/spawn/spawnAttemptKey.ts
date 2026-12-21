@@ -50,7 +50,7 @@ export function createSpawnAttemptKeyForSessionSpawnNewInput(
         agentTarget: parsed.agentTarget ?? null,
         modelSelection: parsed.modelSelection ?? null,
         ...(parsed.teamCredentialBindings?.length ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
-        presetId: parsed.presetId ?? null,
+        profileId: parsed.profileId ?? null,
         ...(parsed.roleId ? { roleId: parsed.roleId } : {}),
         permissionMode: parsed.permissionMode ?? null,
         agentModeId: parsed.agentModeId ?? null,

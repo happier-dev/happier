@@ -19,7 +19,7 @@ export async function executeLegacyDaemonPresetStart(input: Readonly<{
 }>): Promise<SpawnSessionResult> {
     const { options, executionTarget } = input;
     const {
-        presetId, secretReferenceOverlay, backendTarget, agentArgs, modelSelection, agentModeId, connectedServices,
+        profileId, secretReferenceOverlay, backendTarget, agentArgs, modelSelection, agentModeId, connectedServices,
         approvalProfileId, capabilitySelection, transcriptStorage, environmentVariables, initialAccess, primaryTeamId,
         teamCredentialBindings, checkoutCreationDraft, agentSessionStartupInstructionsV1, terminal, promptStack,
         memoryEnabled, identity, manager, allowedTools, unlistedTools, sessionConfigOptionOverrides,
@@ -46,7 +46,7 @@ export async function executeLegacyDaemonPresetStart(input: Readonly<{
         executionTarget,
         creationKey: options.spawnNonce,
         directory: options.directoryKind === 'managed' ? { kind: 'managed' } : { kind: 'path', path: options.directory },
-        title: options.initialTitle, presetId, secretReferenceOverlay, agentTarget, agentArgs, modelSelection,
+        title: options.initialTitle, profileId, secretReferenceOverlay, agentTarget, agentArgs, modelSelection,
         agentModeId, permissionMode, approvalProfileId, connectedServices, capabilitySelection, transcriptStorage,
         environmentVariables, initialAccess, primaryTeamId, teamCredentialBindings, checkoutCreationDraft,
         agentSessionStartupInstructionsV1, promptStack, memoryEnabled, identity, manager, allowedTools, unlistedTools,

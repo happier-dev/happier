@@ -477,7 +477,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
   });
   const requestFor = (target = backendTarget, childSelection?: 'agentDefault') =>
     ExecutionRunStartRequestSchema.parse({ intent: 'delegate', backendTarget: target,
-      ...(target === backendTarget ? { runProfileId: 'acme.snapshot/captured-delegate', runProfileSourceCustody: parentBinding.sourceCustody } : {}),
+      ...(target === backendTarget ? { profileId: 'acme.snapshot/captured-delegate', profileSourceCustody: parentBinding.sourceCustody } : {}),
       instructions: 'Explain the captured comparison.', permissionMode: 'read_only',
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
       ...(childSelection ? { childSelection } : {}) });
@@ -992,7 +992,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       const retainedReview = await rpc.handleRequest({
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_START, callerAuthority: 'present_user',
         params: ExecutionRunStartRequestSchema.parse({ intent: 'review', backendTarget,
-          runProfileId: 'acme.snapshot/captured-retained-review', runProfileSourceCustody: parentBinding.sourceCustody,
+          profileId: 'acme.snapshot/captured-retained-review', profileSourceCustody: parentBinding.sourceCustody,
           cwd: repository.rootPath, modelId: 'snapshot-native-review', instructions: 'retained-review-fixture',
           intentInput: { comparisonId: comparison.comparison.id }, localInputId: 'snapshot-review-initial', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' }),

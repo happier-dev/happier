@@ -177,7 +177,7 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
                         execution: { machineId: controller.machineId, directory: { kind: 'path', path: staged } },
                         organization: { folderId: null, tagIds: [] },
                         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
+                        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
                         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
                         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
                         projectFilesOrigin: { sourceWorkspace, targetWorkspace },

@@ -50,7 +50,7 @@ function storedFrom(actions: readonly TriageActionV1[]): unknown {
             label: action.label,
             enabled: action.enabled,
             appliesTo: [...action.appliesTo],
-            presetId: action.presetId,
+            profileId: action.profileId,
             workspaceMode: action.workspaceMode,
             target: action.target.kind === 'reviewStart'
                 ? {
@@ -82,7 +82,7 @@ describe('the Triage action record', () => {
     it.each(OLD_INVESTIGATE_SEEDS.map((text, index) => [index, text] as const))(
         'resolves historical built-in seed %i to the canonical prompt without writing on read', async (_index, text) => {
             const testkit = createTestkitAccountKv();
-            const configured = { ...INVESTIGATE, label: 'Look into it', enabled: false, presetId: 'my-profile',
+            const configured = { ...INVESTIGATE, label: 'Look into it', enabled: false, profileId: 'my-profile',
                 target: { ...INVESTIGATE.target, seededFallbackInstruction: text } };
             const stored = storedFrom([configured]);
             testkit.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, stored);
@@ -138,10 +138,10 @@ describe('the Triage action record', () => {
         expect(investigation?.target.seededFallbackInstruction).not.toMatch(/machines\.services\.logs\.read|owner-read|separately admitted Actions/);
     });
     it('normalizes profile references through the Launch Profile id owner', () => {
-        const presetId = 'é'.repeat(256);
-        const read = parseTriageActions(storedFrom([{ ...ASK, presetId: ` ${presetId} ` }]));
+        const profileId = 'é'.repeat(256);
+        const read = parseTriageActions(storedFrom([{ ...ASK, profileId: ` ${profileId} ` }]));
         expect(read.kind).toBe('parsed');
-        expect(read.value.actions[0]?.presetId).toBe(presetId);
+        expect(read.value.actions[0]?.profileId).toBe(profileId);
     });
 
     it('seeds only actions the current product can run when nothing has ever been written', () => {
@@ -206,7 +206,7 @@ describe('the Triage action record', () => {
             'appliesTo',
             'enabled',
             'label',
-            'presetId',
+            'profileId',
             'target',
             'workspaceMode',
         ]);
@@ -214,7 +214,7 @@ describe('the Triage action record', () => {
 
     it('advances the previously materialized stock Review while retaining configured Agent compose', () => {
         const previousStock = { ...REVIEW, target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } };
-        const configured = { ...previousStock, presetId: 'my-review-profile' };
+        const configured = { ...previousStock, profileId: 'my-review-profile' };
         const read = (review: unknown) => parseTriageActions({ v: 1, actions: [review] }).value.actions
             .find(action => action.actionId === REVIEW.actionId);
         expect(read(previousStock)).toEqual(REVIEW);
@@ -260,7 +260,7 @@ describe('the Triage action record', () => {
             retiredCatalog: true,
             actions: [{
                 actionId: ASK.actionId, label: '  Ask\n  ', enabled: ASK.enabled,
-                appliesTo: [...ASK.appliesTo], presetId: ASK.presetId, workspaceMode: ASK.workspaceMode,
+                appliesTo: [...ASK.appliesTo], profileId: ASK.profileId, workspaceMode: ASK.workspaceMode,
                 retiredRecord: true,
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose', retiredTarget: true },
             }],
@@ -288,7 +288,7 @@ describe('the Triage action record', () => {
             label: 'Nowhere',
             enabled: true,
             appliesTo: [],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });
@@ -300,7 +300,7 @@ describe('the Triage action record', () => {
             label: 'Twice',
             enabled: true,
             appliesTo: ['issue', 'issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });
@@ -315,7 +315,7 @@ describe('the Triage action record', () => {
             label: 'Formal review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'reviewStart', promptInvocationId: '/review' },
         });
@@ -330,7 +330,7 @@ describe('the Triage action record', () => {
             label: 'Formal review',
             enabled: true,
             appliesTo: ['issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: '/review' },
         });
@@ -345,7 +345,7 @@ describe('the Triage action record', () => {
             label: 'Start now',
             enabled: true,
             appliesTo: ['issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
         });
@@ -360,7 +360,7 @@ describe('the Triage action record', () => {
             label: 'Formal review',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: null },
         });
@@ -379,7 +379,7 @@ describe('the Triage action record', () => {
             label: 'Explain',
             enabled: true,
             appliesTo: ['errorIssue'],
-            presetId: 'profile-7',
+            profileId: 'profile-7',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: '/explain', delivery: 'send' },
         });
@@ -395,7 +395,7 @@ describe('the Triage action record', () => {
             label: 'Explain',
             enabled: true,
             appliesTo: ['errorIssue'],
-            presetId: 'profile-7',
+            profileId: 'profile-7',
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: '/explain', delivery: 'send' },
         });
@@ -413,7 +413,7 @@ describe('the Triage action record', () => {
             label,
             enabled: true,
             appliesTo: ['issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });
@@ -435,7 +435,7 @@ describe('the Triage action record', () => {
             label: 'Discuss',
             enabled: false,
             appliesTo: [...ASK.appliesTo],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });
@@ -487,7 +487,7 @@ describe('the Triage action record', () => {
             label: 'Repair',
             enabled: true,
             appliesTo: [...FIX.appliesTo],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
         });
@@ -569,7 +569,7 @@ describe('the Triage action record', () => {
             label: 'Thirty third',
             enabled: true,
             appliesTo: ['issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         })).toMatchObject({ status: 'applied', actionId: 'thirty-third' });
@@ -584,7 +584,7 @@ describe('the Triage action record', () => {
             label: `Action ${index}`,
             enabled: true,
             appliesTo: ['pullRequest', 'issue', 'errorIssue', 'other'],
-            presetId: `profile-${'p'.repeat(240)}-${index}`,
+            profileId: `profile-${'p'.repeat(240)}-${index}`,
             workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: `prompt-${index}`, delivery: 'compose' },
         });
@@ -638,7 +638,7 @@ describe('the Triage action record', () => {
             label: 'Review with agent',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: 'profile-3',
+            profileId: 'profile-3',
             workspaceMode: 'pull_request',
             target: {
                 kind: 'agent',
@@ -656,7 +656,7 @@ describe('the Triage action record', () => {
             label: 'Review with agent',
             enabled: true,
             appliesTo: ['pullRequest'],
-            presetId: 'profile-3',
+            profileId: 'profile-3',
             workspaceMode: 'pull_request',
             target: {
                 kind: 'agent',
@@ -690,7 +690,7 @@ describe('the caller-observed revision', () => {
             label: 'Triage',
             enabled: true,
             appliesTo: ['issue'],
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });
@@ -724,7 +724,7 @@ describe('the caller-observed revision', () => {
             label: 'Discuss',
             enabled: true,
             appliesTo: ASK.appliesTo,
-            presetId: null,
+            profileId: null,
             workspaceMode: 'reference_only',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         });
@@ -776,9 +776,9 @@ describe('subject-owned action records', () => {
         const setup = planTriageOfferedActionsV1(actions, 'deploymentEnvironment')
             .find(action => action.actionId === 'deployments.set-up');
         expect(repair).toMatchObject({ label: 'Fix this deploy', appliesTo: ['deploymentReceipt'],
-            workspaceMode: 'repository', presetId: null, target: { kind: 'agent', delivery: 'compose' } });
+            workspaceMode: 'repository', profileId: null, target: { kind: 'agent', delivery: 'compose' } });
         expect(setup).toMatchObject({ label: 'Set it up', appliesTo: ['deploymentEnvironment'],
-            workspaceMode: 'repository', presetId: null, target: { kind: 'agent', delivery: 'compose' } });
+            workspaceMode: 'repository', profileId: null, target: { kind: 'agent', delivery: 'compose' } });
         expect(planTriageOfferedActionsV1(actions, 'deploymentReceipt')).not.toContain(setup);
         expect(planTriageOfferedActionsV1(actions, 'deploymentEnvironment')).not.toContain(repair);
     });

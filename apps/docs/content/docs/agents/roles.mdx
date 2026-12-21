@@ -11,7 +11,7 @@ the work runs, and whether it may change the workspace.
 
 This guide describes **unreleased 0.3 development source**. Use matching app,
 daemon and Home versions. Role selection still needs an available Agent and
-any selected preset. Happier checks access and credentials at start.
+any selected profile; a role supplies preferences, not access or credentials.
 
 ## Create or adjust a role
 
@@ -20,10 +20,9 @@ instructions, choose an **Engine**, and choose whether it runs as a session or
 a background run. A background run also has an intent. Save explicitly. The
 prompt preview shows the host's rendered role instructions.
 
-To pair a role with saved startup configuration in 0.3 development, choose it
-in a [Session preset](/agents/profiles#use-a-session-preset-in-03-development).
-Then select that preset under **Start as** in New Session. In released 0.2, set
-**Starts as** in a [launch profile](/agents/profiles#what-a-profile-contains).
+To pair a role with saved startup configuration, set the role under **Starts as**
+in a [launch profile](/agents/profiles#what-a-profile-contains). Then select that
+profile when you start a session.
 
 Built-in roles give you starting points such as Orchestrator, Builder and
 Reviewer. Editing their defaults saves your own override; **Reset to default** removes

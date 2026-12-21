@@ -129,7 +129,7 @@ describe('sessionConfigurationSeed', () => {
                     machineId: 'machine-source',
                     flavor: 'codex',
                     backendTarget: { kind: 'backend', backendId: 'codex' },
-                    presetId: 'profile-1',
+                    profileId: 'profile-1',
                     transcriptStorage: 'direct',
                     runtimeDescriptorV1: {
                         v: 1,

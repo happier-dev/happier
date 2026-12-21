@@ -173,7 +173,7 @@ describe('useLegacyProfileSecretRequirements', () => {
             environmentVariables: [],
             envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
             isBuiltIn: false, createdAt: 1, updatedAt: 1 });
-        const artifact = { artifactId: 'deploy-profile', header: { kind: 'launch-profile.v1', presetId: definition.id, name: definition.name },
+        const artifact = { artifactId: 'deploy-profile', header: { kind: 'launch-profile.v1', profileId: definition.id, name: definition.name },
             body: JSON.stringify({ kind: 'launch-profile.v1', profile: definition,
                 secretBindings: { DEPLOY_TOKEN: inherited, OTHER: 'happier:shared-secret:v1:other-inherited' } }),
             access: 'owner' as const, revision: { headerVersion: 2, bodyVersion: 3 } };

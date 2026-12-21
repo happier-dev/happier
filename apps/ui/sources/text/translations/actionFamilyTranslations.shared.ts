@@ -117,7 +117,7 @@ export const english = {
         ...surfaceFamilyLabels,
         app_shell: 'Workspace',
         roles: 'Roles',
-        session_presets: 'Session presets',
+        launch_profiles: 'Launch profiles',
         discovery: 'Action discovery',
         computer: 'Computer control',
         artifact_access: 'Artifact sharing',

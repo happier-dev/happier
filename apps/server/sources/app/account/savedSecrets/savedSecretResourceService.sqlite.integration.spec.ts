@@ -1126,7 +1126,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             createdAt: 1, updatedAt: 1 }, secretBindings: { TOKEN: 'source-secret' } };
         const bytes = (value: unknown) => new Uint8Array(Buffer.from(encodePlainArtifactStoredContent(value), 'base64'));
         expect(await inTx(tx => createArtifactTx(tx, { actorUserId: foreign.id, artifactId,
-            header: bytes({ kind: 'launch-profile.v1', presetId: 'selected', name: 'Selected' }),
+            header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }),
             body: bytes({ body: JSON.stringify(body) }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
         }))).toMatchObject({ ok: true });
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
@@ -1145,7 +1145,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             }))).toMatchObject({ ok: true });
         } else if (changed === 'header') {
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: foreign.id, artifactId,
-                header: { expectedVersion: 1, bytes: bytes({ kind: 'launch-profile.v1', presetId: 'selected', name: 'Selected', title: 'Renamed header title' }) },
+                header: { expectedVersion: 1, bytes: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected', title: 'Renamed header title' }) },
             }))).toMatchObject({ ok: true });
         } else if (changed === 'access') {
             await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId, accountId: owner.id } });
@@ -1198,7 +1198,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
             createdAt: 1, updatedAt: 1 }, secretBindings: { TOKEN: reference } };
         const bytes = (value: unknown) => new Uint8Array(Buffer.from(encodePlainArtifactStoredContent(value), 'base64'));
         expect(await inTx(tx => createArtifactTx(tx, { actorUserId: foreign.id, artifactId,
-            header: bytes({ kind: 'launch-profile.v1', presetId: 'selected', name: 'Selected' }),
+            header: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected' }),
             body: bytes({ body: JSON.stringify(content) }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')),
         }))).toMatchObject({ ok: true });
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: owner.id, accessLevel: 'view', createdByAccountId: foreign.id } });
@@ -1251,7 +1251,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 const captured = revision;
                 expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: foreign.id, artifactId,
                     ...(changed === 'header'
-                        ? { header: { expectedVersion: 1, bytes: bytes({ kind: 'launch-profile.v1', presetId: 'selected', name: 'Selected', title: 'Renamed header title' }) } }
+                        ? { header: { expectedVersion: 1, bytes: bytes({ kind: 'launch-profile.v1', profileId: 'selected', name: 'Selected', title: 'Renamed header title' }) } }
                         : { body: { expectedVersion: 1, bytes: bytes({ body: JSON.stringify({ ...content,
                             profile: { ...content.profile, updatedAt: 2 } }) }) } }),
                 }))).toMatchObject({ ok: true });

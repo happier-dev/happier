@@ -37,7 +37,7 @@ export async function resolveProbeBackendContext(
     // Preserve it at the seam; only the Agent interprets it, without rewriting settings.
     ...(typeof params?.runtimeKindOverride === 'string' ? { runtimeKindOverride: params.runtimeKindOverride } : {}),
   };
-  const hasSelectedPreset = typeof params?.presetId === 'string' && params.presetId.trim().length > 0;
+  const hasSelectedProfile = typeof params?.profileId === 'string' && params.profileId.trim().length > 0;
   options.signal?.throwIfAborted();
   const readProbeSettings = async (entry: AgentCatalogEntry | null) => ({
     pluginSettings: await entry?.resolveProbePluginSettings?.({ signal: options.signal }),
@@ -62,7 +62,7 @@ export async function resolveProbeBackendContext(
     );
   const shouldLoadAccountSettings = backendTarget?.kind === 'configuredAcpBackend'
     || needsAccountSettingsForProbes
-    || hasSelectedPreset;
+    || hasSelectedProfile;
   if (!shouldLoadAccountSettings && options.requireCredentials !== true) {
     return { ...runtimeContext, backendTarget, credentials: null, accountSettings: null };
   }

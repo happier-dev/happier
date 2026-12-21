@@ -11,7 +11,7 @@ export type TriageEntrySessionStartChoicesHostV1 = TriageActionResolutionHostV1
     & Pick<PluginUiHostApi, 'executeAction' | 'readMachineDisplayName'>;
 
 export type TriageEntrySessionStartChoiceInputV1 = Readonly<{
-    action: Pick<TriageActionV1, 'presetId' | 'workspaceMode'> | null;
+    action: Pick<TriageActionV1, 'profileId' | 'workspaceMode'> | null;
     repository?: TriageForgeIdentityV1;
 }>;
 
@@ -32,7 +32,7 @@ export async function readTriageEntrySessionStartTargetV1(
     if (input.action === null) return { status: 'idle' };
     const action = input.action;
     try {
-        const profile = action.presetId === null ? null : await readTriageActionProfileV1(host, action.presetId, options);
+        const profile = action.profileId === null ? null : await readTriageActionProfileV1(host, action.profileId, options);
         if (profile !== null && profile.status !== 'read') return { status: 'unavailable' };
         const [inventory, placement] = await Promise.all([
             readTriageInvestigationAgentV1(host, profile?.preferredAgentTargetKey, options),

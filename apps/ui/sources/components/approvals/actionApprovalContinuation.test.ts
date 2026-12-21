@@ -742,7 +742,7 @@ describe('createActionApprovalContinuation', () => {
         expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
     });
     it('binds the producer private Profile review even without a separate review schema', async () => {
-        const actionId = 'session_presets.save';
+        const actionId = 'launch_profiles.save';
         const input = { id: 'profile-a', expectedRevision: 4, profile: {
             v: 2, id: 'profile-a', name: 'Reviewed draft', createdAt: 1, updatedAt: 2,
         } };

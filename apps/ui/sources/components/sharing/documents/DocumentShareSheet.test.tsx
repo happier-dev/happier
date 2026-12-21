@@ -186,7 +186,7 @@ const WORKFLOW_DOCUMENT = {
 const WORKFLOW_PUBLICATION_ID = deriveAccountPrivateArtifactCreateIdentityV1('owner',
     JSON.stringify(['workflow-publication.v1', 'wf-1']), null).artifactId;
 const PROFILE_DOCUMENT = {
-    header: { kind: 'launch-profile.v1', presetId: 'deploy', name: 'Deploy' },
+    header: { kind: 'launch-profile.v1', profileId: 'deploy', name: 'Deploy' },
     body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'deploy', name: 'Deploy', createdAt: 1, updatedAt: 1 }, secretBindings: {} }),
 };
 

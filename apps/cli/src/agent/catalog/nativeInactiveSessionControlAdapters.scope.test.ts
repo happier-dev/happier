@@ -116,7 +116,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
       recipe: { execution: { machineId: 'machine-local', directory: { kind: 'path', path: root } },
         organization: { folderId: null, tagIds: [] },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        modelSelection: null, presetId: `launch-${id}`, requestedPermissionMode: null,
+        modelSelection: null, profileId: `launch-${id}`, requestedPermissionMode: null,
         agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
     });

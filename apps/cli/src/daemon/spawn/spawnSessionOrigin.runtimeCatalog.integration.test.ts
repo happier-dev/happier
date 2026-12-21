@@ -201,7 +201,7 @@ describe('host-stamped Session creation facts transport', () => {
     const sessionCreationCorrespondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag,
       recipe: { execution: { machineId: 'machine-1', directory: discussionParticipantLaunch.directory },
         organization: { folderId: null, tagIds: [] }, agentTarget: discussionParticipantLaunch.agentTarget,
-        discussionParticipant: request.discussionParticipant, modelSelection: null, presetId: null,
+        discussionParticipant: request.discussionParticipant, modelSelection: null, profileId: null,
         requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
         capabilitySelection: null, transcriptStorage: null, terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
     });

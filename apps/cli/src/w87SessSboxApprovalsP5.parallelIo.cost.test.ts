@@ -224,7 +224,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
       });
       const t0 = performance.now();
       const res = await execute(
-        { actionId: "session_presets.search", input: {} } as never,
+        { actionId: "launch_profiles.search", input: {} } as never,
         { surface: "cli", authority: "present_user" } as ActionExecutorContext,
       );
       return { elapsed: performance.now() - t0, maxInFlight, res };

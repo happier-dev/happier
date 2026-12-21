@@ -55,7 +55,7 @@ export type LaunchProfileArtifactV1 = z.infer<typeof LaunchProfileArtifactV1Sche
 
 /** The profile owner supplies the header projection used by opening and sharing. */
 export function buildLaunchProfileArtifactHeaderV1(content: LaunchProfileArtifactV1): Readonly<Record<string, unknown>> {
-  return { kind: content.kind, presetId: content.profile.id, name: content.profile.name, title: content.profile.name };
+  return { kind: content.kind, profileId: content.profile.id, name: content.profile.name, title: content.profile.name };
 }
 
 export type SharedLaunchProfileArtifactV1 = Readonly<LaunchProfileArtifactV1 & {
@@ -77,18 +77,13 @@ export const LaunchProfileArtifactReferenceV1Schema = defineStoredReadProjection
 );
 
 function readArtifact(resource: ArtifactSharingResourceV1, schema: typeof LaunchProfileArtifactV1Schema,
-  options?: Readonly<{ retained?: boolean; requireReferenceCompleteness?: boolean }>): LaunchProfileArtifactV1 | null {
+  requireReferenceCompleteness = false): LaunchProfileArtifactV1 | null {
   if (resource.header.kind !== 'launch-profile.v1' || typeof resource.body !== 'string') return null;
   try {
     const raw: unknown = JSON.parse(resource.body);
     const parsed = schema.safeParse(raw);
-    if (!parsed.success || parsed.data.profile.name !== resource.header.name) return null;
-    const rawProfile = raw && typeof raw === 'object' && 'profile' in raw ? raw.profile : null;
-    const storedPredecessor = options?.retained && rawProfile && typeof rawProfile === 'object'
-      && (!('v' in rawProfile) || rawProfile.v === 2);
-    const headerId = storedPredecessor && !Object.hasOwn(resource.header, 'presetId') ? resource.header.profileId : resource.header.presetId;
-    if (parsed.data.profile.id !== headerId) return null;
-    if (options?.requireReferenceCompleteness) {
+    if (!parsed.success || parsed.data.profile.id !== resource.header.profileId || parsed.data.profile.name !== resource.header.name) return null;
+    if (requireReferenceCompleteness) {
       const retained = new Set(listSavedSecretReferenceCarrierPathsV1(parsed.data));
       if (listSavedSecretReferenceCarrierPathsV1(raw).some((path) => !retained.has(path))) return null;
     }
@@ -97,12 +92,12 @@ function readArtifact(resource: ArtifactSharingResourceV1, schema: typeof Launch
 }
 
 export function readLaunchProfileArtifactV1(resource: ArtifactSharingResourceV1): LaunchProfileArtifactV1 | null {
-  return readArtifact(resource, createStoredReadSchema(LaunchProfileArtifactV1Schema), { retained: true });
+  return readArtifact(resource, createStoredReadSchema(LaunchProfileArtifactV1Schema));
 }
 
 /** Content admission only; the resource owner must separately prove inventory and revision currentness. */
 export function readLaunchProfileArtifactForReferenceCensusV1(resource: ArtifactSharingResourceV1): LaunchProfileArtifactV1 | null {
-  return readArtifact(resource, createStoredReadSchema(LaunchProfileArtifactV1Schema), { retained: true, requireReferenceCompleteness: true });
+  return readArtifact(resource, createStoredReadSchema(LaunchProfileArtifactV1Schema), true);
 }
 
 export const launchProfileArtifactSharingAdapterV1 = {

@@ -50,7 +50,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
     ? projectExecutionRunError(createExecutionRunDiagnosticError(source, args.finishedAtMs, run.backendId)).message
     : readExecutionRunErrorMessage(source, source.code) };
   const profile = args.profileCatalog
-    ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.runProfileId, run.runProfileSourceCustody)
+    ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);
   const params = {
     start: { ...run, ...buildExecutionRunProfileStartParams(run) },

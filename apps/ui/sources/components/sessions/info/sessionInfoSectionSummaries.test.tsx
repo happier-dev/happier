@@ -92,57 +92,57 @@ describe('Info section summaries', () => {
     expect(sessionId).toBeNull();
   });
 
-  it('folds Automations only when what starts here and what writes here are both known empty', async () => {
+  it('folds Habits only when what starts here and what writes here are both known empty', async () => {
     const screen = await renderScreen(
-      <Host parts={[['automations.startsHere', held(0)]]} />,
+      <Host parts={[['habits.startsHere', held(0)]]} />,
     );
     // Writes here has not reported: unknown, never empty.
-    expect(observed?.automations).toBe('unknown');
+    expect(observed?.habits).toBe('unknown');
     await act(async () => {
       await screen.update(
         <Host
           parts={[
-            ['automations.startsHere', held(0)],
-            ['automations.writesHere', held(0, 'loading')],
+            ['habits.startsHere', held(0)],
+            ['habits.writesHere', held(0, 'loading')],
           ]}
         />,
       );
     });
-    expect(observed?.automations).toBe('unknown');
+    expect(observed?.habits).toBe('unknown');
     // A failed read is not an empty one: the section stays, so its "Try again" is never folded away.
     await act(async () => {
       await screen.update(
         <Host
           parts={[
-            ['automations.startsHere', held(0, 'error')],
-            ['automations.writesHere', held(0)],
+            ['habits.startsHere', held(0, 'error')],
+            ['habits.writesHere', held(0)],
           ]}
         />,
       );
     });
-    expect(observed?.automations).toBe('unknown');
+    expect(observed?.habits).toBe('unknown');
     await act(async () => {
       await screen.update(
         <Host
           parts={[
-            ['automations.startsHere', held(0)],
-            ['automations.writesHere', held(0)],
+            ['habits.startsHere', held(0)],
+            ['habits.writesHere', held(0)],
           ]}
         />,
       );
     });
-    expect(observed?.automations).toBe('empty');
+    expect(observed?.habits).toBe('empty');
     await act(async () => {
       await screen.update(
         <Host
           parts={[
-            ['automations.startsHere', held(0)],
-            ['automations.writesHere', held(2)],
+            ['habits.startsHere', held(0)],
+            ['habits.writesHere', held(2)],
           ]}
         />,
       );
     });
-    expect(observed?.automations).toBe('present');
+    expect(observed?.habits).toBe('present');
   });
 
   it('folds Another machine from the Workspace sync summary and forgets a part that unmounts', async () => {

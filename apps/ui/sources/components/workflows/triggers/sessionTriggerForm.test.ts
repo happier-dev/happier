@@ -88,7 +88,7 @@ describe('session trigger form', () => {
 
     it('keeps the shared lifecycle filter when an existing habit is edited', () => {
         const authored = readPluginEventAutomationFilterDraft([
-            { id: 'profile', field: '/presetId', op: 'in', valueText: '["review-profile","work-profile"]' },
+            { id: 'profile', field: '/launchProfileId', op: 'in', valueText: '["review-profile","work-profile"]' },
             { id: 'changes', field: '/changedFiles', op: 'eq', valueText: 'true' },
         ]);
         if (!authored.valid || !authored.filter) throw new Error('Expected the shared Event filter');

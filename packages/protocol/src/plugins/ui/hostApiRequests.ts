@@ -879,7 +879,7 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
     value => ComposerAttachmentAuthorValueV1Schema.safeParse(buildSessionInputForgeEvidenceAttachmentValueV1(value)).success,
     { message: 'Descriptive evidence must fit the Composer attachment value contract.' },
   ))),
-  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   /** Initial authoring choice; the Session default/policy owner keeps later choices and locks. */
   permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),

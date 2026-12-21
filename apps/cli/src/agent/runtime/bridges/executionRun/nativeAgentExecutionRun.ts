@@ -921,20 +921,20 @@ function readRequiredString(value: string | undefined, field: string): string {
 }
 
 function resolveExecutionProfileReference(
-    runProfileId: string,
+    profileId: string,
     fallbackPluginId: string,
 ): Readonly<{ pluginId: string; localId: string }> {
-    const separatorIndex = runProfileId.indexOf('/');
+    const separatorIndex = profileId.indexOf('/');
     if (separatorIndex > 0) {
         const qualified = PluginContributionIdentityV1Schema.safeParse({
-            pluginId: runProfileId.slice(0, separatorIndex),
-            localId: runProfileId.slice(separatorIndex + 1),
+            pluginId: profileId.slice(0, separatorIndex),
+            localId: profileId.slice(separatorIndex + 1),
         });
         if (qualified.success) return Object.freeze(qualified.data);
     }
     return Object.freeze(PluginContributionIdentityV1Schema.parse({
         pluginId: fallbackPluginId,
-        localId: runProfileId,
+        localId: profileId,
     }));
 }
 
@@ -1111,12 +1111,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         throw createExecutionRunCodedError('execution_run_protocol_unsupported', 'Agent does not support retained detached conversations');
     }
     const runId = readRequiredString(params.options.runId, 'a run id');
-    const runProfileId = readRequiredString(
+    const profileId = readRequiredString(
         // Host intent keys use underscores; portable contribution ids use hyphens.
-        params.options.start?.runProfileId ?? params.options.start?.intent?.replaceAll('_', '-'),
+        params.options.start?.profileId ?? params.options.start?.intent?.replaceAll('_', '-'),
         'an execution profile id',
     );
-    const profile = resolveExecutionProfileReference(runProfileId, params.lease.pluginId);
+    const profile = resolveExecutionProfileReference(profileId, params.lease.pluginId);
     const launchEnvironment = buildLaunchEnvironment(params.options);
     const configuration = resolveNativeExecutionRunConfiguration(params.options);
     const boundedOpenInputs = Object.freeze({

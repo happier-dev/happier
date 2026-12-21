@@ -202,7 +202,7 @@ export function seedAndOpenNewSession(params: Readonly<{
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
             ...(seed.prompt === undefined ? {} : { prompt: { text: seed.prompt, mode: 'replace' as const } }),
-            ...(seed.presetId === undefined ? {} : { presetId: seed.presetId }),
+            ...(seed.profileId === undefined ? {} : { profileId: seed.profileId }),
             ...(params.teamModelSeed ?? (seed.agentTarget === undefined ? {} : { agentTarget: seed.agentTarget })),
             ...(seed.permissionMode === undefined ? {} : { permissionMode: seed.permissionMode }),
             ...(seed.checkoutIntent === undefined ? {} : { checkoutIntent: seed.checkoutIntent }),

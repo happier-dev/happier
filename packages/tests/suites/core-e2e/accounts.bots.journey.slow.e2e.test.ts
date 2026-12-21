@@ -104,13 +104,13 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
       expect(await invoke('machines.list', { refresh: true })).toMatchObject({ items: [] });
       const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: `journey-${randomUUID()}`, name: 'Offline Account profile',
         createdAt: Date.now(), updatedAt: Date.now() });
-      const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.create'].parse(await invoke('session_presets.create', {
+      const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await invoke('launch_profiles.create', {
         profile, expectedRevision: 'absent',
       }));
       expect(created).toMatchObject({ status: 'updated', id: profile.id });
       if (created.status !== 'updated') throw new Error(`Profile creation settled ${created.status}`);
       const editedProfile = { ...profile, name: 'Saved without a Machine' };
-      const edited = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.save'].parse(await invoke('session_presets.save', {
+      const edited = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(await invoke('launch_profiles.save', {
         id: profile.id, expectedRevision: created.revision, profile: editedProfile,
       }));
       expect(edited).toMatchObject({ status: 'updated', id: profile.id });
@@ -164,7 +164,7 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
       await waitFor(() => ui.isAccountReady(), { context: 'portable Account reopen' });
       expect(AccountSelfProfileV1Schema.parse(await invoke('account.profile.get', {})).name)
         .toBe('Approved without a Machine');
-      expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].parse(await invoke('session_presets.read', { id: profile.id })))
+      expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(await invoke('launch_profiles.read', { id: profile.id })))
         .toMatchObject({ status: 'present', profile: { id: profile.id, name: editedProfile.name } });
       expect(AgentsAcpBackendsGetOutputV1Schema.parse(await invoke('agents.acp.backends.get', { backendId: acp.id })))
         .toMatchObject({ backend: { id: acp.id, title: 'Saved ACP', launch: acp.launch } });

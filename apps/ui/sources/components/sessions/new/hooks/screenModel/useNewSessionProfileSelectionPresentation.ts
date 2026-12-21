@@ -10,13 +10,13 @@ type ProfileAvailability = Readonly<{ available: boolean; reason?: string }>;
 
 export function useNewSessionProfileSelectionPresentation(params: Readonly<{
     useProfiles: boolean;
-    presetIdParam?: string | string[];
+    profileIdParam?: string | string[];
     selectedProfileId: string | null;
     setSelectedProfileId: React.Dispatch<React.SetStateAction<string | null>>;
-    selectProfile: (presetId: string) => void;
-    canSelectProfile: (presetId: string) => boolean;
+    selectProfile: (profileId: string) => void;
+    canSelectProfile: (profileId: string) => boolean;
     profileAvailabilityById: ReadonlyMap<string, ProfileAvailability>;
-    profileLaunchFailure?: Readonly<{ presetId: string; message: string }> | null;
+    profileLaunchFailure?: Readonly<{ profileId: string; message: string }> | null;
     clearProfileRouteParam: () => void;
 }>): Readonly<{
     profilesGroupTitles: Readonly<{ favorites: string; custom: string; builtIn: string }>;
@@ -37,7 +37,7 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
     }, [params.canSelectProfile]);
 
     const getProfileSubtitleExtra = React.useCallback((profile: { id: string }) => {
-        if (params.profileLaunchFailure?.presetId === profile.id) return params.profileLaunchFailure.message;
+        if (params.profileLaunchFailure?.profileId === profile.id) return params.profileLaunchFailure.message;
         const availability = params.profileAvailabilityById.get(profile.id) ?? { available: true };
         if (availability.available || !availability.reason) return null;
         if (availability.reason.startsWith('agent-not-ready:')) return t('common.unavailable');
@@ -70,7 +70,7 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
         }
 
         const { nextSelectedProfileId, shouldClearParam } = consumeProfileIdParam({
-            presetIdParam: params.presetIdParam,
+            profileIdParam: params.profileIdParam,
             selectedProfileId: params.selectedProfileId,
         });
         const rejectedProfileIdParam = typeof nextSelectedProfileId === 'string' && !params.canSelectProfile(nextSelectedProfileId);
@@ -89,7 +89,7 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
     }, [
         params.canSelectProfile,
         params.clearProfileRouteParam,
-        params.presetIdParam,
+        params.profileIdParam,
         params.selectProfile,
         params.selectedProfileId,
         params.setSelectedProfileId,

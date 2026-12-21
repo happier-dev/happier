@@ -108,7 +108,7 @@ type FinishRunNext = Omit<
     | 'sessionId'
     | 'depth'
     | 'intent'
-    | 'runProfileId'
+    | 'profileId'
     | 'backendTarget'
   | 'backendId'
   | 'instructions'
@@ -545,7 +545,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? await prepareSessionMemoryInheritance({ metadata: readRecord(args.params.roleSessionMetadata),
         credentials: args.params.promptCredentials })
       : null;
-    if (args.params.presetId || role || inheritedMemory?.promptStack.length) {
+    if (args.params.launchProfileId || role || inheritedMemory?.promptStack.length) {
       const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
       const agentCatalog = args.contributions?.agentDefinitionsById
         ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
@@ -553,7 +553,7 @@ async function startAdmittedExecutionRunInWorkspace(
         toolDelivery: resolveAgentToolsDelivery(agentId, agentCatalog.get(agentId)?.catalogEntry ?? null),
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
-        profileId: args.params.presetId,
+        profileId: args.params.launchProfileId,
         admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
         baseOverride: null,
         memoryRecallGuidanceEnabled: false,
@@ -602,8 +602,8 @@ async function startAdmittedExecutionRunInWorkspace(
     ? resolveExecutionRunIntentProfileFromCatalog(
         args.profileCatalog,
         args.params.intent,
-        args.params.runProfileId,
-        args.params.runProfileSourceCustody,
+        args.params.profileId,
+        args.params.profileSourceCustody,
       )
     : resolveExecutionRunIntentProfile(args.params.intent);
   if (args.params.sessionId === null && profile.supportsDetached !== true) {
@@ -767,12 +767,12 @@ async function startAdmittedExecutionRunInWorkspace(
   const startedAtMs = args.getNowMs();
   const backendId = resolveExecutionRunRuntimeBackendId(args.params.backendTarget);
   const {
-    runProfileSourceCustody: startProfileSourceCustody,
+    profileSourceCustody: startProfileSourceCustody,
     ...startParams
   } = omitExecutionRunRoleCompositionContext(args.params);
-  const runProfileId =
-    typeof args.params.runProfileId === 'string' && args.params.runProfileId.trim().length > 0
-      ? args.params.runProfileId.trim()
+  const profileId =
+    typeof args.params.profileId === 'string' && args.params.profileId.trim().length > 0
+      ? args.params.profileId.trim()
       : null;
   const runtimeSettings = resolveExecutionRunRuntimeSettings({
     accountSettings: args.params.accountSettings,
@@ -884,10 +884,10 @@ async function startAdmittedExecutionRunInWorkspace(
       depth,
       intent: args.params.intent,
       ...(args.params.roleId ? { roleId: args.params.roleId } : {}),
-      ...(args.params.presetId ? { presetId: args.params.presetId } : {}),
-      ...(runProfileId ? { runProfileId } : {}),
-      ...(args.params.runProfileSourceCustody
-        ? { runProfileSourceCustody: args.params.runProfileSourceCustody }
+      ...(args.params.launchProfileId ? { launchProfileId: args.params.launchProfileId } : {}),
+      ...(profileId ? { profileId } : {}),
+      ...(args.params.profileSourceCustody
+        ? { profileSourceCustody: args.params.profileSourceCustody }
         : {}),
       backendTarget: args.params.backendTarget,
       backendId,
@@ -988,9 +988,9 @@ async function startAdmittedExecutionRunInWorkspace(
               ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal })
               : async () => nativeReviewSupport,
           } : {}),
-          runProfileId: runProfileId ?? undefined,
+          profileId: profileId ?? undefined,
           ...(startProfileSourceCustody
-            ? { runProfileSourceCustody: startProfileSourceCustody }
+            ? { profileSourceCustody: startProfileSourceCustody }
             : {}),
           observeWorkflowUsage: ({ turnId, observation }) => {
             const current = ctrl;
@@ -1186,7 +1186,7 @@ async function startAdmittedExecutionRunInWorkspace(
       const startedVoice = await args.voiceAgentManager.start({
         voiceAgentId: runId,
         backendTarget: args.params.backendTarget,
-        ...(runProfileId ? { runProfileId } : {}),
+        ...(profileId ? { profileId } : {}),
         ...(args.params.connectedServices !== undefined ? { connectedServices: args.params.connectedServices } : {}),
         ...(voiceCommit?.connectedServices !== undefined ? { commitConnectedServices: voiceCommit.connectedServices } : {}),
         contextSessionId: args.params.sessionId,
@@ -1270,9 +1270,9 @@ async function startAdmittedExecutionRunInWorkspace(
               ...(projectContext ? { projectContext } : {}),
               start: {
                 ...startParams,
-                runProfileId: runProfileId ?? undefined,
+                profileId: profileId ?? undefined,
                 ...(startProfileSourceCustody
-                  ? { runProfileSourceCustody: startProfileSourceCustody }
+                  ? { profileSourceCustody: startProfileSourceCustody }
                   : {}),
                 ...(start ?? {}),
               },
@@ -1301,7 +1301,7 @@ async function startAdmittedExecutionRunInWorkspace(
         ...existing,
         resumeHandle: resumeHandle ?? existing.resumeHandle ?? null,
         voiceAgentConfig: {
-          ...(runProfileId ? { profileId: runProfileId } : {}),
+          ...(profileId ? { profileId } : {}),
           chatModelId,
           commitModelId,
           ...(chatModelSelection ? { chatModelSelection } : {}),
@@ -1489,7 +1489,7 @@ async function startAdmittedExecutionRunInWorkspace(
             .executeBoundedRun({ runId, callId, sidechainId, startedAtMs, params: {
               ...startParams,
               ...(sideQuestionReplaySeed ? { sideQuestionReplaySeed } : {}),
-              ...(startProfileSourceCustody ? { runProfileSourceCustody: startProfileSourceCustody } : {}),
+              ...(startProfileSourceCustody ? { profileSourceCustody: startProfileSourceCustody } : {}),
             } })
             .finally(async () => {
               // Converge with stop/disposal even if executeBoundedRun throws before its own settlement.

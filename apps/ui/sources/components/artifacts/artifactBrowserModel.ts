@@ -135,8 +135,8 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         case 'role': return roleRoute(artifact.id);
         case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);
         case 'launch_profile': {
-            const presetId = artifact.header?.presetId;
-            return typeof presetId === 'string' && presetId.length > 0 ? profileRoute(presetId) : artifactViewRoute(artifact.id);
+            const profileId = artifact.header?.profileId;
+            return typeof profileId === 'string' && profileId.length > 0 ? profileRoute(profileId) : artifactViewRoute(artifact.id);
         }
         default: return artifactViewRoute(artifact.id);
     }

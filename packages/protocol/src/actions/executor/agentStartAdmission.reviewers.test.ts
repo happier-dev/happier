@@ -44,11 +44,11 @@ describe('Review roster Agent admission', () => {
       expectedResourceRevision: 2, deliveryMode: 'direct', agentTargetKey: engineId, modelId: 'second-model' };
     const teamCredentialSessionBindingConsent = { v: 1, sessionId: 'origin', teamId: 'team', resourceId: 'resource', expectedResourceRevision: 2 };
     const reviewers = [
-      { kind: 'engine', engineId, modelId: 'first-model', presetId: 'first-profile', connectedServices },
+      { kind: 'engine', engineId, modelId: 'first-model', launchProfileId: 'first-profile', connectedServices },
       { kind: 'person', principal: { kind: 'account', accountId: 'person' }, required: true },
       { kind: 'session', session: { serverId: 'home', sessionId: 'reviewer-session' } },
       { kind: 'engine', engineId, teamCredentialModel, teamCredentialSessionBindingConsent,
-        presetId: 'second-profile', connectedServices: null },
+        launchProfileId: 'second-profile', connectedServices: null },
       { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'other-machine' },
         directory: { kind: 'path', path: '/other' }, agentTarget,
         modelSelection: { v: 1, updatedAt: 0, ref: { agentTargetKey: engineId, providerConnectionId: null, modelId: 'fresh-model' } } } },
@@ -59,11 +59,11 @@ describe('Review roster Agent admission', () => {
     });
     expect(resolved).toMatchObject({ ok: true, requests: [
       { kind: 'execution_run', source: 'review', intent: 'review', facts: {
-        modelSelection: { modelId: 'first-model' }, presetId: 'first-profile', connectedServices,
+        modelSelection: { modelId: 'first-model' }, profileId: 'first-profile', connectedServices,
       } },
       { kind: 'session_target', targetSessionId: 'reviewer-session' },
       { kind: 'execution_run', source: 'review', facts: {
-        modelSelection: { modelId: 'second-model' }, presetId: 'second-profile', connectedServices: null,
+        modelSelection: { modelId: 'second-model' }, profileId: 'second-profile', connectedServices: null,
       } },
       { kind: 'spawn_new', facts: { machineId: 'other-machine', directory: '/other', modelSelection: { ref: { modelId: 'fresh-model' } } } },
     ] });
@@ -97,7 +97,7 @@ describe('Review roster Agent admission', () => {
       profileId: 'workflow-profile', connectedServices: null,
     } } });
     expect(resolved).toMatchObject({ ok: true, requests: [{ facts: {
-      modelSelection: { modelId: 'reviewer-model' }, presetId: 'workflow-profile', connectedServices: null,
-    } }], effectiveInput: { reviewers: [{ kind: 'engine', engineId, modelId: 'reviewer-model', presetId: 'workflow-profile', connectedServices: null }] } });
+      modelSelection: { modelId: 'reviewer-model' }, profileId: 'workflow-profile', connectedServices: null,
+    } }], effectiveInput: { reviewers: [{ kind: 'engine', engineId, modelId: 'reviewer-model', launchProfileId: 'workflow-profile', connectedServices: null }] } });
   });
 });

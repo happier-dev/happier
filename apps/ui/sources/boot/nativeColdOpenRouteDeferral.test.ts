@@ -12,7 +12,7 @@ const SETTINGS_SUB_LAYOUT_ROUTES = [
     { file: 'sources/app/(app)/settings/home/[serverId]/_layout.tsx', navigator: 'home/[serverId]' },
     { file: 'sources/app/(app)/settings/machines/_layout.tsx', navigator: 'machines' },
     { file: 'sources/app/(app)/settings/mcp/_layout.tsx', navigator: 'mcp' },
-    { file: 'sources/app/(app)/settings/session-presets/_layout.tsx', navigator: 'session-presets' },
+    { file: 'sources/app/(app)/settings/profiles/_layout.tsx', navigator: 'profiles' },
     { file: 'sources/app/(app)/settings/providers/_layout.tsx', navigator: 'providers' },
     { file: 'sources/app/(app)/settings/remote-hosts/_layout.tsx', navigator: 'remote-hosts' },
     { file: 'sources/app/(app)/settings/roles/_layout.tsx', navigator: 'roles' },

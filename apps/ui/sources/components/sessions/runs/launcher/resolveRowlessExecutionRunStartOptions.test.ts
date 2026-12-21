@@ -95,8 +95,8 @@ describe('resolveRowlessExecutionRunStartOptions', () => {
             choice,
             input: {
                 permissionMode: 'workspace_write',
-                runProfileId: 'profile_work',
-                runProfileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation_2', installSource: 'archive' },
+                profileId: 'profile_work',
+                profileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation_2', installSource: 'archive' },
                 modelId: 'gpt-5.6',
                 configOptions: { reasoning_effort: 'high' },
                 connectedServices: 'anthropic:team',
@@ -134,8 +134,8 @@ describe('resolveRowlessExecutionRunStartOptions', () => {
             options: expect.objectContaining({
                 backendTarget: choice.backendTarget,
                 permissionMode: 'workspace_write',
-                runProfileId: 'profile_work',
-                runProfileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation_2', installSource: 'archive' },
+                profileId: 'profile_work',
+                profileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation_2', installSource: 'archive' },
                 modelId: 'gpt-5.6',
                 sessionConfigOptionOverrides: expect.objectContaining({
                     v: 1,
@@ -234,14 +234,14 @@ describe('resolveRowlessExecutionRunStartOptions', () => {
         expect(resolveRowlessExecutionRunStartOptions({
             conversation,
             choice,
-            input: { permissionMode: 'workspace_write', runProfileId: 'profile_work' },
+            input: { permissionMode: 'workspace_write', profileId: 'profile_work' },
         })).toEqual({ ok: false });
         expect(resolveRowlessExecutionRunStartOptions({
             conversation,
             choice,
             input: {
                 permissionMode: 'workspace_write',
-                runProfileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation_2', installSource: 'archive' },
+                profileSourceCustody: { kind: 'managed', immutableGenerationId: 'generation_2', installSource: 'archive' },
             },
         })).toEqual({ ok: false });
     });

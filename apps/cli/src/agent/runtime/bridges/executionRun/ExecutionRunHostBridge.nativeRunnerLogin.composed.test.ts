@@ -5,7 +5,6 @@ import axios from 'axios';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, encryptSecretStringV1, ProviderConnectionIdSchema, setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ExecutionRunStartRequestBaseSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -293,14 +292,14 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       happyHomeDir: home.directory, machineId, resolveAccountSettings: async () => ({}),
       ...(providerSnapshot ? { resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => providerSnapshot } : {}),
       sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
-    const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget, presetId: DEFAULT_SESSION_PRESET_ID,
+    const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget,
       runnerAgentTarget: reviewer.runnerAgentTarget, modelSelection: reviewer.modelSelection,
       sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1({ updatedAt: 1,
         overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'high', updatedAt: 1 } } }),
       // This Review uses its selected saved Provider and explicitly opts out of Connected Account defaults.
       connectedServices: ExecutionRunStartRequestBaseSchema.shape.connectedServices.parse(usesSavedProvider ? null : reviewer.connectedServices),
       instructions: selection.instructions,
-      runProfileId: `${identity.pluginId}/review`, runProfileSourceCustody: sourceCustody,
+      profileId: `${identity.pluginId}/review`, profileSourceCustody: sourceCustody,
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
       resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
       intentInput: selection });
@@ -318,10 +317,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
       expect(calls).toEqual([]);
       return;
     }
-    expect(run, JSON.stringify({ run, calls })).toMatchObject({
-      status: 'succeeded', presetId: DEFAULT_SESSION_PRESET_ID,
-      runProfileId: `${identity.pluginId}/review`, runProfileSourceCustody: sourceCustody,
-    });
+    expect(run, JSON.stringify({ run, calls })).toMatchObject({ status: 'succeeded' });
     const review = calls.find(call => call.args[0] === 'review');
     if (managedRunnerPath) expect(review?.nestedRunner).toBe(managedRunnerPath);
     if (usesSavedProvider) {

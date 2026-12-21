@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { projectComingUp } from '@/components/sessions/work/SessionWorkComingUp';
-import { SessionAutomationsSection, type SessionAutomationsFrameProps } from '@/components/sessions/work/SessionSetupSections';
+import { SessionHabitsSection, type SessionHabitsFrameProps } from '@/components/sessions/work/SessionSetupSections';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -64,7 +64,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
 
 const upkeep = buildBotMemoryUpkeepInitialTriggerV1(true);
 
-function SessionAutomationsLiveContent(props: SessionAutomationsFrameProps) {
+function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
     const { session, sessionId, serverId, automations } = props;
     const { accountLifetime, editor, read } = automations;
     const [savingSuggestions, setSavingSuggestions] = React.useState(false);
@@ -117,5 +117,5 @@ function SessionAutomationsLiveContent(props: SessionAutomationsFrameProps) {
 }
 
 export function SessionAutomationsPane(props: SessionAddress) {
-    return <SessionAutomationsSection {...props} frame={SessionAutomationsLiveContent} />;
+    return <SessionHabitsSection {...props} frame={SessionAutomationsLiveContent} />;
 }

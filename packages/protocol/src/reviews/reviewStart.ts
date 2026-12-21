@@ -65,10 +65,10 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   modelId: ExecutionRunStartRequestBaseSchema.shape.modelId,
   modelSelection: ExecutionRunStartRequestBaseSchema.shape.modelSelection,
   roleId: ExecutionRunStartRequestBaseSchema.shape.roleId,
-  presetId: ExecutionRunStartRequestBaseSchema.shape.presetId,
+  launchProfileId: ExecutionRunStartRequestBaseSchema.shape.launchProfileId,
   approvalProfileId: ExecutionRunStartRequestBaseSchema.shape.approvalProfileId,
-  runProfileId: ExecutionRunStartRequestBaseSchema.shape.runProfileId,
-  runProfileSourceCustody: ExecutionRunStartRequestBaseSchema.shape.runProfileSourceCustody,
+  profileId: ExecutionRunStartRequestBaseSchema.shape.profileId,
+  profileSourceCustody: ExecutionRunStartRequestBaseSchema.shape.profileSourceCustody,
   connectedServices: z.optional(ReviewJsonInputSchema),
   secretReferenceOverlay: ExecutionRunStartRequestBaseSchema.shape.secretReferenceOverlay,
   teamCredentialModel: ExecutionRunStartRequestBaseSchema.shape.teamCredentialModel,
@@ -77,9 +77,9 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   childSelection: ExecutionRunStartRequestBaseSchema.shape.childSelection,
   cwd: ExecutionRunStartRequestBaseSchema.shape.cwd,
 }).check(z.superRefine((value, ctx) => {
-  if (Boolean(value.runProfileId) !== Boolean(value.runProfileSourceCustody)) {
-    ctx.addIssue({ code: 'custom', path: value.runProfileId ? ['runProfileSourceCustody'] : ['runProfileId'],
-      message: 'runProfileId and runProfileSourceCustody must be provided together' });
+  if (Boolean(value.profileId) !== Boolean(value.profileSourceCustody)) {
+    ctx.addIssue({ code: 'custom', path: value.profileId ? ['profileSourceCustody'] : ['profileId'],
+      message: 'profileId and profileSourceCustody must be provided together' });
   }
   const consent = value.teamCredentialSessionBindingConsent;
   const selection = value.teamCredentialModel;
@@ -218,7 +218,7 @@ export function hasConflictingReviewScope(input: Readonly<Record<string, unknown
 export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     inlineThreshold: z.optional(ReviewFindingSeveritySchema),
     roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    launchProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     approvalProfileId: ExecutionRunStartRequestBaseSchema.shape.approvalProfileId,
     sessionId: z.optional(z.string().check(z.minLength(1))),
     target: z.optional(z.strictObject({ kind: z.literal('detached') })),
@@ -254,8 +254,8 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     // every start and would discard anything packed into it.
     [SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY]: zMini.optional(ScmPullRequestReviewScopeV1Schema),
     permissionMode: z._default(z.string().check(z.minLength(1)), 'read_only'),
-    runProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    runProfileSourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
+    profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    profileSourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
     // Match the other fan-out Actions: exact target entries override the blanket selection.
     // The shared Action composer normalizes these before any Run starts.
     connectedServices: zMini.optional(StrictJsonValueSchema),
@@ -278,11 +278,11 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     if (value.target && value.sessionId !== undefined) {
       ctx.addIssue({ code: "custom", path: ['target'], message: 'A detached review cannot target a Session' });
     }
-    if (Boolean(value.runProfileId) !== Boolean(value.runProfileSourceCustody)) {
+    if (Boolean(value.profileId) !== Boolean(value.profileSourceCustody)) {
       ctx.addIssue({
         code: "custom",
-        message: 'runProfileId and runProfileSourceCustody must be provided together',
-        path: value.runProfileId ? ['runProfileSourceCustody'] : ['runProfileId'],
+        message: 'profileId and profileSourceCustody must be provided together',
+        path: value.profileId ? ['profileSourceCustody'] : ['profileId'],
       });
     }
     if (value.teamCredentialModel && value.reviewers.length !== 1) {

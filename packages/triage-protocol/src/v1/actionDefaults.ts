@@ -16,7 +16,7 @@ export const TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 = 'workspaceMo
 export const TriageSaveActionDefaultsInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1), kind: defineProtocolLiteral('saveDefaults'), actionId: TriageActionIdV1Schema,
     label: TriageActionLabelV1Schema,
-    promptText: defineProtocolString(), presetId: ProtocolLaunchProfileIdV2Schema.nullable(),
+    promptText: defineProtocolString(), profileId: ProtocolLaunchProfileIdV2Schema.nullable(),
     placement: ProtocolLaunchProfilePlacementPreferenceV1Schema,
     checkout: ProtocolLaunchProfileCheckoutPreferenceV1Schema,
     launchMode: defineProtocolUnion([defineProtocolLiteral('review'), defineProtocolLiteral('start')]),
@@ -24,15 +24,15 @@ export const TriageSaveActionDefaultsInputV1Schema = defineProtocolObject({
 export type TriageSaveActionDefaultsInputV1 = ReturnType<typeof TriageSaveActionDefaultsInputV1Schema.parse>;
 
 /** Read the saved Profile from the incumbent catalog writer's applied result. */
-export function readTriageSavedActionDefaultPresetIdV1(value: unknown, actionId: string): string | undefined {
+export function readTriageSavedActionDefaultProfileIdV1(value: unknown, actionId: string): string | undefined {
     if (value === null || typeof value !== 'object' || !('status' in value) || value.status !== 'applied'
         || !('actions' in value) || !Array.isArray(value.actions)) return undefined;
     const actions: readonly unknown[] = value.actions;
     for (const action of actions) {
         if (action === null || typeof action !== 'object' || !('actionId' in action) || action.actionId !== actionId
-            || !('presetId' in action)) continue;
-        const presetId = ProtocolLaunchProfileIdV2Schema.safeParse(action.presetId);
-        return presetId.success ? presetId.data : undefined;
+            || !('profileId' in action)) continue;
+        const profileId = ProtocolLaunchProfileIdV2Schema.safeParse(action.profileId);
+        return profileId.success ? profileId.data : undefined;
     }
     return undefined;
 }

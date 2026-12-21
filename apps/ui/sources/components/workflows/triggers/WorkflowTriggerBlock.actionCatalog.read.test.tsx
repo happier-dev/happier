@@ -166,7 +166,7 @@ describe('Action trigger catalog read presentation', () => {
             const [when, setWhen] = React.useState<import('./sessionTriggerForm').TriggerWhenValue>({ kind: 'turnEnds',
                 subject: { kind: 'session', serverId, sessionId: 'source-session' } });
             restoreFilter = () => setWhen({ kind: 'turnEnds', filter: { v: 1, all: [
-                { field: '/presetId', op: 'eq', value: 'review-profile' },
+                { field: '/launchProfileId', op: 'eq', value: 'review-profile' },
             ] } });
             return <WorkflowTriggerBlock testID="habit" title="Habit" when={when} enabled incomplete={false}
                 startOptions={[]} onSelectStart={() => {}} onChangeWhen={next => { changes.push(next); setWhen(next); }}

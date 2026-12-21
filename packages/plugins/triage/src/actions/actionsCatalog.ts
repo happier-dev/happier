@@ -57,7 +57,7 @@ function projectActions(
         label: action.label,
         enabled: action.enabled,
         appliesTo: [...action.appliesTo],
-        presetId: action.presetId,
+        profileId: action.profileId,
         workspaceMode: action.workspaceMode,
         ...(action.unavailable === undefined ? {} : { unavailable: { ...action.unavailable } }),
         target: action.target.kind === 'reviewStart'
@@ -122,7 +122,7 @@ function commandFrom(input: Exclude<TriageAdministerActionInputV1, { kind: 'save
         label: input.label,
         enabled: input.enabled,
         appliesTo: [...input.appliesTo],
-        presetId: input.presetId,
+        profileId: input.profileId,
         workspaceMode: input.workspaceMode,
         target: input.target.kind === 'reviewStart'
             ? {

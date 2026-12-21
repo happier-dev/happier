@@ -1281,7 +1281,7 @@ describe('createCliActionDeps hook dispatch', () => {
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
     const launchError = { kind: 'launch_error' as const, code: 'profile_launch_unavailable',
       message: "Launch profile 'work' changed after selection",
-      profileRefusal: { presetId: 'work', reason: 'profile_changed' as const } };
+      profileRefusal: { profileId: 'work', reason: 'profile_changed' as const } };
     // The other Machine's daemon is the boundary: it read a newer Profile than the one approved.
     const spawn = vi.fn<DirectSpawnedSessionTransport['spawn']>(async () => ({ type: 'error', errorCode: 'INVALID_REQUEST',
       errorMessage: launchError.message, errorDetail: launchError }));
@@ -1293,12 +1293,12 @@ describe('createCliActionDeps hook dispatch', () => {
     const start = { executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-2' },
       directory: { kind: 'path' as const, path: '/repo' },
       agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      connectedServices: { v: 2 as const, bindingsByServiceId: {} }, presetId: 'work' };
+      connectedServices: { v: 2 as const, bindingsByServiceId: {} }, profileId: 'work' };
     const result = await deps.sessionSpawnNew({ ...start,
       creationKey: SessionCreationKeyV1Schema.parse('approved-profile-version'),
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'approved-profile-version' }),
       admittedInput: { ...start, profileRevision: { record: 4 } }, actionCaller: { kind: 'host' } });
-    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ presetId: 'work', profileRevision: { record: 4 } }]);
+    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId: 'work', profileRevision: { record: 4 } }]);
     expect(result).toEqual({ type: 'error', code: 'spawn_failed', retryable: false, launchError });
   });
 
@@ -1350,16 +1350,16 @@ describe('createCliActionDeps hook dispatch', () => {
     const prepared = await executor.prepare('session.spawn_new', { creationKey: 'prepared-profile-revision',
       executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-2' },
       directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] },
-      agentTarget: target, presetId: profileId,
+      agentTarget: target, profileId,
       connectedServices: { v: 2, bindingsByServiceId: {} } },
     { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: configuration.activeServerId });
     if (prepared.kind !== 'ready') throw new Error(JSON.stringify(prepared.result));
     revision = 2;
     const result = await prepared.invocation.run();
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ presetId: profileId, profileRevision: { record: 1 } }]);
+    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId, profileRevision: { record: 1 } }]);
     expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', retryable: false, launchError: {
-      code: 'profile_launch_unavailable', profileRefusal: { presetId: profileId, reason: 'profile_changed' },
+      code: 'profile_launch_unavailable', profileRefusal: { profileId, reason: 'profile_changed' },
     } } });
   });
 
@@ -1383,7 +1383,7 @@ describe('createCliActionDeps hook dispatch', () => {
             errorMessage: "Launch profile 'foreign-default-profile' is not present in canonical account settings",
             errorDetail: { kind: 'launch_error' as const, code: 'profile_launch_unavailable',
               message: "Launch profile 'foreign-default-profile' is not present in canonical account settings",
-              profileRefusal: { presetId: 'foreign-default-profile', reason: 'profile_overlay_mismatch' as const } } })
+              profileRefusal: { profileId: 'foreign-default-profile', reason: 'profile_overlay_mismatch' as const } } })
         : ({ type: 'error' as const, errorCode, errorMessage: 'Agent setup is required.', ...(errorCode === 'SPAWN_VALIDATION_FAILED' ? {} : { agentId: 'codex' }) }));
       const deps = createCliActionDeps({
         token: 'token', credentials: { token: 'token', encryption: null },
@@ -1409,7 +1409,7 @@ describe('createCliActionDeps hook dispatch', () => {
         ? { type: 'error', code: 'spawn_failed', retryable: false,
             launchError: { kind: 'launch_error', code: 'profile_launch_unavailable',
               message: "Launch profile 'foreign-default-profile' is not present in canonical account settings",
-              profileRefusal: { presetId: 'foreign-default-profile', reason: 'profile_overlay_mismatch' } } }
+              profileRefusal: { profileId: 'foreign-default-profile', reason: 'profile_overlay_mismatch' } } }
         : errorCode === 'SPAWN_VALIDATION_FAILED'
         ? { type: 'error', code: 'spawn_failed', retryable: true,
             launchError: { kind: 'launch_error', code: errorCode, message: 'Agent setup is required.' } }
@@ -3809,7 +3809,7 @@ describe('createCliActionDeps hook dispatch', () => {
           localId: 'codex',
         },
       },
-      presetId: 'profile-1',
+      profileId: 'profile-1',
       secretReferenceOverlay: {
         v: 1,
         bindings: {

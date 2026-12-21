@@ -21,7 +21,7 @@ describe('Profile Action host demand', () => {
     const body = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'granted-copy-source', name: 'Grant', createdAt: 1, updatedAt: 1 });
     if (legacy.definition.kind !== 'legacy') throw new Error('Expected legacy source');
     const artifact: ArtifactSharingResourceV1 = { artifactId: 'copy-grant', access: 'view',
-      header: { kind: 'launch-profile.v1', presetId: body.id, name: body.name },
+      header: { kind: 'launch-profile.v1', profileId: body.id, name: body.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: body, secretBindings: {} }),
       revision: { headerVersion: 1, bodyVersion: 2 } };
     const writes: ProfileRecordV1[] = [];
@@ -37,7 +37,7 @@ describe('Profile Action host demand', () => {
     });
     const execute = createProfileActionExecuteV1({ operations });
     for (const [id, expectedRevision, newProfileId] of [[body.id, 'absent', 'grant-copy'], [legacy.id, 4, 'login-copy']] as const) {
-      expect(await execute(parseProfileActionRequestV1('session_presets.duplicate', { id, expectedRevision, newProfileId,
+      expect(await execute(parseProfileActionRequestV1('launch_profiles.duplicate', { id, expectedRevision, newProfileId,
         name: newProfileId, now: 2, placement: 'ask', checkout: 'create_worktree' }), {}))
         .toMatchObject({ ok: true, result: { status: 'updated', id: newProfileId } });
     }
@@ -54,7 +54,7 @@ describe('Profile Action host demand', () => {
       record: { ...clone, secretBindings: { TOKEN: 'replacement' } } })).toBe(false);
     expect(isLegacyProfileSourcePreservingCloneV1({ source: legacy, record: { ...clone, definition: { kind: 'legacy',
       profile: { ...clone.definition.profile, requiresMachineLoginTargetKey: 'agent:claude' } } } })).toBe(false);
-    expect(await execute(parseProfileActionRequestV1('session_presets.duplicate', { id: builtin.id, expectedRevision: 'absent',
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.duplicate', { id: builtin.id, expectedRevision: 'absent',
       newProfileId: 'unprepared-copy', name: 'Unprepared copy', now: 2, placement: 'ask', checkout: 'ask' }), {}))
       .toMatchObject({ ok: true, result: { status: 'invalid', reason: 'legacy-creation-unsupported' } });
     expect(writes.map(record => record.id)).toEqual(['grant-copy', 'login-copy']);
@@ -78,7 +78,7 @@ describe('Profile Action host demand', () => {
       deleteRecord: async () => { throw new Error('Unexpected deletion'); },
     });
     const execute = createProfileActionExecuteV1({ operations });
-    expect(await execute(parseProfileActionRequestV1('session_presets.duplicate', {
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.duplicate', {
       id: row.id, expectedRevision: 4, newProfileId: 'preset-copy', name: 'Preset copy', now: 2,
     }), {})).toMatchObject({ ok: true, result: { status: 'updated' } });
     expect(writes[0]).toMatchObject({ definition: { kind: 'inline', profile: { startsAs, capabilitySelection } },
@@ -88,7 +88,7 @@ describe('Profile Action host demand', () => {
     const draft = createProfileDuplicateDraftV1({ profile: opened.profile, sourceRow: { record: legacy, revision: 5 },
       newProfileId: 'legacy-copy', name: 'Legacy copy', now: 2 });
     if (draft.status !== 'draft' || !draft.legacyCloneSource) throw new Error('Expected source-preserving clone');
-    expect(await execute(parseProfileActionRequestV1('session_presets.save', { id: draft.profile.id,
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.save', { id: draft.profile.id,
       expectedRevision: 'absent', profile: draft.profile, legacyCloneSource: draft.legacyCloneSource,
       secretBindings: draft.secretBindings }), {})).toMatchObject({ ok: true, result: { status: 'updated' } });
     expect(writes[1]).toMatchObject({ convertedSetup: { startsAs, capabilitySelection },
@@ -117,16 +117,16 @@ describe('Profile Action host demand', () => {
       { envName: 'THIRD', selection: { kind: 'none' } },
     ] };
     const execute = createProfileActionExecuteV1({ operations, selectSecret: value => operations.selectSecret(value) });
-    expect(await execute(parseProfileActionRequestV1('session_presets.secrets.select', input), {}))
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.secrets.select', input), {}))
       .toEqual({ ok: true, result: { status: 'updated', id: profile.id, revision: 5 } });
     expect(writes).toHaveLength(1);
     expect(record.secretBindings).toEqual({ FIRST: formatSharedSavedSecretRefV1('replacement'), SECOND: formatSharedSavedSecretRefV1('replacement'), THIRD: null, KEEP: null });
-    expect(await execute(parseProfileActionRequestV1('session_presets.secrets.select', input), {}))
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.secrets.select', input), {}))
       .toMatchObject({ ok: true, result: { status: 'conflict', revision: 5 } });
-    expect(() => parseProfileActionRequestV1('session_presets.secrets.select', { ...input, selections: [
+    expect(() => parseProfileActionRequestV1('launch_profiles.secrets.select', { ...input, selections: [
       input.selections[0], { envName: 'INVALID NAME', selection: { kind: 'none' } },
     ] })).toThrow();
-    expect(await execute(parseProfileActionRequestV1('session_presets.secrets.select', { ...input,
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.secrets.select', { ...input,
       expectedRevision: 5, selections: [input.selections[0],
         { envName: 'SECOND', selection: { kind: 'resource', resourceId: 'replacement', expectedResourceRevision: 8 } }],
     }), {})).toMatchObject({ ok: true, result: { status: 'invalid', reason: 'invalid_parameters' } });
@@ -147,7 +147,7 @@ describe('Profile Action host demand', () => {
       },
       deleteRecord: async () => { throw new Error('Unexpected deletion'); },
     });
-    const request = parseProfileActionRequestV1('session_presets.save', { id: profile.id, expectedRevision: 4,
+    const request = parseProfileActionRequestV1('launch_profiles.save', { id: profile.id, expectedRevision: 4,
       profile: { ...profile, enabled: false, profileRecordRevision: 4, promptStack: [], secretBindings: {} },
       secretBindings: { TOKEN: null } });
     expect(await createProfileActionExecuteV1({ operations })(request, {})).toMatchObject({ ok: true,
@@ -157,12 +157,12 @@ describe('Profile Action host demand', () => {
 
   it('admits a captured first Artifact membership and an evidence-bearing legacy draft save', () => {
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'received-profile', name: 'Received', createdAt: 1, updatedAt: 1 });
-    expect(parseProfileActionRequestV1('session_presets.save', { id: profile.id, expectedRevision: 'absent',
+    expect(parseProfileActionRequestV1('launch_profiles.save', { id: profile.id, expectedRevision: 'absent',
       profile: { ...profile, artifactId: 'received-artifact', revision: { headerVersion: 2, bodyVersion: 3 }, shared: true },
       expectedArtifactRevision: { headerVersion: 2, bodyVersion: 3 } }).input).toMatchObject({ expectedRevision: 'absent' });
     const legacy = getBuiltInBackendProfile('azure-openai');
     if (!legacy) throw new Error('Canonical builtin unavailable');
-    expect(parseProfileActionRequestV1('session_presets.save', { id: 'legacy-copy', expectedRevision: 'absent',
+    expect(parseProfileActionRequestV1('launch_profiles.save', { id: 'legacy-copy', expectedRevision: 'absent',
       profile: { ...legacy, id: 'legacy-copy', isBuiltIn: false },
       legacyCloneSource: { id: 'legacy-source', revision: 6 } }).input).toMatchObject({ legacyCloneSource: { revision: 6 } });
   });
@@ -176,15 +176,15 @@ describe('Profile Action host demand', () => {
     if (record.definition.kind !== 'inline') throw new Error('Canonical converted inline fixture failed');
     const profile = { ...record.definition.profile, name: 'Edited converted', updatedAt: 2 };
     const input = { id, expectedRevision: 7, profile };
-    const parsed = PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.save'].safeParse(input);
+    const parsed = PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.save'].safeParse(input);
     expect(parsed.success).toBe(true);
-    if (parsed.success) expect(parseProfileActionRequestV1('session_presets.save', input).input).toEqual(input);
-    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.create']
+    if (parsed.success) expect(parseProfileActionRequestV1('launch_profiles.save', input).input).toEqual(input);
+    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.create']
       .safeParse({ profile, expectedRevision: 'absent' }).success).toBe(false);
   });
 
   it('accepts actual visible builtin, inline and Artifact read projections and rejects unknown source fields', () => {
-    const schema = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'];
+    const schema = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'];
     const builtin = getBuiltInBackendProfile('azure-openai');
     if (!builtin) throw new Error('Canonical current builtin is unavailable');
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'inline-profile', name: 'Inline', createdAt: 1, updatedAt: 1 });
@@ -192,7 +192,7 @@ describe('Profile Action host demand', () => {
       enabled: false, promptStack: [], secretBindings: { TOKEN: formatSharedSavedSecretRefV1('private-resource') } });
     const sharedProfile = { ...profile, id: 'granted-profile', name: 'Granted' };
     const artifact: ArtifactSharingResourceV1 = { artifactId: 'granted-artifact', access: 'view',
-      header: { kind: 'launch-profile.v1', presetId: sharedProfile.id, name: sharedProfile.name },
+      header: { kind: 'launch-profile.v1', profileId: sharedProfile.id, name: sharedProfile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: sharedProfile,
         secretBindings: { SHARED_TOKEN: formatSharedSavedSecretRefV1('shared-resource') } }),
       revision: { headerVersion: 2, bodyVersion: 3 } };
@@ -229,7 +229,7 @@ describe('Profile Action host demand', () => {
   });
 
   it('retains the durable delete acknowledgment with only a closed authoring-memory cleanup diagnostic', () => {
-    const schema = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.delete'];
+    const schema = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'];
     const acknowledgment = { status: 'updated', id: 'profile', revision: 4 };
     expect(schema.safeParse(acknowledgment).success).toBe(true);
     const cleanup = { status: 'unavailable', reason: 'authoring_memory_cleanup_failed' };
@@ -237,29 +237,29 @@ describe('Profile Action host demand', () => {
     expect(schema.safeParse({ ...acknowledgment, authoringMemoryCleanup: { ...cleanup, detail: 'private context' } }).success).toBe(false);
     expect(schema.safeParse({ ...acknowledgment, authoringMemoryCleanup: { ...cleanup, status: 'failed' } }).success).toBe(false);
     expect(schema.safeParse({ ...acknowledgment, authoringMemoryCleanup: { ...cleanup, reason: 'different_failure' } }).success).toBe(false);
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.save']
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save']
       .safeParse({ ...acknowledgment, authoringMemoryCleanup: cleanup }).success).toBe(false);
   });
 
   it('admits captured expected absence on existing secret-selection identities without inferring membership', () => {
     const input = { id: 'azure-openai', expectedRevision: 'absent', envName: 'TOKEN',
       selection: { kind: 'resource', resourceId: 'resource-a', expectedResourceRevision: 7 } };
-    expect(parseProfileActionRequestV1('session_presets.secrets.select', input).input).toEqual(input);
+    expect(parseProfileActionRequestV1('launch_profiles.secrets.select', input).input).toEqual(input);
     for (const id of ['granted-profile', 'unknown-profile', 'anthropic']) {
-      expect(parseProfileActionRequestV1('session_presets.secrets.select', { ...input, id }).input).toEqual({ ...input, id });
+      expect(parseProfileActionRequestV1('launch_profiles.secrets.select', { ...input, id }).input).toEqual({ ...input, id });
     }
     const deselection = { ...input, selection: { kind: 'none' } };
-    expect(parseProfileActionRequestV1('session_presets.secrets.select', deselection).input).toEqual(deselection);
-    expect(() => parseProfileActionRequestV1('session_presets.secrets.select', {
+    expect(parseProfileActionRequestV1('launch_profiles.secrets.select', deselection).input).toEqual(deselection);
+    expect(() => parseProfileActionRequestV1('launch_profiles.secrets.select', {
       ...input, subject: { kind: 'builtin', id: 'azure-openai' },
     })).toThrow();
-    expect(() => parseProfileActionRequestV1('session_presets.secrets.select', {
+    expect(() => parseProfileActionRequestV1('launch_profiles.secrets.select', {
       ...input, expectedRevision: 'unobserved',
     })).toThrow();
   });
 
   it('admits captured row presence or absence and strict Artifact body pins when opening the existing editor', () => {
-    const schema = PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.edit'];
+    const schema = PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.edit'];
     const pin = { headerVersion: 2, bodyVersion: 3 };
     const inputs = [
       { id: 'azure-openai', expectedRevision: 'absent' },
@@ -271,7 +271,7 @@ describe('Profile Action host demand', () => {
       const parsed = schema.safeParse(input);
       expect.soft(parsed.success).toBe(true);
       if (parsed.success) {
-        expect(parseProfileActionRequestV1('session_presets.edit', input)).toEqual({ actionId: 'session_presets.edit', input });
+        expect(parseProfileActionRequestV1('launch_profiles.edit', input)).toEqual({ actionId: 'launch_profiles.edit', input });
       }
     }
     const addressed = { id: 'granted-profile', expectedRevision: 'absent', expectedArtifactRevision: pin };
@@ -285,11 +285,11 @@ describe('Profile Action host demand', () => {
     ]) expect(schema.safeParse(input).success).toBe(false);
     const absentRow = { id: 'inline-profile', expectedRevision: 'absent' };
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: absentRow.id, name: 'Inline', createdAt: 1, updatedAt: 1 });
-    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.save'].safeParse({ ...absentRow, profile }).success).toBe(true);
-    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.duplicate']
+    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.save'].safeParse({ ...absentRow, profile }).success).toBe(true);
+    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.duplicate']
       .safeParse({ ...absentRow, newProfileId: 'copy', name: 'Copy', now: 2 }).success).toBe(true);
-    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.delete'].safeParse(absentRow).success).toBe(false);
-    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['session_presets.enabled.set'].safeParse({ ...absentRow, enabled: false }).success).toBe(false);
+    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.delete'].safeParse(absentRow).success).toBe(false);
+    expect(PROFILE_ACTION_INPUT_SCHEMAS_V1['launch_profiles.enabled.set'].safeParse({ ...absentRow, enabled: false }).success).toBe(false);
   });
 
   it('changes builtin enablement through the captured preference version without requiring a Profile binding row', async () => {
@@ -307,18 +307,18 @@ describe('Profile Action host demand', () => {
       },
     });
     const execute = createProfileActionExecuteV1({ operations });
-    const request = parseProfileActionRequestV1('session_presets.enabled.set', {
+    const request = parseProfileActionRequestV1('launch_profiles.enabled.set', {
       subject: { kind: 'builtin', id: 'anthropic' }, expectedSettingsVersion: 4, enabled: false,
     });
     const result = await execute(request, {});
     expect(result).toEqual({ ok: true, result: { status: 'preference-updated', id: 'anthropic', enabled: false, settingsVersion: 5 } });
     if (!result.ok) throw new Error('Builtin preference update failed');
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.enabled.set'].safeParse(result.result).success).toBe(true);
-    expect(await execute(parseProfileActionRequestV1('session_presets.enabled.set', {
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.enabled.set'].safeParse(result.result).success).toBe(true);
+    expect(await execute(parseProfileActionRequestV1('launch_profiles.enabled.set', {
       subject: { kind: 'builtin', id: 'anthropic' }, expectedSettingsVersion: 4, enabled: true,
     }), {})).toMatchObject({ ok: true, result: { status: 'conflict' } });
     expect(enabled).toBe(false);
-    expect(() => parseProfileActionRequestV1('session_presets.enabled.set', {
+    expect(() => parseProfileActionRequestV1('launch_profiles.enabled.set', {
       subject: { kind: 'builtin', id: 'custom-profile' }, expectedSettingsVersion: 5, enabled: true,
     })).toThrow();
   });
@@ -329,11 +329,11 @@ describe('Profile Action host demand', () => {
       edit: async ({ id }) => ({ status: 'opened', id, draftId: 'host-draft' }),
       discardDraft: async ({ draftId }) => ({ status: 'discarded', draftId }),
     });
-    const opened = await execute({ actionId: 'session_presets.edit', input: { id: 'profile', expectedRevision: 2 } }, {});
+    const opened = await execute({ actionId: 'launch_profiles.edit', input: { id: 'profile', expectedRevision: 2 } }, {});
     expect(opened).toEqual({ ok: true, result: { status: 'opened', id: 'profile', draftId: 'host-draft' } });
     if (!opened.ok) throw new Error('Editor navigation failed');
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.edit'].safeParse(opened.result).success).toBe(true);
-    expect(await execute({ actionId: 'session_presets.draft.discard', input: { draftId: 'host-draft' } }, {}))
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].safeParse(opened.result).success).toBe(true);
+    expect(await execute({ actionId: 'launch_profiles.draft.discard', input: { draftId: 'host-draft' } }, {}))
       .toEqual({ ok: true, result: { status: 'discarded', draftId: 'host-draft' } });
   });
 
@@ -341,9 +341,9 @@ describe('Profile Action host demand', () => {
     const input = (resourceId: string) => ({ id: 'profile', expectedRevision: 1, envName: 'TOKEN',
       selection: { kind: 'resource', resourceId, expectedResourceRevision: 2 } });
     const maximumId = 'r'.repeat(SAVED_SECRET_REF_MAX_LENGTH_V1 - SHARED_SAVED_SECRET_REF_V1_PREFIX.length);
-    expect(parseProfileActionRequestV1('session_presets.secrets.select', input(maximumId)).input).toEqual(input(maximumId));
-    expect(() => parseProfileActionRequestV1('session_presets.secrets.select', input(`${maximumId}r`))).toThrow();
-    expect(() => parseProfileActionRequestV1('session_presets.secrets.select', input(formatSharedSavedSecretRefV1('resource')))).toThrow();
+    expect(parseProfileActionRequestV1('launch_profiles.secrets.select', input(maximumId)).input).toEqual(input(maximumId));
+    expect(() => parseProfileActionRequestV1('launch_profiles.secrets.select', input(`${maximumId}r`))).toThrow();
+    expect(() => parseProfileActionRequestV1('launch_profiles.secrets.select', input(formatSharedSavedSecretRefV1('resource')))).toThrow();
   });
 
   it('preserves the existing machine-environment favorite sentinel without reading Profile rows', async () => {
@@ -352,7 +352,7 @@ describe('Profile Action host demand', () => {
       operations: async () => { throw new Error('Profile catalog is unavailable'); },
       favorite: async input => { favorite = input.favorite; return { status: 'updated', ...input }; },
     });
-    const request = parseProfileActionRequestV1('session_presets.favorite.set', { id: '', favorite: true });
+    const request = parseProfileActionRequestV1('launch_profiles.favorite.set', { id: '', favorite: true });
     expect(await execute(request, {})).toEqual({ ok: true, result: { status: 'updated', id: '', favorite: true } });
     expect(favorite).toBe(true);
   });
@@ -371,12 +371,12 @@ describe('Profile Action host demand', () => {
       operations: async () => { if (!unlocked) throw new Error('account rows locked'); return operations; },
       select: async ({ id }) => { selected = id; return { status: 'selected', id }; },
     });
-    expect(await execute({ actionId: 'session_presets.select', input: { id: null } }, {}))
+    expect(await execute({ actionId: 'launch_profiles.select', input: { id: null } }, {}))
       .toEqual({ ok: true, result: { status: 'selected', id: null } });
     expect(selected).toBeNull();
     unlocked = true;
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'new-profile', name: 'New', createdAt: 1, updatedAt: 1 });
-    expect(await execute({ actionId: 'session_presets.create', input: { profile, expectedRevision: 'absent' } }, {}))
+    expect(await execute({ actionId: 'launch_profiles.create', input: { profile, expectedRevision: 'absent' } }, {}))
       .toEqual({ ok: true, result: { status: 'updated', id: profile.id, revision: 0 } });
     expect(stored?.definition).toEqual({ kind: 'inline', profile });
   });

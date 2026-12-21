@@ -10,17 +10,17 @@ export type SessionComposerState = Readonly<{
     machineName: string | null;
     permissionMode: PermissionMode;
     modelMode: ModelMode;
-    presetId: string | null;
+    profileId: string | null;
     currentPath: string;
 }>;
 
 export function resolveSessionComposerState(params: Readonly<{
-    snapshot: Pick<SessionAuthoringSnapshot, 'agentId' | 'permissionMode' | 'modelId' | 'presetId' | 'directory'>;
+    snapshot: Pick<SessionAuthoringSnapshot, 'agentId' | 'permissionMode' | 'modelId' | 'profileId' | 'directory'>;
     session: ExistingSessionAuthoringSnapshotSession;
     fallbackAgentId?: string | null;
     permissionModeOverride?: PermissionMode | null;
     modelModeOverride?: ModelMode | null;
-    presetIdOverride?: string | null;
+    profileIdOverride?: string | null;
     currentPathOverride?: string | null;
 }>): SessionComposerState {
     const agentId = typeof params.snapshot.agentId === 'string' && params.snapshot.agentId.trim().length > 0
@@ -48,7 +48,7 @@ export function resolveSessionComposerState(params: Readonly<{
         permissionMode: params.permissionModeOverride
             ?? (params.snapshot.permissionMode ?? 'default') as PermissionMode,
         modelMode,
-        presetId: params.presetIdOverride ?? params.snapshot.presetId ?? null,
+        profileId: params.profileIdOverride ?? params.snapshot.profileId ?? null,
         currentPath: params.currentPathOverride ?? params.snapshot.directory,
     };
 }

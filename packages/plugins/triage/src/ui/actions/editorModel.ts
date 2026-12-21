@@ -94,7 +94,7 @@ export function newTriageActionDraftV1(): TriageActionEditorDraftV1 {
     label: '',
     enabled: true,
     appliesTo: TRIAGE_EDITOR_NEW_ACTION_SUBJECTS_V1,
-    presetId: null,
+    profileId: null,
     workspaceMode: 'reference_only',
     hasSeededFallbackInstruction: false,
     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
@@ -107,7 +107,7 @@ export function triageActionDraftV1(action: TriageActionV1): TriageActionEditorD
     label: action.label,
     enabled: action.enabled,
     appliesTo: action.appliesTo,
-    presetId: action.presetId,
+    profileId: action.profileId,
     workspaceMode: action.workspaceMode,
     hasSeededFallbackInstruction:
       (action.target.seededFallbackInstruction?.trim().length ?? 0) > 0,
@@ -243,10 +243,10 @@ export function withTriageDeliveryV1(
 /** A Launch Profile id, with an empty field meaning "let New Session choose". */
 export function withTriageProfileIdV1(
   draft: TriageActionEditorDraftV1,
-  presetId: string,
+  profileId: string,
 ): TriageActionEditorDraftV1 {
-  const trimmed = presetId.trim();
-  return { ...draft, presetId: trimmed.length === 0 ? null : trimmed };
+  const trimmed = profileId.trim();
+  return { ...draft, profileId: trimmed.length === 0 ? null : trimmed };
 }
 
 /**

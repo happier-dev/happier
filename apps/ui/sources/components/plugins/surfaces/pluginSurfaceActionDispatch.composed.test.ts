@@ -5379,7 +5379,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         let confirmations = 0;
         let approvals = 0;
         const actionsSettings = normalizeActionsSettingsV1({ v: 1,
-            actions: { 'session_presets.create': { approvalRequiredSurfaces: ['plugin'] },
+            actions: { 'launch_profiles.create': { approvalRequiredSurfaces: ['plugin'] },
                 [formatQualifiedPluginActionId({ pluginId: CALLER_PLUGIN_ID, localId: 'refresh-index' })]: { approvalRequiredSurfaces: direct ? ['plugin'] : ['plugin', 'ui'] } } });
         // Only persistent Profile/approval storage and the native dialog are
         // substituted; registration, nested dispatch and Profile policy stay real.
@@ -5411,10 +5411,10 @@ describe('Account Action placement through the executable dispatcher', () => {
             confirmationWhen: { presentUserUi: false },
             accountHandler: async (_input, context) => {
                 if (capability === 'services') {
-                    await context.services.actions.execute('session_presets.create', profileInput);
+                    await context.services.actions.execute('launch_profiles.create', profileInput);
                     return context.services.actions.execute('prompt_doc.create', { title: 'Saved default', markdown: 'Fix it carefully.' });
                 }
-                await context.ui!.executeAction('session_presets.create', profileInput);
+                await context.ui!.executeAction('launch_profiles.create', profileInput);
                 return context.ui!.executeAction('prompt_doc.create', { title: 'Saved default', markdown: 'Fix it carefully.' });
             },
         });

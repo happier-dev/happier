@@ -90,7 +90,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
         ) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
-        if (data.runProfileId && backendTargetKeys.length !== 1) {
+        if (data.profileId && backendTargetKeys.length !== 1) {
           return {
             ok: false,
             errorCode: 'execution_run_profile_requires_single_engine',
@@ -130,7 +130,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           let executionRunDispatchOpts = executionRunOpts;
           const connectedSelections = resolveFanoutConnectedServicesSelections(data, backendTargetKeys);
           if (!connectedSelections.ok) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-          const runScopedAgentBindings = data.roleId !== undefined || data.presetId !== undefined
+          const runScopedAgentBindings = data.roleId !== undefined || data.launchProfileId !== undefined
             || teamCredentialModel.selection !== null;
           if (detached || data.secretReferenceOverlay || runScopedAgentBindings) {
             const capability = await checkDetachedExecutionRunProtocolV2(
@@ -168,7 +168,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                 {
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
-                  ...(typeof data.presetId === 'string' ? { presetId: data.presetId } : {}),
+                  ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),
                   ...(machineTarget?.project ? { cwd: machineTarget.project.directory } : {}),
                   backendTarget: data.roleId && data.backendTarget ? data.backendTarget : normalizeExecutionBackendTargetValue(backendTargetKey),
                   instructions,
@@ -185,10 +185,10 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                     ? { notifyParentOnCompletion: data.notifyParentOnCompletion }
                     : {}),
                   launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
-                  ...(typeof data.runProfileId === 'string' && data.runProfileSourceCustody
+                  ...(typeof data.profileId === 'string' && data.profileSourceCustody
                     ? {
-                        runProfileId: data.runProfileId,
-                        runProfileSourceCustody: data.runProfileSourceCustody,
+                        profileId: data.profileId,
+                        profileSourceCustody: data.profileSourceCustody,
                       }
                     : {}),
                   ...(teamCredentialModel.selection

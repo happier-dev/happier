@@ -24,7 +24,7 @@ describe('Session spawn metadata producer → default target', () => {
           definitionId: 'qa-a-acp-alpha' };
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: `create:v1:${'b'.repeat(43)}`, recipe: {
           execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/project' } },
-          organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, presetId: null,
+          organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, profileId: null,
           requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
           capabilitySelection: null, transcriptStorage: 'persisted', terminal: null, agentSessionStartupInstructionsMarkerV1: null,
           checkout: null,

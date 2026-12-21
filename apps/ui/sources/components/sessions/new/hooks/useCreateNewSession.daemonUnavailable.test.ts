@@ -1663,7 +1663,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { parseProfileActionRequestV1 } = await import('@happier-dev/protocol/profiles/profileActionsV1');
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {
-      const profileRead = await createUiProfileActionExecuteV1(account)(parseProfileActionRequestV1('session_presets.read', { id: profileId }), {});
+      const profileRead = await createUiProfileActionExecuteV1(account)(parseProfileActionRequestV1('launch_profiles.read', { id: profileId }), {});
       expect(profileRead, JSON.stringify(profileRead))
         .toMatchObject({ ok: true, result: { status: 'present' } });
     } finally { account.dispose(); }

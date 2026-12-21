@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
-import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import type { AgentSessionStartupInstructionsV1, SessionRolePromptContextV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -495,7 +494,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       : accountScopeKey ? activeAccount?.settings : params.opts.accountSettingsContext?.settings ?? null;
     if (!isPromptPreparationSettingsBasisCurrent(preparedBehavior.settings, currentSettings, preparedBehavior.profileId, preparedBehavior.behavior)) return 'prepared-settings-changed';
     if (preparedBehavior.followsProfileSelection
-      && preparedBehavior.profileId !== (readSessionPresetIdFromMetadata(params.session.getMetadataSnapshot()) ?? null)) return 'profile-selection-changed';
+      && preparedBehavior.profileId !== (params.session.getMetadataSnapshot()?.profileId ?? null)) return 'profile-selection-changed';
     return null;
   };
   const isPreparedPlanCurrent = () => readPreparedPlanWithdrawalReason() === null;

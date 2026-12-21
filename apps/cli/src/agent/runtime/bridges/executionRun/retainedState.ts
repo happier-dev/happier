@@ -26,25 +26,8 @@ import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/
 import { QualifiedProjectKeyV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 
-/** Keys a Run retained before Session presets and Run profiles were separated; read once into their current names. */
-const RETAINED_RUN_STATE_RENAMED_KEYS = Object.freeze([
-  ['launchProfileId', 'presetId'], ['profileId', 'runProfileId'], ['profileSourceCustody', 'runProfileSourceCustody'],
-] as const);
-
-function readRetainedRunStateRenamedKeys(value: unknown): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
-  if (!RETAINED_RUN_STATE_RENAMED_KEYS.some(([previous]) => Object.hasOwn(value, previous))) return value;
-  const state: Record<string, unknown> = { ...value };
-  for (const [previous, current] of RETAINED_RUN_STATE_RENAMED_KEYS) {
-    if (!Object.hasOwn(state, previous)) continue;
-    if (!Object.hasOwn(state, current)) state[current] = state[previous];
-    delete state[previous];
-  }
-  return state;
-}
-
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
-const RetainedRunStateBodySchema = z.strictObject({
+const RetainedRunStateSchema = z.strictObject({
   promoted: z.optional(z.boolean()),
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
   parentRunId: z.optional(z.string().check(z.minLength(1))),
@@ -54,8 +37,8 @@ const RetainedRunStateBodySchema = z.strictObject({
   installedReviewCustody: z.optional(z.literal('refused')),
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
   nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
-  intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), presetId: z.optional(z.string()),
-  runProfileId: z.optional(z.nullable(z.string())), runProfileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
+  intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),
+  profileId: z.optional(z.nullable(z.string())), profileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
   backendTarget: BackendTargetRefSchema, backendId: z.string().check(z.minLength(1)), instructions: z.string(),
   intentInput: z.optional(z.unknown()), display: z.optional(ExecutionRunDisplaySchema),
   permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
@@ -106,7 +89,6 @@ const RetainedRunStateBodySchema = z.strictObject({
     transcript: z.strictObject({ persistenceMode: z.enum(['ephemeral', 'persistent']), epoch: z.number().check(z.int(), z.nonnegative()) }),
   })),
 });
-const RetainedRunStateSchema = z.pipe(z.transform(readRetainedRunStateRenamedKeys), RetainedRunStateBodySchema);
 
 export const RetainedExecutionRunRecordSchema = z.strictObject({
   ownerPid: z.number().check(z.int(), z.positive()), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),

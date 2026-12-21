@@ -139,7 +139,7 @@ export type SessionLaunchControlMetadata = Readonly<{
     unlistedTools?: 'ask' | 'deny';
     identity?: SessionIdentityAdditions;
     memoryEnabled?: boolean;
-    presetId?: string | null;
+    profileId?: string | null;
     connectedServices: ReturnType<typeof parseSessionConnectedServicesBindingsJson>;
     connectedServicesUpdatedAt: number | null;
     connectedServiceMaterializationIdentity: ReturnType<typeof parseSessionConnectedServiceMaterializationIdentityJson>;
@@ -167,7 +167,7 @@ export function captureSessionLaunchControlMetadata(params: Readonly<{
         return typeof value === 'string' && value.trim().length > 0 ? value : null;
     };
 
-    const presetIdRaw = read('HAPPIER_SESSION_PROFILE_ID');
+    const profileIdRaw = read('HAPPIER_SESSION_PROFILE_ID');
     const identityRaw = read('HAPPIER_SESSION_INITIAL_IDENTITY_JSON');
     const memoryEnabledRaw = read('HAPPIER_SESSION_INITIAL_MEMORY_ENABLED');
     const toolPolicyRaw = read('HAPPIER_SESSION_TOOL_POLICY_JSON');
@@ -185,7 +185,7 @@ export function captureSessionLaunchControlMetadata(params: Readonly<{
         ...toolPolicy,
         ...(identity !== undefined ? { identity } : {}),
         ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
-        ...(presetIdRaw !== undefined ? { presetId: presetIdRaw.trim() || null } : {}),
+        ...(profileIdRaw !== undefined ? { profileId: profileIdRaw.trim() || null } : {}),
         connectedServices: parseSessionConnectedServicesBindingsJson(
             readNonEmpty(HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY),
         ),
@@ -308,7 +308,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
         version: packageJson.version,
         os: os.platform(),
         ...(opts.terminalRuntime ? { terminal: buildTerminalMetadataFromRuntimeFlags(opts.terminalRuntime) } : {}),
-        ...('presetId' in launchControlMetadata ? { presetId: launchControlMetadata.presetId } : {}),
+        ...('profileId' in launchControlMetadata ? { profileId: launchControlMetadata.profileId } : {}),
         homeDir: resolveHomeDirFromEnvironment(),
         happyHomeDir: configuration.happyHomeDir,
         happyLibDir: projectPath(),

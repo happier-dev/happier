@@ -58,7 +58,7 @@ describe('AI launch profile UI collection', () => {
     });
     it('hydrates Settings references and shared profiles from readable Artifact bodies without disclosing locked rows', () => {
         const artifact = { id: 'published', isDecrypted: true as const, title: 'Slim',
-            header: { title: 'Slim', kind: 'launch-profile.v1', presetId: 'slim', name: 'Slim' },
+            header: { title: 'Slim', kind: 'launch-profile.v1', profileId: 'slim', name: 'Slim' },
             body: JSON.stringify({ kind: 'launch-profile.v1', profile: { ...slim, envVarRequirements: [{ name: 'TOKEN', required: true }] } }),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const raw = [{ artifactId: 'published' }];

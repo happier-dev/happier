@@ -379,11 +379,11 @@ describe('real Machine re-pair after Account recovery rotation', () => {
 
     const now = Date.now();
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Profile after Account rotation', createdAt: now, updatedAt: now });
-    const write = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.create'].parse(await fixture.invoke('session_presets.create', {
+    const write = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await fixture.invoke('launch_profiles.create', {
       profile, expectedRevision: 'absent',
     }));
     expect(write).toMatchObject({ status: 'updated', id: profile.id });
-    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].parse(await fixture.invoke('session_presets.read', { id: profile.id })))
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(await fixture.invoke('launch_profiles.read', { id: profile.id })))
       .toMatchObject({ status: 'present', profile: { id: profile.id, name: profile.name } });
   });
 

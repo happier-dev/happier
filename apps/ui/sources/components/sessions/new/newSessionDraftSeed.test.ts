@@ -41,7 +41,7 @@ describe('applyNewSessionDraftSeedV1', () => {
         const seeded = applyNewSessionDraftSeedV1({
             seed: {
                 prompt: { text: 'Repair the failing check', mode: 'replace' },
-                presetId: 'profile-review',
+                profileId: 'profile-review',
                 placement: {
                     kind: 'exactTarget',
                     serverId: 'server-b',

@@ -14,8 +14,8 @@ describe('Plugin Event Automation filter builder', () => {
             ])).toEqual({ valid: false, filter: null });
         }
         expect(readPluginEventAutomationFilterDraft([
-            { id: 'profile', field: '/presetId', op: 'eq', valueText: 'null' },
-        ])).toEqual({ valid: true, filter: { v: 1, all: [{ op: 'eq', field: '/presetId', value: null }] } });
+            { id: 'profile', field: '/launchProfileId', op: 'eq', valueText: 'null' },
+        ])).toEqual({ valid: true, filter: { v: 1, all: [{ op: 'eq', field: '/launchProfileId', value: null }] } });
     });
     it('constructs the one Protocol filter grammar from bounded scalar clause controls', () => {
         expect(readPluginEventAutomationFilterDraft([

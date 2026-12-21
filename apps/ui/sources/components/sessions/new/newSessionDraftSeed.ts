@@ -97,7 +97,7 @@ export type NewSessionDraftSeedV1 = Readonly<{
     origin?: PluginUiNewSessionSeedOriginV1;
     spaceMembership?: NewSessionDraft['spaceMembership'];
     prompt?: NewSessionDraftPromptSeedV1;
-    presetId?: string;
+    profileId?: string;
     agentTarget?: NonNullable<NewSessionDraft['agentTarget']>;
     modelSelection?: NewSessionTeamModelSeed['modelSelection'];
     permissionMode?: NewSessionDraft['permissionMode'];
@@ -141,7 +141,7 @@ export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1)
         || seed.initialSessionFacts !== undefined
         || seed.promptStack !== undefined
         || normalizedNonEmpty(seed.prompt?.text) !== null
-        || normalizedNonEmpty(seed.presetId) !== null
+        || normalizedNonEmpty(seed.profileId) !== null
         || seed.agentTarget !== undefined
         || seed.modelSelection !== undefined
         || seed.permissionMode !== undefined
@@ -191,7 +191,7 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
     // A seed's prompt keeps its trailing space: it ends where the person continues typing.
     const seededPrompt = input.seed.prompt?.text ?? '';
     const promptText = seededPrompt.trim().length > 0 ? seededPrompt.trimStart() : null;
-    const presetId = normalizedNonEmpty(input.seed.presetId);
+    const profileId = normalizedNonEmpty(input.seed.profileId);
     const placement = input.seed.placement;
     const exactTarget = placement?.kind === 'exactTarget'
         ? { serverId: placement.serverId, machineId: placement.machineId }
@@ -220,7 +220,7 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
                     ? joinDraftInput(base.input, promptText)
                     : promptText,
             }),
-        ...(presetId === null ? {} : { selectedProfileId: presetId }),
+        ...(profileId === null ? {} : { selectedProfileId: profileId }),
         ...(input.seed.agentTarget === undefined ? {} : { agentTarget: input.seed.agentTarget }),
         ...(input.seed.modelSelection === undefined ? {} : { modelSelection: input.seed.modelSelection }),
         ...(input.seed.permissionMode === undefined ? {} : {

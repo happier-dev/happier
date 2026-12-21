@@ -212,8 +212,8 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
   const execute = useProfileActionExecute(options);
   return React.useCallback(async input => {
     const { promptStack: _retainedStack, skillSeeds: _retainedSkills, ...profile } = input.profile;
-    return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.save'].parse(
-      await execute({ actionId: 'session_presets.save', input: { id: profile.id, profile,
+    return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(
+      await execute({ actionId: 'launch_profiles.save', input: { id: profile.id, profile,
         expectedRevision: input.expectedRevision ?? input.profile.profileRecordRevision ?? 'absent',
         ...(input.secretBindings ? { secretBindings: { ...input.secretBindings } } : {}),
         ...(input.legacyCloneSource ? { legacyCloneSource: input.legacyCloneSource } : {}),
@@ -245,8 +245,8 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
     const after = new Set(next);
     for (const id of new Set([...before, ...after])) {
       if (before.has(id) === after.has(id)) continue;
-      const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.favorite.set'].parse(
-        await execute({ actionId: 'session_presets.favorite.set', input: { id, favorite: after.has(id) } }));
+      const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.favorite.set'].parse(
+        await execute({ actionId: 'launch_profiles.favorite.set', input: { id, favorite: after.has(id) } }));
       if (result.status !== 'updated') throw new Error(result.status === 'conflict' ? 'profile_revision_conflict' : result.reason);
     }
   }, [execute, favorites]);
@@ -258,8 +258,8 @@ export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions
   const execute = useProfileActionExecute(options);
   return React.useCallback(async (profileId: string, expectedRevision?: number, operation?: Pick<UiActionOperation, 'confirmed'>) => {
     if (expectedRevision === undefined) throw new Error('profile_review_unavailable');
-    const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.delete'].parse(
-      await execute({ actionId: 'session_presets.delete', input: { id: profileId, expectedRevision } }, operation));
+    const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
+      await execute({ actionId: 'launch_profiles.delete', input: { id: profileId, expectedRevision } }, operation));
     requireUpdatedProfileOperation(result);
     return result;
   }, [execute]);

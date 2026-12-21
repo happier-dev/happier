@@ -17,7 +17,6 @@ import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessi
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -116,7 +115,6 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           cwd: fixture.directory,
           scope: 'repository',
           instructions: 'Review this repository.',
-          presetId: DEFAULT_SESSION_PRESET_ID,
           reviewRound: { reviewId: 'attached-clawpatch-review', roundOrdinal: 1 },
           reviewers: [{ kind: 'engine', engineId: 'clawpatch', ...(explicitRunner ? { runnerAgentTarget } : {}), connectedServices: null,
             modelSelection: { agentTargetKey: resolveBackendTargetKeyV2(explicitRunner ? runnerAgentTarget
@@ -130,8 +128,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         const { runId } = payload.results[0].result;
         try {
           await bridge.waitForTerminal(runId);
-          expect(bridge.getPublic(runId), JSON.stringify({ run: bridge.getPublic(runId), daemon: fixture.daemonObservations })).toMatchObject({ status: 'succeeded', intent: 'review', presetId: DEFAULT_SESSION_PRESET_ID,
-            runProfileId: `${CLAWPATCH_PLUGIN.manifest.id}/review` });
+          expect(bridge.getPublic(runId), JSON.stringify({ run: bridge.getPublic(runId), daemon: fixture.daemonObservations })).toMatchObject({ status: 'succeeded', intent: 'review', profileId: `${CLAWPATCH_PLUGIN.manifest.id}/review` });
           expect(fixture.daemonObservations).toEqual(expect.arrayContaining([
             expect.objectContaining({ operation: 'execution_run.snapshot.acquire_v1', status: 200 }),
             expect.objectContaining({ operation: 'execution_run.review_scm_scope.resolve_v1', status: 200 }),
@@ -153,7 +150,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const request = { intent: 'review' as const, retentionPolicy: 'resumable' as const,
         intentInput: { engines: { [agentId]: { effort: 'invalid' } } } };
       // Explicit selection reaches profile validation before generic Review scope preparation.
-      await expect(fixture.start({ ...request, runProfileId: `${profile.pluginId}/memory`, runProfileSourceCustody: sourceCustody }))
+      await expect(fixture.start({ ...request, profileId: `${profile.pluginId}/memory`, profileSourceCustody: sourceCustody }))
         .rejects.toMatchObject({ code: 'execution_run_profile_options_invalid' });
       await expect(fixture.start(request))
         .rejects.toMatchObject({ code: 'execution_run_profile_options_invalid' });
@@ -431,7 +428,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const current = profile?.pluginId
         ? fixture.admittedRuntime.registry.pluginFinalPolicyCurrentRuntimesById?.get(profile.pluginId) : null;
       if (!current?.applied) throw new Error('Missing admitted profile custody');
-      const selection = { intent: 'memory_hints' as const, runProfileId: `${profile!.pluginId}/memory`, runProfileSourceCustody: current.sourceCustody };
+      const selection = { intent: 'memory_hints' as const, profileId: `${profile!.pluginId}/memory`, profileSourceCustody: current.sourceCustody };
       const started = await fixture.start({ ...selection, instructions: 'Recall this repository.',
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' });
       await native.waitForInputs(1);

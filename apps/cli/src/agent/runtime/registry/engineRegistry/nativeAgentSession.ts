@@ -1,4 +1,3 @@
-import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { createNativeAgentInputRequest, isNativeAgentTurnTerminal, isProviderAttachTerminalHost, matchesNativeAgentInput } from '@happier-dev/agents';
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
@@ -5955,7 +5954,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     },
                     accountSettings: hostRuntimeParams.accountSettings ?? {},
                     get agentEnvironment() { return hostRuntimeParams.agentEnvironment; },
-                    profileId: readSessionPresetIdFromMetadata(hostRuntimeParams.metadata) ?? null,
+                    profileId: typeof hostRuntimeParams.metadata.profileId === 'string'
+                        ? hostRuntimeParams.metadata.profileId
+                        : null,
                     promptPlan: hostRuntimeParams.resolveFreshSessionSystemPrompt,
                     sessionMachineId: hostRuntimeParams.machineId,
                     memoryRecallGuidanceEnabled: hostRuntimeParams.memoryRecallGuidanceEnabled,

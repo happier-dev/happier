@@ -207,13 +207,13 @@ it('registers every declared Action before approval defaults read the catalog', 
 
 describe('Profile entity operation parity', () => {
   it('admits typed row edits and requires consent for deletion and secret selection', () => {
-    const edit = listActionSpecs().find((spec) => spec.id === 'session_presets.save');
+    const edit = listActionSpecs().find((spec) => spec.id === 'launch_profiles.save');
     expect(edit).toBeDefined();
     expect(edit?.inputSchema.safeParse({ id: 'profile-a', expectedRevision: 4,
       profile: { v: 2, id: 'profile-a', name: 'Edited', createdAt: 1, updatedAt: 2 } }).success).toBe(true);
     expect(edit?.inputSchema.safeParse({ operation: 'save', payload: {} }).success).toBe(false);
-    expect(listActionSpecs().find((spec) => spec.id === 'session_presets.delete')?.safety).toBe('danger');
-    expect(listActionSpecs().find((spec) => spec.id === 'session_presets.secrets.select')?.safety).toBe('danger');
+    expect(listActionSpecs().find((spec) => spec.id === 'launch_profiles.delete')?.safety).toBe('danger');
+    expect(listActionSpecs().find((spec) => spec.id === 'launch_profiles.secrets.select')?.safety).toBe('danger');
   });
 });
 
@@ -267,11 +267,11 @@ describe('authenticated Home continuation Action catalog', () => {
 
 describe('Work authoring surface parity', () => {
   it('makes every Role intent and profile publication discoverable on MCP with the existing mutation policy', () => {
-    for (const id of [...ROLE_ACTION_IDS_V1, 'session_presets.publish'] as const) {
+    for (const id of [...ROLE_ACTION_IDS_V1, 'launch_profiles.publish'] as const) {
       expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'mcp', requireToolBinding: true }))
         .toMatchObject({ available: true });
     }
-    for (const id of ['roles.create', 'roles.update', 'roles.delete', 'roles.override.set', 'roles.override.reset', 'session_presets.publish'] as const) {
+    for (const id of ['roles.create', 'roles.update', 'roles.delete', 'roles.override.set', 'roles.override.reset', 'launch_profiles.publish'] as const) {
       expect(getActionSpec(id).safety, id).toBe('danger');
     }
   });
@@ -494,7 +494,7 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'artifact.access.grants.remove',
   'notifications.notify_me',
   'plugin.webhook.endpoint.ensure',
-  'session_presets.publish',
+  'launch_profiles.publish',
   'prompt_doc.get',
   'agents.acp.backends.upsert',
   'agents.acp.backends.delete',
@@ -1632,7 +1632,7 @@ describe('Action Spec Registry', () => {
 
   it('exposes ORC-19 profile publication and Settle to agents with canonical approval metadata', () => {
     for (const [actionId, approval] of [
-      ['session_presets.publish', { result: 'required' }],
+      ['launch_profiles.publish', { result: 'required' }],
       ['session.attention.set', { result: 'none' }],
       ['session.read_state.set', { result: 'none' }],
     ] as const) {

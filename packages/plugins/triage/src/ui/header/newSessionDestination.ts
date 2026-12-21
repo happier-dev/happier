@@ -65,13 +65,13 @@ export type TriageNewSessionPreferenceV1 = Readonly<{
 }>;
 
 export type TriageNewSessionPlacementSeedV1 = Readonly<{
-    presetId?: string;
+    profileId?: string;
     checkoutIntent: TriageActionCheckoutResolutionV1;
     placement: TriageActionPlacementV1;
 }>;
 
 export type TriageNewSessionDraftActionContextV1 = Readonly<{
-    presetId?: string;
+    profileId?: string;
     checkoutIntent: TriageActionCheckoutResolutionV1;
 }>;
 
@@ -147,7 +147,7 @@ export function triageNewSessionDraftSeedV1(
         ?? (placement !== undefined && 'checkoutIntent' in placement ? placement : undefined);
     const seed = {
         ...(agentId ? { agentId } : {}),
-        ...(actionSeed?.presetId === undefined ? {} : { presetId: actionSeed.presetId }),
+        ...(actionSeed?.profileId === undefined ? {} : { profileId: actionSeed.profileId }),
         ...(actionSeed === undefined ? {} : { checkoutIntent: actionSeed.checkoutIntent }),
         ...(directory ? { directory } : {}),
         ...(pinnedDirectory || resolved?.directoryIntent === undefined ? {} : { directoryIntent: resolved.directoryIntent }),
@@ -197,7 +197,7 @@ export function projectTriageNewSessionDestinationV1(input: Readonly<{
      * implies — agent, model, permission, persistence, environment, coding
      * prompt — is resolved there, never here.
      */
-    presetId?: string;
+    profileId?: string;
     /** Initial source recommendation; an explicit settled choice takes precedence. */
     permissionMode?: ReturnType<typeof SessionServerStartSpawnDraftV1Schema.parse>['permissionMode'];
     /** Exact selected-PR facts, supplied only for the pull-request mode. */
@@ -238,8 +238,8 @@ export function projectTriageNewSessionDestinationV1(input: Readonly<{
     const spawn = {
         ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
         ...settledSpawn,
-        ...(settledSpawn.presetId === undefined && input.presetId !== undefined
-            ? { presetId: input.presetId }
+        ...(settledSpawn.profileId === undefined && input.profileId !== undefined
+            ? { profileId: input.profileId }
             : {}),
     };
 

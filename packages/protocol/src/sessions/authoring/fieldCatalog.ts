@@ -383,8 +383,8 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     defaultSurface: 'hidden',
     defaultEditabilityByContext: { newSession: 'editable', liveSession: 'inherited', automationNewSession: 'editable', automationExistingSession: 'inherited' },
   },
-  presetId: {
-    schema: SessionAuthoringSelectionFieldsV1.presetId,
+  profileId: {
+    schema: SessionAuthoringSelectionFieldsV1.profileId,
     description: 'Selected profile id to apply when the authored session starts.',
     storageClass: 'template',
     draftStorage: 'sync',

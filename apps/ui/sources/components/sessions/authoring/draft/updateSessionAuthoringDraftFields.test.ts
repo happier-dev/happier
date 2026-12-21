@@ -18,7 +18,7 @@ const BASE_DRAFT: SessionAuthoringDraft = {
         identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
     },
     transcriptStorage: 'direct',
-    presetId: null,
+    profileId: null,
     environmentVariables: null,
     resumeSessionId: null,
     permissionMode: 'acceptEdits',

@@ -107,13 +107,13 @@ function repositoryEntry(
     });
 }
 
-function action(presetId: string | null) {
+function action(profileId: string | null) {
     return Object.freeze({
         actionId: 'bulk-cancel',
         label: 'Bulk cancel',
         enabled: true,
         appliesTo: ['pullRequest' as const],
-        presetId,
+        profileId,
         workspaceMode: 'reference_only' as const,
         target: {
             kind: 'agent' as const,
@@ -545,7 +545,7 @@ describe('bulk placement ownership', () => {
                     label: 'Ask',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    presetId: null,
+                    profileId: null,
                     workspaceMode: 'reference_only',
                     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
                 },

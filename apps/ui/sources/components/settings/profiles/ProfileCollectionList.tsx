@@ -106,7 +106,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         <CollectionRowSelectionScope store={selectionStore}>
         <CollectionList
             testID="settings.profiles.rail"
-            title={t('settings.profiles')}
+            title={t('settingsFeatures.profiles')}
             // The machine environment and an open draft are collection choices too.
             // Unknown is not zero: a failed first read leaves the count open.
             count={collection.isInitialLoading || collection.isReadFailed ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}

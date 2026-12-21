@@ -10,7 +10,7 @@ describe('Workflow entry-first module loading', () => {
     expect(workflows.WorkflowStepSelectionV1Schema.parse({ connectedServices: null }))
       .toEqual({ connectedServices: null });
     expect(admission.resolveAgentStartBaselineSelectionV1({
-      presetId: undefined, connectedServices: null,
+      profileId: undefined, connectedServices: null,
     }, undefined).connectedServices).toBeNull();
   });
 });

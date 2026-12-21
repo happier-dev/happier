@@ -350,12 +350,12 @@ describe('SessionAuthoringControls', () => {
   });
   it('leaves an unset Profile out of the fields form and retains an authored Profile', async () => {
     const facts = { profilesEnabled: true, profiles: [{ id: 'available-profile', label: 'Release' }] };
-    const { screen } = await renderControls({ presentation: 'fields', fields: ['presetId'], values: baseValues(), facts });
-    expect(screen.findAllByTestId('session-authoring-control-presetId-row')).toHaveLength(0);
+    const { screen } = await renderControls({ presentation: 'fields', fields: ['profileId'], values: baseValues(), facts });
+    expect(screen.findAllByTestId('session-authoring-control-profileId-row')).toHaveLength(0);
     const { SessionAuthoringControls } = await import('./SessionAuthoringControls');
-    await screen.update(<SessionAuthoringControls presentation="fields" fields={['presetId']}
-      values={{ ...baseValues(), presetId: 'retained-profile' }} facts={facts} onChangeField={() => {}} />);
-    expect(screen.findAllByTestId('session-authoring-control-presetId-row').length).toBeGreaterThan(0);
+    await screen.update(<SessionAuthoringControls presentation="fields" fields={['profileId']}
+      values={{ ...baseValues(), profileId: 'retained-profile' }} facts={facts} onChangeField={() => {}} />);
+    expect(screen.findAllByTestId('session-authoring-control-profileId-row').length).toBeGreaterThan(0);
     await screen.unmount();
   });
   it('uses the same honest empty engine summary in chips and fields', async () => {
@@ -445,8 +445,8 @@ describe('SessionAuthoringControls', () => {
     // decision this step has; an "Unavailable" row for it is noise (Step options, DESIGN-ACCEPT-3).
     const { screen } = await renderControls({
       presentation: 'fields',
-      fields: ['windowsTerminalWindowName', 'windowsRemoteSessionConsole', 'capabilitySelection', 'approvalProfileId', 'presetId'],
-      values: { ...baseValues(), presetId: 'retained-profile' },
+      fields: ['windowsTerminalWindowName', 'windowsRemoteSessionConsole', 'capabilitySelection', 'approvalProfileId', 'profileId'],
+      values: { ...baseValues(), profileId: 'retained-profile' },
       facts: { targetIsWindows: false, profilesEnabled: false, profiles: [] },
     });
     expect(screen.findByTestId('session-authoring-control-windowsTerminalWindowName-row')).toBeNull();
@@ -454,7 +454,7 @@ describe('SessionAuthoringControls', () => {
     // A control this host never supplies is not a decision this form has (owner 2026-11-06).
     expect(screen.findByTestId('session-authoring-control-capabilitySelection-row')).toBeNull();
     expect(screen.findByTestId('session-authoring-control-approvalProfileId-row')).toBeNull();
-    expect(screen.findByTestId('session-authoring-control-presetId-unavailable')).toBeTruthy();
+    expect(screen.findByTestId('session-authoring-control-profileId-unavailable')).toBeTruthy();
     await screen.unmount();
   });
 
@@ -465,7 +465,7 @@ describe('SessionAuthoringControls', () => {
     const { screen } = await renderControls({
       presentation: 'chips',
       engineChipBeside: true,
-      fields: ['permissionMode', 'unlistedTools', 'transcriptStorage', 'presetId'],
+      fields: ['permissionMode', 'unlistedTools', 'transcriptStorage', 'profileId'],
       facts: { agentTargets: [directCapableClaude()], profilesEnabled: false, profiles: [] },
     });
     for (const field of ['permissionMode', 'unlistedTools', 'transcriptStorage']) {
@@ -473,49 +473,49 @@ describe('SessionAuthoringControls', () => {
         && typeof node.props?.onPress === 'function');
       expect(chip.findAllByType(Icon).length).toBeGreaterThan(0);
     }
-    expect(screen.findByTestId('session-authoring-control-presetId-unavailable')).toBeNull();
+    expect(screen.findByTestId('session-authoring-control-profileId-unavailable')).toBeNull();
     await screen.unmount();
   });
 
   it('says why the Profile choice is unavailable and what to do about it', async () => {
     // A bare "Unavailable" left the reader guessing whether profiles were off or simply missing.
     const off = await renderControls({
-      fields: ['presetId'],
+      fields: ['profileId'],
       facts: { profilesEnabled: false, profiles: [] },
     });
     expect(
-      off.screen.findByTestId('session-authoring-control-presetId-unavailable')
+      off.screen.findByTestId('session-authoring-control-profileId-unavailable')
         ?.props.children,
     ).toBe('newSession.profileUnavailableTurnedOff');
     await off.screen.unmount();
 
     const none = await renderControls({
-      fields: ['presetId'],
+      fields: ['profileId'],
       facts: { profilesEnabled: true, profiles: [] },
     });
     expect(
       none.screen.findByTestId(
-        'session-authoring-control-presetId-unavailable',
+        'session-authoring-control-profileId-unavailable',
       )?.props.children,
     ).toBe('newSession.profileUnavailableNoneYet');
     await none.screen.unmount();
 
     const failed = await renderControls({
-      fields: ['presetId'],
+      fields: ['profileId'],
       facts: { profilesEnabled: true, profiles: [], profilesUnavailableReason: 'scope-retired' },
     });
-    expect(failed.screen.findByTestId('session-authoring-control-presetId-unavailable')?.props.children)
+    expect(failed.screen.findByTestId('session-authoring-control-profileId-unavailable')?.props.children)
       .toBe('common.unavailable');
     await failed.screen.unmount();
 
     // A profile read that has not answered yet is not "none yet": it reads as loading.
     const loading = await renderControls({
-      fields: ['presetId'],
+      fields: ['profileId'],
       facts: { profilesEnabled: true, profiles: [], profilesLoading: true },
     });
     expect(
       loading.screen.findByTestId(
-        'session-authoring-control-presetId-unavailable',
+        'session-authoring-control-profileId-unavailable',
       )?.props.children,
     ).toBe('common.loading');
     await loading.screen.unmount();

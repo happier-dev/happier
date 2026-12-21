@@ -1052,7 +1052,7 @@ describe('approval field presentation', () => {
     const profile = { v: 2, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2,
       placement: { fixed: { serverId: 'home-a', machineId: 'machine-a' }, directory: '/tmp/checkout-service' } };
     const actionArgs = { id: profile.id, expectedRevision: 'absent', profile };
-    const spec = getActionSpec('session_presets.save');
+    const spec = getActionSpec('launch_profiles.save');
     expect(spec.inputSchema.safeParse(actionArgs).success).toBe(true);
     const observed = spec.projectObservationInput?.(actionArgs);
     expect(JSON.stringify(observed)).not.toContain(profile.name);
@@ -1068,7 +1068,7 @@ describe('approval field presentation', () => {
   });
 
   it('presents supplied operands even when an Action has no form field hints', () => {
-    const presentation = describeApprovalActionFields({ actionId: 'session_presets.favorite.set',
+    const presentation = describeApprovalActionFields({ actionId: 'launch_profiles.favorite.set',
       actionArgs: { id: 'profile-a', favorite: false } });
     expect(presentation.rows).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: 'id', value: 'profile-a' }),
@@ -1078,10 +1078,10 @@ describe('approval field presentation', () => {
 
   it('refuses an approval when its reviewed input cannot be presented', () => {
     const request: ApprovalRequestV2 = { v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
-      createdBy: { surface: 'cli' }, actionId: 'session_presets.save', actionArgs: { id: 'profile-a' }, summary: 'Save profile',
+      createdBy: { surface: 'cli' }, actionId: 'launch_profiles.save', actionArgs: { id: 'profile-a' }, summary: 'Save profile',
       executionOriginV1: { v: 1, authority: 'account_automation', caller: { kind: 'host' }, requestId: 'request-a',
-        surface: 'cli', serverId: 'home', actionId: 'session_presets.save' } };
-    for (const actionId of ['session_presets.save', 'session_presets.enabled.set'] as const) {
+        surface: 'cli', serverId: 'home', actionId: 'launch_profiles.save' } };
+    for (const actionId of ['launch_profiles.save', 'launch_profiles.enabled.set'] as const) {
       expect(resolveApprovalRequestApproveAdmission({ ...request, actionId,
         executionOriginV1: { ...request.executionOriginV1, actionId } }))
         .toMatchObject({ status: 'unavailable', reason: 'context_unavailable' });

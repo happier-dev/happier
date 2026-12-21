@@ -415,7 +415,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const sendPromise = Promise.resolve().then(async () => {
     const resultPrompt = buildExecutionRunResultContractPrompt(args.params.resultContract);
     const profile = args.profileCatalog ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog,
-      run.intent, run.runProfileId, run.runProfileSourceCustody) : resolveExecutionRunIntentProfile(run.intent);
+      run.intent, run.profileId, run.profileSourceCustody) : resolveExecutionRunIntentProfile(run.intent);
     if (localInputId) await profile.onBeforeRetainedInput?.({ start: run, localId: localInputId });
     const initialContext = ctrl2.turnCount === 1 ? profile.buildInitialInputContext?.({ start: run, structuredMeta: run.structuredMeta }) : '';
     const text = [initialContext, args.params.message, resultPrompt].filter(Boolean).join('\n\n');

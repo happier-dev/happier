@@ -81,7 +81,7 @@ describe('parseSessionCreateSpawnOptions', () => {
       'reasoning_effort=xhigh',
       '--config-option',
       'ultracode=true',
-      '--preset',
+      '--profile',
       'codex-profile',
       '--env',
       'FEATURE_FLAG=enabled',
@@ -116,7 +116,7 @@ describe('parseSessionCreateSpawnOptions', () => {
         reasoning_effort: 'xhigh',
         ultracode: true,
       },
-      presetId: 'codex-profile',
+      profileId: 'codex-profile',
       environmentVariables: {
         FEATURE_FLAG: 'enabled',
         EMPTY_VALUE: '',
@@ -236,12 +236,12 @@ describe('parseSessionCreateSpawnOptions', () => {
     ])).toThrow('Choose only one connected-services auth option');
   });
 
-  it('accepts --preset as the Session preset selection', () => {
+  it('accepts --launch-profile as the canonical launch-profile spelling', () => {
     expect(parseSessionCreateSpawnOptions([
       'create',
       '--backend', 'agent:happier.agent.codex/codex',
-      '--preset', 'work',
-    ]).spawnRequest).toMatchObject({ presetId: 'work' });
+      '--launch-profile', 'work',
+    ]).spawnRequest).toMatchObject({ profileId: 'work' });
   });
 
   it.each([

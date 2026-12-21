@@ -146,7 +146,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                     selectedMachineId: context?.machineId ?? null,
                     capabilityServerId: context?.serverId ?? '', cwd: context?.directory ?? null,
                     ...('connectedServices' in latest.current.values ? { connectedServices: latest.current.values.connectedServices } : {}),
-                    selectedProfileId: latest.current.values.presetId,
+                    selectedProfileId: latest.current.values.profileId,
                     runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
                     settings, selection: readSelection(),
                 }} />,

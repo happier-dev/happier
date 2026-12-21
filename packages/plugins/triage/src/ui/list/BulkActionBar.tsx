@@ -421,12 +421,12 @@ const UNAVAILABLE_COPY: Readonly<Record<
   // prompt ONCE for the whole selection, so a broken reference stops everything
   // before a single Session exists — which is the point of resolving first.
   profileMissing: {
-    key: 'plugins.triage.surface.bulk.presetMissing',
-    fallback: 'This action\u2019s session preset no longer exists, so nothing was started. Pick another one in Configure actions.',
+    key: 'plugins.triage.surface.bulk.profileMissing',
+    fallback: 'This action\u2019s launch profile no longer exists, so nothing was started. Pick another one in Configure actions.',
   },
   profileUnavailable: {
-    key: 'plugins.triage.surface.bulk.presetUnavailable',
-    fallback: 'Happier could not read your session presets, so nothing was started. Try again in a moment.',
+    key: 'plugins.triage.surface.bulk.profileUnavailable',
+    fallback: 'Happier could not read your launch profiles, so nothing was started. Try again in a moment.',
   },
   promptMissing: {
     key: 'plugins.triage.surface.bulk.promptMissing',

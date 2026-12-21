@@ -33,7 +33,7 @@ export type SessionCreateSpawnRequest = Readonly<{
   agentModeId?: string;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   configOptions?: Readonly<Record<string, SpawnConfigOptionValue>>;
-  presetId?: string;
+  profileId?: string;
   environmentVariables?: Readonly<Record<string, string>>;
   connectedServices?: ConnectedServiceBindingsV2;
   capabilitySelection?: SessionCapabilitySelectionV1;
@@ -197,7 +197,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     booleanFlags: ['--json', '--wait', '--follow', '--jsonl', '--resume-spawn-attempt'],
     valueFlags: [
       '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
-      '--provider-connection', '--permission-mode', '--mode', '--preset',
+      '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage', '--timeout',
       '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
       '--connected-services', '--auth-json', '--connected-services-json', '--mcp-selection-json',
@@ -207,7 +207,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     maxPositionals: 1,
     inlineValueFlags: [
       '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
-      '--provider-connection', '--permission-mode', '--mode', '--preset',
+      '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage', '--timeout',
       '--reasoning-effort', '--config-overrides-json', '--auth', '--connected-services', '--auth-json',
       '--connected-services-json', '--mcp-selection-json', '--terminal-json',
@@ -221,7 +221,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     startIndex: 1,
     valueFlags: [
       '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
-      '--provider-connection', '--permission-mode', '--mode', '--preset',
+      '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage',
       '--timeout',
       '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
@@ -249,7 +249,12 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
   }
   const permissionMode = (readFlagValue(argv, '--permission-mode') ?? '').trim();
   const agentModeId = (readFlagValue(argv, '--mode') ?? '').trim();
-  const presetId = (readFlagValue(argv, '--preset') ?? '').trim();
+  const launchProfileId = readFlagValue(argv, '--launch-profile');
+  const legacyProfileId = readFlagValue(argv, '--profile');
+  if (launchProfileId !== null && legacyProfileId !== null) {
+    throw invalidCommandArguments('Choose only one of --launch-profile or --profile.');
+  }
+  const profileId = (launchProfileId ?? legacyProfileId ?? '').trim();
   const serverId = (readFlagValue(argv, '--server-id') ?? '').trim();
   // Request identities reuse the Protocol-owned opaque identifier schema at
   // this sole validation point: 1-128 code units, Unicode allowed, no local
@@ -327,7 +332,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       ...(agentModeId ? { agentModeId } : {}),
       ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
       ...(configOptions ? { configOptions } : {}),
-      ...(presetId ? { presetId } : {}),
+      ...(profileId ? { profileId } : {}),
       ...(environmentVariables ? { environmentVariables } : {}),
       ...(connectedServices ? { connectedServices } : {}),
       ...(capabilitySelection ? { capabilitySelection } : {}),

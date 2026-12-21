@@ -90,12 +90,12 @@ function resolveReviewProfileFacts(
   agentId: string,
   catalog?: ExecutionRunProfileContributionCatalog,
   selection?: ReviewEngineProfileSelection,
-): Pick<ReviewEngineListItem, 'retentionPolicy' | 'runProfileId' | 'runProfileSourceCustody' | 'costConsent'> & {
+): Pick<ReviewEngineListItem, 'retentionPolicy' | 'profileId' | 'profileSourceCustody' | 'costConsent'> & {
   reviewScopes: ReviewEngineScope[];
   capabilities: Pick<ReviewEngineListItem['capabilities'], 'sessionTranscript' | 'savedReviewImport'>;
 } {
   const selected = catalog ? resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId, ...selection }) : null;
-  const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.runProfileId) : null;
+  const profile = selected && catalog ? resolveExecutionRunProfileContributionDescriptor(catalog, selected.profileId) : null;
   const costConsent = readReviewProfileCostConsent(profile);
   const declaredScopes = profile?.metadata?.reviewScopes;
   const reviewScopes = Array.isArray(declaredScopes)
@@ -107,8 +107,8 @@ function resolveReviewProfileFacts(
       sessionTranscript: profile?.metadata?.reviewInstructionsInput !== 'unsupported',
       ...(profile?.metadata?.savedReviewImport === true ? { savedReviewImport: true } : {}),
     },
-    ...(selected ? { runProfileId: selected.runProfileId,
-      ...(selected.runProfileSourceCustody ? { runProfileSourceCustody: selected.runProfileSourceCustody } : {}) } : {}) };
+    ...(selected ? { profileId: selected.profileId,
+      ...(selected.profileSourceCustody ? { profileSourceCustody: selected.profileSourceCustody } : {}) } : {}) };
 }
 
 /** Shared selector; contributed behavior comes only from the selected catalog profile. */
@@ -265,8 +265,8 @@ export async function buildReviewEngineInventory(
         available: false,
         capabilities: { structuredNarration: false },
         unavailableCode: error.code,
-        runProfileId: selection.runProfileId,
-        ...(selection.runProfileSourceCustody ? { runProfileSourceCustody: selection.runProfileSourceCustody } : {}),
+        profileId: selection.profileId,
+        ...(selection.profileSourceCustody ? { profileSourceCustody: selection.profileSourceCustody } : {}),
       }];
     }
   });

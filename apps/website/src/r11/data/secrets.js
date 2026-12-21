@@ -90,7 +90,7 @@ const SAVED_SHEET = sheet('Stripe live key', 'Saved secret · end-to-end encrypt
   ${auiGroup({ title: 'Value', rows: [auiRow({ g: 'key', title: auiMasked(14), sub: 'Hidden · revealing asks first', right: auiBtn('Replace') })] })}
   ${auiGroup({ title: 'Used by', desc: 'The next launch or deploy picks up a replaced value.', rows: [
     auiRow({ g: 'globe', title: 'Production API', sub: 'Deploy · as STRIPE_SECRET_KEY', chev: true }),
-    auiRow({ g: 'sliders', title: 'web · staging', sub: 'Session preset · as STRIPE_KEY', chev: true }),
+    auiRow({ g: 'sliders', title: 'web · staging', sub: 'Launch profile · as STRIPE_KEY', chev: true }),
     auiRow({ g: 'lock', title: 'Credential prompts', sub: 'Offered when an agent asks for a Stripe key', chev: true }),
   ] })}
   ${auiGroup({ title: 'Stored', rows: [auiRow({ title: 'Where it is kept', right: auiSeg(['End-to-end encrypted', 'Home-managed'], 0) })] })}`);
@@ -545,7 +545,7 @@ export default {
           icon: 'key',
           href: '#saved-secrets',
           title: 'Save a key once, use it everywhere',
-          text: 'Session presets, deploys and model sources read the same saved secret, and a replaced value reaches each of them on its next run.',
+          text: 'Launch profiles, deploys and model sources read the same saved secret, and a replaced value reaches each of them on its next run.',
         },
         {
           icon: 'devices',
@@ -593,7 +593,7 @@ export default {
             'Hidden values always show the same number of dots, so even the length stays private',
             'Share it with a teammate only when they truly need the value',
           ],
-          pic: { html: SAVED_SHEET, ar: 0.98, w: 480, alt: 'A saved Stripe live key: the hidden value with Replace, used by the Production API deploy, the web staging Session preset and credential prompts, and stored end to end encrypted.' },
+          pic: { html: SAVED_SHEET, ar: 0.98, w: 480, alt: 'A saved Stripe live key: the hidden value with Replace, used by the Production API deploy, the web staging launch profile and credential prompts, and stored end to end encrypted.' },
         },
         {
           id: 'masked-approvals',
@@ -810,7 +810,7 @@ export default {
         {
           icon: 'rocket',
           title: 'Missing keys caught before launch',
-          text: 'Before a Session preset starts, Happier checks the machine has the values it needs and offers a saved secret in one tap.',
+          text: 'Before a launch profile starts, Happier checks the machine has the values it needs and offers a saved secret in one tap.',
         },
         {
           icon: 'file',

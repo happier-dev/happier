@@ -16,7 +16,7 @@ export const ProfileSettingsLayout = React.memo(function ProfileSettingsLayout()
     const useProfiles = useSetting('useProfiles');
     return (
         <SettingsCollectionLayout
-            navigator="session-presets"
+            navigator="profiles"
             rootPathname={PROFILES_COLLECTION_ROOT}
             resolveChildRoute={resolveProfilesChildRoute}
             rail={useProfiles ? <ProfileCollectionRail /> : null}

@@ -7936,7 +7936,7 @@ rechecks the document key, live access and canonical
 current envelope, never the owner's envelope to a grantee. Missing or rotated
 recipient keys leave content unavailable, and the existing document encryption
 transition invalidates old recipient envelopes. The development UI and CLI use
-the same Artifact access Action owner and workflow, role and Session preset kind
+the same Artifact access Action owner and workflow, role and Launch Profile kind
 adapters. The UI's captured Account context supplies the grant HTTP transport;
 its Artifact sync opener runs recipient preparation on encrypted grant-aware
 opens and after grant list/set/remove. Plain documents do no recipient-key work.
@@ -9521,9 +9521,9 @@ Existing work-state and
 headline fields keep their flat domain shape; role snapshots gain no flat alias
 and never enter the recipient-safe shared projection.
 
-Role source documents and published Session presets use the existing Artifact
+Role source documents and published launch profiles use the existing Artifact
 encryption and grant owners. Sharing a role does not disclose its referenced
-profile or Saved Secrets. The Session preset publisher rejects inline non-empty
+profile or Saved Secrets. The launch-profile publisher rejects inline non-empty
 environment values (including values not marked secret), publishes the value-free
 definition, then updates the private profile record with the Artifact reference.
 Private secret bindings remain on that record. Send a copy is an explicit client

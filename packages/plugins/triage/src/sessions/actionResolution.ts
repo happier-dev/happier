@@ -56,7 +56,7 @@ export async function readTriageActionPlacementV1(
  * The two references a configured Triage action carries, resolved through the
  * host Actions that own them.
  *
- * `presetId` names a `LaunchProfileV2` and `promptInvocationId` names a
+ * `profileId` names a `LaunchProfileV2` and `promptInvocationId` names a
  * `PromptInvocationEntryV1`. Both belong to Account-owned catalogs Triage does
  * not hold, and both are resolved AT PRESS TIME rather than copied into the
  * Triage record: editing the prompt in the Library, or the placement preference
@@ -127,21 +127,21 @@ function readNonEmptyString(value: unknown): string | null {
 export type TriageActionProfileReadV1 =
     | Readonly<{
         status: 'read';
-        presetId: string;
+        profileId: string;
         preferences: TriageActionProfilePreferencesV1;
         /** The profile's preferred agent in the host's own local-id vocabulary. */
         preferredAgentTargetKey?: string;
     }>
     /** The catalog answered and holds no profile with that id. */
-    | Readonly<{ status: 'unknownProfile'; presetId: string }>
+    | Readonly<{ status: 'unknownProfile'; profileId: string }>
     /** The answer was partial, so this id may be outside its visible rows. */
     | Readonly<{
         status: 'notVisible';
-        presetId: string;
+        profileId: string;
         reason: 'truncated' | 'unreadable';
     }>
     /** Nothing answered. Deliberately distinct from "the profile is gone". */
-    | Readonly<{ status: 'unavailable'; presetId: string; failure?: TriageNewSessionFailureV1 }>;
+    | Readonly<{ status: 'unavailable'; profileId: string; failure?: TriageNewSessionFailureV1 }>;
 
 /**
  * One Launch Profile as the editor offers it.
@@ -224,22 +224,22 @@ export async function readTriageLaunchProfilesV1(
 
 export async function readTriageActionProfileV1(
     host: TriageActionResolutionHostV1,
-    presetId: string,
+    profileId: string,
     options?: PluginCancellationOptions,
 ): Promise<TriageActionProfileReadV1> {
     const answer = await readTriageLaunchProfileItemsV1(host, options);
-    if (answer.status === 'unavailable') return { ...answer, presetId };
+    if (answer.status === 'unavailable') return { ...answer, profileId };
 
     const match = answer.items.find(
-        (item) => isRecord(item) && readNonEmptyString(item.id) === presetId,
+        (item) => isRecord(item) && readNonEmptyString(item.id) === profileId,
     );
     // Absence from a bounded or unreadable answer is not absence from the
     // account. Keep the reason typed so the editor can distinguish "not sent"
     // from "written by a newer schema" and neither becomes deletion.
     if (!isRecord(match)) {
         return answer.coverage === 'complete'
-            ? { status: 'unknownProfile', presetId }
-            : { status: 'notVisible', presetId, reason: answer.coverage };
+            ? { status: 'unknownProfile', profileId }
+            : { status: 'notVisible', profileId, reason: answer.coverage };
     }
 
     const placement = ProtocolLaunchProfilePlacementPreferenceV1Schema.safeParse(match.placement);
@@ -247,7 +247,7 @@ export async function readTriageActionProfileV1(
     const preferredAgentTargetKey = readNonEmptyString(match.preferredAgentTargetKey);
     return {
         status: 'read',
-        presetId,
+        profileId,
         preferences: {
             ...(placement.success ? { placement: placement.data } : {}),
             ...(checkout.success ? { checkout: checkout.data } : {}),
@@ -452,7 +452,7 @@ export type TriageActionReferencesV1 =
 export async function resolveTriageActionReferencesV1(
     host: TriageActionResolutionHostV1,
     action: Readonly<{
-        presetId: string | null;
+        profileId: string | null;
         target: Readonly<{
             promptInvocationId: string | null;
             promptArgsText?: string;
@@ -462,9 +462,9 @@ export async function resolveTriageActionReferencesV1(
 ): Promise<TriageActionReferencesV1> {
     const invocationId = action.target.promptInvocationId;
     const [profile, prompt] = await Promise.all([
-        action.presetId === null
+        action.profileId === null
             ? Promise.resolve(null)
-            : readTriageActionProfileV1(host, action.presetId, options),
+            : readTriageActionProfileV1(host, action.profileId, options),
         invocationId === null
             ? Promise.resolve(null)
             : readTriageActionPromptV1(
@@ -479,14 +479,14 @@ export async function resolveTriageActionReferencesV1(
             return {
                 status: 'referenceNotVisible',
                 reference: 'profile',
-                id: profile.presetId,
+                id: profile.profileId,
                 reason: profile.reason,
             };
         }
         return {
             status: profile.status === 'unknownProfile' ? 'referenceMissing' : 'referenceUnavailable',
             reference: 'profile',
-            id: profile.presetId,
+            id: profile.profileId,
             ...(profile.status === 'unavailable' && profile.failure !== undefined ? { failure: profile.failure } : {}),
         };
     }

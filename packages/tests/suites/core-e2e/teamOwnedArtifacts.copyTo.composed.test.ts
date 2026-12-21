@@ -47,8 +47,8 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         return result.result;
     }
 
-    async function readPreset(account: Account, id: string, actionId: ActionId = 'session_presets.read') {
-        return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].parse(await reviewed(account, actionId, { id }));
+    async function readPreset(account: Account, id: string, actionId: ActionId = 'launch_profiles.read') {
+        return PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(await reviewed(account, actionId, { id }));
     }
 
     function prepareCopy(source: Awaited<ReturnType<typeof readPreset>>, newProfileId: string, name: string, now: number) {
@@ -80,14 +80,14 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
     it('saves a personal copy at a new identity and reopens the unchanged original', async () => {
         const now = Date.now();
         const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Release notes', createdAt: now, updatedAt: now });
-        const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.create'].parse(await reviewed(author,
-            'session_presets.create', { profile, expectedRevision: 'absent' }));
+        const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(await reviewed(author,
+            'launch_profiles.create', { profile, expectedRevision: 'absent' }));
         if (created.status !== 'updated') throw new Error(`Personal Preset creation settled ${created.status}`);
         const before = await readPreset(author, profile.id);
         expect(before).toMatchObject({ status: 'present', profile: { id: profile.id, name: profile.name } });
         const newProfileId = randomUUID();
         const draft = prepareCopy(before, newProfileId, 'Release notes copy', now);
-        expect(await reviewed(author, 'session_presets.duplicate', { id: profile.id, expectedRevision: created.revision,
+        expect(await reviewed(author, 'launch_profiles.duplicate', { id: profile.id, expectedRevision: created.revision,
             newProfileId, name: 'Release notes copy', now })).toMatchObject({ status: 'updated', id: newProfileId });
         expect(await readPreset(author, newProfileId)).toMatchObject({ status: 'present', profile: draft });
         expect(await readPreset(author, profile.id)).toEqual(before);
@@ -182,7 +182,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         if (birth.type !== 'success') throw new Error(`The copied Preset start settled ${birth.type}`);
         const metadata = await reader.readSessionMetadata(birth.sessionId);
         expect(metadata).toMatchObject({ machineId: machine.target.machineId });
-        expect(readSessionCreationCorrespondence(metadata)?.recipe.presetId).toBe(draft.id);
+        expect(readSessionCreationCorrespondence(metadata)?.recipe.profileId).toBe(draft.id);
     });
 
     it.fails('admits only a destination-readable Role when making another Crew and lets a member start it (Team U3 and Presets and Crews U3/U12)', async () => {

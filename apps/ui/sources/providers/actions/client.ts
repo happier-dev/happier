@@ -371,11 +371,11 @@ export const prepareLegacyProfileMigrationSource: ProviderActionMethod<'prepareL
 );
 // The Profile family already owns conversion. These adapters consume it instead of duplicating it.
 export const previewLegacyProfileMigration: ProviderActionMethod<'previewLegacyProfileMigration'> = (input, approval) => invoke(
-    'session_presets.legacy.preview', input.request, DaemonProviderProfileMigrationPreviewResponseV1Schema, input, approval,
+    'launch_profiles.legacy.preview', input.request, DaemonProviderProfileMigrationPreviewResponseV1Schema, input, approval,
 );
 export const confirmLegacyProfileMigration: ProviderActionMethod<'confirmLegacyProfileMigration'> = (input, approval) => invoke(
-    'session_presets.legacy.convert', input.request, DaemonProviderProfileMigrationConfirmResponseV1Schema, input, approval,
+    'launch_profiles.legacy.convert', input.request, DaemonProviderProfileMigrationConfirmResponseV1Schema, input, approval,
 );
 export const confirmLegacyProfileMigrationConflict: ProviderActionMethod<'confirmLegacyProfileMigrationConflict'> = (input, approval) => invoke(
-    'session_presets.legacy.resolve_conflict', input.request, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema, input, approval,
+    'launch_profiles.legacy.resolve_conflict', input.request, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema, input, approval,
 );

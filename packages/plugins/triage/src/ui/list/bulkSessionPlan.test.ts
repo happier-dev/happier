@@ -27,7 +27,7 @@ const ISSUE_ACTION: TriageActionV1 = Object.freeze({
     label: 'Ask about issue',
     enabled: true,
     appliesTo: ['issue'],
-    presetId: null,
+    profileId: null,
     workspaceMode: 'pull_request',
     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
 });

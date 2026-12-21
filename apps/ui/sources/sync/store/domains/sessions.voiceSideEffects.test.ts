@@ -37,7 +37,7 @@ describe('sessions domain: no voice side effects', () => {
         const completed = createSessionFixture({ id: 's1', serverId: 'server_1', encryptionMode: 'plain',
             encryptedContentAvailability: 'ready', sessionTurns: { v: 1, sessionId: 's1', updatedAt: 3,
                 latestTurnId: 'turn-1', turns: [{ turnId: 'turn-1', status: 'completed', startedAt: 1,
-                    automationLifecycleFacts: { presetId: null, changedFiles: true },
+                    automationLifecycleFacts: { launchProfileId: null, changedFiles: true },
                     updatedAt: 3, terminalAt: 3, transcriptAnchors: { startUserMessageSeq: 1, finalAssistantMessageSeq: 2 } }] } });
         if (publication !== 'same-batch-full') domain.applySessions([completed]);
         const { sessionTurns, ...partial } = completed;

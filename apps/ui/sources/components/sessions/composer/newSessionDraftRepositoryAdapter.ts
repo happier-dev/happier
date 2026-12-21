@@ -214,7 +214,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             ? { windowsRemoteSessionLaunchModeOverride: localState.windowsRemoteSessionLaunchModeOverride }
             : {}),
         entryIntent: localState?.entryIntent ?? 'session',
-        selectedProfileId: authoring.presetId ?? null,
+        selectedProfileId: authoring.profileId ?? null,
         ...(authoring.approvalProfileId === undefined ? {} : { approvalProfileId: authoring.approvalProfileId }),
         ...(authoring.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: authoring.multiProviderPoolId }),
         selectedSecretId: localState?.selectedSecretId ?? null,

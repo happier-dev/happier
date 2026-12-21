@@ -297,7 +297,7 @@ export function resolveSessionAuthoringFieldTitle(
         case 'modelSelection': return t('agentInput.model.sectionTitle');
         case 'permissionMode': return t('settingsSession.permissions.title');
         case 'acpSessionModeId': return t('agentInput.mode.sectionTitle');
-        case 'presetId': return t('agentInput.profile.sectionTitle');
+        case 'profileId': return t('agentInput.profile.sectionTitle');
         case 'approvalProfileId': return t('workflows.editor.approvalProfile');
         case 'sessionConfigOptionOverrides': return t('agentInput.actionMenu.settings');
         // This Session's type, not the settings' default for new ones: it fits the label track (WF-ACCEPT-1118B item 6).
@@ -576,7 +576,7 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
         case 'approvalProfileId':
             return unavailable(field, 'owned_by_host');
 
-        case 'presetId': {
+        case 'profileId': {
             const profiles = facts.profiles ?? [];
             if (facts.profilesEnabled === false) return unavailable(field, 'feature_disabled');
             if (profiles.length === 0) {
@@ -596,10 +596,10 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                         ...(profile.subtitle === undefined ? {} : { subtitle: profile.subtitle }),
                     })),
                 ],
-                selectedOptionId: values.presetId ?? SESSION_AUTHORING_NONE_OPTION_ID,
+                selectedOptionId: values.profileId ?? SESSION_AUTHORING_NONE_OPTION_ID,
                 // A Launch Profile that was deleted keeps its id visible rather than reading as None.
-                ...(values.presetId && !profiles.some((profile) => profile.id === values.presetId)
-                    ? preservedValue(values.presetId, facts)
+                ...(values.profileId && !profiles.some((profile) => profile.id === values.profileId)
+                    ? preservedValue(values.profileId, facts)
                     : {}),
             };
         }
@@ -853,7 +853,7 @@ export function resolveSessionAuthoringFieldValue(params: Readonly<{
             return optionId as PermissionMode;
         case 'acpSessionModeId':
             return optionId === 'default' ? null : optionId;
-        case 'presetId':
+        case 'profileId':
             return optionId === SESSION_AUTHORING_NONE_OPTION_ID ? null : optionId;
         case 'sessionConfigOptionOverrides': {
             const groupId = params.selection.groupId;

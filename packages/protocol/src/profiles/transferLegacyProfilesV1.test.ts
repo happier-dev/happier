@@ -159,7 +159,7 @@ describe('consumed predecessor Profile transfer', () => {
       writeRecord: async () => { throw new Error('Unexpected Profile write'); },
       deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); } });
     const read = await createProfileActionExecuteV1({ operations })(
-      parseProfileActionRequestV1('session_presets.read', { id: sourceProfileId }), { surface: 'cli' });
+      parseProfileActionRequestV1('launch_profiles.read', { id: sourceProfileId }), { surface: 'cli' });
     expect(read).toMatchObject({ ok: true, result: { status: 'present', profile: { environmentVariables } } });
     const reviewedMapping = LegacyProfileReviewedMappingV1Schema.parse({
       connection: { v: 1, id: 'pc-company', source: { kind: 'custom', template: {
@@ -209,7 +209,7 @@ describe('consumed predecessor Profile transfer', () => {
     if (path === 'direct') {
       const roleActionExecute = createAccountRoleActionExecutorV1({ accountId: 'account', readRoleSources: h.readRoleSources,
         generateId: () => { throw new Error('Unexpected Role creation'); } });
-      const opened = await openPersonSessionStartV1({ presetId: profileId }, { profileActionExecute, roleActionExecute }, { surface: 'cli' });
+      const opened = await openPersonSessionStartV1({ profileId }, { profileActionExecute, roleActionExecute }, { surface: 'cli' });
       expect(opened).toMatchObject({ ok: true, documents: { role: expectedRole } });
       if (!opened.ok) throw new Error('Expected a direct Session start');
       const routing = { target: agentTarget, key: buildBackendTargetKeyV2(agentTarget) };
@@ -218,14 +218,14 @@ describe('consumed predecessor Profile transfer', () => {
       const facts = { documents: opened.documents, accountTarget: fallback,
         managed: { homeDefaults: { permissionModeByAgentTargetKey: { [routing.key]: 'yolo' as const } } },
         routingFor: (key: string) => key === routing.key ? routing : key === fallback.key ? fallback : undefined };
-      const start = projectSessionSpawnStartV1(SessionSpawnNewActionInputV2Schema.parse({ presetId: profileId }), facts);
+      const start = projectSessionSpawnStartV1(SessionSpawnNewActionInputV2Schema.parse({ profileId }), facts);
       expect(start).toMatchObject({ ok: true, input: { ...expectedStart, agentTarget, roleId: role.roleId } });
-      expect(projectSessionSpawnStartV1(SessionSpawnNewActionInputV2Schema.parse({ presetId: profileId, agentTarget: claude }), facts))
+      expect(projectSessionSpawnStartV1(SessionSpawnNewActionInputV2Schema.parse({ profileId, agentTarget: claude }), facts))
         .toMatchObject({ ok: false, refusal: { code: 'target_unavailable' } });
       return;
     }
     const result = await materializeWorkflowAcceptedSnapshotV1({
-      definition: { version: 1, defaults: { agentTarget, presetId: profileId }, blocks: [
+      definition: { version: 1, defaults: { agentTarget, profileId }, blocks: [
         { kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] } },
       ] },
       context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
@@ -234,9 +234,9 @@ describe('consumed predecessor Profile transfer', () => {
       admission: { kind: 'user' },
       effects: { resolveTargetAvailability: async () => true,
         readLaunchProfile: async id => {
-          const outcome = await profileActionExecute(parseProfileActionRequestV1('session_presets.read', { id }), { surface: 'cli' });
+          const outcome = await profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id }), { surface: 'cli' });
           if (!outcome.ok) return null;
-          const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.read'].parse(outcome.result);
+          const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(outcome.result);
           return read.status === 'present' ? read.profile : null;
         },
         readRoleSelection: async () => ({ roleSourceInventory: await h.readRoleSources() }),
@@ -257,14 +257,14 @@ describe('consumed predecessor Profile transfer', () => {
     }),
       writeRecord: async () => { throw new Error('Unexpected Profile write'); },
       deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); } });
-    const opened = await openPersonSessionStartV1({ presetId: profileId }, {
+    const opened = await openPersonSessionStartV1({ profileId }, {
       profileActionExecute: createProfileActionExecuteV1({ operations }),
     }, { surface: 'cli' });
     expect(opened).toMatchObject({ ok: true, documents: { preset: { promptStack: [{ id: 'guidance' }] } } });
     if (!opened.ok) throw new Error('Expected to open the pending Preset');
     const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const routing = { target, key: buildBackendTargetKeyV2(target) };
-    expect(projectSessionSpawnStartV1(SessionSpawnNewActionInputV2Schema.parse({ presetId: profileId }), {
+    expect(projectSessionSpawnStartV1(SessionSpawnNewActionInputV2Schema.parse({ profileId }), {
       documents: opened.documents, managed: {}, routingFor: key => key === routing.key ? routing : undefined,
       accountTarget: routing,
     })).toMatchObject({ ok: false, refusal: { code: 'target_unavailable', reason: 'profile_unavailable' } });
@@ -482,7 +482,7 @@ describe('consumed predecessor Profile transfer', () => {
   it('preserves the Artifact id and its validated revision instead of admitting a newer unread definition', async () => {
     const h = harness({ profiles: [{ artifactId: 'published' }] });
     const artifact = { artifactId: 'published', revision: { headerVersion: 2, bodyVersion: 7 },
-      header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' }, body: JSON.stringify({ kind: 'launch-profile.v1',
+      header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' }, body: JSON.stringify({ kind: 'launch-profile.v1',
         profile: { v: 2, id: 'shared', name: 'Shared', createdAt: 1, updatedAt: 1 }, secretBindings: {} }) };
     const good = await transferLegacyProfilesV1({ ...h.input, artifactsById: new Map([['published', artifact]]) });
     expect(good.status).toBe('active');

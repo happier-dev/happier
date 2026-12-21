@@ -78,13 +78,13 @@ describe('session capability Actions at the metadata CAS owner', () => {
       },
     } as unknown as ActionExecutorDeps;
     const executor = createActionExecutor(deps);
-    const input = { machineId: 'machine', agentId: 'codex', presetId: 'profile', capabilitySelection: {
+    const input = { machineId: 'machine', agentId: 'codex', profileId: 'profile', capabilitySelection: {
       skills: { forceIncludeSkillIds: ['explicit'], forceExcludeSkillIds: ['excluded'] },
     } };
     expect(await executor.execute('sessions.spawn.capabilities.preview', input, presentUser)).toMatchObject({ ok: true, result: {
       ok: true, skills: { items: [{ id: 'seeded', selected: true }, { id: 'excluded', selected: false }, { id: 'explicit', selected: true }] },
     } });
-    expect(await executor.execute('sessions.spawn.capabilities.preview', { ...input, presetId: 'missing' }, presentUser))
+    expect(await executor.execute('sessions.spawn.capabilities.preview', { ...input, profileId: 'missing' }, presentUser))
       .toMatchObject({ ok: false, errorCode: 'invalid_input', details: { ok: false, reason: 'invalid_input' } });
   });
   it('resolves exact identities before names and refuses ambiguous name matches', () => {

@@ -334,13 +334,11 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
     agentIdentity: _persistedAgentIdentity,
     mcpSelection: _legacyMcpSelection,
     capabilitySelection: _capabilitySelection,
-    profileId: releasedPresetId,
     ...rest
   } = candidate;
 
   return {
     ...rest,
-    ...(rest.presetId === undefined && typeof releasedPresetId === 'string' ? { presetId: releasedPresetId } : {}),
     ...(capabilitySelection ? { capabilitySelection } : {}),
     ...(agentTarget ? { agentTarget } : {}),
     ...(persistedBackendTarget ? { backendTarget: persistedBackendTarget } : {}),
@@ -368,7 +366,7 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     windowsRemoteSessionLaunchMode: z.optional(z.enum(['hidden', 'windows_terminal', 'console'])),
     windowsRemoteSessionConsole: z.optional(z.enum(['hidden', 'visible'])),
     windowsTerminalWindowName: z.optional(z.string()),
-    presetId: z.optional(z.string()),
+    profileId: z.optional(z.string()),
     permissionMode: z.optional(z.string()),
     permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
     agentModeId: z.optional(z.string()),
@@ -623,7 +621,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     ...(spawnOptions.windowsRemoteSessionLaunchMode ? { windowsRemoteSessionLaunchMode: spawnOptions.windowsRemoteSessionLaunchMode } : {}),
     ...(spawnOptions.windowsRemoteSessionConsole ? { windowsRemoteSessionConsole: spawnOptions.windowsRemoteSessionConsole } : {}),
     ...(spawnOptions.windowsTerminalWindowName ? { windowsTerminalWindowName: spawnOptions.windowsTerminalWindowName } : {}),
-    ...(typeof spawnOptions.presetId === 'string' ? { presetId: spawnOptions.presetId } : {}),
+    ...(typeof spawnOptions.profileId === 'string' ? { profileId: spawnOptions.profileId } : {}),
     ...(typeof spawnOptions.permissionMode === 'string' ? { permissionMode: spawnOptions.permissionMode } : {}),
     ...(typeof spawnOptions.permissionModeUpdatedAt === 'number' ? { permissionModeUpdatedAt: spawnOptions.permissionModeUpdatedAt } : {}),
     ...(typeof spawnOptions.agentModeId === 'string' ? { agentModeId: spawnOptions.agentModeId } : {}),
@@ -730,7 +728,7 @@ function buildSpawnSessionOptions(
     ...(descriptor.windowsRemoteSessionLaunchMode ? { windowsRemoteSessionLaunchMode: descriptor.windowsRemoteSessionLaunchMode } : {}),
     ...(descriptor.windowsRemoteSessionConsole ? { windowsRemoteSessionConsole: descriptor.windowsRemoteSessionConsole } : {}),
     ...(descriptor.windowsTerminalWindowName ? { windowsTerminalWindowName: descriptor.windowsTerminalWindowName } : {}),
-    ...(typeof descriptor.presetId === 'string' ? { presetId: descriptor.presetId } : {}),
+    ...(typeof descriptor.profileId === 'string' ? { profileId: descriptor.profileId } : {}),
     ...(typeof descriptor.permissionMode === 'string' ? { permissionMode: descriptor.permissionMode as any } : {}),
     ...(typeof descriptor.permissionModeUpdatedAt === 'number' ? { permissionModeUpdatedAt: descriptor.permissionModeUpdatedAt } : {}),
     ...(typeof descriptor.agentModeId === 'string' ? { agentModeId: descriptor.agentModeId } : {}),

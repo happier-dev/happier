@@ -79,9 +79,8 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
       retentionPolicy: run.retentionPolicy,
       runClass: run.runClass,
       ioMode: run.ioMode,
-      ...(run.presetId ? { presetId: run.presetId } : {}),
-      ...(run.runProfileId ? { runProfileId: run.runProfileId } : {}),
-      ...(run.runProfileSourceCustody ? { runProfileSourceCustody: run.runProfileSourceCustody } : {}),
+      ...(run.profileId ? { profileId: run.profileId } : {}),
+      ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
       ...(typeof run.intentInput !== 'undefined' ? { intentInput: run.intentInput } : {}),
     },
   };

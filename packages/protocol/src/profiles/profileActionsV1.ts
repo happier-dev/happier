@@ -125,51 +125,51 @@ const NamedSecretSelection = lazyZodSchema(() => z.strictObject({
 
 /** Strict semantic ingress; saved credentials cross this boundary only as captured references. */
 export const PROFILE_ACTION_INPUT_SCHEMAS_V1 = {
-  'session_presets.read': Address,
-  'session_presets.search': lazyZodSchema(() => z.strictObject({ query: z.optional(z.string()) })),
-  'session_presets.select': SelectInput,
-  'session_presets.create': CreateInput,
-  'session_presets.edit': EditorInput,
-  'session_presets.save': SaveInput,
-  'session_presets.duplicate': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, {
+  'launch_profiles.read': Address,
+  'launch_profiles.search': lazyZodSchema(() => z.strictObject({ query: z.optional(z.string()) })),
+  'launch_profiles.select': SelectInput,
+  'launch_profiles.create': CreateInput,
+  'launch_profiles.edit': EditorInput,
+  'launch_profiles.save': SaveInput,
+  'launch_profiles.duplicate': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, {
     placement: z.optional(LaunchProfilePlacementPreferenceV1Schema), checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
     newProfileId: LaunchProfileIdV2Schema, name: LaunchProfileV2Schema.shape.name,
     now: z.number().check(z.nonnegative()),
   }))),
-  'session_presets.enabled.set': lazyZodSchema(() => z.union([
+  'launch_profiles.enabled.set': lazyZodSchema(() => z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EditAddress, { enabled: z.boolean() })),
     z.strictObject({ subject: z.strictObject({ kind: z.literal('builtin'),
       id: ProfileRecordIdV1Schema.check(z.refine(isHistoricalBuiltInAiLaunchProfileIdV1, 'Subject must be an incumbent builtin Profile')),
     }), expectedSettingsVersion: ProfileRowRevisionV1Schema, enabled: z.boolean() }),
   ])),
-  'session_presets.favorite.set': FavoriteInput,
-  'session_presets.delete': EditAddress,
-  'session_presets.secrets.select': lazyZodSchema(() => z.union([
+  'launch_profiles.favorite.set': FavoriteInput,
+  'launch_profiles.delete': EditAddress,
+  'launch_profiles.secrets.select': lazyZodSchema(() => z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, NamedSecretSelection.shape)),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(CapturedRowAddress, { selections: z.array(NamedSecretSelection) })),
   ])),
-  'session_presets.legacy.preview': DaemonProviderProfileMigrationPreviewRequestV1Schema,
-  'session_presets.legacy.convert': DaemonProviderProfileMigrationConfirmRequestV1Schema,
-  'session_presets.legacy.resolve_conflict': DaemonProviderProfileMigrationConflictConfirmRequestV1Schema,
-  'session_presets.draft.discard': DiscardInput,
+  'launch_profiles.legacy.preview': DaemonProviderProfileMigrationPreviewRequestV1Schema,
+  'launch_profiles.legacy.convert': DaemonProviderProfileMigrationConfirmRequestV1Schema,
+  'launch_profiles.legacy.resolve_conflict': DaemonProviderProfileMigrationConflictConfirmRequestV1Schema,
+  'launch_profiles.draft.discard': DiscardInput,
 } as const;
 
 export const PROFILE_ACTION_OUTPUT_SCHEMAS_V1 = {
-  'session_presets.read': ReadResult,
-  'session_presets.search': SearchResult,
-  'session_presets.select': SelectResult,
-  'session_presets.create': MutationResult,
-  'session_presets.edit': EditorResult,
-  'session_presets.save': MutationResult,
-  'session_presets.duplicate': MutationResult,
-  'session_presets.enabled.set': EnabledResult,
-  'session_presets.favorite.set': FavoriteResult,
-  'session_presets.delete': DeleteResult,
-  'session_presets.secrets.select': MutationResult,
-  'session_presets.legacy.preview': DaemonProviderProfileMigrationPreviewResponseV1Schema,
-  'session_presets.legacy.convert': DaemonProviderProfileMigrationConfirmResponseV1Schema,
-  'session_presets.legacy.resolve_conflict': DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
-  'session_presets.draft.discard': DiscardResult,
+  'launch_profiles.read': ReadResult,
+  'launch_profiles.search': SearchResult,
+  'launch_profiles.select': SelectResult,
+  'launch_profiles.create': MutationResult,
+  'launch_profiles.edit': EditorResult,
+  'launch_profiles.save': MutationResult,
+  'launch_profiles.duplicate': MutationResult,
+  'launch_profiles.enabled.set': EnabledResult,
+  'launch_profiles.favorite.set': FavoriteResult,
+  'launch_profiles.delete': DeleteResult,
+  'launch_profiles.secrets.select': MutationResult,
+  'launch_profiles.legacy.preview': DaemonProviderProfileMigrationPreviewResponseV1Schema,
+  'launch_profiles.legacy.convert': DaemonProviderProfileMigrationConfirmResponseV1Schema,
+  'launch_profiles.legacy.resolve_conflict': DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
+  'launch_profiles.draft.discard': DiscardResult,
 } as const;
 
 export type ProfileActionInputByIdV1 = {
@@ -185,21 +185,21 @@ export type ProfileActionRequestV1 = {
 /** Pair the discriminant with its schema before crossing the host execution port. */
 export function parseProfileActionRequestV1(actionId: ProfileActionIdV1, input: unknown): ProfileActionRequestV1 {
   switch (actionId) {
-    case 'session_presets.read': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.search': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.select': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.create': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.edit': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.save': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.duplicate': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.enabled.set': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.favorite.set': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.delete': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.secrets.select': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.legacy.preview': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.legacy.convert': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.legacy.resolve_conflict': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'session_presets.draft.discard': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.read': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.search': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.select': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.create': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.edit': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.save': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.duplicate': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.enabled.set': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.favorite.set': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.delete': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.secrets.select': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.legacy.preview': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.legacy.convert': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.legacy.resolve_conflict': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
+    case 'launch_profiles.draft.discard': return { actionId, input: PROFILE_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
   }
 }
 
@@ -207,16 +207,16 @@ type HostOperation<TId extends ProfileActionIdV1> = (input: ProfileActionInputBy
   => Promise<ProfileActionOutputByIdV1[TId] | ActionExecuteFailure>;
 export type ProfileActionHostPortsV1 = Readonly<{
   operations: ProfileOperations | (() => Promise<ProfileOperations>);
-  read?: HostOperation<'session_presets.read'>;
-  save?: HostOperation<'session_presets.save'>;
-  select?: HostOperation<'session_presets.select'>;
-  favorite?: HostOperation<'session_presets.favorite.set'>;
-  edit?: HostOperation<'session_presets.edit'>;
-  discardDraft?: HostOperation<'session_presets.draft.discard'>;
-  selectSecret?: HostOperation<'session_presets.secrets.select'>;
-  legacyPreview?: HostOperation<'session_presets.legacy.preview'>;
-  legacyConvert?: HostOperation<'session_presets.legacy.convert'>;
-  legacyResolveConflict?: HostOperation<'session_presets.legacy.resolve_conflict'>;
+  read?: HostOperation<'launch_profiles.read'>;
+  save?: HostOperation<'launch_profiles.save'>;
+  select?: HostOperation<'launch_profiles.select'>;
+  favorite?: HostOperation<'launch_profiles.favorite.set'>;
+  edit?: HostOperation<'launch_profiles.edit'>;
+  discardDraft?: HostOperation<'launch_profiles.draft.discard'>;
+  selectSecret?: HostOperation<'launch_profiles.secrets.select'>;
+  legacyPreview?: HostOperation<'launch_profiles.legacy.preview'>;
+  legacyConvert?: HostOperation<'launch_profiles.legacy.convert'>;
+  legacyResolveConflict?: HostOperation<'launch_profiles.legacy.resolve_conflict'>;
 }>;
 
 /** Host ports perform transport/navigation; the existing domain service owns CRUD decisions. */
@@ -227,24 +227,24 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
     const unsupported = (): ActionExecuteFailure => ({ ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${request.actionId}` });
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     switch (request.actionId) {
-      case 'session_presets.read':
+      case 'launch_profiles.read':
         result = readBuiltInSessionPresetOperationV1(request.input.id)
           ?? (ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input));
         break;
-      case 'session_presets.search': result = (await resolveOperations()).search(request.input); break;
-      case 'session_presets.create': result = await (await resolveOperations()).save(request.input); break;
-      case 'session_presets.save': result = ports.save ? await ports.save(request.input, context) : await (await resolveOperations()).save(request.input); break;
-      case 'session_presets.duplicate': result = await (await resolveOperations()).duplicate(request.input); break;
-      case 'session_presets.enabled.set': result = await (await resolveOperations()).setEnabled(request.input); break;
-      case 'session_presets.delete': result = await (await resolveOperations()).remove(request.input); break;
-      case 'session_presets.select': result = ports.select ? await ports.select(request.input, context) : unsupported(); break;
-      case 'session_presets.favorite.set': result = ports.favorite ? await ports.favorite(request.input, context) : unsupported(); break;
-      case 'session_presets.edit': result = ports.edit ? await ports.edit(request.input, context) : unsupported(); break;
-      case 'session_presets.draft.discard': result = ports.discardDraft ? await ports.discardDraft(request.input, context) : unsupported(); break;
-      case 'session_presets.secrets.select': result = ports.selectSecret ? await ports.selectSecret(request.input, context) : unsupported(); break;
-      case 'session_presets.legacy.preview': result = ports.legacyPreview ? await ports.legacyPreview(request.input, context) : unsupported(); break;
-      case 'session_presets.legacy.convert': result = ports.legacyConvert ? await ports.legacyConvert(request.input, context) : unsupported(); break;
-      case 'session_presets.legacy.resolve_conflict': result = ports.legacyResolveConflict ? await ports.legacyResolveConflict(request.input, context) : unsupported(); break;
+      case 'launch_profiles.search': result = (await resolveOperations()).search(request.input); break;
+      case 'launch_profiles.create': result = await (await resolveOperations()).save(request.input); break;
+      case 'launch_profiles.save': result = ports.save ? await ports.save(request.input, context) : await (await resolveOperations()).save(request.input); break;
+      case 'launch_profiles.duplicate': result = await (await resolveOperations()).duplicate(request.input); break;
+      case 'launch_profiles.enabled.set': result = await (await resolveOperations()).setEnabled(request.input); break;
+      case 'launch_profiles.delete': result = await (await resolveOperations()).remove(request.input); break;
+      case 'launch_profiles.select': result = ports.select ? await ports.select(request.input, context) : unsupported(); break;
+      case 'launch_profiles.favorite.set': result = ports.favorite ? await ports.favorite(request.input, context) : unsupported(); break;
+      case 'launch_profiles.edit': result = ports.edit ? await ports.edit(request.input, context) : unsupported(); break;
+      case 'launch_profiles.draft.discard': result = ports.discardDraft ? await ports.discardDraft(request.input, context) : unsupported(); break;
+      case 'launch_profiles.secrets.select': result = ports.selectSecret ? await ports.selectSecret(request.input, context) : unsupported(); break;
+      case 'launch_profiles.legacy.preview': result = ports.legacyPreview ? await ports.legacyPreview(request.input, context) : unsupported(); break;
+      case 'launch_profiles.legacy.convert': result = ports.legacyConvert ? await ports.legacyConvert(request.input, context) : unsupported(); break;
+      case 'launch_profiles.legacy.resolve_conflict': result = ports.legacyResolveConflict ? await ports.legacyResolveConflict(request.input, context) : unsupported(); break;
     }
     return 'ok' in result ? result : { ok: true, result };
   };

@@ -201,7 +201,7 @@ describe('ProfilePickerScreen (native secret requirement)', () => {
                 newSessionHostDraftId: 'docked-draft',
                 ...createConfiguredAgentRouteParams('review-bot'),
                 dataId: 'draft-1',
-                presetId: 'deepseek',
+                profileId: 'deepseek',
                 machineId: 'm1',
                 secretEnvVarName: missingRequiredSecretScenario.secretEnvVarName,
                 secretEnvVarNames: missingRequiredSecretScenario.secretEnvVarNames.join(','),

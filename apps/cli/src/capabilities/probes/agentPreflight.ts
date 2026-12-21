@@ -499,7 +499,7 @@ export async function invokeCliPreflightMethod(
             ? undefined : SecretReferenceOverlayV1Schema.parse(params.secretReferenceOverlay);
         preparedProfile = await prepareProfileProbeEnvironment({
             agentId,
-            profileId: params?.presetId,
+            profileId: params?.profileId,
             secretReferenceOverlay,
             accountSettings: probeContext.accountSettings,
             credentials: probeContext.credentials,

@@ -93,14 +93,14 @@ const configureWorkflowSocket: Parameters<typeof installDisconnectedServerSocket
 };
 installDisconnectedServerSocketBoundary(configureWorkflowSocket);
 
-const { SessionAutomationsSection, SessionSetupSections } =
+const { SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
 const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
 const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
 
 function SessionInfoSetup(props: Readonly<{ sessionId: string; offlineStatedAbove?: boolean }>) {
   const session = useSessionViewShellSession(props.sessionId, home.serverId);
-  const habits = session ? <SessionAutomationsSection sessionId={session.id} serverId={home.serverId}
+  const habits = session ? <SessionHabitsSection sessionId={session.id} serverId={home.serverId}
     {...(props.offlineStatedAbove ? { offlineStatedAbove: true } : {})} /> : null;
   return <InjectedAuthProvider credentials={workflowHttp?.credentials ?? null}><UniversalSearchRuntimeProvider value={searchRuntime}>
     <AppPaneProvider><ItemList>{session ? <SessionSetupSections session={session} serverId={home.serverId} /> : null}
@@ -569,7 +569,7 @@ describe('the Session Info page Automations section', () => {
     const openEditor = vi.fn();
     const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
       <AppPaneProvider><ItemList>
-        <SessionAutomationsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
+        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
         <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} onOpenAutomations={openEditor} />
       </ItemList></AppPaneProvider>
     </InjectedAuthProvider>);
@@ -584,7 +584,7 @@ describe('the Session Info page Automations section', () => {
     await screen.pressByTestIdAsync('session-work-coming-up:all');
     expect(openEditor).toHaveBeenCalledOnce();
   });
-  it('profiles an empty Session among Account Automations and publishes no work for unchanged read results', async () => {
+  it('profiles an empty Session among Account Habits and publishes no work for unchanged read results', async () => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
     resetWorkflowLibraryReadsForTests();
     // The FIN-REPLAY3 Account census has 62 sets. Keep that admission/projection
@@ -715,7 +715,7 @@ describe('the Session Info page Automations section', () => {
 
   it('opens the sentence builder once when Work\'s + › Add a trigger lands on Info with its token', async () => {
     const mount = () => <InjectedAuthProvider credentials={workflowHttp?.credentials ?? null}>
-      <AppPaneProvider><ItemList><SessionAutomationsSection sessionId="session-1" serverId={home.serverId} /></ItemList></AppPaneProvider>
+      <AppPaneProvider><ItemList><SessionHabitsSection sessionId="session-1" serverId={home.serverId} /></ItemList></AppPaneProvider>
     </InjectedAuthProvider>;
     routeParams.current = { addTrigger: 'press-1' };
     const screen = await renderScreen(mount());

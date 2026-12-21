@@ -1448,7 +1448,7 @@ function readSettingsEntityTitleDemand(ref: DestinationRef) {
     if (ref.kind !== 'settings') return null;
     const route = matchWorkspaceDestinationRoute(`/settings/${ref.params.pageId ?? ''}`);
     if (route?.routeKey === 'settings/providers/[connectionId]') return { kind: 'provider' as const, id: route.params.connectionId!, serverId: ref.params.serverId };
-    if (route?.routeKey === 'settings/session-presets/[presetId]') return { kind: 'profile' as const, id: route.params.presetId!, serverId: ref.params.serverId };
+    if (route?.routeKey === 'settings/profiles/[profileId]') return { kind: 'profile' as const, id: route.params.profileId!, serverId: ref.params.serverId };
     // This route's serverId is the MCP entity, not a Home qualifier.
     if (route?.routeKey === 'settings/mcp/[serverId]') return { kind: 'mcp' as const, id: route.params.serverId!, serverId: undefined };
     return null;

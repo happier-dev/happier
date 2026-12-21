@@ -347,7 +347,7 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
     currentUiContext?: CurrentUiContextSnapshotV1;
     forgeEvidence?: import('../sessions/forgeEvidence.js').SessionInputForgeEvidenceV1;
     permissionMode?: SessionServerStartSpawnDraftV1['permissionMode'];
-    presetId?: ProtocolPluginUiOpenNewSessionRequestV1['presetId'];
+    profileId?: string;
     agentTarget?: SessionServerStartSpawnDraftV1['agentTarget'];
     origin?: SessionSpawnNewInputV2['authoringOrigin'];
     checkoutIntent?: PluginUiSessionCheckoutIntentV1;

@@ -1,8 +1,7 @@
 import { createHappierCollectionVisitMemory } from '@happier-dev/plugin-ui/presentation';
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
-/** Settings › Session presets: the collection's own route. */
-export const PROFILES_COLLECTION_ROOT = SETTINGS_ROUTES.sessionPresets;
+/** Settings › Profiles: the collection's own route. */
+export const PROFILES_COLLECTION_ROOT = '/settings/profiles';
 const NEW_PROFILE_SEGMENT = 'new';
 /** The no-profile choice (the machine's environment); not a profile id, so it never collides with one. */
 const DEFAULT_ENVIRONMENT_SEGMENT = 'default-environment';
@@ -36,12 +35,12 @@ export function resolveProfileCollectionSelection(pathname: string): ProfileColl
     return { kind: 'profile', profileId: decodeURIComponent(segment) };
 }
 
-/** The nested stack screen shown at `pathname` (registry names under the `session-presets` navigator). */
+/** The nested stack screen shown at `pathname` (registry names under the `profiles` navigator). */
 export function resolveProfilesChildRoute(pathname: string): string {
     const selection = resolveProfileCollectionSelection(pathname);
     if (selection.kind === 'draft') return 'new';
     if (selection.kind === 'defaultEnvironment') return 'default-environment';
-    if (selection.kind === 'profile') return '[presetId]';
+    if (selection.kind === 'profile') return '[profileId]';
     return 'index';
 }
 

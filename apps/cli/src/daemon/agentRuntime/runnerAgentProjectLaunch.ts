@@ -84,7 +84,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     signal: AbortSignal;
     sessionId?: string;
     requester?: Pick<RequesterSessionRuntimeContext, 'bootstrap' | 'isCurrent'>;
-    references?: Readonly<{ presetId?: string; secretReferenceOverlay?: SecretReferenceOverlayV1 }>;
+    references?: Readonly<{ profileId?: string; secretReferenceOverlay?: SecretReferenceOverlayV1 }>;
     ingress?: RpcHandlerContext;
     /** Original startup/Run occurrence, retained by its existing lifecycle owner. */
     operation?: ProjectSetupOperationContext;
@@ -216,11 +216,11 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                         return unavailable('project_requester_credentials_unavailable', 'settings_scope_unavailable');
                     }
                     let inheritedBindings = selected.secretReferenceOverlay?.bindings;
-                    if (selected.presetId) {
+                    if (selected.profileId) {
                         const profiles = await readAccountLaunchProfiles(readProfileSettingsFromAccountSnapshot(snapshot), credentials,
                             signal, snapshot.profileCatalog, operationContext);
                         await assertCurrent();
-                        const profile = profiles.visibleProfiles.find(profile => profile.id === selected.presetId && profile.enabled !== false);
+                        const profile = profiles.visibleProfiles.find(profile => profile.id === selected.profileId && profile.enabled !== false);
                         if (!profile) return unavailable('profile_catalog_unavailable');
                         inheritedBindings = resolveEffectiveLaunchProfileSecretBindings({ profile,
                             accountSettings: readProfileSettingsFromAccountSnapshot(operationContext.readSnapshot() ?? snapshot) ?? {},

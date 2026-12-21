@@ -373,7 +373,7 @@ describe('fresh daemon spawn Account purpose defaults', () => {
     const { get } = installHome('empty');
     const work = readBuiltInSessionPreset('builtin:work');
     if (!work) throw new Error('Expected the built-in Work Preset');
-    const presetId = source === 'host admission' ? work.id : 'caller-asserted-private';
+    const profileId = source === 'host admission' ? work.id : 'caller-asserted-private';
     const directory = configuration.happyHomeDir;
     const connectedServices = { v: 2 as const, bindingsByServiceId: {} };
     const sessionCreationCorrespondence = SessionCreationCorrespondenceV1Schema.parse({
@@ -382,13 +382,13 @@ describe('fresh daemon spawn Account purpose defaults', () => {
       recipe: {
         execution: { machineId: 'machine', directory: { kind: 'path', path: directory } },
         organization: { folderId: null, tagIds: [] },
-        agentTarget, presetId, requestedPermissionMode: 'read-only', connectedServices,
+        agentTarget, profileId, requestedPermissionMode: 'read-only', connectedServices,
         modelSelection: null, agentModeId: null, configuration: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
       },
     });
-    const request = SpawnDaemonSessionRequestSchema.parse({ directory, agentTarget, presetId, connectedServices,
+    const request = SpawnDaemonSessionRequestSchema.parse({ directory, agentTarget, profileId, connectedServices,
       sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag, sessionCreationCorrespondence });
     const result = await execute({ ...request, ...(source === 'host admission' ? { spawnActionContext: {
       admittedPresetSecretBindingsV1: sessionCreationCorrespondence.recipe.admittedPresetSecretBindingsV1,
@@ -405,9 +405,9 @@ describe('fresh daemon spawn Account purpose defaults', () => {
 
   it('retains and logs the selected Profile when catalog admission refuses the real daemon spawn', async () => {
     installHome('empty');
-    const presetId = 'foreign-default-profile';
+    const profileId = 'foreign-default-profile';
     const info = vi.spyOn(logger, 'infoFile');
-    const result = await execute({ directory: configuration.happyHomeDir, agentTarget, presetId,
+    const result = await execute({ directory: configuration.happyHomeDir, agentTarget, profileId,
       spawnActionContext: { admittedPresetSecretBindingsV1: { requirements: [], bindings: {} } },
       connectedServices: { v: 2, bindingsByServiceId: {} } });
     expect(result).toMatchObject({ type: 'error', errorCode: 'INVALID_REQUEST' });
@@ -415,11 +415,11 @@ describe('fresh daemon spawn Account purpose defaults', () => {
     expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(result))).toMatchObject({
       type: 'error', code: 'spawn_failed', retryable: false,
       launchError: { code: 'profile_launch_unavailable', profileRefusal: {
-        presetId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
+        profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
       } },
     });
     expect(info).toHaveBeenCalledWith('[DAEMON RUN] Profile launch refused', expect.objectContaining({
-      presetId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
+      profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
     }));
   });
 });

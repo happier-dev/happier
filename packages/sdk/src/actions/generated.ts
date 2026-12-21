@@ -408,6 +408,19 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "inbox.mark_all_read",
   "inbox.notice.dismiss",
   "inbox.notice.reminder.set",
+  "launch_profiles.create",
+  "launch_profiles.delete",
+  "launch_profiles.draft.discard",
+  "launch_profiles.duplicate",
+  "launch_profiles.edit",
+  "launch_profiles.enabled.set",
+  "launch_profiles.favorite.set",
+  "launch_profiles.legacy.convert",
+  "launch_profiles.legacy.resolve_conflict",
+  "launch_profiles.publish",
+  "launch_profiles.save",
+  "launch_profiles.secrets.select",
+  "launch_profiles.select",
   "links.openExternal",
   "localServices.actions.copyUrl",
   "localServices.actions.forget",
@@ -969,19 +982,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.view.toolCalls.set",
   "session.voice.preference.set",
   "session.workspace.return.apply",
-  "session_presets.create",
-  "session_presets.delete",
-  "session_presets.draft.discard",
-  "session_presets.duplicate",
-  "session_presets.edit",
-  "session_presets.enabled.set",
-  "session_presets.favorite.set",
-  "session_presets.legacy.convert",
-  "session_presets.legacy.resolve_conflict",
-  "session_presets.publish",
-  "session_presets.save",
-  "session_presets.secrets.select",
-  "session_presets.select",
   "sessions.external.backgroundFollow.set",
   "sessions.external.candidate.delete",
   "sessions.external.follow",
@@ -2432,6 +2432,34 @@ export type GeneratedActions = Readonly<{
         readonly set: (input: PublicActionInputById["inbox.notice.reminder.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"inbox.notice.reminder.set">>;
       }> ;
     }> ;
+  }> ;
+  readonly launchProfiles: Readonly<{
+    readonly create: (input: PublicActionInputById["launch_profiles.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.create">>;
+    readonly delete: (input: PublicActionInputById["launch_profiles.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.delete">>;
+    readonly draft: Readonly<{
+      readonly discard: (input: PublicActionInputById["launch_profiles.draft.discard"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.draft.discard">>;
+    }> ;
+    readonly duplicate: (input: PublicActionInputById["launch_profiles.duplicate"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.duplicate">>;
+    readonly edit: (input: PublicActionInputById["launch_profiles.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.edit">>;
+    readonly enabled: Readonly<{
+      readonly set: (input: PublicActionInputById["launch_profiles.enabled.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.enabled.set">>;
+    }> ;
+    readonly favorite: Readonly<{
+      readonly set: (input: PublicActionInputById["launch_profiles.favorite.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.favorite.set">>;
+    }> ;
+    readonly legacy: Readonly<{
+      readonly convert: (input: PublicActionInputById["launch_profiles.legacy.convert"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.legacy.convert">>;
+      readonly preview: (input: PublicActionInputById["launch_profiles.legacy.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.legacy.preview">>;
+      readonly resolveConflict: (input: PublicActionInputById["launch_profiles.legacy.resolve_conflict"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.legacy.resolve_conflict">>;
+    }> ;
+    readonly publish: (input: PublicActionInputById["launch_profiles.publish"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.publish">>;
+    readonly read: (input: PublicActionInputById["launch_profiles.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.read">>;
+    readonly save: (input: PublicActionInputById["launch_profiles.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.save">>;
+    readonly search: (input: PublicActionInputById["launch_profiles.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.search">>;
+    readonly secrets: Readonly<{
+      readonly select: (input: PublicActionInputById["launch_profiles.secrets.select"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.secrets.select">>;
+    }> ;
+    readonly select: (input: PublicActionInputById["launch_profiles.select"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"launch_profiles.select">>;
   }> ;
   readonly links: Readonly<{
     readonly openExternal: (input: PublicActionInputById["links.openExternal"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"links.openExternal">>;
@@ -4036,34 +4064,6 @@ export type GeneratedActions = Readonly<{
     readonly workState: Readonly<{
       readonly get: (input: PublicActionInputById["session.work_state.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.work_state.get">>;
     }> ;
-  }> ;
-  readonly sessionPresets: Readonly<{
-    readonly create: (input: PublicActionInputById["session_presets.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.create">>;
-    readonly delete: (input: PublicActionInputById["session_presets.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.delete">>;
-    readonly draft: Readonly<{
-      readonly discard: (input: PublicActionInputById["session_presets.draft.discard"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.draft.discard">>;
-    }> ;
-    readonly duplicate: (input: PublicActionInputById["session_presets.duplicate"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.duplicate">>;
-    readonly edit: (input: PublicActionInputById["session_presets.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.edit">>;
-    readonly enabled: Readonly<{
-      readonly set: (input: PublicActionInputById["session_presets.enabled.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.enabled.set">>;
-    }> ;
-    readonly favorite: Readonly<{
-      readonly set: (input: PublicActionInputById["session_presets.favorite.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.favorite.set">>;
-    }> ;
-    readonly legacy: Readonly<{
-      readonly convert: (input: PublicActionInputById["session_presets.legacy.convert"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.legacy.convert">>;
-      readonly preview: (input: PublicActionInputById["session_presets.legacy.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.legacy.preview">>;
-      readonly resolveConflict: (input: PublicActionInputById["session_presets.legacy.resolve_conflict"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.legacy.resolve_conflict">>;
-    }> ;
-    readonly publish: (input: PublicActionInputById["session_presets.publish"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.publish">>;
-    readonly read: (input: PublicActionInputById["session_presets.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.read">>;
-    readonly save: (input: PublicActionInputById["session_presets.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.save">>;
-    readonly search: (input: PublicActionInputById["session_presets.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.search">>;
-    readonly secrets: Readonly<{
-      readonly select: (input: PublicActionInputById["session_presets.secrets.select"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.secrets.select">>;
-    }> ;
-    readonly select: (input: PublicActionInputById["session_presets.select"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session_presets.select">>;
   }> ;
   readonly sessions: Readonly<{
     readonly external: Readonly<{
@@ -6088,6 +6088,36 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
       }) as GeneratedActions["inbox"];
     },
+    get launchProfiles() {
+      return (namespaces["launchProfiles"] ??= {
+        create: (input: PublicActionInputById["launch_profiles.create"], options?: ActionExecutionOptions) => execute("launch_profiles.create", input, options),
+        delete: (input: PublicActionInputById["launch_profiles.delete"], options?: ActionExecutionOptions) => execute("launch_profiles.delete", input, options),
+        draft: {
+          discard: (input: PublicActionInputById["launch_profiles.draft.discard"], options?: ActionExecutionOptions) => execute("launch_profiles.draft.discard", input, options),
+        },
+        duplicate: (input: PublicActionInputById["launch_profiles.duplicate"], options?: ActionExecutionOptions) => execute("launch_profiles.duplicate", input, options),
+        edit: (input: PublicActionInputById["launch_profiles.edit"], options?: ActionExecutionOptions) => execute("launch_profiles.edit", input, options),
+        enabled: {
+          set: (input: PublicActionInputById["launch_profiles.enabled.set"], options?: ActionExecutionOptions) => execute("launch_profiles.enabled.set", input, options),
+        },
+        favorite: {
+          set: (input: PublicActionInputById["launch_profiles.favorite.set"], options?: ActionExecutionOptions) => execute("launch_profiles.favorite.set", input, options),
+        },
+        legacy: {
+          convert: (input: PublicActionInputById["launch_profiles.legacy.convert"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.convert", input, options),
+          preview: (input: PublicActionInputById["launch_profiles.legacy.preview"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.preview", input, options),
+          resolveConflict: (input: PublicActionInputById["launch_profiles.legacy.resolve_conflict"], options?: ActionExecutionOptions) => execute("launch_profiles.legacy.resolve_conflict", input, options),
+        },
+        publish: (input: PublicActionInputById["launch_profiles.publish"], options?: ActionExecutionOptions) => execute("launch_profiles.publish", input, options),
+        read: (input: PublicActionInputById["launch_profiles.read"], options?: ActionExecutionOptions) => execute("launch_profiles.read", input, options),
+        save: (input: PublicActionInputById["launch_profiles.save"], options?: ActionExecutionOptions) => execute("launch_profiles.save", input, options),
+        search: (input: PublicActionInputById["launch_profiles.search"], options?: ActionExecutionOptions) => execute("launch_profiles.search", input, options),
+        secrets: {
+          select: (input: PublicActionInputById["launch_profiles.secrets.select"], options?: ActionExecutionOptions) => execute("launch_profiles.secrets.select", input, options),
+        },
+        select: (input: PublicActionInputById["launch_profiles.select"], options?: ActionExecutionOptions) => execute("launch_profiles.select", input, options),
+      }) as GeneratedActions["launchProfiles"];
+    },
     get links() {
       return (namespaces["links"] ??= {
         openExternal: (input: PublicActionInputById["links.openExternal"], options?: ActionExecutionOptions) => execute("links.openExternal", input, options),
@@ -7761,36 +7791,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           get: (input: PublicActionInputById["session.work_state.get"], options?: ActionExecutionOptions) => execute("session.work_state.get", input, options),
         },
       }) as GeneratedActions["session"];
-    },
-    get sessionPresets() {
-      return (namespaces["sessionPresets"] ??= {
-        create: (input: PublicActionInputById["session_presets.create"], options?: ActionExecutionOptions) => execute("session_presets.create", input, options),
-        delete: (input: PublicActionInputById["session_presets.delete"], options?: ActionExecutionOptions) => execute("session_presets.delete", input, options),
-        draft: {
-          discard: (input: PublicActionInputById["session_presets.draft.discard"], options?: ActionExecutionOptions) => execute("session_presets.draft.discard", input, options),
-        },
-        duplicate: (input: PublicActionInputById["session_presets.duplicate"], options?: ActionExecutionOptions) => execute("session_presets.duplicate", input, options),
-        edit: (input: PublicActionInputById["session_presets.edit"], options?: ActionExecutionOptions) => execute("session_presets.edit", input, options),
-        enabled: {
-          set: (input: PublicActionInputById["session_presets.enabled.set"], options?: ActionExecutionOptions) => execute("session_presets.enabled.set", input, options),
-        },
-        favorite: {
-          set: (input: PublicActionInputById["session_presets.favorite.set"], options?: ActionExecutionOptions) => execute("session_presets.favorite.set", input, options),
-        },
-        legacy: {
-          convert: (input: PublicActionInputById["session_presets.legacy.convert"], options?: ActionExecutionOptions) => execute("session_presets.legacy.convert", input, options),
-          preview: (input: PublicActionInputById["session_presets.legacy.preview"], options?: ActionExecutionOptions) => execute("session_presets.legacy.preview", input, options),
-          resolveConflict: (input: PublicActionInputById["session_presets.legacy.resolve_conflict"], options?: ActionExecutionOptions) => execute("session_presets.legacy.resolve_conflict", input, options),
-        },
-        publish: (input: PublicActionInputById["session_presets.publish"], options?: ActionExecutionOptions) => execute("session_presets.publish", input, options),
-        read: (input: PublicActionInputById["session_presets.read"], options?: ActionExecutionOptions) => execute("session_presets.read", input, options),
-        save: (input: PublicActionInputById["session_presets.save"], options?: ActionExecutionOptions) => execute("session_presets.save", input, options),
-        search: (input: PublicActionInputById["session_presets.search"], options?: ActionExecutionOptions) => execute("session_presets.search", input, options),
-        secrets: {
-          select: (input: PublicActionInputById["session_presets.secrets.select"], options?: ActionExecutionOptions) => execute("session_presets.secrets.select", input, options),
-        },
-        select: (input: PublicActionInputById["session_presets.select"], options?: ActionExecutionOptions) => execute("session_presets.select", input, options),
-      }) as GeneratedActions["sessionPresets"];
     },
     get sessions() {
       return (namespaces["sessions"] ??= {

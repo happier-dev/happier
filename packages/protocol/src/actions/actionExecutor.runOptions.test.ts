@@ -287,7 +287,7 @@ it.each([
       'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'session-account' },
     } };
     const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
-      agentTarget: target, presetId: 'session-launch', connectedServices,
+      agentTarget: target, profileId: 'session-launch', connectedServices,
     } } };
     const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
     const deps = createDeps({ resolveAgentStartContext: async () => context,
@@ -303,7 +303,7 @@ it.each([
     const result = await createActionExecutor(deps).execute(actionId, input, { ...RUN_DISPATCHER_CALLER, surface,
       actionCaller: context.caller, agentStartContext: context });
     expect(result).toMatchObject({ ok: true });
-    expect(received).toMatchObject([{ connectedServices, presetId: 'session-launch' }]);
+    expect(received).toMatchObject([{ connectedServices, launchProfileId: 'session-launch' }]);
     expect(received[0]?.modelSelection?.modelId ?? received[0]?.modelId).toBe('chosen-model');
   },
 );
@@ -355,7 +355,7 @@ it.each([false, true])('keeps mixed-Agent fan-out inheritance local to each chil
       groupId: 'session-pool', profileId: 'active-member' },
   } };
   const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: {
-    agentTarget: target, connectedServices, presetId: 'session-launch',
+    agentTarget: target, connectedServices, profileId: 'session-launch',
   } } };
   const received: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
   const deps = createDeps({ resolveAgentStartContext: async () => context, executionRunStart: async (_id, input) => {
@@ -369,7 +369,7 @@ it.each([false, true])('keeps mixed-Agent fan-out inheritance local to each chil
   expect(result).toMatchObject({ ok: true });
   expect(received).toHaveLength(2);
   const own = received.find(input => buildBackendTargetKeyV2(input.backendTarget) === START_TARGET_KEY);
-  expect(own).toMatchObject({ presetId: 'session-launch', connectedServices: native ? null : {
+  expect(own).toMatchObject({ launchProfileId: 'session-launch', connectedServices: native ? null : {
     v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
       source: 'connected', selection: 'group', groupId: 'session-pool',
     } },
@@ -377,7 +377,7 @@ it.each([false, true])('keeps mixed-Agent fan-out inheritance local to each chil
   if (!native) expect(own?.connectedServices?.bindingsByServiceId['happier.agent.codex/openai-codex']).not.toHaveProperty('profileId');
   const other = received.find(input => buildBackendTargetKeyV2(input.backendTarget) === otherKey);
   expect(other).not.toHaveProperty('connectedServices');
-  expect(other).not.toHaveProperty('presetId');
+  expect(other).not.toHaveProperty('launchProfileId');
 });
 
 it('admits a scalar review engine and qualified Team selection through canonical target identity', async () => {
@@ -693,7 +693,7 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
     const input = actionId === 'execution.run.start' ? RUN_START_BASE
       : actionId === 'review.start' ? { sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }], instructions: 'Review' }
       : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Task' };
-    for (const binding of [{ roleId: 'scout' }, { presetId: 'launch-profile' }]) {
+    for (const binding of [{ roleId: 'scout' }, { launchProfileId: 'launch-profile' }]) {
       expect(await createActionExecutor(deps).execute(actionId, { ...input, ...binding }, {
         ...UI_CALLER, authority: 'present_user', defaultSessionId: 's1',
       })).toMatchObject({ ok: false, errorCode: 'execution_run_protocol_unsupported' });
@@ -703,28 +703,28 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
 );
 
 it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagents.delegate.start'] as const)(
-  'binds the resolved role through %s, with both the Preset and the Run Profile', async (actionId) => {
+  'binds the resolved role through %s, including the Launch Profile without replacing the execution Profile', async (actionId) => {
     const role = { roleId: 'bounded-worker', name: 'Bounded worker', instructions: 'Resolved role instructions', enabled: true,
       engine: { agentTargetKey: START_TARGET_KEY, modelId: 'role-model', effort: 'high' },
-      runsAs: { kind: 'background_run', intent: 'task' },
+      runsAs: { kind: 'background_run', intent: 'task' }, profileId: 'launch-profile',
       workspaceWrites: 'deny', secondOpinion: 'off' } as const;
-    const runProfileSourceCustody = { kind: 'development', registeredRootId: 'execution-profile-root' } as const;
+    const profileSourceCustody = { kind: 'development', registeredRootId: 'execution-profile-root' } as const;
     const engine = { engineId: 'codex', value: START_TARGET_KEY, label: 'Codex', enabled: true,
       capabilities: { structuredNarration: false } };
     const deps = createDeps({ executionRunCheckProtocolV2: async () => ({ ok: true }),
       reviewEnginesList: vi.fn(async () => ReviewEngineInventorySchema.parse({ items: [engine],
-        selectionItems: [{ ...engine, runProfileId: 'example.execution-profile', runProfileSourceCustody }] })) });
+        selectionItems: [{ ...engine, profileId: 'example.execution-profile', profileSourceCustody }] })) });
     const input = actionId === 'execution.run.start' ? RUN_START_BASE
       : actionId === 'review.start' ? { sessionId: 's1', scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review' }
       : { sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Task' };
     const result = await createActionExecutor(deps).execute(actionId, { ...input, roleId: role.roleId,
-      presetId: 'launch-profile', runProfileId: 'example.execution-profile', runProfileSourceCustody }, {
+      profileId: 'example.execution-profile', profileSourceCustody }, {
       ...RUN_DISPATCHER_CALLER, agentStartContext: { ...START_CONTEXT, roles: { [role.roleId]: role } },
     });
     expect(result).toMatchObject({ ok: true });
     expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({
-      roleId: role.roleId, intent: 'task', modelId: 'role-model', presetId: 'launch-profile',
-      runProfileId: 'example.execution-profile', runProfileSourceCustody,
+      roleId: role.roleId, intent: 'task', modelId: 'role-model', launchProfileId: 'launch-profile',
+      profileId: 'example.execution-profile', profileSourceCustody,
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     });
     expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[2]).toMatchObject({ workspaceWrites: 'deny' });

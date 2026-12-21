@@ -14,8 +14,8 @@ describe('paid Review admission', () => {
   it('asks at the saved Hunt native leaf using its selected paid profile and Machine', async () => {
     const reviewRound = { reviewId: 'saved-hunt-review', roundOrdinal: 1 };
     const built = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ sessionId: 'source-session', scope: 'repository',
-      instructions: 'Review repository slices.', runProfileId: 'paid-profile',
-      runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
+      instructions: 'Review repository slices.', profileId: 'paid-profile',
+      profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
       reviewers: [{ kind: 'engine', engineId: 'codex', options: { acceptCharge: true } }] }), reviewRound);
     const stage = built.definition.blocks.find(block => block.kind === 'parallel');
     const leaf = stage?.kind === 'parallel' ? stage.branches[0]?.blocks[0] : undefined;
@@ -32,10 +32,10 @@ describe('paid Review admission', () => {
       reviewEnginesList: async request => {
         inventoryReads++;
         expect(request).toMatchObject({ sessionId: null, machineId: 'hunt-machine', scope: 'repository',
-          profileSelections: [{ engineId: normalizeExecutionBackendOptionValue('codex'), runProfileId: 'paid-profile',
-            runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } }] });
+          profileSelections: [{ engineId: normalizeExecutionBackendOptionValue('codex'), profileId: 'paid-profile',
+            profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } }] });
         return { items: [], selectionItems: [{ engineId: 'codex', value: 'codex', label: 'Paid', enabled: true,
-          runProfileId: 'paid-profile', costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } }] };
+          profileId: 'paid-profile', costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } }] };
       },
       executionRunStart: async () => { starts++; return { runId: 'hunt-reviewer', callId: 'call', sidechainId: 'call' }; },
     });
@@ -93,7 +93,7 @@ describe('paid Review admission', () => {
       reviewEnginesList: async () => { inventoryReads++; return { items: [{ engineId, value: engineId,
         label: 'Paid reviewer', enabled: true, capabilities: { structuredNarration: true },
         ...(paid ? { costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } } : {}) }],
-        selectionItems: [{ engineId, value: engineId, runProfileId: 'selected-profile', label: 'Selected reviewer',
+        selectionItems: [{ engineId, value: engineId, profileId: 'selected-profile', label: 'Selected reviewer',
           enabled: available, capabilities: { structuredNarration: true },
           ...(!available ? { unavailableCode: 'review_scope_unsupported' } : {}),
           ...(!paid ? { costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } } : {}) }] }; },
@@ -130,8 +130,8 @@ describe('paid Review admission', () => {
     expect(inventoryReads).toBe(4);
     // The explicit profile, rather than the engine's default profile, owns both
     // admission and execution. Paid defaults cannot taint a selected free profile.
-    const explicitProfileInput = { ...input, runProfileId: 'selected-profile',
-      runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } };
+    const explicitProfileInput = { ...input, profileId: 'selected-profile',
+      profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } };
     expect(await executor.execute('review.start', explicitProfileInput, context)).toMatchObject({ ok: true });
     expect(starts).toBe(4);
     paid = false;

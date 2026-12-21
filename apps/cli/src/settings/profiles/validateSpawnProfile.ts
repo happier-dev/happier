@@ -109,7 +109,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
       ok: false,
       reason: 'profile_resume_unavailable',
       message: completed
-        ? `Launch profile '${profileId}' was migrated; omit --preset and select its provider connection or Default Environment`
+        ? `Launch profile '${profileId}' was migrated; omit --profile and select its provider connection or Default Environment`
         : `Launch profile '${profileId}' is not present in canonical account settings`,
     };
   }

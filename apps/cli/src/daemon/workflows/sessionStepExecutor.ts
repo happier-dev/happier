@@ -119,7 +119,7 @@ function workflowSessionResumeOptions(
     ...(selection.permissionMode ? { permissionMode: parsePermissionIntentAlias(selection.permissionMode) ?? undefined } : {}),
     ...(selection.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: selection.permissionModeUpdatedAt }),
     ...(modelSelection ? { modelSelection } : {}),
-    ...(selection.presetId ? { presetId: selection.presetId } : {}),
+    ...(selection.profileId ? { profileId: selection.profileId } : {}),
     ...(terminal ? { terminal } : {}),
     ...(selection.windowsRemoteSessionLaunchMode ? { windowsRemoteSessionLaunchMode: selection.windowsRemoteSessionLaunchMode } : {}),
     ...(selection.windowsRemoteSessionConsole ? { windowsRemoteSessionConsole: selection.windowsRemoteSessionConsole } : {}),
@@ -272,7 +272,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(launch.projectContext ? { projectContext: launch.projectContext } : {}),
       ...(launch.modelSelection ?? configuredModelSelection
         ? { modelSelection: launch.modelSelection ?? configuredModelSelection } : {}),
-      ...(launch.presetId ? { presetId: launch.presetId } : {}),
+      ...(launch.profileId ? { profileId: launch.profileId } : {}),
       ...(authoredSelection.approvalProfileId !== undefined ? { approvalProfileId: authoredSelection.approvalProfileId }
         : launch.approvalProfileId === undefined ? {} : { approvalProfileId: launch.approvalProfileId }),
       ...(launch.permissionMode ?? launchConfiguration?.permissionIntent.value
@@ -535,7 +535,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       backendTarget: resolvedAgent.backendTarget,
       agentTarget: selection.agentTarget ?? undefined,
       ...(selection.modelSelection ? { modelSelection: selection.modelSelection } : {}),
-      ...(selection.presetId ? { presetId: selection.presetId } : {}),
+      ...(selection.profileId ? { profileId: selection.profileId } : {}),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(selection.environmentVariables ? { environmentVariables: selection.environmentVariables } : {}),
       ...(selection.providerSessionResume ? { resume: selection.providerSessionResume.providerSessionId } : {}),
@@ -588,7 +588,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(deps.serverId, deps.originRunId, creationKey) },
       recipe: { execution: { machineId: deps.machineId, directory },
         organization: request.organizationPlacement ?? { folderId: null, tagIds: [] }, agentTarget: selection.agentTarget!,
-        modelSelection: request.modelSelection ?? null, presetId: request.presetId ?? null,
+        modelSelection: request.modelSelection ?? null, profileId: request.profileId ?? null,
         ...(request.approvalProfileId === undefined ? {} : { approvalProfileId: request.approvalProfileId }),
         ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
         requestedPermissionMode: permissionMode ?? null, agentModeId: request.agentModeId ?? null, configuration,
@@ -1198,7 +1198,7 @@ function workflowSelectionDiagnostic(
   }
   // Only these schema-owned identifiers are safe to disclose. In particular, configuration
   // option values, terminal names and runtime bags can contain arbitrary private content.
-  if ((field === 'presetId' || field === 'acpSessionModeId' || field === 'transcriptStorage'
+  if ((field === 'profileId' || field === 'acpSessionModeId' || field === 'transcriptStorage'
     || field === 'windowsRemoteSessionLaunchMode' || field === 'windowsRemoteSessionConsole')
     && typeof value === 'string') return { kind: 'string', ...(value ? { ids: [value] } : {}) };
   if (field === 'connectedServices' && selection.connectedServices) {
@@ -1237,7 +1237,7 @@ function assertWorkflowSessionReuseCompatible(
     let retainedValue: unknown = retained;
     if (field === 'approvalProfileId') retainedValue = retained ?? null;
     // Native and pre-profile Session metadata omit the authored no-profile choice.
-    if (field === 'presetId') retainedValue = retained ?? null;
+    if (field === 'profileId') retainedValue = retained ?? null;
     if (field === 'unlistedTools') retainedValue = retained ?? 'ask';
     if (field === 'acpSessionModeId') {
       requestedValue = resolveSessionModeOverrideValue(requested.acpSessionModeId, actual.sessionModes);

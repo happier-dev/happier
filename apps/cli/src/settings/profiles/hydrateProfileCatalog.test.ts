@@ -339,7 +339,7 @@ it('selects the exact inherited identity returned by the admitted Account reader
     expectedProfileRecordRevision: selected?.profileRecordRevision, profilesSnapshot,
     profileCatalog: getActiveAccountSettingsSnapshot()?.profileCatalog };
   expect(resolveCanonicalSpawnProfile(input)).toMatchObject({ ok: true, kind: 'legacy' });
-  const options = { directory: '/repo', existingSessionId: 'retained', presetId: selected?.id,
+  const options = { directory: '/repo', existingSessionId: 'retained', profileId: selected?.id,
     backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' } } satisfies SpawnSessionOptions;
   await expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).resolves.toMatchObject({ ok: true });
   expect(resolveCanonicalSpawnProfile({ ...input, profileId: id.trim() })).toMatchObject({ ok: false });
@@ -377,7 +377,7 @@ it.each(['enabled', 'remembered'] as const)('admits a visible native builtin pre
   expect(input.profilesSnapshot.visibleProfiles.some(profile => profile.id === profileId)).toBe(true);
   expect(input.profileCatalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'inactive', records: [] });
   expect(resolveCanonicalSpawnProfile(input)).toMatchObject({ ok: true, kind: 'legacy' });
-  const options = { directory: '/repo', existingSessionId: 'retained', presetId: profileId,
+  const options = { directory: '/repo', existingSessionId: 'retained', profileId,
     backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' } } satisfies SpawnSessionOptions;
   await expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).resolves.toMatchObject({ ok: true });
   // Supplied raw preferences are not a second decision-maker after capture.

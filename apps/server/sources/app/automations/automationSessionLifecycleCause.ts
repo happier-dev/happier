@@ -9,9 +9,9 @@ type SessionLifecycleOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1
 
 export function projectSessionLifecycleOccurrenceWithProfile(
     occurrence: SessionLifecycleOccurrence,
-    presetId: string | null | undefined,
+    launchProfileId: string | null | undefined,
 ): SessionLifecycleOccurrence {
-    return presetId ? { ...occurrence, facts: { ...occurrence.facts, presetId } } : occurrence;
+    return launchProfileId ? { ...occurrence, facts: { ...occurrence.facts, launchProfileId } } : occurrence;
 }
 
 /** Project the committed request owner's delivery intent into lifecycle admission facts. */

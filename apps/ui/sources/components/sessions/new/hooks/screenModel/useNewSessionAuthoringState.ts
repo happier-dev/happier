@@ -197,7 +197,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         displayText: sessionPrompt,
         agentTarget: params.agentTarget,
         transcriptStorage: params.transcriptStorage ?? null,
-        presetId: params.useProfiles ? (params.selectedProfileId ?? null) : null,
+        profileId: params.useProfiles ? (params.selectedProfileId ?? null) : null,
         authoredAgentChoice: params.authoredAgentChoice,
         approvalProfileId: params.approvalProfileId,
         multiProviderPoolId: params.multiProviderPoolId,

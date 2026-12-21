@@ -99,12 +99,12 @@ describe('where a pressed action runs', () => {
             openNewSession: async seed => { seeds.push(seed); },
             selectActionInput: async () => { throw new Error('No prepared checkout is required'); },
         }, {
-            entries: [], promptText: 'Explain this item', presetId: 'profile-a',
+            entries: [], promptText: 'Explain this item', profileId: 'profile-a',
             checkoutIntent: 'none', placement: readTriageActionExecutionPlacementV1(placement),
         });
         expect(result.status).toBe('seeded');
         expect(seeds).toEqual([{
-            prompt: 'Explain this item', presetId: 'profile-a', checkoutIntent: 'none',
+            prompt: 'Explain this item', profileId: 'profile-a', checkoutIntent: 'none',
             placement: { kind: 'exactTarget', serverId: 'server-9', machineId: 'machine-9' },
             directoryIntent: { kind: 'managed' },
         }]);
@@ -123,12 +123,12 @@ describe('where a pressed action runs', () => {
             openNewSession: async seed => { seeds.push(seed); },
             selectActionInput: async () => { throw new Error('No prepared checkout is required'); },
         }, {
-            entries: [], promptText: 'Explain this item', presetId: preset.id,
+            entries: [], promptText: 'Explain this item', profileId: preset.id,
             checkoutIntent: 'none', placement: readTriageActionExecutionPlacementV1(placement),
         });
         expect(result.status).toBe('seeded');
         expect(seeds).toEqual([{
-            prompt: 'Explain this item', presetId: preset.id, checkoutIntent: 'none',
+            prompt: 'Explain this item', profileId: preset.id, checkoutIntent: 'none',
             ...(exact ? {
                 placement: { kind: 'exactTarget', serverId: 'server-1', machineId: 'machine-1' },
                 directoryIntent: { kind: 'managed' },

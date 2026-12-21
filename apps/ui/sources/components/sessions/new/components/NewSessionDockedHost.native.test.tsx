@@ -55,10 +55,10 @@ function Entry() {
             navigation: { getState: () => undefined, dispatch: boundary.dispatch },
             router: { replace: boundary.replace },
             currentParams: { newSessionHostDraftId: String(shell?.host.params.draftId) },
-            routeParams: { presetId: 'native-profile' }, returnToHost: shell?.returnToHost,
+            routeParams: { profileId: 'native-profile' }, returnToHost: shell?.returnToHost,
         })} />
         <Pressable testID="native-secret-return" onPress={() => {
-            boundary.secretResultId = storeTempData({ presetId: 'native-profile', revertOnCancel: false,
+            boundary.secretResultId = storeTempData({ profileId: 'native-profile', revertOnCancel: false,
                 result: { action: 'enterOnce', envVarName: 'DOCK_NATIVE_TEST_SECRET', value: 'fixture-only-value' } satisfies SecretRequirementModalResult });
             setNewSessionPickerReturnParams({
                 navigation: { getState: () => undefined, dispatch: boundary.dispatch },
@@ -67,7 +67,7 @@ function Entry() {
                 routeParams: { secretRequirementResultId: boundary.secretResultId }, returnToHost: shell?.returnToHost,
             });
         }} />
-        {React.createElement('DockState', { visible: shell?.visible, draftId: shell?.host.params.draftId, presetId: shell?.host.params.presetId })}</>;
+        {React.createElement('DockState', { visible: shell?.visible, draftId: shell?.host.params.draftId, profileId: shell?.host.params.profileId })}</>;
 }
 
 function Journey() {
@@ -109,7 +109,7 @@ describe('native shell Docked composer', () => {
         expect(boundary.back).toHaveLength(0);
         if (os === 'android') expect(nativeInput().props.forwardHardwareBack).toBe(false);
         await screen.pressByTestIdAsync('native-picker-return');
-        expect(state().presetId).toBe('native-profile');
+        expect(state().profileId).toBe('native-profile');
         await screen.pressByTestIdAsync('native-secret-return');
         expect(boundary.secretResultId).not.toBe('');
         expect(peekTempData(boundary.secretResultId)).toBeNull();

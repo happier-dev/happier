@@ -1727,7 +1727,7 @@ export default {
       id: 'your-actions',
       eyebrow: 'MAKE YOUR OWN',
       title: 'Add your own Actions to issues, pull requests and failed deploys.',
-      lede: 'Name it, choose where it is offered, pick the Session preset with its agent, model and machine, and a prompt from your library. Your Action then sits next to Ask, Fix and Review on every matching entry. Press it to start a session with the work attached, or run it on a whole selection at once.',
+      lede: 'Name it, choose where it is offered, pick the launch profile with its agent, model and machine, and a prompt from your library. Your Action then sits next to Ask, Fix and Review on every matching entry. Press it to start a session with the work attached, or run it on a whole selection at once.',
       html: yoursHTML(),
       mount: mountCustomActions,
     },

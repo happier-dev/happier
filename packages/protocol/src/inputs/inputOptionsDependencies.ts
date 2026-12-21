@@ -21,7 +21,7 @@ export function projectInputOptionsDependencies(input: Readonly<Record<string, u
   if (consumer?.kind === 'widget') return { ...input };
   const keys = ['sessionId', 'homeId', 'machineId', 'machine', 'agentId', 'backendTargetKey', 'backendTargetKeys', 'executionTarget',
     'agentTarget', 'modelId', 'modelSelection', 'configuration', 'configId', 'directory', 'path', 'selection', 'capabilitySelection',
-    'presetId', 'connectedServices', 'runtimeDescriptorV1', 'probe',
+    'profileId', 'connectedServices', 'runtimeDescriptorV1', 'probe',
     'includeDisabled', 'includeUnavailable', 'limit', 'scope', 'selectedPaths', 'selectedFiles', 'fieldPath', 'consumer',
     'query', 'period', 'agents', 'machines', 'projects', 'sources', 'session', 'costBasis', 'breakdown', 'environment'] as const;
   const dependencies: Record<string, unknown> = Object.fromEntries(keys.filter((key) => hasOwn(input, key)).map((key) => [key, input[key]]));

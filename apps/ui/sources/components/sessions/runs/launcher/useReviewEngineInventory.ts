@@ -32,8 +32,8 @@ export function useReviewEngineInventory(params: Readonly<{
     const steps = params.actionInput?.steps;
     const reviewers = params.actionInput?.reviewers;
     const selections = React.useMemo(() => enabled ? readReviewLauncherSteps({ steps, reviewers }).flatMap(step =>
-        step.reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.runProfileId
-            ? [{ engineId: reviewer.engineId, runProfileId: reviewer.runProfileId, runProfileSourceCustody: reviewer.runProfileSourceCustody }]
+        step.reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.profileId
+            ? [{ engineId: reviewer.engineId, profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }]
             : [])) : NO_PROFILE_SELECTIONS, [enabled, steps, reviewers]);
     const retainedSelections = React.useRef<readonly ReviewEngineProfileSelection[]>(NO_PROFILE_SELECTIONS);
     if (retainedSelections.current !== selections

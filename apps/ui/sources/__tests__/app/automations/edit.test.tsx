@@ -43,7 +43,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { SessionTriggersRoute } = await import('@/app/(app)/session/[id]/triggers');
 const { WorkflowsRoute } = await import('@/app/(app)/workflows');
-const { SessionAutomationsSection } = await import('@/components/sessions/work/SessionSetupSections');
+const { SessionHabitsSection } = await import('@/components/sessions/work/SessionSetupSections');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -551,7 +551,7 @@ describe('retired Automation routes', () => {
         document.body.appendChild(container);
         const root = createRoot(container);
         try {
-            await React.act(async () => root.render(<AccountBoundary><SessionAutomationsSection sessionId="session-1" serverId={serverA} /></AccountBoundary>));
+            await React.act(async () => root.render(<AccountBoundary><SessionHabitsSection sessionId="session-1" serverId={serverA} /></AccountBoundary>));
             await waitForHomeGovernance(async () => {
                 await React.act(async () => {});
                 expect(document.querySelector('[data-testid="workflows-column-trigger-popover"]')).not.toBeNull();

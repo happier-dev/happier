@@ -10,7 +10,7 @@ import { buildApprovalExecutionOriginV1 } from '../actions/executor/approvalOrig
 
 const surfaces = ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli', 'rpc', 'api'] as const;
 const cases = [
-  { actionId: 'session_presets.delete', input: { id: 'profile', expectedRevision: 1 }, expected: { kind: 'app', placement: 'account' } },
+  { actionId: 'launch_profiles.delete', input: { id: 'profile', expectedRevision: 1 }, expected: { kind: 'app', placement: 'account' } },
   { actionId: 'ui.find', input: { op: 'set', query: 'reviewed query' }, expected: { kind: 'app', placement: 'client' } },
   { actionId: 'paths.list_recent', input: { machineId: 'machine', limit: 10 }, expected: { kind: 'daemon', machineId: 'machine' } },
   { actionId: 'session.stop', input: { sessionId: 'session' }, expected: { kind: 'daemon', machineId: 'machine', sessionId: 'session' } },
@@ -398,7 +398,7 @@ describe('resolveApprovalExecutor', () => {
   });
 
   it('does not turn a signed Account request into a daemon effect', () => {
-    const request = requestFor('session_presets.delete', { id: 'profile', expectedRevision: 1 }, 'cli');
+    const request = requestFor('launch_profiles.delete', { id: 'profile', expectedRevision: 1 }, 'cli');
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1,
       serverIdentityId: 'stable-home', target, externalActionInputSignature: 'a'.repeat(86),

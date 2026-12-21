@@ -254,7 +254,7 @@ describe('Project destination instance titles', () => {
     it('names a restored built-in Profile from the same declaration its detail uses without an Account row', () => {
         const builtin = getBuiltInProfile('azure-openai');
         if (!builtin) throw new Error('Expected canonical built-in Profile');
-        expect(readDestinationInstanceTitle(catalog, destination('/settings/session-presets/azure-openai')))
+        expect(readDestinationInstanceTitle(catalog, destination('/settings/profiles/azure-openai')))
             .toBe(getProfileDisplayName(builtin));
     });
     it('settles a missing Workflow from its exact-kind census while an unknown Artifact still needs full membership', async () => {
@@ -465,7 +465,7 @@ describe('Project destination instance titles', () => {
                     stdio: { command: 'mcp-server', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] } }, true);
         };
         publish('My provider');
-        const entries = ['/settings/providers/pc_saved', '/settings/session-presets/saved-profile', '/settings/mcp/saved-mcp',
+        const entries = ['/settings/providers/pc_saved', '/settings/profiles/saved-profile', '/settings/mcp/saved-mcp',
             '/inbox/approvals/saved-approval?serverId=other-home'].map((href, index) => ({ key: String(index), ref: destination(href) }));
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
         expect(entries.map(entry => readDestinationInstanceTitle(catalog, entry.ref))).toEqual([
@@ -480,7 +480,7 @@ describe('Project destination instance titles', () => {
     });
     it('names a settings entity page by its route while its catalog read failed, never as Unavailable', async () => {
         applyProfileCatalogSnapshot(scope, { status: 'unavailable', reason: 'unreachable' }, true);
-        const entries = [{ key: 'profile', ref: destination('/settings/session-presets/saved-profile') }];
+        const entries = [{ key: 'profile', ref: destination('/settings/profiles/saved-profile') }];
         const hook = await renderHook(() => useDestinationInstanceTitles(catalog, entries));
         expect(readDestinationInstanceTitle(catalog, entries[0]!.ref)).toBe(t('profiles.editProfile'));
         expect(hook.getCurrent().get('profile')).toBe(t('profiles.editProfile'));

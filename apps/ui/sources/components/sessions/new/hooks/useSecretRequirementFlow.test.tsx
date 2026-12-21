@@ -104,7 +104,7 @@ describe('useSecretRequirementFlow', () => {
                 backendTargetKey: 'backend:review-bot:configured:review-bot',
                 dataId: 'draft-1',
                 machineId: 'machine-1',
-                presetId: 'deepseek',
+                profileId: 'deepseek',
                 revertOnCancel: '1',
                 secretEnvVarName: 'DEEPSEEK_AUTH_TOKEN',
                 secretEnvVarNames: 'DEEPSEEK_AUTH_TOKEN',

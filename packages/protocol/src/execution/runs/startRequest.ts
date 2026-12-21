@@ -443,8 +443,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   ...AgentSessionToolPolicyShapeV1,
   kind: z.optional(ExecutionRunKindSchema),
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  /** Launch Profile selection; runProfileId remains the plugin execution Profile. */
-  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Launch Profile selection; profileId remains the plugin execution Profile. */
+  launchProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Sparse values from an admitted Workflow leaf. An empty object records explicit absence. */
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
   intent: ExecutionRunIntentSchema,
@@ -463,8 +463,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   retentionPolicy: ExecutionRunRetentionPolicySchema,
   runClass: ExecutionRunClassSchema,
   ioMode: ExecutionRunIoModeSchema,
-  runProfileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  runProfileSourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
+  profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  profileSourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
   /** Value-free Saved Secret binding overrides for this launch only. */
   secretReferenceOverlay: zMini.optional(SecretReferenceOverlayV1Schema),
   initialContext: z.optional(z.string()),
@@ -567,8 +567,8 @@ type ExecutionRunStartRequestRefinementValue = Pick<
   | 'teamCredentialModel'
   | 'teamCredentialSessionBindingConsent'
   | 'permissionMode'
-  | 'runProfileSourceCustody'
-  | 'runProfileId'
+  | 'profileSourceCustody'
+  | 'profileId'
   | 'retentionPolicy'
   | 'runClass'
 > & Readonly<{ backendTarget?: z.output<typeof ExecutionRunStartRequestBaseSchema>['backendTarget'] }>
@@ -869,11 +869,11 @@ export function refineExecutionRunStartRequest(
       path: ['agentSessionStartupInstructionsV1'],
     });
   }
-  if (Boolean(value.runProfileId) !== Boolean(value.runProfileSourceCustody)) {
+  if (Boolean(value.profileId) !== Boolean(value.profileSourceCustody)) {
     ctx.addIssue({
       code: "custom",
-      message: 'runProfileId and runProfileSourceCustody must be provided together',
-      path: value.runProfileId ? ['runProfileSourceCustody'] : ['runProfileId'],
+      message: 'profileId and profileSourceCustody must be provided together',
+      path: value.profileId ? ['profileSourceCustody'] : ['profileId'],
     });
   }
   if (

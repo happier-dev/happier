@@ -366,7 +366,7 @@ describe('runBackendSessionCliCommand', () => {
     });
 
     await runBackendSessionCliCommand({
-      context: { args: ['codex', '--preset', 'work'], terminalRuntime: null } as CommandContext,
+      context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as CommandContext,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
     });
@@ -1240,7 +1240,7 @@ describe('runBackendSessionCliCommand', () => {
     }
   });
 
-  it('passes --preset env through the session child options without mutating process.env', async () => {
+  it('passes --profile env through the session child options without mutating process.env', async () => {
     const priorProfileId = process.env.HAPPIER_SESSION_PROFILE_ID;
     const priorFoo = process.env.FOO;
     const priorOpenAiApiKey = process.env.OPENAI_API_KEY;
@@ -1327,7 +1327,7 @@ describe('runBackendSessionCliCommand', () => {
         }),
       );
       const running = runBackendSessionCliCommand({
-        context: { args: ['codex', '--preset', 'work'], terminalRuntime: null } as any,
+        context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as any,
         backendIdForSessionRuntime: 'codex',
         agentIdForAccountSettings: 'codex' as any,
       });
@@ -1444,7 +1444,7 @@ describe('runBackendSessionCliCommand', () => {
 
     await runBackendSessionCliCommand({
       context: {
-        args: ['codex', '--preset', 'deepseek'],
+        args: ['codex', '--profile', 'deepseek'],
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
@@ -1555,7 +1555,7 @@ describe('runBackendSessionCliCommand', () => {
     }) as never);
 
     await expect(runBackendSessionCliCommand({
-      context: { args: ['codex', '--preset', 'deepseek'], terminalRuntime: null } as any,
+      context: { args: ['codex', '--profile', 'deepseek'], terminalRuntime: null } as any,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
     })).rejects.toThrow('exit:1');
@@ -1670,7 +1670,7 @@ describe('runBackendSessionCliCommand', () => {
       context: {
         args: [
           'codex',
-          '--preset',
+          '--profile',
           'work',
           '--model-selection-v1',
           serializeSessionModelSelectionV1(selection),
@@ -1731,7 +1731,7 @@ describe('runBackendSessionCliCommand', () => {
     });
 
     await runBackendSessionCliCommand({
-      context: { args: ['codex', '--preset', 'work'], terminalRuntime: null } as any,
+      context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as any,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
       resolveExtraOptions: () => ({
@@ -1796,7 +1796,7 @@ describe('runBackendSessionCliCommand', () => {
     });
 
     await runBackendSessionCliCommand({
-      context: { args: ['codex', '--preset', 'work'], terminalRuntime: null } as any,
+      context: { args: ['codex', '--profile', 'work'], terminalRuntime: null } as any,
       backendIdForSessionRuntime: 'codex',
       agentIdForAccountSettings: 'codex' as any,
       resolveExtraOptions: () => ({

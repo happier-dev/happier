@@ -90,7 +90,7 @@ describe('executionRunRegistry', () => {
     const previous = {
       runId: 'prior-review', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      runProfileId: 'acme.review/finite', runProfileSourceCustody: custody('@acme/review'),
+      profileId: 'acme.review/finite', profileSourceCustody: custody('@acme/review'),
       instructions: 'Review the repository', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
       runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
       launch: { cwd: happyHomeDir, projectSourceRef: { serverId: 'home', sourceId: 'review-project' } },
@@ -129,7 +129,7 @@ describe('executionRunRegistry', () => {
 
     await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'other-profile-source',
       intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution' },
-      runProfileSourceCustody: custody('@acme/other-review'),
+      profileSourceCustody: custody('@acme/other-review'),
     }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
 
     await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'other-project-source',
@@ -1143,14 +1143,14 @@ describe('executionRunRegistry', () => {
             'openai-codex': {
               source: 'connected',
               selection: 'profile',
-              runProfileId: 'team',
+              profileId: 'team',
             },
           },
         },
         brokerSelectionIdentity: 'sk-must-not-leave-owner',
         runtimeAccountIdentitySelections: [{
           serviceId: 'openai-codex',
-          runProfileId: 'team',
+          profileId: 'team',
           groupId: null,
           groupGeneration: null,
           providerAccountId: 'ghp_must_not_leave_owner',
@@ -1160,7 +1160,7 @@ describe('executionRunRegistry', () => {
         connectedServiceSelectionsJson: JSON.stringify([{
           kind: 'profile',
           serviceId: 'openai-codex',
-          runProfileId: 'team',
+          profileId: 'team',
         }]),
         sessionDirectory: '/workspace',
         materializedRoot: null,

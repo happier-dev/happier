@@ -30,16 +30,16 @@ describe('executionRun intent profile registry', () => {
     })), { resolveAgentIdentity: (agentId) => agentId === 'public-reviewer'
       ? { pluginId: 'acme.review', localId: 'reviewer' } : null });
     expect(resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId: 'public-reviewer' }))
-      .toEqual({ runProfileId: 'acme.review/first', runProfileSourceCustody: managedProfileCustody });
+      .toEqual({ profileId: 'acme.review/first', profileSourceCustody: managedProfileCustody });
     expect(resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId: 'public-reviewer',
-      runProfileId: 'acme.review/second', runProfileSourceCustody: managedProfileCustody }))
-      .toEqual({ runProfileId: 'acme.review/second', runProfileSourceCustody: managedProfileCustody });
+      profileId: 'acme.review/second', profileSourceCustody: managedProfileCustody }))
+      .toEqual({ profileId: 'acme.review/second', profileSourceCustody: managedProfileCustody });
     expect(resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId: 'unknown' })).toBeNull();
     expect(() => resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId: 'unknown',
-      runProfileId: 'acme.review/second', runProfileSourceCustody: managedProfileCustody }))
+      profileId: 'acme.review/second', profileSourceCustody: managedProfileCustody }))
       .toThrowError(expect.objectContaining({ code: 'execution_run_profile_agent_incompatible' }));
     expect(() => resolveExecutionRunProfileSelectionForAgent(catalog, { intent: 'review', agentId: 'public-reviewer',
-      runProfileId: 'acme.review/second', runProfileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'stale' } }))
+      profileId: 'acme.review/second', profileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'stale' } }))
       .toThrow(/source custody/);
   });
 
@@ -57,7 +57,7 @@ describe('executionRun intent profile registry', () => {
     const prepare = (options: unknown) => profile.prepareStartParams!({ cwd: process.cwd(), request: {
       intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
       instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
-      runProfileSourceCustody: managedProfileCustody, intentInput: { engines: { reviewer: options } },
+      profileSourceCustody: managedProfileCustody, intentInput: { engines: { reviewer: options } },
     } });
     await expect(prepare({ effort: 'deep' })).resolves.toMatchObject({ retentionPolicy: 'ephemeral' });
     const knownGoodReads = promptReads;
@@ -81,7 +81,7 @@ describe('executionRun intent profile registry', () => {
     const prepare = (options: unknown) => profile.prepareStartParams!({ cwd: process.cwd(), request: {
       intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
       instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
-      runProfileSourceCustody: managedProfileCustody, intentInput: {
+      profileSourceCustody: managedProfileCustody, intentInput: {
         reviewers: [{ kind: 'engine', engineId: 'agent:acme.review/reviewer', options }],
         engines: { reviewer: { effort: 'deep' } },
       },
@@ -225,7 +225,7 @@ describe('executionRun intent profile registry', () => {
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
         ioMode: 'request_response',
-        runProfileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'immutable-generation-current' },
+        profileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'immutable-generation-current' },
       },
     });
 
@@ -244,7 +244,7 @@ describe('executionRun intent profile registry', () => {
         backendTarget: { kind: 'builtInAgent', agentId: 'researcher' },
         instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
         runClass: 'bounded', ioMode: 'streaming',
-        runProfileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'immutable-generation-stale' },
+        profileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'immutable-generation-stale' },
       },
     })).rejects.toMatchObject({ code: 'execution_run_profile_stale' });
 
@@ -255,7 +255,7 @@ describe('executionRun intent profile registry', () => {
         backendTarget: { kind: 'builtInAgent', agentId: 'coderabbit' },
         instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
         runClass: 'bounded', ioMode: 'streaming',
-        runProfileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'immutable-generation-current' },
+        profileSourceCustody: { ...managedProfileCustody, immutableGenerationId: 'immutable-generation-current' },
       },
     })).rejects.toThrow(/compatible/i);
   });
@@ -273,22 +273,22 @@ describe('executionRun intent profile registry', () => {
         defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
       },
     }]);
-    const runProfileId = `${pluginId}/profile`;
+    const profileId = `${pluginId}/profile`;
     const profile = resolveExecutionRunIntentProfileFromCatalog(
-      catalog, 'delegate', runProfileId, sourceCustody,
+      catalog, 'delegate', profileId, sourceCustody,
     );
     await expect(profile.prepareStartParams?.({
       cwd: process.cwd(),
       request: {
         intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
         instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-        runClass: 'bounded', ioMode: 'streaming', runProfileSourceCustody: sourceCustody,
+        runClass: 'bounded', ioMode: 'streaming', profileSourceCustody: sourceCustody,
       },
     })).resolves.toMatchObject({ retentionPolicy: 'ephemeral' });
     expect(() => resolveExecutionRunIntentProfileFromCatalog(
       catalog,
       'delegate',
-      runProfileId,
+      profileId,
       { kind: 'managed', immutableGenerationId: 'other', installSource: 'archive' },
     )).toThrow(/current source custody/);
   });
@@ -315,7 +315,7 @@ describe('executionRun intent profile registry', () => {
       request: {
         intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
         instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-        runClass: 'bounded', ioMode: 'streaming', runProfileSourceCustody: managedProfileCustody,
+        runClass: 'bounded', ioMode: 'streaming', profileSourceCustody: managedProfileCustody,
       },
     })).rejects.toMatchObject({ code: 'execution_run_profile_agent_incompatible' });
   });
@@ -343,7 +343,7 @@ describe('executionRun intent profile registry', () => {
       request: {
         intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
         instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-        runClass: 'bounded', ioMode: 'streaming', runProfileSourceCustody: managedProfileCustody,
+        runClass: 'bounded', ioMode: 'streaming', profileSourceCustody: managedProfileCustody,
       },
     })).rejects.toMatchObject({ code: 'execution_run_profile_unavailable' });
   });

@@ -74,7 +74,7 @@ describe('validateSpawnProfileEnvironment', () => {
   });
   it('resolves published and grant-visible profiles without pretending a reference is an inline row', () => {
     const profile = { ...slim, extraEnvironmentVariables: [] };
-    const resource = { artifactId: 'document', header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
+    const resource = { artifactId: 'document', header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'view' as const };
     const artifactsById = new Map([[resource.artifactId, resource]]);
     expect(resolveCanonicalSpawnProfile({ rawSettings: { profiles: [{ artifactId: 'document' }] }, profileId: profile.id, artifactsById }))

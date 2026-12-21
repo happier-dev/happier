@@ -151,7 +151,7 @@ export type ScopedAuthoringComposerProps = Readonly<{
             modelMode?: string | null;
             machineName?: string | null;
             currentPath?: string | null;
-            presetId?: string | null;
+            profileId?: string | null;
             onProfileClick?: () => void;
             agentPickerOptions?: React.ComponentProps<typeof AgentInput>['agentPickerOptions'];
             agentPickerSelectedOptionId?: React.ComponentProps<typeof AgentInput>['agentPickerSelectedOptionId'];
@@ -649,7 +649,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
                 modelMode={context?.modelMode ?? undefined}
                 machineName={context?.machineName}
                 currentPath={context?.currentPath ?? undefined}
-                presetId={context?.presetId ?? undefined}
+                profileId={context?.profileId ?? undefined}
                 onProfileClick={context?.onProfileClick}
                 agentPickerOptions={context?.agentPickerOptions}
                 agentPickerSelectedOptionId={context?.agentPickerSelectedOptionId}

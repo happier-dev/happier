@@ -2580,6 +2580,23 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "provider"
     ]
   },
+  "launch_profiles": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "publish",
+      "read",
+      "search",
+      "select",
+      "create",
+      "save",
+      "duplicate",
+      "enabled",
+      "favorite",
+      "delete",
+      "secrets",
+      "legacy"
+    ]
+  },
   "links": {
     "hasRootCommand": false,
     "secondWords": [
@@ -2962,23 +2979,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "read",
       "wait",
       "model"
-    ]
-  },
-  "session_presets": {
-    "hasRootCommand": false,
-    "secondWords": [
-      "publish",
-      "read",
-      "search",
-      "select",
-      "create",
-      "save",
-      "duplicate",
-      "enabled",
-      "favorite",
-      "delete",
-      "secrets",
-      "legacy"
     ]
   },
   "sessions": {

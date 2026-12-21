@@ -10,12 +10,12 @@ import {
 
 /**
  * The parts of an Info section whose read is already held by the section's own mounted owner.
- * Automations is two reads (what starts here; what writes here, with scheduled work); Another machine is
+ * Habits is two reads (what starts here; what writes here, with scheduled work); Another machine is
  * the Workspace sync relationship list.
  */
 export type SessionInfoSectionPart =
-  | 'automations.startsHere'
-  | 'automations.writesHere'
+  | 'habits.startsHere'
+  | 'habits.writesHere'
   | 'anotherMachine';
 
 type Reporter = (
@@ -113,9 +113,9 @@ export function useSessionInfoSectionSummaryHost(
   const facts = useSessionInfoAddToFacts({
     address: input.address,
     scope: input.scope,
-    automations: combineParts([
-      held['automations.startsHere'],
-      held['automations.writesHere'],
+    habits: combineParts([
+      held['habits.startsHere'],
+      held['habits.writesHere'],
     ]),
     anotherMachine: held.anotherMachine ?? null,
   });

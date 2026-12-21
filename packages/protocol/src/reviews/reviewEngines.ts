@@ -45,8 +45,8 @@ export const ReviewEngineListItemSchema = lazyZodSchema(() => z.strictObject({
   unavailableCode: z.optional(z.string()),
   readiness: z.optional(MachineAgentExecutionStateV1Schema),
   reviewScopes: z.optional(z.array(ReviewEngineScopeSchema)),
-  runProfileId: z.optional(z.string()),
-  runProfileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
+  profileId: z.optional(z.string()),
+  profileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
   /** Optional acknowledgement for this start; the engine decides whether it is required at admission. */
   costConsent: z.optional(z.strictObject({
     optionKey: z.string(),
@@ -60,23 +60,23 @@ export const ReviewEngineListItemSchema = lazyZodSchema(() => z.strictObject({
 export type ReviewEngineListItem = z.infer<typeof ReviewEngineListItemSchema>;
 export const ReviewEngineProfileSelectionSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineListItemSchema.shape.engineId,
-  runProfileId: z.nonoptional(ReviewEngineListItemSchema.shape.runProfileId),
-  runProfileSourceCustody: ReviewEngineListItemSchema.shape.runProfileSourceCustody,
+  profileId: z.nonoptional(ReviewEngineListItemSchema.shape.profileId),
+  profileSourceCustody: ReviewEngineListItemSchema.shape.profileSourceCustody,
 }));
 export type ReviewEngineProfileSelection = z.infer<typeof ReviewEngineProfileSelectionSchema>;
 
 /** Match an addressed Profile. A legacy row without custody can only describe a single candidate. */
-export function selectReviewEngineProfileRowV1<Row extends Pick<ReviewEngineListItem, 'runProfileId' | 'runProfileSourceCustody'>>(
-  rows: readonly Row[], selection: Pick<ReviewEngineProfileSelection, 'runProfileId' | 'runProfileSourceCustody'>,
+export function selectReviewEngineProfileRowV1<Row extends Pick<ReviewEngineListItem, 'profileId' | 'profileSourceCustody'>>(
+  rows: readonly Row[], selection: Pick<ReviewEngineProfileSelection, 'profileId' | 'profileSourceCustody'>,
   matchesEngine: (row: Row) => boolean,
 ): Row | undefined {
-  const candidates = rows.filter(row => row.runProfileId === selection.runProfileId && matchesEngine(row));
-  const custody = selection.runProfileSourceCustody;
-  const exact = candidates.find(row => custody && row.runProfileSourceCustody
-    ? pluginSourceCustodyV1Equal(row.runProfileSourceCustody, custody) : row.runProfileSourceCustody === custody);
+  const candidates = rows.filter(row => row.profileId === selection.profileId && matchesEngine(row));
+  const custody = selection.profileSourceCustody;
+  const exact = candidates.find(row => custody && row.profileSourceCustody
+    ? pluginSourceCustodyV1Equal(row.profileSourceCustody, custody) : row.profileSourceCustody === custody);
   if (exact || candidates.length !== 1) return exact;
   const [legacy] = candidates;
-  return !custody || !legacy!.runProfileSourceCustody ? legacy : undefined;
+  return !custody || !legacy!.profileSourceCustody ? legacy : undefined;
 }
 
 export const ReviewEngineInventorySchema = lazyZodSchema(() => z.object({
@@ -129,12 +129,12 @@ export function refreshReviewNewRoundCostConsentV1(input: ReviewStartInput,
   if (!('items' in selection)) refreshItem(selection);
   const refresh = (candidate: ReviewReviewerSelectionV1): ReviewReviewerSelectionV1 => {
     if (candidate.kind !== 'engine') return candidate;
-    const runProfileId = candidate.runProfileId ?? input.runProfileId;
+    const profileId = candidate.profileId ?? input.profileId;
     const items = 'items' in selection
-      ? runProfileId ? selection.selectionItems ?? selection.items : selection.items : [selection];
+      ? profileId ? selection.selectionItems ?? selection.items : selection.items : [selection];
     const matchesEngine = (item: ReviewEngineListItem) => item.engineId === candidate.engineId || item.value === candidate.engineId;
-    const item = 'items' in selection && runProfileId
-      ? selectReviewEngineProfileRowV1(items, { runProfileId, runProfileSourceCustody: candidate.runProfileSourceCustody ?? input.runProfileSourceCustody }, matchesEngine)
+    const item = 'items' in selection && profileId
+      ? selectReviewEngineProfileRowV1(items, { profileId, profileSourceCustody: candidate.profileSourceCustody ?? input.profileSourceCustody }, matchesEngine)
       : items.find(matchesEngine);
     if (!item?.costConsent) return candidate;
     refreshItem(item, candidate.engineId);

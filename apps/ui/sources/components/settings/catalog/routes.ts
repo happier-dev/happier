@@ -34,7 +34,7 @@ export const SETTINGS_ROUTES = {
     backgroundTasks: '/settings/background-tasks',
     providers: '/settings/providers',
     subAgent: '/settings/sub-agent',
-    sessionPresets: '/settings/session-presets',
+    profiles: '/settings/profiles',
     roles: '/settings/roles',
     connectedServices: '/settings/connected-services',
     connectedServicesAgentSignIn: '/settings/connected-services/sign-in',

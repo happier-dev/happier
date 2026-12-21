@@ -909,7 +909,7 @@ describe('workflow detached Execution Run step executor', () => {
     const effects: string[] = [];
     const pauseWon = new Error('pause_won');
     const params = baseParams({
-      execution: { ...baseParams().execution, presetId: 'profile' },
+      execution: { ...baseParams().execution, profileId: 'profile' },
       beforeInputAdmission: async () => { if (closed) throw pauseWon; },
     });
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
@@ -937,7 +937,7 @@ describe('workflow detached Execution Run step executor', () => {
     const effects: string[] = [];
     const pauseWon = new Error('pause_won');
     const params = baseParams({
-      execution: { ...baseParams().execution, presetId: 'profile' },
+      execution: { ...baseParams().execution, profileId: 'profile' },
       beforeInputAdmission: async () => { if (closed) throw pauseWon; },
     });
     const prepared = await prepareWorkflowDetachedExecutionRunStep({
@@ -1225,7 +1225,7 @@ describe('workflow detached Execution Run step executor', () => {
         : source === 'account_provider_connection' ? { ...nativeRef, source, providerConnectionId: 'provider-1' }
           : { ...teamRef, source } };
     const result = await execute(baseParams({
-      execution: { ...baseParams().execution, modelSelection, presetId: 'launch-profile-1', projectContext },
+      execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext },
       beforeInputAdmission,
       ...(retained ? { input: { ...baseParams().input, renderedText: frozenText } } : {}),
     }));
@@ -1242,8 +1242,8 @@ describe('workflow detached Execution Run step executor', () => {
     }));
     const start = requireActionInput(executionRunStart.mock.calls[0]![1]);
     expect(beforeInputAdmission).toHaveBeenCalledWith(start.instructions);
-    expect(start).not.toHaveProperty('runProfileId');
-    expect(start).not.toHaveProperty('runProfileSourceCustody');
+    expect(start).not.toHaveProperty('profileId');
+    expect(start).not.toHaveProperty('profileSourceCustody');
     if (source === 'v1') {
       // Malformed qualified context is refused at the same real Action boundary before native transport.
       const startInput = { ...start, sessionId: null };
@@ -1300,8 +1300,8 @@ describe('workflow detached Execution Run step executor', () => {
     const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0, buildActionContext,
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
     const secretReferenceOverlay = { v: 1 as const, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7 } } };
-    await execute(baseParams({ execution: { ...baseParams().execution, presetId: 'chosen-profile', secretReferenceOverlay } }) as never);
-    expect(starts).toEqual([expect.objectContaining({ presetId: 'chosen-profile', secretReferenceOverlay })]);
+    await execute(baseParams({ execution: { ...baseParams().execution, profileId: 'chosen-profile', secretReferenceOverlay } }) as never);
+    expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
   });
 
   it('refuses to open the origin Session as a detached Run conversation', async () => {
@@ -1738,7 +1738,7 @@ describe('workflow detached Execution Run step executor', () => {
     const requested = baseParams().execution;
     for (const runtimeSelection of [
       undefined,
-      projectWorkflowRetainedRuntimeSelectionV1({ ...requested, presetId: 'different-profile' }),
+      projectWorkflowRetainedRuntimeSelectionV1({ ...requested, profileId: 'different-profile' }),
     ]) {
       const execute = createWorkflowDetachedExecutionRunStepExecutor({
         actionExecutor,

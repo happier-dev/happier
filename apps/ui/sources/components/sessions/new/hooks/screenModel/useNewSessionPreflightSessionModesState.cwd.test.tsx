@@ -363,7 +363,7 @@ describe('useNewSessionPreflightSessionModesState (cwd)', () => {
         cwd: '/repo',
         probeContext: {
           cacheKeySuffixParts: ['appServer'],
-          capabilityParams: { presetId: 'profile-a' },
+          capabilityParams: { profileId: 'profile-a' },
         },
       } as any);
       return null;
@@ -383,7 +383,7 @@ describe('useNewSessionPreflightSessionModesState (cwd)', () => {
     expect(captured[0]).toMatchObject({
       id: 'cli.codex',
       method: 'probeModes',
-      params: expect.objectContaining({ presetId: 'profile-a' }),
+      params: expect.objectContaining({ profileId: 'profile-a' }),
     });
   });
 });

@@ -1,7 +1,6 @@
 import { evaluatePermissionResponseAuthorityV1, type PermissionResponseModeAdmission } from '@happier-dev/agents/permissions';
 import { admitSessionPermissionMode } from '@/agent/runtime/permissions/modeCanonical';
 import { isPermissionMode } from '@/api/permissionModes';
-import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 /**
@@ -1030,13 +1029,13 @@ export abstract class BasePermissionHandler {
     /**
      * Session-scoped Launch Profile identity, read from the same authority the
      * effective-prompt owner reads (`agent/runtime/session/loop/lifecycle.ts`
-     * uses `readSessionPresetIdFromMetadata`). Kept as a read of the
+     * uses `session.getMetadataSnapshot()?.profileId`). Kept as a read of the
      * live session reference rather than a constructor-injected callback so a
      * post-`updateSession` swap cannot leave a stale profile behind.
      */
     protected getSessionProfileId(): string | null {
         try {
-            return readSessionPresetIdFromMetadata(this.session.getMetadataSnapshot()) ?? null;
+            return this.session.getMetadataSnapshot()?.profileId ?? null;
         } catch (error) {
             logger.debug(`${this.getLogPrefix()} Failed to read session profile id`, error);
             return null;

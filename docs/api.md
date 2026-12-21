@@ -3339,7 +3339,7 @@ Artifact bytes and grants. See the
   Key holders still verify bindings and use
   the existing fenced envelope commit when preparation is needed.
   Startup publishes the complete header inventory first, then uses this read
-  for missing bodies of open approvals and Account notices. Session presets
+  for missing bodies of open approvals and Account notices. Launch Profiles
   and other document bodies use their own presented or exact-reference demand.
   Missing details are skipped; other refusals and incomplete
   responses fail the refresh. Refusals retain the incumbent read classification:

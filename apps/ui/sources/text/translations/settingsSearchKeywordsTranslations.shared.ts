@@ -28,7 +28,7 @@ export const english = {
         pets: 'pets, blink, companion, codex',
         language: 'language, locale, translation',
         features: 'features, experiments, beta',
-        groupAiAndAgents: 'agents, subagents, roles, session presets, delegation, voice',
+        groupAiAndAgents: 'agents, subagents, launch profiles, roles, delegation, voice',
         groupToolsAndModels: 'tools, models, providers, connected services, mcp, plugins, prompts, skills, search, memory',
         agents: 'providers, agents, models, llm',
         providers: 'providers, models, openrouter, ollama, lm studio',

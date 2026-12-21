@@ -122,9 +122,9 @@ export function readReviewInventoryItemForReviewer(
     defaultItem?: ReviewEngineListItem,
 ): ReviewEngineListItem | undefined {
     const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
-    if (!reviewer.runProfileId) return defaultItem ?? inventory?.items.find(matchesEngine);
+    if (!reviewer.profileId) return defaultItem ?? inventory?.items.find(matchesEngine);
     const rows = inventory?.selectionItems ?? inventory?.items ?? [];
-    return selectReviewEngineProfileRowV1(rows, { runProfileId: reviewer.runProfileId, runProfileSourceCustody: reviewer.runProfileSourceCustody }, matchesEngine);
+    return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
 }
 
 /**

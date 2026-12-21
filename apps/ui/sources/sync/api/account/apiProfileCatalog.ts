@@ -39,7 +39,6 @@ import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, Prof
 import { readUiVisibleProfileCatalogSnapshot, readUiSelectedProfileCatalogProfile } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { readAuthoringMemoryLastUsedProfileInContext } from './apiAuthoringMemory';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { prepareLegacyProfileMigrationSource } from '@/providers/rpc/client';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -207,8 +206,6 @@ type ProfileReadPublication = Readonly<{
     onReady?: (projection: ProfileCatalogProjection, isAccountCurrent: () => boolean) => void;
     hasPendingCleanup?: () => boolean;
     deferCleanup?: boolean;
-    /** An addressed Start can lend the selected Machine to legacy source preparation. */
-    legacySourceMachineId?: string;
     /** Definition-only operations do not consume or migrate private runtime attachments. */
     migrateSkills?: boolean;
 }>;
@@ -279,21 +276,13 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
             await whenLaunchUsable();
             context.assertCurrent();
         }
-        const legacySourceMachineId = publication?.legacySourceMachineId;
         transfer = await admitProfileAccount(context, async (_captured, writeMode, writeMaterial, writePolicy, writeHistory) => {
             if (writeMode !== mode) throw new ProfileRowOperationError('account-mode-mismatch');
             return transferLegacyProfilesV1({ source: baseline.source, catalog, artifactsById,
                 attachmentConversion: prepareProfileAttachmentConversion(context, signal),
-                // Classification and credential promotion belong to the Machine's Provider owner.
-                providerContributions: null,
-                legacySourcePreparation: legacySourceMachineId ? {
-                    prepare: ({ expectedSettingsVersion }) => prepareLegacyProfileMigrationSource({
-                        serverId: context.serverId, accountId: context.accountId, signal,
-                        request: { machineId: legacySourceMachineId, expectedSettingsVersion },
-                    }),
-                    reloadSource: async () => (await readProfileTransferSourceInContext(context)).source,
-                } : undefined,
-                homeServerId: context.serverId, mode: writeMode, material: writeMaterial, writePolicy, assertCurrent: context.assertCurrent, signal, randomBytes: getRandomBytes,
+                // UI has no admitted Machine Provider descriptor lease. The canonical transfer
+                // owner refuses historical environment classification, not display/repair.
+                providerContributions: null, homeServerId: context.serverId, mode: writeMode, material: writeMaterial, writePolicy, assertCurrent: context.assertCurrent, signal, randomBytes: getRandomBytes,
                 readSavedSecretRevisions: async refs => {
                     const metadata = await readSavedSecretCatalogMetadataInContext(context, signal);
                     context.assertCurrent();
@@ -454,7 +443,7 @@ export async function readProfileCatalogInContext(context: ProfileAccountContext
     catch (error) { return catalogFailure(error, signal); }
 }
 export async function readProfileCatalogProjectionInContext(context: ProfileAccountContext, signal?: AbortSignal,
-    options?: Pick<ProfileReadPublication, 'deferCleanup' | 'legacySourceMachineId' | 'migrateSkills'>): Promise<ProfileCatalogProjection> {
+    options?: Readonly<{ deferCleanup?: boolean; migrateSkills?: boolean }>): Promise<ProfileCatalogProjection> {
     try { return await admitProfileAccount(context, (captured, mode, material, _writePolicy, readPredecessorHistory) => readCapturedProfileCatalogProjection(captured, mode, material, readPredecessorHistory, signal, options), 'identity'); }
     catch (error) { return { catalog: catalogFailure(error, signal), artifactsById: new Map(), source: null }; }
 }

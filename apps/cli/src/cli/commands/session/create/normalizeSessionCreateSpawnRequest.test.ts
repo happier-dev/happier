@@ -55,7 +55,7 @@ describe('normalizeSessionCreateSpawnRequest', () => {
   it('leaves the Work Preset Agent open and qualifies a CLI model against the admitted Agent', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-session-create-work-' }, async () => {
       const { spawnRequest } = parseSessionCreateSpawnOptions(['create', '--path', '/repo/project',
-        '--preset', 'builtin:work', '--model', 'selected-model']);
+        '--profile', 'builtin:work', '--model', 'selected-model']);
       const result = await normalizeSessionCreateSpawnRequest(spawnRequest, createDeps({
         readAgentDefinitions: () => { throw new Error('The receiving Machine resolves the Preset Agent'); },
       }));

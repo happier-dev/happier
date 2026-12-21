@@ -59,7 +59,7 @@ const preparedAuthoring: RunnerPreparedAuthoringV1 = {
         permissionMode: 'default',
         modelSelection: null,
         transcriptStorage: 'persisted',
-        presetId: null,
+        profileId: null,
         environmentVariables: null,
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         connectedServices: null,
@@ -249,7 +249,7 @@ describe('Runner creator attachment launch custody', () => {
             },
             authoring: {
                 ...preparedAuthoring.authoring,
-                presetId: 'work',
+                profileId: 'work',
                 environmentVariables: { RUNNER_PROFILE_TOKEN: 'sealed-secret' },
             },
         };
@@ -261,7 +261,7 @@ describe('Runner creator attachment launch custody', () => {
 
         await expect(readPreparedRunnerCreatorLaunchCustody(scope, activationId)).resolves.toMatchObject({
             authoring: {
-                presetId: 'work',
+                profileId: 'work',
                 environmentVariables: { RUNNER_PROFILE_TOKEN: 'sealed-secret' },
             },
             reviewComments: {

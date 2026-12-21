@@ -112,7 +112,7 @@ function buildSpawnSemanticFingerprint(options: SpawnSessionOptions): StableJson
       : toStableJsonValue(options.backendTarget),
     runtimeDescriptor: normalizeRuntimeDescriptorForFingerprint(runtimeSelection.runtimeDescriptorV1),
     approvedNewDirectoryCreation: options.approvedNewDirectoryCreation === true,
-    presetId: options.presetId !== undefined ? String(options.presetId ?? '') : null,
+    profileId: options.profileId !== undefined ? String(options.profileId ?? '') : null,
     terminal: toStableJsonValue(options.terminal ?? null),
     windowsRemoteSessionLaunchMode: normalizeNonEmptyString(options.windowsRemoteSessionLaunchMode),
     windowsRemoteSessionConsole: normalizeNonEmptyString(options.windowsRemoteSessionConsole),

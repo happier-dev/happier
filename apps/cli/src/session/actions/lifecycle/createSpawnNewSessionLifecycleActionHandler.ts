@@ -85,7 +85,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             primaryTeamId,
             teamCredentialBindings,
             environmentVariables,
-            presetId,
+            profileId,
             secretReferenceOverlay,
             terminal,
             resume,
@@ -206,15 +206,15 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 errorMessage: 'Session creation correspondence requires its matching identity',
             };
         }
-        const parsedPresetId = SessionSpawnNewInputV2Schema.shape.presetId.safeParse(presetId);
-        if (!parsedPresetId.success) {
+        const parsedProfileId = SessionSpawnNewInputV2Schema.shape.profileId.safeParse(profileId);
+        if (!parsedProfileId.success) {
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                 errorMessage: 'Invalid launch profile identity',
             };
         }
-        const normalizedPresetId = parsedPresetId.data;
+        const normalizedProfileId = parsedProfileId.data;
         const parsedSecretReferenceOverlay = SessionSpawnNewInputV2Schema.shape.secretReferenceOverlay.safeParse(
             secretReferenceOverlay,
         );
@@ -249,8 +249,8 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         }
         if (
             normalizedSessionCreationCorrespondence
-            && normalizedPresetId !== undefined
-            && normalizedSessionCreationCorrespondence.recipe.presetId !== normalizedPresetId
+            && normalizedProfileId !== undefined
+            && normalizedSessionCreationCorrespondence.recipe.profileId !== normalizedProfileId
         ) {
             return {
                 type: 'error',
@@ -278,9 +278,9 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
                 errorMessage: 'Saved Secret references conflict with Session creation correspondence',
             };
         }
-        const effectivePresetId = normalizedSessionCreationCorrespondence
-            ? normalizedSessionCreationCorrespondence.recipe.presetId ?? undefined
-            : normalizedPresetId;
+        const effectiveProfileId = normalizedSessionCreationCorrespondence
+            ? normalizedSessionCreationCorrespondence.recipe.profileId ?? undefined
+            : normalizedProfileId;
         const effectiveSecretReferenceOverlay = normalizedSessionCreationCorrespondence
             ? normalizedSessionCreationCorrespondence.recipe.secretReferenceOverlay
             : normalizedSecretReferenceOverlay;
@@ -511,7 +511,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             spawnNonce: normalizedSpawnNonce,
             machineId: typeof machineId === 'string' ? machineId : undefined,
             environmentVariables: normalizedEnvironmentVariables,
-            presetId: effectivePresetId,
+            profileId: effectiveProfileId,
             secretReferenceOverlay: effectiveSecretReferenceOverlay,
             terminal: terminal as SpawnSessionOptions['terminal'],
             resume: normalizedResume,
@@ -602,7 +602,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         if (typeof directory !== 'string' || directory.length === 0) {
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Directory is required' };
         }
-        if (!parsedTransportRequest.data.agentTarget && !parsedTransportRequest.data.backendTarget && !effectivePresetId) {
+        if (!parsedTransportRequest.data.agentTarget && !parsedTransportRequest.data.backendTarget && !effectiveProfileId) {
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,

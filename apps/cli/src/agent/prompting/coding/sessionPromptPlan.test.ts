@@ -801,7 +801,7 @@ describe('session prompt-plan producer', () => {
     const metadata = createTestMetadata({ profileId: 'focused' });
     const profileRow = () => ({
       id: 'published-profile', ownerAccountId: 'account', access: source === 'owned' ? 'owner' : 'view', encryptionMode: 'plain',
-      header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: 'focused', name: 'Focused' }),
+      header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'focused', name: 'Focused' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
         v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
         codingPromptBehaviorOverrides: { sessionTitleUpdates },

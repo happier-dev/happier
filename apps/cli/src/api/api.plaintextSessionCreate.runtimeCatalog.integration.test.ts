@@ -874,7 +874,7 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
           execution: { machineId, directory: { kind: 'path', path: '/managed/workspace' } },
           managedCreation, organization: { folderId: null, tagIds: [] },
           agentTarget: { kind: 'agent', identity: { pluginId: 'example.external-agent', localId: 'external' } },
-          modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
           connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
           agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         },

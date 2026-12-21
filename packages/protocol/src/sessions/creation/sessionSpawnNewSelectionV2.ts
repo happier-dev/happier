@@ -38,7 +38,7 @@ export const SessionSpawnNewSelectionV2BaseSchema = lazyZodSchema(() => z.strict
   agentTarget: AgentExecutionTargetV1Schema,
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   modelSelection: z.optional(SessionModelSelectionSchema),
-  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   approvalProfileId: z.optional(SessionAuthoringSelectionFieldsV1.approvalProfileId),
   secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
   permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),

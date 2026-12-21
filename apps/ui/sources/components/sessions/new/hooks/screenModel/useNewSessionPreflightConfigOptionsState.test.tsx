@@ -124,7 +124,7 @@ describe('useNewSessionPreflightConfigOptionsState', () => {
 
         const probeContext = {
             cacheKeySuffixParts: ['appServer'],
-            capabilityParams: { presetId: 'profile-a' },
+            capabilityParams: { profileId: 'profile-a' },
         };
 
         function Harness() {
@@ -153,7 +153,7 @@ describe('useNewSessionPreflightConfigOptionsState', () => {
         expect(firstCall?.[1]).toMatchObject({
             id: 'cli.codex',
             method: 'probeConfigOptions',
-            params: expect.objectContaining({ presetId: 'profile-a' }),
+            params: expect.objectContaining({ profileId: 'profile-a' }),
         });
     });
 
@@ -437,7 +437,7 @@ describe('useNewSessionPreflightConfigOptionsState', () => {
                 // Inline object creation simulates callers that don't memoize probeContext.
                 probeContext: {
                     cacheKeySuffixParts: ['appServer'],
-                    capabilityParams: { presetId: 'profile-a' },
+                    capabilityParams: { profileId: 'profile-a' },
                 },
             } as any);
             return null;

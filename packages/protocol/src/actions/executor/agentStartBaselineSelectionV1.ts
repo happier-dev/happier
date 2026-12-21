@@ -14,7 +14,7 @@ export class AgentStartBaselineSelectionErrorV1 extends Error {
 /** Pure selection only: no Action admission or Workflow schema initialization. */
 export function resolveAgentStartBaselineSelectionV1<Profile, Connected>(input: Readonly<{
     targetKey?: string;
-    presetId: Profile;
+    profileId: Profile;
     connectedServices: Connected;
     connectedServicesDefaultServiceIds?: unknown;
     modelSelection?: unknown;
@@ -22,7 +22,7 @@ export function resolveAgentStartBaselineSelectionV1<Profile, Connected>(input: 
     childSelection?: unknown;
 }>, parent: (Omit<NonNullable<AgentStartContextV1['baseline']['configuration']>, 'connectedServices'>
     & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null; directParentCustody?: true }>) | undefined): Readonly<{
-    presetId?: Profile | string;
+    profileId?: Profile | string;
     connectedServices?: Connected | ConnectedServiceBindingsV2 | null;
 }> {
     const originTargetKey = parent?.agentTarget ? buildBackendTargetKeyV2(parent.agentTarget) : undefined;
@@ -44,10 +44,10 @@ export function resolveAgentStartBaselineSelectionV1<Profile, Connected>(input: 
             && Object.values(parent.connectedServices.bindingsByServiceId).some(binding => binding.source === 'team_resource' && binding.deliveryMode === 'direct')))) {
         throw new AgentStartBaselineSelectionErrorV1();
     }
-    const presetId = input.presetId === undefined && sameAgent && input.childSelection !== 'agentDefault'
-        ? parent?.presetId : input.presetId;
+    const profileId = input.profileId === undefined && sameAgent && input.childSelection !== 'agentDefault'
+        ? parent?.profileId : input.profileId;
     return {
-        ...(presetId !== undefined ? { presetId } : {}),
+        ...(profileId !== undefined ? { profileId } : {}),
         ...(connectedServices !== undefined ? { connectedServices } : {}),
     };
 }

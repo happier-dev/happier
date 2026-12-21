@@ -115,7 +115,7 @@ describe('deriveSessionAuthoringSnapshot', () => {
                 configuredBackendId: 'review-bot',
             },
             transcriptStorage: null,
-            presetId: 'profile-1',
+            profileId: 'profile-1',
             permissionMode: 'safe-yolo',
             permissionModeUpdatedAt: 123,
             modelSelection: {

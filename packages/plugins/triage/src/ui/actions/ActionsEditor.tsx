@@ -221,7 +221,7 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
    * cannot silently repoint it at nothing, and repairing or clearing it is an
    * explicit choice the person makes.
    */
-  const heldProfileId = draft?.presetId ?? null;
+  const heldProfileId = draft?.profileId ?? null;
   const profileOptions = React.useMemo(() => {
     const rows = profiles.profiles.map((profile) => ({ value: profile.id, label: profile.name }));
     const missing = heldProfileId !== null && !rows.some((row) => row.value === heldProfileId)
@@ -232,12 +232,12 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
         // that it is still holding this id and could not check it.
         label: profiles.coverage === 'complete'
           ? translate(
-            'plugins.triage.surface.actions.field.presetMissing',
-            'Preset no longer in your account',
+            'plugins.triage.surface.actions.field.profileMissing',
+            'Profile no longer in your account',
           )
           : translate(
-            'plugins.triage.surface.actions.field.presetUnchecked',
-            'Keeping the preset you configured',
+            'plugins.triage.surface.actions.field.profileUnchecked',
+            'Keeping the profile you configured',
           ),
       }]
       : [];
@@ -537,12 +537,12 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               * member was left unwritable through every surface. The field is the
               * fallback, never the primary way in.
               */}
-            <FieldRow title={translate('plugins.triage.surface.actions.field.presetId', 'Session preset')}>
+            <FieldRow title={translate('plugins.triage.surface.actions.field.profileId', 'Launch profile')}>
               <Select
                 presentation="field"
-                label={translate('plugins.triage.surface.actions.field.presetId', 'Session preset')}
+                label={translate('plugins.triage.surface.actions.field.profileId', 'Launch profile')}
                 options={profileOptions}
-                value={draft.presetId ?? ''}
+                value={draft.profileId ?? ''}
                 onChange={(value) => {
                   setDraft(withTriageProfileIdV1(draft, firstString(value) ?? ''));
                 }}
@@ -550,20 +550,20 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
             </FieldRow>
             {profiles.failure === undefined ? null : (
               <ActionFailureDetails code={profiles.failure.codes[0]} requestId={profiles.failure.requestId}
-                inline={{ fallback: translate('plugins.triage.surface.actions.presetReadFailed', 'Could not read Session presets.'),
+                inline={{ fallback: translate('plugins.triage.surface.actions.profileReadFailed', 'Could not read Launch Profiles.'),
                   diagnostics: profiles.failure.codes.slice(1) }} />
             )}
             {profiles.coverage === 'complete' || profiles.pending ? null : (
               <FieldRow title={translate(
-                'plugins.triage.surface.actions.field.presetIdRaw',
-                'Session preset id (your presets could not be listed)',
+                'plugins.triage.surface.actions.field.profileIdRaw',
+                'Launch profile id (your profiles could not be listed)',
               )}>
                 <TextField
-                  labelKey="plugins.triage.surface.actions.field.presetIdRaw"
-                  label="Session preset id (your presets could not be listed)"
-                  value={draft.presetId ?? ''}
-                  onChange={(presetId) => {
-                    setDraft(withTriageProfileIdV1(draft, presetId));
+                  labelKey="plugins.triage.surface.actions.field.profileIdRaw"
+                  label="Launch profile id (your profiles could not be listed)"
+                  value={draft.profileId ?? ''}
+                  onChange={(profileId) => {
+                    setDraft(withTriageProfileIdV1(draft, profileId));
                   }}
                 />
               </FieldRow>

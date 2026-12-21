@@ -1987,12 +1987,12 @@ describe('executionRuns protocol', () => {
       retentionPolicy: 'resumable',
       runClass: 'bounded',
       ioMode: 'streaming',
-      runProfileId: 'acme.review/profile',
-      runProfileSourceCustody: { kind: 'development', registeredRootId: '/plugins/review' },
+      profileId: 'acme.review/profile',
+      profileSourceCustody: { kind: 'development', registeredRootId: '/plugins/review' },
     });
 
-    expect(parsed.runProfileId).toBe('acme.review/profile');
-    expect(parsed.runProfileSourceCustody).toEqual({ kind: 'development', registeredRootId: '/plugins/review' });
+    expect(parsed.profileId).toBe('acme.review/profile');
+    expect(parsed.profileSourceCustody).toEqual({ kind: 'development', registeredRootId: '/plugins/review' });
   });
 
   it('rejects a selected execution-run profile without its committed generation', () => {
@@ -2003,7 +2003,7 @@ describe('executionRuns protocol', () => {
       retentionPolicy: 'resumable',
       runClass: 'bounded',
       ioMode: 'streaming',
-      runProfileId: 'acme.review/profile',
+      profileId: 'acme.review/profile',
     }).success).toBe(false);
   });
 

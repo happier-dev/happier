@@ -18,7 +18,7 @@ export function prepareForkSessionBirth(input: Readonly<{
   forkBackendResolution: Pick<ForkBackendResolution, 'agentTarget'>;
 }>, nativeLaunch?: Readonly<{
   directory: string;
-  profile: Pick<SpawnSessionOptions, 'presetId' | 'secretReferenceOverlay'> | undefined;
+  profile: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'> | undefined;
   permissionMode?: SpawnSessionOptions['permissionMode'];
 }>): Readonly<{ directory: string; directoryKind: 'managed' | 'path'; sessionCreationTag: SessionCreationTagV1 } & Pick<
   SpawnSessionOptions, 'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed' | 'spawnActionContext'
@@ -35,7 +35,7 @@ export function prepareForkSessionBirth(input: Readonly<{
   const parentMachineId = typeof input.parentMetadata.machineId === 'string' && input.parentMetadata.machineId.trim()
     ? input.parentMetadata.machineId.trim() : parentRecipe?.execution.machineId;
   const machineId = inPlaceWorkspace?.controller.machineId ?? parentMachineId;
-  const admittedPreset = nativeLaunch?.profile?.presetId === parentRecipe?.presetId
+  const admittedPreset = nativeLaunch?.profile?.profileId === parentRecipe?.profileId
     ? parentRecipe?.admittedPresetSecretBindingsV1 : undefined;
   const sessionCreationCorrespondence = parentRecipe && machineId && agentTarget ? buildSessionCreationCorrespondence({
     identity: { sessionCreationTag },

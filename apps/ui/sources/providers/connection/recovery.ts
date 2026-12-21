@@ -1,4 +1,3 @@
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
@@ -143,13 +142,13 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         }
         case 'review_profile_migration':
             if (!error.sourceProfileId) return false;
-            input.router.push(SETTINGS_ROUTES.sessionPresets);
+            input.router.push('/(app)/settings/profiles');
             return true;
         case 'review_current_state':
             if (input.reviewCurrentState) {
                 await input.reviewCurrentState();
             } else if (error.sourceProfileId) {
-                input.router.push(SETTINGS_ROUTES.sessionPresets);
+                input.router.push('/(app)/settings/profiles');
             } else if (connectionPath) {
                 input.router.push(connectionPath as never);
             } else {

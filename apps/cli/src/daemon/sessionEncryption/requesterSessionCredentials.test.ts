@@ -620,7 +620,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: `create:v1:${'a'.repeat(43)}`,
     recipe: { execution: { machineId: options.creationMachineId ?? 'machine', directory: { kind: 'path', path: '/workspace' } },
       organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
+      modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
       ...(options.bot ? { identity: { bot: { kind: 'bot' }, createdAsBot: true } } : {}),
       configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
       terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null } });

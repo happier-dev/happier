@@ -20,7 +20,7 @@ describe('bulkEntrySessionsController R3-6 concurrency cost contract', () => {
             ...TRIAGE_DEFAULT_ACTIONS_V1.find((action) => action.actionId === 'fix')!,
             appliesTo: Object.freeze(['pullRequest'] as const),
             workspaceMode: 'pull_request' as const,
-            presetId: 'profile-review-1',
+            profileId: 'profile-review-1',
         };
         const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
         const entries = [1, 2, 3].map((n) => {

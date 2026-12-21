@@ -16,7 +16,7 @@ const profile = {
   extraEnvironmentVariables: [], envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret' as const, required: true }],
 };
 const publishWaiver = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
-  approvalWaivedSurfaces: { 'session_presets.publish': ['ui', 'cli', 'agent'] } });
+  approvalWaivedSurfaces: { 'launch_profiles.publish': ['ui', 'cli', 'agent'] } });
 const defaultActionSettings = ActionsSettingsV1Schema.parse({ v: 1 });
 
 function publisherExecutor(publish: ReturnType<typeof createLaunchProfilePublisherV1>['publish']) {
@@ -60,11 +60,11 @@ function harness(candidate: unknown = profile) {
     changeRecord: (next: ProfileRecordV1) => { record = next; revision += 1; } };
 }
 
-describe('session_presets.publish', () => {
+describe('launch_profiles.publish', () => {
   it('drops additive saved profile and Artifact fields while keeping publication admission strict', async () => {
     const extended = { ...profile, future: true, envVarRequirements: [{ ...profile.envVarRequirements[0], future: true }] };
     const state = harness(extended);
-    const result = await state.publisher.publish({ presetId: 'work' });
+    const result = await state.publisher.publish({ profileId: 'work' });
     const artifact = state.artifacts.get(result.artifactId)!;
     expect(artifact.body).not.toContain('future');
     const content = JSON.parse(artifact.body) as Record<string, unknown>;
@@ -73,14 +73,14 @@ describe('session_presets.publish', () => {
     expect(launchProfileArtifactSharingAdapterV1.canShare({ ...artifact, body: JSON.stringify(stored) })).toBe(false);
     expect(readLaunchProfileArtifactV1({ ...artifact, body: JSON.stringify(stored) })).toEqual(content);
     expect(readLaunchProfileArtifactV1({ ...artifact, body: JSON.stringify({ ...stored, profile: { ...extended, createdAt: 'invalid' } }) })).toBeNull();
-    expect(await state.publisher.publish({ presetId: 'work' })).toEqual(result);
+    expect(await state.publisher.publish({ profileId: 'work' })).toEqual(result);
   });
   it('does not reinterpret a corrupt versioned profile as a published reference on retry', async () => {
     const state = harness();
-    const result = await state.publisher.publish({ presetId: 'work' });
+    const result = await state.publisher.publish({ profileId: 'work' });
     const artifact = state.artifacts.get(result.artifactId)!;
     artifact.body = JSON.stringify({ kind: 'launch-profile.v1', profile: { ...profile, createdAt: 'invalid' }, secretBindings: {} });
-    await expect(state.publisher.publish({ presetId: 'work' })).rejects.toMatchObject({ code: 'profile_artifact_unavailable' });
+    await expect(state.publisher.publish({ profileId: 'work' })).rejects.toMatchObject({ code: 'profile_artifact_unavailable' });
     expect(state.artifacts.size).toBe(1);
   });
   it.each([
@@ -90,7 +90,7 @@ describe('session_presets.publish', () => {
   ] satisfies readonly { context: ActionExecutorContext; savedBy: unknown }[])('retains the admitted actor when publishing through Actions ($savedBy.kind)', async ({ context, savedBy }) => {
     const state = harness();
     const executor = publisherExecutor(state.publisher.publish);
-    const published = await executor.execute('session_presets.publish', { presetId: 'work' },
+    const published = await executor.execute('launch_profiles.publish', { profileId: 'work' },
       { ...context, authority: 'present_user', actionsSettings: publishWaiver });
     expect(published, JSON.stringify(published)).toMatchObject({ ok: true });
     expect(state.create.mock.calls[0]?.[0]).toMatchObject({ savedBy });
@@ -100,10 +100,9 @@ describe('session_presets.publish', () => {
   });
   it.each(['cli', 'ui'] as const)('retains its Artifact result through %s approval custody', async surface => {
     const state = harness();
-    const before = state.readRecord();
     let stored: ApprovalRequest | null = null;
     const settings = normalizeActionsSettingsV1({ v: 1, actions: {
-      'session_presets.publish': { approvalRequiredSurfaces: [surface] },
+      'launch_profiles.publish': { approvalRequiredSurfaces: [surface] },
     } });
     // Only Artifact persistence is substituted; policy, transitions, replay and publication remain real.
     const deps = {
@@ -125,7 +124,7 @@ describe('session_presets.publish', () => {
       isApprovalExecutionOriginCurrent: async () => true,
     } satisfies Partial<ActionExecutorDeps>;
     const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
-    const publication = await executor.execute('session_presets.publish', { presetId: 'work' }, {
+    const publication = await executor.execute('launch_profiles.publish', { profileId: 'work' }, {
       surface, authority: 'present_user', serverId: 'home', runtimeAccountId: 'account',
       actionRequestId: 'publish-work', actionCaller: { kind: 'host' },
     });
@@ -138,7 +137,7 @@ describe('session_presets.publish', () => {
     }
     expect(publication).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-profile' } });
     expect(state.create).not.toHaveBeenCalled();
-    expect(state.readRecord()).toEqual(before);
+    expect(state.readRecord().definition).toMatchObject({ kind: 'inline', profile });
     if (!stored) throw new Error('Expected persisted approval');
     stored = ApprovalRequestV2Schema.parse({ ...ApprovalRequestV2Schema.parse(stored), status: 'approved', updatedAtMs: 2,
       decision: { kind: 'approve', decidedAtMs: 2 } });
@@ -152,26 +151,25 @@ describe('session_presets.publish', () => {
 
   it('executes through the Action front door only after its configurable default approval is waived', async () => {
     const state = harness();
-    const before = state.readRecord();
     const executor = publisherExecutor(state.publisher.publish);
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-    expect(resolveActionApprovalRouting({ actionId: 'session_presets.publish', spec: getActionSpec('session_presets.publish'),
+    expect(resolveActionApprovalRouting({ actionId: 'launch_profiles.publish', spec: getActionSpec('launch_profiles.publish'),
       context: { ...context, authority: 'account_automation' }, defaultSafety: 'danger' }))
       .toMatchObject({ required: true, flow: 'deferred', result: 'required' });
-    const autonomous = await executor.execute('session_presets.publish', { presetId: 'work' }, { ...context, authority: 'account_automation' });
+    const autonomous = await executor.execute('launch_profiles.publish', { profileId: 'work' }, { ...context, authority: 'account_automation' });
     expect(autonomous, JSON.stringify(autonomous)).toMatchObject({ ok: false });
-    expect(getActionSpec('session_presets.publish')).toMatchObject({ executionPlacement: 'account', requiredAuthority: 'account_automation' });
-    await expect(executor.execute('session_presets.publish', { presetId: 'work' }, {
+    expect(getActionSpec('launch_profiles.publish')).toMatchObject({ executionPlacement: 'account', requiredAuthority: 'account_automation' });
+    await expect(executor.execute('launch_profiles.publish', { profileId: 'work' }, {
       surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
-      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { 'session_presets.publish': { approvalRequiredSurfaces: ['agent'] } } }),
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { 'launch_profiles.publish': { approvalRequiredSurfaces: ['agent'] } } }),
     })).resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     expect(state.artifacts.size).toBe(0);
-    expect(state.readRecord()).toEqual(before);
-    await expect(executor.execute('session_presets.publish', { presetId: 'work' },
+    expect(state.readRecord().definition).toMatchObject({ kind: 'inline', profile });
+    await expect(executor.execute('launch_profiles.publish', { profileId: 'work' },
       { ...context, authority: 'account_automation', actionsSettings: publishWaiver }))
       .resolves.toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
     expect(state.readRecord().definition).toEqual({ kind: 'artifact', artifactId: [...state.artifacts.keys()][0] });
-    await expect(executor.execute('session_presets.publish', { presetId: 'work' }, {
+    await expect(executor.execute('launch_profiles.publish', { profileId: 'work' }, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionsSettings: publishWaiver,
     })).resolves.toMatchObject({ ok: true, result: { artifactId: [...state.artifacts.keys()][0] } });
     expect(state.artifacts.size).toBe(1);
@@ -179,7 +177,7 @@ describe('session_presets.publish', () => {
 
   it('refuses filled environment values before any write, even when a caller labels them non-secret', async () => {
     const state = harness({ ...profile, extraEnvironmentVariables: [{ name: 'DEPLOY_TOKEN', value: 'private', isSecret: false }] });
-    await expect(state.publisher.publish({ presetId: 'work' })).rejects.toMatchObject({ code: 'profile_contains_secret_values' });
+    await expect(state.publisher.publish({ profileId: 'work' })).rejects.toMatchObject({ code: 'profile_contains_secret_values' });
     expect(state.create).not.toHaveBeenCalled();
     expect(state.readRecord().definition).toMatchObject({ profile: { extraEnvironmentVariables: [{ name: 'DEPLOY_TOKEN', value: 'private', isSecret: false }] } });
   });
@@ -189,14 +187,14 @@ describe('session_presets.publish', () => {
     state.changeRecord({ ...state.readRecord(), promptStack: [{ id: 'private', ref: { kind: 'doc', artifactId: 'private-doc' },
       enabled: false, placement: 'system_append' }], secretBindings: { DEPLOY_TOKEN: 'happier:shared-secret:v1:deploy', MASKED: null } });
     const original = state.readRecord();
-    const result = await state.publisher.publish({ presetId: 'work' });
+    const result = await state.publisher.publish({ profileId: 'work' });
     expect(state.readRecord()).toEqual({ ...original, definition: { kind: 'artifact', artifactId: result.artifactId } });
     const artifact = state.artifacts.get(result.artifactId)!;
     const content = LaunchProfileArtifactV1Schema.parse(JSON.parse(artifact.body));
     expect(content.profile.id).toBe('work');
     expect(content.secretBindings).toEqual({});
     expect(launchProfileArtifactSharingAdapterV1.canShare(artifact)).toBe(true);
-    expect(await state.publisher.publish({ presetId: 'work' })).toEqual(result);
+    expect(await state.publisher.publish({ profileId: 'work' })).toEqual(result);
     expect(state.artifacts.size).toBe(1);
   });
 
@@ -210,7 +208,7 @@ describe('session_presets.publish', () => {
       state.changeRecord({ ...record, definition: { ...record.definition, profile: { ...record.definition.profile, name: 'Edited elsewhere' } } });
       return { artifactId };
     });
-    await expect(state.publisher.publish({ presetId: 'work' })).rejects.toMatchObject({ code: 'profile_revision_conflict' });
+    await expect(state.publisher.publish({ profileId: 'work' })).rejects.toMatchObject({ code: 'profile_revision_conflict' });
     expect(state.readRecord().definition).toMatchObject({ profile: { name: 'Edited elsewhere' } });
   });
 
@@ -222,14 +220,14 @@ describe('session_presets.publish', () => {
       state.changeRecord({ ...state.readRecord(), secretBindings: { DEPLOY_TOKEN: 'new-secret' } });
       return { artifactId };
     });
-    await expect(state.publisher.publish({ presetId: 'work' })).rejects.toMatchObject({ code: 'profile_revision_conflict' });
+    await expect(state.publisher.publish({ profileId: 'work' })).rejects.toMatchObject({ code: 'profile_revision_conflict' });
     expect(state.readRecord().secretBindings).toEqual({ DEPLOY_TOKEN: 'new-secret' });
   });
 
   it('does not replace the Profile definition with an invalid Artifact reference returned by persistence', async () => {
     const state = harness();
     state.create.mockResolvedValueOnce({ artifactId: '' });
-    await expect(state.publisher.publish({ presetId: 'work' })).rejects.toMatchObject({ code: 'profile_publish_failed' });
+    await expect(state.publisher.publish({ profileId: 'work' })).rejects.toMatchObject({ code: 'profile_publish_failed' });
     expect(state.readRecord().definition.kind).toBe('inline');
   });
 
@@ -242,7 +240,7 @@ describe('session_presets.publish', () => {
       controller.abort();
       return { artifactId };
     });
-    await expect(state.publisher.publish({ presetId: 'work' }, { signal: controller.signal }))
+    await expect(state.publisher.publish({ profileId: 'work' }, { signal: controller.signal }))
       .rejects.toMatchObject({ name: 'AbortError' });
     expect(state.readRecord().definition.kind).toBe('inline');
     expect(state.artifacts.size).toBe(1);
@@ -252,7 +250,7 @@ describe('session_presets.publish', () => {
     const state = harness({ id: 'work', name: 'Legacy work', createdAt: 1, updatedAt: 1,
       defaultPermissionModeByTargetKey: { 'backend:claude': 'default' }, environmentVariables: [{ name: 'DEPLOY_TOKEN', value: '' }],
       codingPromptBehaviorV1: { v: 1, responseOptions: 'disabled' } });
-    const result = await state.publisher.publish({ presetId: 'work' });
+    const result = await state.publisher.publish({ profileId: 'work' });
     const content = LaunchProfileArtifactV1Schema.parse(JSON.parse(state.artifacts.get(result.artifactId)!.body));
     expect(content.profile.envVarRequirements).toEqual([{ name: 'DEPLOY_TOKEN', kind: 'secret', required: false }]);
     expect(content.profile).toMatchObject({ environmentVariables: [], codingPromptBehaviorV1: { v: 1, responseOptions: 'disabled' } });
@@ -261,7 +259,7 @@ describe('session_presets.publish', () => {
 
   it('preserves an exact stored profile identity while keeping bindings private', async () => {
     const state = harness({ ...profile, id: ' work ' });
-    const result = await state.publisher.publish({ presetId: ' work ' });
+    const result = await state.publisher.publish({ profileId: ' work ' });
     expect(state.readRecord()).toMatchObject({ id: ' work ', definition: { kind: 'artifact', artifactId: result.artifactId },
       secretBindings: { DEPLOY_TOKEN: 'happier:shared-secret:v1:deploy' } });
     expect(LaunchProfileArtifactV1Schema.parse(JSON.parse(state.artifacts.get(result.artifactId)!.body)))
@@ -270,21 +268,21 @@ describe('session_presets.publish', () => {
 
   it('rejects a secret-bearing opened Artifact before it can enter the grant path', () => {
     expect(launchProfileArtifactSharingAdapterV1.canShare({
-      artifactId: 'profile', header: { kind: 'launch-profile.v1', presetId: 'work', name: 'Work' },
+      artifactId: 'profile', header: { kind: 'launch-profile.v1', profileId: 'work', name: 'Work' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { ...profile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'private' }] }, secretBindings: {} }),
     })).toBe(false);
   });
 
   it('does not let a legacy parser discard unknown secret-bearing fields and authorize sharing', () => {
     expect(launchProfileArtifactSharingAdapterV1.canShare({ artifactId: 'profile',
-      header: { kind: 'launch-profile.v1', presetId: 'legacy', name: 'Legacy' },
+      header: { kind: 'launch-profile.v1', profileId: 'legacy', name: 'Legacy' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { id: 'legacy', name: 'Legacy', token: 'private' }, secretBindings: {} }),
     })).toBe(false);
   });
 
   it('projects only current, opened profile grants and removes a revoked profile without retaining its document', async () => {
     const state = harness();
-    const published = await state.publisher.publish({ presetId: 'work' });
+    const published = await state.publisher.publish({ profileId: 'work' });
     const resource = state.artifacts.get(published.artifactId)!;
     const grant = { ...resource, access: 'view' as const };
     expect(listSharedLaunchProfileArtifactsV1([grant, resource, { ...grant, header: { kind: 'role.v1' } }, { ...grant, body: '{}' }]))

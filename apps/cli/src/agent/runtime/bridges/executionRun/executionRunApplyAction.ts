@@ -152,14 +152,14 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       let paidSelection: ReviewEngineListItem | undefined;
       try {
         const selected = args.profileCatalog ? resolveExecutionRunProfileSelectionForAgent(args.profileCatalog, {
-          intent: 'review', agentId: run.backendId, runProfileId: run.runProfileId, runProfileSourceCustody: run.runProfileSourceCustody,
+          intent: 'review', agentId: run.backendId, profileId: run.profileId, profileSourceCustody: run.profileSourceCustody,
         }) : null;
-        const profile = selected && args.profileCatalog ? resolveExecutionRunProfileContributionDescriptor(args.profileCatalog, selected.runProfileId) : null;
+        const profile = selected && args.profileCatalog ? resolveExecutionRunProfileContributionDescriptor(args.profileCatalog, selected.profileId) : null;
         const costConsent = readReviewProfileCostConsent(profile);
         if (costConsent) paidSelection = {
           engineId: run.backendId, value: buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)),
           label: profile?.title ?? run.backendId, enabled: true,
-          capabilities: { structuredNarration: false }, costConsent, ...(selected ? { runProfileId: selected.runProfileId } : {}),
+          capabilities: { structuredNarration: false }, costConsent, ...(selected ? { profileId: selected.profileId } : {}),
         };
       } catch (error) {
         return projectActionFailure(error, args.runId, 'invalid_input');
@@ -265,7 +265,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       runClass: 'bounded',
       ioMode: 'streaming',
       resumeHandle: run.resumeHandle,
-      ...(run.runProfileId ? { runProfileId: run.runProfileId } : {}),
+      ...(run.profileId ? { profileId: run.profileId } : {}),
       parentRunId: run.runId,
     }); } catch (error) {
       if (readExecutionRunErrorCode(error) !== 'execution_run_busy') throw error;
@@ -333,8 +333,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     ? resolveExecutionRunIntentProfileFromCatalog(
         args.profileCatalog,
         run.intent,
-        run.runProfileId,
-        run.runProfileSourceCustody,
+        run.profileId,
+        run.profileSourceCustody,
       )
     : resolveExecutionRunIntentProfile(run.intent);
   const availableActionIds = profile.listAvailableActionIds?.({

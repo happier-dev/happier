@@ -190,7 +190,7 @@ describe('resolveProfileProbeEnvironment', () => {
           if (!adapter) throw new Error('Missing projected Profile preflight');
           const catalogEntry = { ...preflightCatalogEntryFixture('opencode', adapter), ...projected };
           const runProbe = (cwd = root) => invokeCliPreflightMethod('opencode', 'probeConfigOptions', {
-            cwd, presetId: request.profileId, secretReferenceOverlay: request.secretReferenceOverlay,
+            cwd, profileId: request.profileId, secretReferenceOverlay: request.secretReferenceOverlay,
           }, { agentCatalogEntry: catalogEntry,
             accountContext: { credentials: request.credentials, accountSettings: request.accountSettings },
             secretSources: request.secretSources,

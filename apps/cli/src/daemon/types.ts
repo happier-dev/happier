@@ -48,7 +48,7 @@ export type { AgentSessionStartupInstructionsMarkerV1 };
 export type RunnerAgentInvocationContext = Readonly<{
   cwd: string;
     /** Value-free launch selection, retained by host custody rather than child environment. */
-    presetId?: string;
+    profileId?: string;
     secretReferenceOverlay?: import('@happier-dev/protocol').SecretReferenceOverlayV1;
   /** Stable daemon-service context only; launch-time secret material is never retained here. */
   environment: Readonly<Record<string, string>>;

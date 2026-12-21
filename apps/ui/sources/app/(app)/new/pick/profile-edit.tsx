@@ -54,8 +54,8 @@ export default React.memo(function ProfileEditScreen() {
         backendTarget?: string;
         backendTargetKey?: string;
         dataId?: string | string[];
-        presetId?: string | string[];
-        cloneFromPresetId?: string | string[];
+        profileId?: string | string[];
+        cloneFromProfileId?: string | string[];
         profileData?: string | string[];
         machineId?: string | string[];
         spawnServerId?: string | string[];
@@ -109,8 +109,8 @@ export default React.memo(function ProfileEditScreen() {
         return pickNewSessionRouteParams(params);
     }, [params]);
     const pickerFallbackHref = React.useMemo(() => buildNewSessionPickerFallbackHref(params), [params]);
-    const presetIdParam = Array.isArray(params.presetId) ? params.presetId[0] : params.presetId;
-    const cloneFromPresetIdParam = Array.isArray(params.cloneFromPresetId) ? params.cloneFromPresetId[0] : params.cloneFromPresetId;
+    const profileIdParam = Array.isArray(params.profileId) ? params.profileId[0] : params.profileId;
+    const cloneFromProfileIdParam = Array.isArray(params.cloneFromProfileId) ? params.cloneFromProfileId[0] : params.cloneFromProfileId;
     const profileDataParam = Array.isArray(params.profileData) ? params.profileData[0] : params.profileData;
     const widePadding = useWindowWidthAtLeast(701);
     const launchProfiles = useAiLaunchProfiles();
@@ -163,11 +163,11 @@ export default React.memo(function ProfileEditScreen() {
     }, [profileDataParam]);
     const { draft } = useLaunchProfileEditorDraft({
         enabled: !providedProfile,
-        cloneFrom: cloneFromPresetIdParam ?? presetIdParam ?? null,
-        saveAsBuiltin: !cloneFromPresetIdParam && Boolean(presetIdParam),
+        cloneFrom: cloneFromProfileIdParam ?? profileIdParam ?? null,
+        saveAsBuiltin: !cloneFromProfileIdParam && Boolean(profileIdParam),
     });
-    const saved = presetIdParam ? launchProfiles.find(entry => entry.id === presetIdParam)
-        ?? getBuiltInProfile(presetIdParam) : null;
+    const saved = profileIdParam ? launchProfiles.find(entry => entry.id === profileIdParam)
+        ?? getBuiltInProfile(profileIdParam) : null;
     const profile = providedProfile ?? (draft.status === 'ready' ? draft.profile
         : draft.status === 'idle' ? saved : null);
     const draftSecretBindings = draft.status === 'ready' ? draft.secretBindings : undefined;
@@ -214,7 +214,7 @@ export default React.memo(function ProfileEditScreen() {
             router,
             routeParams: {
                 ...roundTripBackendParams,
-                presetId: saved.profile.id,
+                profileId: saved.profile.id,
             },
             currentParams: currentRouteParams,
             returnToHost,

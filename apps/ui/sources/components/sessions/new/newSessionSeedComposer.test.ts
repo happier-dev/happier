@@ -301,7 +301,7 @@ describe('seedAndOpenNewSession', () => {
         const { outcome, navigate } = harness({
             seed: {
                 prompt: 'Repair the failing check',
-                presetId: 'profile-review',
+                profileId: 'profile-review',
                 placement: {
                     kind: 'exactTarget',
                     serverId: 'server-a',

@@ -201,8 +201,8 @@ describe('newSessionHost', () => {
         expect(surface.navigation.embedded).toBe(true);
 
         surface.navigation.router.setParams({ machineId: 'm1' });
-        surface.navigation.navigation.dispatch({ type: 'SET_PARAMS', payload: { params: { presetId: undefined } } } as never);
-        expect(setParams.mock.calls).toEqual([[{ machineId: 'm1' }], [{ presetId: undefined }]]);
+        surface.navigation.navigation.dispatch({ type: 'SET_PARAMS', payload: { params: { profileId: undefined } } } as never);
+        expect(setParams.mock.calls).toEqual([[{ machineId: 'm1' }], [{ profileId: undefined }]]);
         expect(routeBoundary.setParams).not.toHaveBeenCalled();
 
         // Handing the draft to the created session keeps the embedding page in history.
@@ -263,9 +263,9 @@ describe('newSessionHost', () => {
             wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
         });
         try {
-            hook.getCurrent().navigation.router.push({ pathname: '/new/pick/profile-edit', params: { presetId: 'profile' } });
+            hook.getCurrent().navigation.router.push({ pathname: '/new/pick/profile-edit', params: { profileId: 'profile' } });
             expect(routeBoundary.push).toHaveBeenCalledWith({ pathname: '/new/pick/profile-edit', params: {
-                presetId: 'profile', newSessionHostDraftId: 'dock-draft',
+                profileId: 'profile', newSessionHostDraftId: 'dock-draft',
             } }, undefined);
             hook.getCurrent().navigation.router.replace('/session/created');
             expect(onHandedOff).toHaveBeenCalledWith('/session/created', { opened: false });

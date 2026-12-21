@@ -53,9 +53,9 @@ function previewFailure(error: unknown): PreviewFailure {
 async function readNewRoundInventory(execute: Execution['execute'], machineId: string,
     reviewers: readonly ReviewReviewerSelectionV1[]): Promise<ReviewEngineInventory> {
     if (!reviewers.some(reviewer => reviewer.kind === 'engine')) return { items: [] };
-    const profileSelections = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.runProfileId
-        ? [{ engineId: reviewer.engineId, runProfileId: reviewer.runProfileId,
-            ...(reviewer.runProfileSourceCustody ? { runProfileSourceCustody: reviewer.runProfileSourceCustody } : {}) }] : []);
+    const profileSelections = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.profileId
+        ? [{ engineId: reviewer.engineId, profileId: reviewer.profileId,
+            ...(reviewer.profileSourceCustody ? { profileSourceCustody: reviewer.profileSourceCustody } : {}) }] : []);
     const result = await execute('review.engines.list', { sessionId: null, machineId, includeDisabled: false,
         engineIds: [...new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []))],
         ...(profileSelections.length ? { profileSelections } : {}) }, { executionRunTargetMachineId: machineId });
@@ -66,9 +66,9 @@ async function readNewRoundInventory(execute: Execution['execute'], machineId: s
 function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewReviewerSelectionV1) {
     if (reviewer.kind !== 'engine') return undefined;
     const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
-    const item = reviewer.runProfileId
+    const item = reviewer.profileId
         ? selectReviewEngineProfileRowV1(inventory.selectionItems ?? inventory.items,
-            { runProfileId: reviewer.runProfileId, runProfileSourceCustody: reviewer.runProfileSourceCustody }, matchesEngine)
+            { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine)
         : inventory.items.find(matchesEngine);
     if (!item?.enabled) {
         const errorCode = item?.unavailableCode;
@@ -184,13 +184,13 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const snapshot = headers.owner?.read(source);
     const run = snapshot?.run;
     const [costs, setCosts] = React.useState<Readonly<{ ready: boolean; costConsent?: CostConsent; failure?: PreviewFailure }>>({ ready: false });
-    const runProfileSourceCustodyKey = JSON.stringify(run?.runProfileSourceCustody ?? null);
+    const profileSourceCustodyKey = JSON.stringify(run?.profileSourceCustody ?? null);
     const nativeSelection = React.useMemo((): ReviewReviewerSelectionV1 | null => run?.backendTarget.kind === 'builtInAgent'
-        ? { kind: 'engine', engineId: run.backendTarget.agentId, ...(run.runProfileId ? { runProfileId: run.runProfileId } : {}),
-            ...(run.runProfileSourceCustody ? { runProfileSourceCustody: run.runProfileSourceCustody } : {}) } : null,
+        ? { kind: 'engine', engineId: run.backendTarget.agentId, ...(run.profileId ? { profileId: run.profileId } : {}),
+            ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}) } : null,
         // Header publications reparse custody; the selected facts own the inventory request.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [run?.backendTarget.kind, run?.backendTarget.kind === 'builtInAgent' ? run.backendTarget.agentId : null, run?.runProfileId, runProfileSourceCustodyKey]);
+        [run?.backendTarget.kind, run?.backendTarget.kind === 'builtInAgent' ? run.backendTarget.agentId : null, run?.profileId, profileSourceCustodyKey]);
     React.useEffect(() => {
         let active = true;
         if (!nativeSelection) { setCosts({ ready: Boolean(run) }); return; }

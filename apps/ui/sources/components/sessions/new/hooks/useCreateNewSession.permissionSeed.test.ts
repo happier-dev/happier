@@ -169,7 +169,7 @@ function buildAutomationAuthoringDraft(params: Readonly<{
         displayText: params.prompt,
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         transcriptStorage: params.transcriptStorage ?? null,
-        presetId: null,
+        profileId: null,
         environmentVariables: null,
         resumeSessionId: null,
         permissionMode: params.permissionMode,
@@ -1093,7 +1093,7 @@ describe('useCreateNewSession permission seeding', () => {
             displayText: 'hello',
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             transcriptStorage: null,
-            presetId: null,
+            profileId: null,
             environmentVariables: null,
             resumeSessionId: null,
             permissionMode: 'default',
@@ -1196,7 +1196,7 @@ describe('useCreateNewSession permission seeding', () => {
             displayText: 'hello',
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             transcriptStorage: null,
-            presetId: null,
+            profileId: null,
             environmentVariables: null,
             resumeSessionId: null,
             permissionMode: 'default',
@@ -1280,7 +1280,7 @@ describe('useCreateNewSession permission seeding', () => {
             directory: '/tmp', checkoutCreationDraft: null, organizationPlacement: { folderId: null, tagIds: [] },
             prompt: 'hello', displayText: 'hello',
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            transcriptStorage: null, presetId: null, environmentVariables: null, resumeSessionId: null,
+            transcriptStorage: null, profileId: null, environmentVariables: null, resumeSessionId: null,
             permissionMode: 'default', permissionModeUpdatedAt: null, capabilitySelection: null,
             connectedServices: null, terminal: null, windowsRemoteSessionLaunchMode: null,
             windowsRemoteSessionConsole: null, acpSessionModeId: null, sessionConfigOptionOverrides: null, automation: null,
@@ -2338,7 +2338,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         expect(captured.value, JSON.stringify({ actions: spawnActions, alerts: modalAlertSpy.mock.calls })).toEqual(expect.objectContaining({
-            presetId: 'profile-test',
+            profileId: 'profile-test',
             initialInput: { text: 'PROMPT' },
         }));
         expect(syncSendMessageSpy).not.toHaveBeenCalled();
@@ -2418,7 +2418,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         expect(sessionSpawnNewRpcSpy, JSON.stringify(spawnActions)).toHaveBeenCalledOnce();
-        expect(captured.value).toMatchObject({ presetId: profile.id });
+        expect(captured.value).toMatchObject({ profileId: profile.id });
         expect(captured.value).not.toHaveProperty('environmentVariables');
         expect(JSON.stringify(captured.value)).not.toContain('browser-must-not-send-this');
         expect(JSON.stringify(captured.value)).not.toContain('personal-profile-secret');

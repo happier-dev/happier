@@ -180,10 +180,10 @@ export type AutomationSessionLifecyclePrAction = z.infer<
   typeof AutomationSessionLifecyclePrActionSchema
 >;
 
-/** Matching facts are published by the lifecycle producer, never recomputed per Automation. */
+/** Matching facts are published by the lifecycle producer, never recomputed per habit. */
 export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.strictObject({
-  /** Domain-separated Preset digest. Raw Preset IDs stay in the private definition. */
-  presetId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  /** Domain-separated profile digest; raw launch-profile ids stay in the private definition. */
+  launchProfileId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   /** Null or omission means unavailable evidence, rather than a clean worktree. */
   changedFiles: z.optional(z.nullable(z.boolean())),
   /** Content-free attention kind projected from the request owner for userActionRequired filtering. */
@@ -211,21 +211,21 @@ const AutomationSessionLifecycleFilterSchema = lazyZodSchema(() => AutomationEve
   }
 })));
 
-export function projectAutomationSessionLifecyclePresetId(presetId: string): string {
-  return computeCanonicalDomainSeparatedDigest('happier.automation-session-launch-profile.v1', [presetId]);
+export function projectAutomationSessionLifecycleLaunchProfileId(launchProfileId: string): string {
+  return computeCanonicalDomainSeparatedDigest('happier.automation-session-launch-profile.v1', [launchProfileId]);
 }
 
 function projectLifecycleFilter(filter: AutomationEventFilterV1): AutomationEventFilterV1 {
   return {
     ...filter,
     all: filter.all.map(clause => {
-      if (clause.field !== '/presetId') return clause;
+      if (clause.field !== '/launchProfileId') return clause;
       if (clause.op === 'in') {
         return { ...clause, values: clause.values.map(value => typeof value === 'string'
-          ? projectAutomationSessionLifecyclePresetId(value) : value) };
+          ? projectAutomationSessionLifecycleLaunchProfileId(value) : value) };
       }
       return clause.op === 'eq' && typeof clause.value === 'string'
-        ? { ...clause, value: projectAutomationSessionLifecyclePresetId(clause.value) } : clause;
+        ? { ...clause, value: projectAutomationSessionLifecycleLaunchProfileId(clause.value) } : clause;
     }),
   };
 }

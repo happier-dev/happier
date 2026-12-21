@@ -93,7 +93,7 @@ export function buildNewSessionTempDataFromSessionConfiguration(params: Readonly
         displayText: '',
         agentTarget: snapshot.agentTarget,
         transcriptStorage: snapshot.transcriptStorage,
-        presetId: snapshot.presetId,
+        profileId: snapshot.profileId,
         // Acceptance belongs to the source subject. Only own profile IDs remain explicit on a copy.
         approvalProfileId: typeof snapshot.approvalProfileId === 'string'
             && (metadata?.approvalProfileTeamOrGroupDerived === true || params.approvalProfile?.access !== 'owner')

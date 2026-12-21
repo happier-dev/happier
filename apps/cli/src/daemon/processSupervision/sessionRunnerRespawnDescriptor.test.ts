@@ -67,17 +67,6 @@ const REMOTE_DEV_NATIVE_RESPAWN_DESCRIPTOR_V1 = {
 };
 
 describe('sessionRunnerRespawnDescriptor', () => {
-  it('reopens the released 0.2 Preset selection and persists only the current field', () => {
-    const released = { version: 1, directory: '/workspace', profileId: 'released-launch' };
-    const opened = SessionRunnerRespawnDescriptorV1Schema.parse(released);
-    expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(opened).presetId).toBe('released-launch');
-    const rewritten = writeSessionRunnerRespawnDescriptorForPersistence(opened);
-    expect(rewritten.presetId).toBe('released-launch');
-    expect(rewritten).not.toHaveProperty('profileId');
-    const current = SessionRunnerRespawnDescriptorV1Schema.parse({ ...released, presetId: 'current' });
-    expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(current).presetId).toBe('current');
-  });
-
   it.each(['native', 'team_resource'] as const)('retains the exact V2 %s source after persisted respawn', (source) => {
     const ref = { source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'selected-model',
       ...(source === 'team_resource' ? { resourceId: 'resource-1', teamId: 'team-1', expectedResourceRevision: 4,
