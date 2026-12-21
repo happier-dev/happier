@@ -8688,6 +8688,11 @@ export type WorkflowAcceptedAuthorizationV1 = {
                 terminalId: string;
             };
         };
+        "requesterAccountContext"?: undefined | {
+            kind: "installation_sealed_v1";
+            installationId: string;
+            ciphertext: string;
+        };
     };
     reviewedChild?: undefined | {
         actionId: string;
