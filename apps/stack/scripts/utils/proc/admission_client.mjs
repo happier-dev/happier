@@ -1332,17 +1332,17 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       return runPayload({ ...payloadOptions, command: payloadCommand, args: boundedArgs });
     };
     const preparedReplica = runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
-    const launch = preparedReplica ? async (env, signal, ...rest) => {
-      // The broker holds the replica writer now. Mount before handing the
-      // rotational write turn to another job and never re-enter on children.
+    const withPreparedReplica = action => preparedReplica ? async (env, signal, ...rest) => {
+      // The initial grant and readmission bring the replica writer. A stale
+      // native rebuild takes it through the same dependency owner in between.
       const { withRemoteValidationDependencies } = await import('../dev_targets/remote_validation_dependency_view.mjs');
       const payloadEnv = { ...env };
       delete payloadEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
       return withRemoteValidationDependencies({
         repoDir: preparedReplica, workerRepoDir: options.repoDir, componentRelativeDir: validationPreparation?.componentRelativeDir,
         prepared: true, env: payloadEnv, signal,
-      }, packet => runPrepared({ ...packet.env, HAPPIER_ROUTED_VALIDATION_BORROWED: packet.borrowed ? '1' : '0' }, signal, ...rest));
-    } : runPrepared;
+      }, packet => action({ ...packet.env, HAPPIER_ROUTED_VALIDATION_BORROWED: packet.borrowed ? '1' : '0' }, signal, ...rest));
+    } : action;
     const nativeCustody = validationPreparation
       ? await import('../dev_targets/native_custody_preparation.mjs')
       : undefined;
@@ -1350,24 +1350,27 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const nativeRepoDir = validationPreparation?.repoDir ?? options.repoDir ?? process.cwd();
     const stale = Symbol('stale native custody');
     let priorityPreparation = {};
-    let status = await runAdmittedTask(admission, nativeOptions ? async (env, signal, onProgress) => {
+    const checkAndRun = async (env, signal, ...rest) => {
       if (env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1') {
         priorityPreparation = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
       }
       const current = await nativeCustody.isCliSourceNativeCustodyCurrent(nativeRepoDir, env, { ...nativeOptions, signal });
-      return current ? await launch(env, signal, onProgress) : stale;
-    } : launch);
+      return current ? await runPrepared(env, signal, ...rest) : stale;
+    };
+    let status = await runAdmittedTask(admission, withPreparedReplica(nativeOptions ? checkAndRun : runPrepared));
     if (status === stale) {
       // Release the first reservation before waiting for native-build capacity.
       // On readmission the payload's existing setup check owns the verdict.
       console.error('[native-custody] preparation became stale during validation admission; preparing current sources');
-      await nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, {
+      const prepareNative = withPreparedReplica((env, signal) =>
+        nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, env, { ...nativeOptions, signal }));
+      await prepareNative({
         ...(options.env ?? process.env),
         ...priorityPreparation,
         HAPPIER_ADMISSION_PREPARES_CLASS: options.className,
-      }, { ...nativeOptions, signal: options.signal });
+      }, options.signal);
       console.error('[native-custody] readmitting validation after native preparation');
-      status = await runAdmittedTask(admission, launch);
+      status = await runAdmittedTask(admission, withPreparedReplica(runPrepared));
     }
     // The dispatcher's wall clock includes queue wait. Report the admitted run
     // time on this host's clock for its duration projection (overrun p99).

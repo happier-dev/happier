@@ -11,7 +11,7 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { prepareCommandRepository, renderNativeExecutionProjection } from './utils/dev_targets/native_execution_projection.mjs';
 import { buildRemoteExecCommand, parseExecutionWorkerConnections, posixQuote, resolveHeavyweightMemoryFloorKiB, resolvePackageCommandPolicy } from './utils/dev_targets/remote_commands.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installCliNativeCustodySourceFixture, installNativeAdmissionControllerFixture, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installCliNativeCustodySourceFixture, installNativeAdmissionControllerFixture, installNativeAdmissionFixture, rustToolchainFakeBins } from './testkit/core/native_admission_fixture.mjs';
 import { flushDevTargetSync } from './utils/dev_targets/sync_project.mjs';
 import { syncDevTarget } from './utils/dev_targets/executor.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
@@ -1391,10 +1391,9 @@ console.log(JSON.stringify({ priority: process.env.HAPPIER_ADMISSION_PREPARATION
   });
 });
 
-test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const fixture = await runtimeAdmissionTransportFixture(t);
+async function privateValidationFixture(t, { cli = false } = {}) {
+  // Leave the native preparation room to finish while withholding the larger CLI test grant.
+  const fixture = await runtimeAdmissionTransportFixture(t, cli ? { availableKiB: 4 * 1024 * 1024 } : {});
   // This worker runs on the test host. It needs room only for the fixture,
   // without the production mirror's additional free-space reservation.
   for (const target of fixture.config.targets) delete target.hostDiskFloorBytes;
@@ -1419,6 +1418,24 @@ test('private worktree payloads reuse worker dependencies and resolve their own 
   await mkdir(join(workerRepo, 'apps/example'));
   await writeFile(join(workerRepo, 'apps/example/package.json'), JSON.stringify({ name: '@happier-dev/example', main: 'index.cjs' }));
   await writeFile(join(workerRepo, 'apps/example/index.cjs'), 'module.exports = "worker";\n');
+  if (cli) {
+    const { setupTarget } = await installCliNativeCustodySourceFixture(workerRepo);
+    // Both the native check and a stale rebuild need the temporary dependency view.
+    await writeFile(setupTarget, "import 'shared-tool';\n", { flag: 'a' });
+    await writeFile(join(workerRepo, 'apps/cli/vitest.config.ts'), `
+      import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
+      export default { plugins: [createWorkspacePackageSourcesPlugin()] };
+    `);
+    await mkdir(join(workerRepo, 'apps/cli/native/processcustody'), { recursive: true });
+    await writeFile(join(workerRepo, 'apps/cli/native/processcustody/main.go'), 'prepared-native\n');
+    await writeFile(join(workerRepo, 'apps/cli/src/event.composed.test.ts'), '');
+    const server = join(workerRepo, 'apps/server');
+    await mkdir(join(server, 'scripts'), { recursive: true });
+    await cp(join(repoRoot, 'apps/server/scripts/prismaInstallLayout.mjs'), join(server, 'scripts/prismaInstallLayout.mjs'));
+    await writeFile(join(server, 'package.json'), '{"name":"@happier-dev/server","scripts":{"generate:providers":"node generate.cjs"}}');
+    await mkdir(join(workerRepo, 'node_modules/@prisma/client'), { recursive: true });
+    await writeFile(join(workerRepo, 'node_modules/@prisma/client/package.json'), '{"name":"@prisma/client"}');
+  }
   const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepo, env: fixture.invocation.env });
   await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
   await cp(workerRepo, privateRepo, { recursive: true, filter: path => !path.split(sep).includes('node_modules') });
@@ -1439,7 +1456,14 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   await writeFile(join(privateRepo, 'reader.test.mjs'), `// @happier-test-preparation source\n${reader}`);
   await writeFile(join(privateRepo, 'runtime.test.mjs'), reader);
   await writeFile(join(privateRepo, 'reader.mjs'), reader);
-  await executable(join(fixture.binDir, 'pnpm'), '#!/bin/sh\nif [ "$1" = exec ]; then shift; exec "$@"; fi\nexit 97\n');
+  await executable(join(fixture.binDir, 'pnpm'), `#!/bin/sh
+if [ "$1" = exec ]; then shift; exec "$@"; fi
+if [ "$1" = --version ]; then node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]"; exit; fi
+if [ "$*" != "--filter @happier-dev/server run --silent generate:providers" ]; then exit 97; fi
+mkdir -p apps/server/generated/default-client
+cp apps/server/schema apps/server/generated/default-client/index.js
+`);
+  if (cli) await writeFile(join(privateRepo, 'apps/server/schema'), 'prepared-client');
   // The native compiler is an external executable boundary. Its fixture
   // observes the tools and workspace links that a routed typecheck receives.
   await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
@@ -1447,9 +1471,9 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   const { prepareRevisionInstall } = await import('./build/source_revision_install.mjs');
   await prepareRevisionInstall({ repoDir: workerRepo, baseDir: replica,
     treesRoot: join(worker.admissionRoot, 'stacks/source-revision-trees'),
-    workspaceDirs: ['apps/example', 'apps/stack'], env: fixture.invocation.env, snapshotOnly: true });
+    workspaceDirs: ['apps/example', 'apps/stack', 'apps/cli'], env: fixture.invocation.env, snapshotOnly: true });
   // Forward the worker entry identity just like the native fixture's other
-  // preparation owners. SSH, Mutagen and pnpm remain the only fake boundaries.
+  // preparation owners. Transport and external executables are fixture boundaries.
   const view = join(repoRoot, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs');
   await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'),
     `if (process.argv[1] === ${JSON.stringify(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'))}) process.argv[1] = ${JSON.stringify(view)};
@@ -1464,21 +1488,73 @@ export const { withRemoteValidationDependencies } = await import(${JSON.stringif
   await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: {
     starved: { state: 'ready' }, roomy: { state: 'ready' },
   } }));
-  // Waiting for compute must leave the replica available to its next preparation.
-  const child = spawn('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved',
-    '--', 'node', '--test', 'reader.test.mjs'], { ...fixture.invocation, cwd: privateRepo });
-  let output = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
-  const exited = new Promise(resolve => child.once('close', resolve));
-  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
-  await waitForRuntime(async () => (await worker.brokerStatus()).waitingCount === 1, () => output);
-  await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {
+  const runQueued = async (args, whileQueued) => {
+    const child = spawn('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved', ...args],
+      { ...fixture.invocation, cwd: privateRepo });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+    const exited = new Promise(resolve => child.once('close', resolve));
+    t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
+    await waitForRuntime(async () => {
+      assert.equal(child.exitCode, null, output);
+      return (await worker.brokerStatus()).waitingCount === 1;
+    }, () => output);
+    // Waiting for compute must leave the replica available to its next preparation.
+    await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {
+      await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+      await whileQueued();
+    });
+    await worker.pressure.release();
+    assert.equal(await exited, 0, output);
     await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+    return output;
+  };
+  return { fixture, controller, privateRepo, replica, workerRepo, installIdentity, runQueued };
+}
+
+test('a queued private CLI test releases the replica and rebuilds stale native sources before running', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { fixture, replica, runQueued } = await privateValidationFixture(t, { cli: true });
+  const source = join(replica, 'apps/cli/native/processcustody/main.go');
+  const binary = join(replica, 'apps/cli/tools/unpacked/happier-process-custody');
+  for (const [name, content] of Object.entries(rustToolchainFakeBins())) await executable(join(fixture.binDir, name), content);
+  await executable(join(fixture.binDir, 'go'), `#!/bin/sh
+if [ "$1" = env ]; then
+  printf '%s\\n' '{"GOVERSION":"fixture-go","GOFLAGS":"","GOEXPERIMENT":"","GOAMD64":"v1","GOARM":"","GOARM64":""}'
+  exit 0
+fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = '-o' ]; then shift; output=$1; fi
+  shift
+done
+cat '${source}' > "$output"
+`);
+  await executable(join(fixture.binDir, 'vitest'), `#!${process.execPath}
+const assert = require('node:assert/strict');
+const fromCli = require('node:module').createRequire(process.cwd() + '/package.json');
+assert.equal(fromCli('shared-tool'), 42);
+assert.equal(fromCli('@happier-dev/example'), 'private');
+assert.equal(require('node:fs').readFileSync('../server/generated/default-client/index.js', 'utf8'), 'current-client');
+console.log(require('node:fs').readFileSync(${JSON.stringify(binary)}, 'utf8'));
+`);
+  const output = await runQueued(['--cwd=apps/cli', '--', 'pnpm', 'exec', 'vitest', 'run',
+    '--config', 'vitest.config.ts', 'src/event.composed.test.ts'], async () => {
+    assert.equal(await readFile(binary, 'utf8'), 'prepared-native\n');
+    assert.equal(await readFile(join(replica, 'apps/server/generated/default-client/index.js'), 'utf8'), 'prepared-client');
+    await writeFile(source, 'current-native\n');
+    await writeFile(join(replica, 'apps/server/schema'), 'current-client');
   });
+  assert.match(output, /current-native/);
+});
+
+test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { fixture, controller, privateRepo, replica, workerRepo, installIdentity, runQueued } = await privateValidationFixture(t);
   // The moving worker publication must not replace the prepared selection.
-  await publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' });
-  await worker.pressure.release();
-  assert.equal(await exited, 0, output);
+  const output = await runQueued(['--', 'node', '--test', 'reader.test.mjs'], () =>
+    publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' }));
   await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
   assert.match(output, /private-source-with-shared-dependencies/);
   for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],

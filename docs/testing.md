@@ -661,8 +661,10 @@ On Linux, ordinary private source tests release their temporary dependency
 view after preparation. While they wait for compute, another command can use
 the replica. The broker acquires the replica writer with the payload and the
 test remounts compatible dependencies. A missing prepared installation requires
-fresh preparation. CLI native, server, and browser preparation retain their
-existing lifetimes.
+fresh preparation. Focused CLI tests with host-only native setup use this
+same path. If native inputs change during the wait, the test releases its
+grant, rebuilds with the remounted dependencies and reenters admission at its
+original arrival. Other CLI, server and browser tests retain their prepared view.
 Command admission and long-lived source CLI execution hold
 no dependency reader lease. Each entry-load graph takes the owner's shared reader
 scope for its actual imports, releases it when the graph finishes, and checks

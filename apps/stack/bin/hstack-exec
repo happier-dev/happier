@@ -3188,10 +3188,11 @@ if [ "$remote_prepare_borrowed_validation" = 1 ]; then
   validation_init="export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; validation_runner=(); if [ -f \"\$validation_view\" ]; then validation_runner=(node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2; fi;"
   # A private source test needs its temporary installation during setup and
   # execution, never while awaiting compute. Let the broker acquire the same
-  # replica writer with the payload. CLI native re-preparation and server
-  # client generation still need their prepared view across admission.
+  # replica writer with the payload. Focused CLI tests remount for the
+  # host-native freshness check as well as any resulting re-preparation.
   if [ "$heavyweight_admission_required" = 1 ] && [ "$remote_validation_kind" = source-test ] \
-    && [ "$preparation_component_relative_dir" != apps/cli ] && [ "$preparation_component_relative_dir" != packages/tests ] && [ "$preparation_component_relative_dir" != apps/server ] \
+    && { [ "$preparation_component_relative_dir" != apps/cli ] || [ "$heavyweight_remote_class:$policy_preparationScope" = focused-validation-cli:host-native ]; } \
+    && [ "$preparation_component_relative_dir" != packages/tests ] && [ "$preparation_component_relative_dir" != apps/server ] \
     && [ "$yarn_predecessor" != 1 ] && [ "${policy_browserRunner-0}" != 1 ]; then
     remote_script="$remote_script $validation_init"
     remote_before_admission=" node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --before-admission bash -c $(quote_remote "set -euo pipefail;$remote_setup_script") --"
