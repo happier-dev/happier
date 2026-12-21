@@ -1935,6 +1935,7 @@ async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, 
       captureDependencies: pinCheckout || Boolean(captured.revision) || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot',
       outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests, projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal });
     if (guestPayloadTargets) {
+      console.error(`[source-bundle] phase=guest-payload component=${component} status=building`);
       built.guestPayload = await buildSourceGuestPayload({ repoDir, sourceRepoDir, outputDir,
         ...(captured.dependencyRootDir ? { dependencyRootDir } : {}),
         targets: guestPayloadTargets, sourceCapture, env, signal });
