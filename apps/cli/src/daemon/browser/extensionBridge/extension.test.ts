@@ -385,6 +385,38 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.alarms.size).toBe(0);
   });
 
+  it('publishes an empty native inventory when Detach all withdraws a paused-only group', async () => {
+    const mock = createMockChrome();
+    const tabId = 88;
+    mock.tabs.set(tabId, { id: tabId, url: 'https://app.example.test', title: 'App', groupId: -1, windowId: 1 });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    const closePopup = mock.openPopup(() => {});
+    await controller.handleNativeMessage({
+      kind: 'attach_tab', requestId: 'attach', tabId, sessionLabel: 'Personal tab',
+    });
+    mock.emitDebuggerDetach(tabId, 'canceled_by_user');
+    const inventories = () => mock.postedNativeMessages.filter(message =>
+      (message as { kind?: string }).kind === 'tab_groups');
+    expect(inventories().at(-1)).toMatchObject({ groups: [{ tabCount: 1, pausedTabCount: 1 }] });
+    expect(controller.getAttachedTabs().size).toBe(0);
+    mock.postedNativeMessages.length = 0;
+
+    await controller.handleNativeMessage({ kind: 'detach_all', requestId: 'withdraw' });
+
+    expect(mock.postedNativeMessages).toEqual([
+      { kind: 'tab_groups', groups: [] },
+      { kind: 'bridge_reply', requestId: 'withdraw', ok: true, result: { detached: true } },
+    ]);
+    expect(mock.tabs.has(tabId)).toBe(true);
+    // Repeating the operation on the still-connected browser emits no unchanged inventory.
+    mock.postedNativeMessages.length = 0;
+    await controller.handleNativeMessage({ kind: 'detach_all', requestId: 'repeat' });
+    expect(inventories()).toEqual([]);
+    closePopup();
+  });
+
   it('publishes the cancelled target before storage cleanup and leaves another target attached', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
@@ -955,7 +987,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       sessionLabel: 'par',
     });
 
-    // Verify detach_all runs per-tab detach in parallel and syncs alarm/storage only once.
+    // Verify detach_all runs per-tab detach in parallel and publishes one final inventory.
+    mock.postedNativeMessages.length = 0;
     mock.chrome.storage.session.set.mockClear();
     mock.chrome.alarms.clear.mockClear();
     mock.chrome.debugger.detach.mockClear();
@@ -981,6 +1014,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     expect(mock.chrome.storage.session.set).toHaveBeenCalledTimes(1);
     expect(mock.chrome.alarms.clear).toHaveBeenCalledTimes(1);
+    expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_groups'))
+      .toEqual([{ kind: 'tab_groups', groups: [] }]);
+    expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_lifecycle'))
+      .toEqual([51, 52].map(tabId => expect.objectContaining({ event: 'detached', targetId: `tab-${tabId}`, reason: 'user_revoked' })));
   });
 
   it('keys Chrome tab groups by stable sessionId so two independent unlabeled sessions create distinct groups', async () => {

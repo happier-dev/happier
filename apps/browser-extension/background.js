@@ -658,9 +658,8 @@ export function createExtensionController(chromeApi) {
       const group = sessionGroups.get(record.ownerSessionId);
       if (tab && group && tab.groupId === group.groupId && !isAllowedNavigationUrl(tab.url)) skipTab(group, tab, 'browser_page');
     }
-    publishTabGroups();
-
     if (!skipSync) {
+      publishTabGroups();
       syncKeepaliveAlarm();
     }
     if (!debuggerEnded) {
@@ -876,14 +875,19 @@ export function createExtensionController(chromeApi) {
       }
 
       if (kind === 'detach_all') {
+        let groupsChanged = attachedTabs.size > 0 || pausedTabs.size > 0;
         pausedTabs.clear();
-        for (const group of sessionGroups.values()) group.skippedTabs.clear();
-        const tabIds = [...attachedTabs.keys()];
-        await Promise.all(
-          tabIds.map((tabId) =>
-            detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false, skipSync: true }),
-          ),
+        for (const group of sessionGroups.values()) {
+          if (group.skippedTabs.size > 0) {
+            group.skippedTabs.clear();
+            groupsChanged = true;
+          }
+        }
+        const detachments = [...attachedTabs.keys()].map((tabId) =>
+          detachTabRecord(tabId, { reason: 'user_revoked', closeIfMine: false, skipSync: true }),
         );
+        if (groupsChanged) publishTabGroups();
+        await Promise.all(detachments);
         syncKeepaliveAlarm();
         await persistDetachedTabs();
         replyOk({ detached: true });
