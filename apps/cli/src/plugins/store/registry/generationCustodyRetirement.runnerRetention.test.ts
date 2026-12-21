@@ -1,4 +1,5 @@
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -396,18 +397,6 @@ describe('live Runner Agent generation retention', () => {
       happySessionId: 'session-unknown-runner-last-owner',
       processStartTimeMs: 21_002,
     };
-    const unrelatedMarkers: DaemonSessionMarker[] = Array.from({ length: 20 }, (_, index) => {
-      const pid = 5_000 + index;
-      return {
-        pid,
-        trackingKey: legacyPidSessionTrackingKey(pid),
-        happySessionId: `unrelated-session-${index}`,
-        happyHomeDir: marker.happyHomeDir,
-        createdAt: 1,
-        updatedAt: 1,
-        processStartTimeMs: 30_000 + index,
-      };
-    });
     const markers = [marker, sameOwnerMarker] as const;
     const retainedIds = new Set([
       'generation-agent-g',
@@ -418,18 +407,38 @@ describe('live Runner Agent generation retention', () => {
     const readRunState = vi.fn(async () => {
       throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
     });
-    await expect(
-      readExactLiveRunnerRetainedPluginGenerationIds({
-        listSessionMarkers: async () => [...unrelatedMarkers, marker],
-        verifySessionMarkerProcessLiveness: async (candidate) =>
-          await verifyMarkerProcessLiveness(candidate, {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retirement-marker-census-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    try {
+      env.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+      vi.resetModules();
+      const { writeSessionMarker } = await import('@/daemon/sessionRegistry');
+      const { readExactLiveRunnerRetainedPluginGenerationIds: readPersistedRetainedGenerations } =
+        await import('./generationCustodyRetirement');
+      const { happyHomeDir: _storedHome, ...managedMarker } = marker;
+      await writeSessionMarker(managedMarker);
+      for (let index = 0; index < 20; index += 1) {
+        const pid = 5_000 + index;
+        await writeSessionMarker({
+          pid,
+          trackingKey: legacyPidSessionTrackingKey(pid),
+          happySessionId: `unrelated-session-${index}`,
+          processStartTimeMs: 30_000 + index,
+        });
+      }
+      await expect(readPersistedRetainedGenerations({
+        verifySessionMarkerProcessLiveness: (candidate) =>
+          verifyMarkerProcessLiveness(candidate, {
             readProcessIdentityByPidFn: async () => null,
             readRunState,
           }),
-        readDaemonServiceAuthorityRetainedGenerationIds: async () => new Set(),
-      }),
-    ).resolves.toEqual(retainedIds);
-    expect(readRunState).toHaveBeenCalledTimes(1);
+      })).resolves.toEqual(retainedIds);
+      expect(readRunState).toHaveBeenCalledTimes(1);
+    } finally {
+      env.restore();
+      vi.resetModules();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
 
     await expect(
       readExactLiveRunnerRetainedPluginGenerationIds({
