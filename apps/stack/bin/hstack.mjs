@@ -12,7 +12,7 @@ const { commandHelpArgs, renderhstackRootHelp, resolvehstackCommand } = await im
 const { parseBuildSelection } = await import('../scripts/build/build_targets.mjs');
 const { shouldBuildStackArtifacts } = await import('../scripts/build/build_mode.mjs');
 const { expandHome, getCanonicalHomeEnvPathFromEnv } = await import('../scripts/utils/paths/canonical_home.mjs');
-const { resolveExplicitStackEnvFilePath, resolveStackEnvPath } = await import('../scripts/utils/paths/paths.mjs');
+const { getStackName, resolveExplicitStackEnvFilePath, resolveStackEnvPath } = await import('../scripts/utils/paths/paths.mjs');
 const { SANDBOX_PRESERVE_KEYS, STACK_WRAPPER_CLEAR_UNPREFIXED_KEYS, scrubHappierStackEnv } = await import('../scripts/utils/env/scrub_env.mjs');
 const { resolveStackHappierPassthroughEntrypoint } = await import('../scripts/stack/stack_happier_passthrough_entrypoint.mjs');
 const { readExecutionHostProfile } = await import('../scripts/utils/execution_host/config.mjs');
@@ -677,6 +677,20 @@ async function main() {
     const res = await runForegroundChild({ command: resolved.external.cmd, args, options: { stdio: 'inherit', env: process.env, detached: process.platform !== 'win32' } });
     if (res.signal) process.kill(process.pid, res.signal);
     else process.exit(res.exitCode ?? 1);
+  }
+
+  if (cmd === 'auth' && rest.find(arg => !arg.startsWith('-')) === 'login' && !isHelpInvocation(rest)) {
+    const { parseArgs } = await import('../scripts/utils/cli/args.mjs');
+    const { parseCliIdentityOrThrow } = await import('../scripts/utils/stack/cli_identities.mjs');
+    const { kv } = parseArgs(rest);
+    if (parseCliIdentityOrThrow(kv.get('--identity')) !== 'default') {
+      const stackName = getStackName();
+      const { envPath } = resolveStackEnvPath(stackName);
+      const explicitEnvPath = resolveExplicitStackEnvFilePath();
+      if ((!explicitEnvPath || resolve(explicitEnvPath) === resolve(envPath)) && existsSync(envPath)) {
+        return runNodeScript(cliRootDir, 'scripts/stack.mjs', ['auth', stackName, ...rest]);
+      }
+    }
   }
 
   const args = resolved.argsFromRest ? resolved.argsFromRest(rest) : rest;

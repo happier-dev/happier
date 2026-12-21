@@ -5,22 +5,24 @@ import { resolveObservedDevTargetService } from '../utils/dev_targets/service_pl
 import { hasExplicitStackRuntimeModeArg, resolveStackRuntimeMode } from '../runtime/shared/runtime_mode.mjs';
 import { resolveDevTargetMutagenRuntime, resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
 import { flushDevTargetSync, runDevTargetControlProcess } from '../utils/dev_targets/sync_project.mjs';
-import { buildRemoteRuntimeSnapshotProbeCommand, buildRemoteStackOperationCommand, buildSshWorkerArgs } from '../utils/dev_targets/remote_commands.mjs';
+import { buildRemoteRuntimeSnapshotProbeCommand, buildRemoteStackOperationCommand, buildSshWorkerArgs, usesRetainedRemoteStackState } from '../utils/dev_targets/remote_commands.mjs';
 import { recordStackRuntimeUpdate } from '../utils/stack/runtime_state.mjs';
 import { formatFailureDiagnostic, redactFailureDiagnostic } from '../utils/proc/proc.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { parseCliIdentityOrThrow } from '../utils/stack/cli_identities.mjs';
 
 /** Auth follows daemon placement, including an explicit recovery runtime. */
-export async function resolveRemoteStackAuthPlacement({ stackName, env, runtimeState, argv = [] }) {
+export async function resolveRemoteStackAuthPlacement({ stackName, env, runtimeState, argv = [], cliIdentity = 'default' }) {
   if (env.HAPPIER_DEV_TARGET_EXECUTION === '1') return null;
   const { config } = await loadDevTargetsConfig({ stackName, env });
   const placed = resolveObservedDevTargetService({ config, runtimeState, service: 'daemon' });
   if (!placed) return null;
   const mode = resolveStackRuntimeMode({ argv, env, activeRuntimeState: runtimeState }).mode;
   const requestedMode = mode === 'source-snapshot' ? mode : mode === 'require' ? 'controlled' : 'source';
-  return { ...placed, runtimeMode: hasExplicitStackRuntimeModeArg(argv) ? requestedMode
-    : runtimeState?.remoteTargets?.[placed.target.name]?.runtimeMode ?? requestedMode };
+  const runtimeMode = hasExplicitStackRuntimeModeArg(argv) ? requestedMode
+    : runtimeState?.remoteTargets?.[placed.target.name]?.runtimeMode ?? requestedMode;
+  // Only the default identity of an ephemeral source target is projected from the controller.
+  return { ...placed, runtimeMode, usesPlacedAuthHome: cliIdentity !== 'default' || usesRetainedRemoteStackState(runtimeMode) };
 }
 
 /** Keep interactive stdin and terminal custody across the existing SSH boundary. */

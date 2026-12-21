@@ -9,7 +9,7 @@ import { resolveStackCredentialPaths } from '../utils/auth/credentials_paths.mjs
 import { resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
 import { parseCliIdentityOrThrow, resolveCliHomeDirForIdentity } from '../utils/stack/cli_identities.mjs';
-import { buildRemoteInstallCredentialCommand, buildRemoteStackHappierCommand, resolveRemoteStackStatePaths, usesRetainedRemoteStackState } from '../utils/dev_targets/remote_commands.mjs';
+import { buildRemoteInstallCredentialCommand, buildRemoteStackHappierCommand, resolveRemoteStackStatePaths } from '../utils/dev_targets/remote_commands.mjs';
 
 import { withStackEnv } from './stack_environment.mjs';
 import { ensureStackDaemonPreflight, requiresStackDaemonPreflight } from './stack_happier_daemon_preflight.mjs';
@@ -90,10 +90,9 @@ export async function runStackHappierPassthroughCommand({ rootDir, stackName, pa
     includeRuntimeRelay: true,
     fn: async ({ env, runtimeState }) => {
       const cliIdentity = identity || String(env.HAPPIER_STACK_CLI_IDENTITY ?? '').trim() || 'default';
-      const usesControllerAuth = isAuthCommand && cliIdentity === 'default';
-      const remotePlacement = await resolveRemoteStackAuthPlacement({ stackName, env, runtimeState, argv: passthrough });
+      const remotePlacement = await resolveRemoteStackAuthPlacement({ stackName, env, runtimeState, argv: passthrough, cliIdentity });
       const runRemoteCommand = (target, remoteCommand) => runRemoteStackCommand({ target, stackName, remoteCommand, env });
-      if (remotePlacement && (!usesControllerAuth || usesRetainedRemoteStackState(remotePlacement.runtimeMode))) {
+      if (remotePlacement && (!isAuthCommand || remotePlacement.usesPlacedAuthHome)) {
         const { target, runtimeMode } = remotePlacement;
         process.exit(await runRemoteCommand(target, buildRemoteStackHappierCommand(target, { stackName, runtimeMode, passthrough })));
       }
