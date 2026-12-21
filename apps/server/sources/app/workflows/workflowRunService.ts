@@ -2042,6 +2042,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
     sourceArtifactIds?: readonly string[];
     projection?: "membership" | "activity";
+    activeOrPendingCustody?: true;
 }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) throw new WorkflowRunServiceError("invalid_input");
     const membershipOnly = params.projection === "membership";
@@ -2053,7 +2054,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const programRequired = !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
     const { subjectIndex: subject } = params;
     if (publicSelection) {
-        const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex, ...request } = params;
+        const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
+            activeOrPendingCustody: _activeOrPendingCustody, ...request } = params;
         if (!WorkflowRunListRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
     }
     // The exact-Run selection is part of the cursor binding like every other
@@ -2076,6 +2078,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(params.includeActiveWaits ? { includeActiveWaits: true } : {}),
         ...(subject ? { subjectKey: subject.subjectKey } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
+        ...(params.activeOrPendingCustody ? { activeOrPendingCustody: true } : {}),
         ...(publicSelection ? { projection: params.projection } : {}) });
     const decoded = params.cursor ? decodeKeysetCursorV1(params.cursor, queryKey) : null;
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
@@ -2087,6 +2090,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ? (params.sourceArtifactId ? { sourceArtifactId: params.sourceArtifactId } : {})
         : { sourceArtifactId: { in: sourceArtifactIds } };
     const selectedSourceIds = sourceArtifactIds ?? (params.sourceArtifactId ? [params.sourceArtifactId] : undefined);
+    const custodyConditions: Prisma.AutomationRunWhereInput[] = params.activeOrPendingCustody ? [{ OR: [
+        { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+        { workflowCustodyState: "pending" },
+    ] }] : [];
     const filters = (pageAfterDate: string | null, pageAfterId: string | null) => ({
         ...sourceWhere,
         ...subject,
@@ -2103,6 +2110,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ...(params.runIds ? [{ id: { in: [...params.runIds] } }] : []),
             ...(params.attention === "required" ? [workflowRunAttentionWhere(accountId)] : []),
             ...(activity ? [workflowRunActivityWhere()] : []),
+            ...custodyConditions,
             ...(pageAfterDate && pageAfterId ? [{ OR: [
                 { createdAt: { lt: new Date(pageAfterDate) } },
                 { createdAt: new Date(pageAfterDate), id: { lt: pageAfterId } },

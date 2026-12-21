@@ -30,6 +30,7 @@ import { inTx } from '@/storage/inTx';
 import { resolveWorkflowRunAdmissionVisibilityInTx } from "./workflowRunAccess";
 import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
 import { admitWorkflowInvocations, commitWorkflowInvocationFact, completeWorkflowInvocationReview, listWorkflowRunInvocations, listWorkflowRuns, listWorkflowRunsForRecovery, recordWorkflowRequesterCustodyUnavailable, summarizeWorkflowRuns } from "./workflowRunService";
+import { listStoredWorkflowRuns } from "./runs/listStorage";
 import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from "@/storage/prisma";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow reads and publication costs (PostgreSQL)", () => {
@@ -313,6 +314,71 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         } finally {
             await db.automationRun.deleteMany({ where: { id: { in: runIds } } });
             await db.automation.delete({ where: { id: automation.id } });
+        }
+    });
+
+    it("pages only custody-blocking Automation Runs after settlement and preserves exact retirement visibility", async () => {
+        const automation = await db.automation.create({ data: { accountId: ownerId, name: "Custody history",
+            targetType: null, templateCiphertext: "{}" } });
+        const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
+        const app = createAuthenticatedTestApp();
+        registerWorkflowRunStorageRoutes(app);
+        await app.ready();
+        const activeId = randomUUID();
+        const terminalPendingId = randomUUID();
+        const settledIds = Array.from({ length: 160 }, () => randomUUID());
+        const runIds = [activeId, terminalPendingId, ...settledIds];
+        try {
+            await db.automationRun.createMany({ data: runIds.map((id, index) => {
+                const timestamp = new Date(Date.UTC(2026, 10, 1, 0, index));
+                return { id, accountId: ownerId, automationId: automation.id, originKind: "automation",
+                    ...encodeAutomationRunCause({ kind: "manual", invokedAt: timestamp.getTime() }),
+                    state: id === activeId ? "queued" : "succeeded",
+                    workflowCustodyState: id === activeId || id === terminalPendingId ? "pending" : "settled",
+                    createdAt: timestamp, scheduledAt: timestamp, dueAt: timestamp,
+                    workflowAcceptedSnapshotEnvelope: "unopened retained content" };
+            }) });
+            await db.automationRunAssignment.createMany({ data: runIds.map(runId => ({ runId, machineId, priority: 0 })) });
+            const operation = { operation: "list", request: { automationId: automation.id, machineId,
+                projection: "membership", limit: 2 }, activeOrPendingCustody: true, pageByteLimit: 1_000_000 } as const;
+
+            const selected = await listStoredWorkflowRuns(ownerId, operation);
+            expect(selected.runs.map(run => run.id)).toEqual([terminalPendingId, activeId]);
+            expect(selected).not.toHaveProperty("nextCursor");
+
+            const read = (accountId: string) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers: { "x-test-user-id": accountId }, payload: operation });
+            const response = await read(ownerId);
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ runs: [{ id: terminalPendingId }, { id: activeId }] });
+            const refusedScope = await read(stranger.id);
+            expect(refusedScope.statusCode).toBe(200);
+            expect(refusedScope.json()).toMatchObject({ runs: [] });
+
+            // Existing inventory still exposes the newer settled rows.
+            const { activeOrPendingCustody: _retirementOnly, ...plainList } = operation;
+            const inventory = await listStoredWorkflowRuns(ownerId, plainList);
+            expect(inventory.runs.map(run => run.id)).toEqual(settledIds.slice(-2).reverse());
+            const inventoryCursor = "nextCursor" in inventory ? inventory.nextCursor : undefined;
+            expect(inventoryCursor).toBeTypeOf("string");
+            await expect(listStoredWorkflowRuns(ownerId, { ...operation,
+                request: { ...operation.request, cursor: inventoryCursor } }))
+                .rejects.toMatchObject({ code: "invalid_input" });
+
+            const oneBlocker = { ...operation, request: { ...operation.request, limit: 1 } };
+            const first = await listStoredWorkflowRuns(ownerId, oneBlocker);
+            expect(first.runs.map(run => run.id)).toEqual([terminalPendingId]);
+            const firstCursor = "nextCursor" in first ? first.nextCursor : undefined;
+            expect(firstCursor).toBeTypeOf("string");
+            const second = await listStoredWorkflowRuns(ownerId, { ...oneBlocker,
+                request: { ...oneBlocker.request, cursor: firstCursor } });
+            expect(second.runs.map(run => run.id)).toEqual([activeId]);
+            expect(second).not.toHaveProperty("nextCursor");
+        } finally {
+            await app.close();
+            await db.automationRun.deleteMany({ where: { id: { in: runIds } } });
+            await db.automation.delete({ where: { id: automation.id } });
+            await db.account.delete({ where: { id: stranger.id } });
         }
     });
 

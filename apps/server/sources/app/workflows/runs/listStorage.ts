@@ -14,6 +14,7 @@ export const WorkflowRunListStorageOperationSchema = z.strictObject({
     request: WorkflowRunListRequestV1Schema,
     subjectIndex: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
     includeSubjectActiveWaits: z.optional(z.literal(true)),
+    activeOrPendingCustody: z.optional(z.literal(true)),
     pageByteLimit: WorkflowRunPageByteLimitSchema,
 });
 
@@ -21,9 +22,10 @@ export async function listStoredWorkflowRuns(
     accountId: string,
     operation: z.infer<typeof WorkflowRunListStorageOperationSchema>,
 ) {
-    const { request, subjectIndex, includeSubjectActiveWaits, pageByteLimit } = operation;
+    const { request, subjectIndex, includeSubjectActiveWaits, activeOrPendingCustody, pageByteLimit } = operation;
     if (request.subject !== undefined || subjectIndex && (request.projection !== undefined || request.includeTriggerDispositions)
-        || includeSubjectActiveWaits && !subjectIndex) {
+        || includeSubjectActiveWaits && !subjectIndex
+        || activeOrPendingCustody && (request.projection !== "membership" || !request.machineId || !(request.automationId || request.runId))) {
         throw new WorkflowRunServiceError("invalid_input");
     }
     const input = {
@@ -31,5 +33,6 @@ export async function listStoredWorkflowRuns(
         includeActiveWaits: includeSubjectActiveWaits ?? request.includeActiveWaits,
     };
     if (request.projection === "machine_control") return await listMachineControlWorkflowRuns(input);
-    return await listWorkflowRuns({ ...input, projection: request.projection });
+    return await listWorkflowRuns({ ...input, projection: request.projection,
+        ...(activeOrPendingCustody ? { activeOrPendingCustody } : {}) });
 }

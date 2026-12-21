@@ -310,9 +310,8 @@ export async function settleWorkflowRequesterCredentialRetirement(input: ScopeBi
     const page = RunPageSchema.parse(await storage.execute({ operation: 'list', request: {
       ...(savedAutomationId ? { automationId: savedAutomationId } : { runId: input.scopeId }),
       machineId: input.machineId, projection: 'membership' as const, ...(cursor ? { cursor } : {}),
-    }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
+    }, activeOrPendingCustody: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
     if (page.runs.some(run => {
-      if (isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending') return false;
       if (!savedAutomationId) return true;
       const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
       return cause?.kind === 'manual' || cause?.triggerId === input.scopeId;
@@ -337,8 +336,7 @@ export async function settleWorkflowAutomationRequesterRetirement(input: Automat
     await settleWorkflowRequesterCredentialRetirement({ ...input, scopeId: scopeIds[0]! }, input.automationId);
     return;
   }
-  // Resolve credentials once and scan the Automation's runs once across all
-  // retiring trigger scopes of this Automation instead of T separate full scans.
+  // Share one search for blocking Runs across the retiring trigger scopes.
   type RetiringEntry = Readonly<{
     scopeId: string;
     stored: NonNullable<Awaited<ReturnType<typeof readBinding>>>;
@@ -377,9 +375,8 @@ export async function settleWorkflowAutomationRequesterRetirement(input: Automat
     const page = RunPageSchema.parse(await storage.execute({ operation: 'list', request: {
       automationId: input.automationId,
       machineId: input.machineId, projection: 'membership' as const, ...(cursor ? { cursor } : {}),
-    }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
+    }, activeOrPendingCustody: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
     for (const run of page.runs) {
-      if (isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending') continue;
       const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
       if (cause?.kind === 'manual') {
         blockedAll = true;
