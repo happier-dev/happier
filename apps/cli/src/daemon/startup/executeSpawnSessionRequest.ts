@@ -120,6 +120,7 @@ import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runti
 import { createSpawnPluginRuntimeLease } from '../spawn/spawnPluginRuntimeLease';
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
+import { admitBirthFolderPlacement } from '../spawn/admitBirthFolderPlacement';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
 import type { PreparedConnectedAccountModelRestart } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
@@ -1314,6 +1315,17 @@ export async function executeSpawnSessionRequest(
                         errorCode: executable.errorCode ?? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
                         errorMessage: executable.errorMessage, errorDetail: executable.errorDetail, agentId: catalogAgentId });
                     admittedAgentCliLaunch = executable;
+                }
+                // The restricted birth carries no placement.
+                const birthFolderId = scopedSession ? undefined : options.sessionCreationCorrespondence?.recipe.organization.folderId;
+                if (birthFolderId && !await admitBirthFolderPlacement({
+                    credentials: params.credentials, folderId: birthFolderId, machineId: projectLookupMachineId,
+                    directory, directoryKind: prepared.directoryKind === 'managed' ? 'managed' : 'path',
+                    readProjectAssociation: async () => await launchProject?.readAssociation(directory), signal: params.signal,
+                })) {
+                    // The same no-effect refusal the Home returns for a Folder it will not accept.
+                    return await refuseSpawn(buildSessionCreationTerminalSpawnErrorResult(
+                        { kind: 'session_creation_organization_invalid', code: 'organization_invalid' }));
                 }
                 // Events after the durable birth still belong to the unborn host's recovery.
                 birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;

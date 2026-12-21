@@ -743,6 +743,21 @@ export async function* fetchSessionOrganizationPlacementBatches(
   }
 }
 
+/** The Account's active Folder definitions, still sealed; the caller opens them with its display host. */
+export async function fetchSessionOrganizationFolders(params: Readonly<{ token: string; signal?: AbortSignal }>) {
+  const path = '/v2/session-organization?includeTags=false&includeLabels=false';
+  const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {
+    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
+    ...(params.signal ? { signal: params.signal } : {}),
+    timeout: configuration.sessionControlHttpTimeoutMs,
+    validateStatus: () => true,
+  });
+  if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
+  if (response.status !== 200) throwUnexpectedStatusError(path, response.status);
+  return parseOrThrow(SessionOrganizationSnapshotResponseSchema, response.data,
+    'Unexpected /v2/session-organization response shape').snapshot.folders;
+}
+
 /** Strict reads require every requested assignment batch to be available. */
 export async function fetchSessionOrganizationPlacements(
   params: SessionOrganizationPlacementsHttpParams,

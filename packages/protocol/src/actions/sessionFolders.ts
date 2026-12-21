@@ -170,6 +170,24 @@ function nextFolderSortKey(folders: readonly SessionSectionFolderV1[]): string {
   return resolveSessionSectionCreatePlacementV1(folders.map(folder => ({ sectionId: folder.folderId, sortKey: folder.sortKey }))).sortKey;
 }
 
+/**
+ * The one Folder eligibility decision for filing existing Sessions and for a
+ * Session's birth placement. Session facts are read only for a Project Folder.
+ */
+export async function admitSessionFolderPlacementV1(
+  folders: readonly SessionSectionFolderV1[],
+  folderId: string,
+  readSessions: () => Promise<readonly SessionFolderProjectFactsV1[] | ActionExecuteFailure>,
+): Promise<ActionExecuteFailure | null> {
+  const folder = projectSessionOrganizationFolderTreeV1(folders).get(folderId);
+  if (!folder) return fail('folder_not_found');
+  if (folder.projectLockedReason) return fail(folder.projectLockedReason);
+  if (!folder.project) return null;
+  const sessions = await readSessions();
+  if ('ok' in sessions) return sessions;
+  return sessions.every(session => sessionFolderProjectAcceptsSessionV1(folder.project, session)) ? null : fail('folder_project_mismatch');
+}
+
 /** One semantic owner for UI, CLI and plugin callers; physical DTO names stay at this seam. */
 export async function executeSessionSectionActionV1(actionId: SessionSectionActionIdV1, input: unknown, port: SessionSectionActionPortV1): Promise<unknown> {
   await port.assertCurrent();
@@ -193,17 +211,12 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     const snapshot = await port.readSnapshot({ ...definitionsRequest, includeFolders: folderId !== null, assignmentSessionIds: [...sessionIds] });
     if ('ok' in snapshot) return snapshot;
     if (folderId !== null) {
-      const folder = projectSessionOrganizationFolderTreeV1(snapshot.folders).get(folderId);
-      if (!folder) return fail('folder_not_found');
-      if (folder.projectLockedReason) return fail(folder.projectLockedReason);
-      if (folder.project) {
+      const refusal = await admitSessionFolderPlacementV1(snapshot.folders, folderId, async () => {
         if (!port.readSessionProjects) return fail('unsupported_action');
         const projects = await port.readSessionProjects(sessionIds);
-        if ('ok' in projects) return projects;
-        if (sessionIds.some(sessionId => !sessionFolderProjectAcceptsSessionV1(folder.project, projects.get(sessionId) ?? {}))) {
-          return fail('folder_project_mismatch');
-        }
-      }
+        return 'ok' in projects ? projects : sessionIds.map(sessionId => projects.get(sessionId) ?? {});
+      });
+      if (refusal) return refusal;
     }
     // This is the admitted snapshot's captured inverse, not a transactional rollback.
     // Disclose it only after the same Session/destination acknowledges the commit.
