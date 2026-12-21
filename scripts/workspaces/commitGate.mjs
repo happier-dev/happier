@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeSync } fr
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commitLane } from '../board/postBoardEntry.mjs';
+import { commitLane, commitSecurityReview } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
   commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
@@ -471,8 +471,11 @@ async function publishFrozenCommit({
   };
   const currentTooling = boundary => checkTooling(git(['rev-parse', '--verify', targetRef]).trim(), boundary);
   const lane = commitLane(git, candidate);
-  if (targetRef === 'refs/heads/v0.3' && !lane) {
-    return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
+  if (targetRef === 'refs/heads/v0.3') {
+    if (!lane) return { gate: refusal('commit lane', ['Add one Lane: <board name> trailer to the commit message.']) };
+    if (dry && !commitSecurityReview(git, candidate)) {
+      return { gate: refusal('commit security review', ['Add one Security-Review: <status> trailer to the commit message.']) };
+    }
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
   const changedRows = commitChangedPaths({ repo, base, tree: originalTree });

@@ -167,6 +167,32 @@ async function checkFixtureImporters(t, request) {
   }
 }
 
+test('an explicit directory root refuses before compiler admission', async t => {
+  const { repo, write, commitOnly } = await checkout(t);
+  await mkdir(join(repo, 'scripts'));
+  await write('scripts/value.ts', 'export const value = 1;\n');
+  const tree = commitOnly('scripts/value.ts');
+  const checker = fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url));
+  const rootPaths = ['scripts'];
+  const result = spawnSync(process.execPath, [checker, '--base=HEAD^', `--tree=${tree}`,
+    `--diagnostic-roots=${JSON.stringify(rootPaths)}`], { cwd: repo, encoding: 'utf8' });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /HAPPIER_COMMIT_TYPE_COHERENCE_EMPTY_ROOTS/u);
+  assert.equal(result.stdout, '');
+  assert.throws(() => checkCommitTypeCoherence({ repo, base: 'HEAD^', tree, rootPaths }),
+    { code: 'HAPPIER_COMMIT_TYPE_COHERENCE_EMPTY_ROOTS' });
+});
+
+test('an explicit TypeScript root excluded by its project cannot report a zero-root pass', async t => {
+  const { repo, write, commitOnly } = await checkout(t);
+  const file = 'excluded/value.ts';
+  await mkdir(join(repo, 'excluded'));
+  await write(file, 'export const value = 1;\n');
+  const tree = commitOnly(file);
+  await assert.rejects(checkFixtureImporters(t, { repo, base: 'HEAD^', tree, rootPaths: [file] }),
+    { code: 'HAPPIER_COMMIT_TYPE_COHERENCE_EMPTY_ROOTS' });
+});
+
 test('importer discovery handles changed target stems beyond the OS argument limit', async t => {
   const { repo, write, git } = await checkout(t);
   // Observe the real Git process boundary: regex compilation must stay constant-size.

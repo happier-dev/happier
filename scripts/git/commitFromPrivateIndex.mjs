@@ -522,10 +522,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
       else if (args[i] === '--queue-first') options.queueFirst = true;
-      else if (args[i] === '--dry') options.dry = true;
+      else if (args[i] === '--dry' || args[i] === '--dry-run') options.dry = true;
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry] [--queue-first] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry-run] [--queue-first] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
     }
     installCommitIndexExitSignals();
     try {

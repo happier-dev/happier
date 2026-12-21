@@ -524,6 +524,36 @@ test('dry run validates a candidate without moving HEAD or changing the checkout
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'candidate bytes\n');
 });
 
+test('v0.3 READY rejects each missing commit trailer before checking candidate source', t => {
+  const f = fixture(t, { initialBranch: 'v0.3' });
+  const head = f.git('rev-parse', 'HEAD').trim();
+  const index = f.git('ls-files', '--stage');
+  const dryRun = (option, name) => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, option, '--', name,
+  ], { cwd: f.cwd, encoding: 'utf8' });
+  f.write('changed', 'candidate bytes\n');
+  f.write('broken.mjs', "import './missing.mjs';\n");
+
+  for (const [option, body, missing] of [
+    ['--dry', 'Lane: READY-FIXTURE\n', /Security-Review:/u],
+    ['--dry', 'Security-Review: none\n', /Lane:/u],
+    ['--dry-run', 'Lane: READY-FIXTURE\nSecurity-Review: \n', /Security-Review:/u],
+  ]) {
+    f.write('message', `fix: selected packet\n\n${body}`);
+    const result = dryRun(option, 'broken.mjs');
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, missing);
+  }
+
+  f.write('message', 'fix: selected packet\n\nLane: READY-FIXTURE\nSecurity-Review: pending\n');
+  const valid = dryRun('--dry-run', 'changed');
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(f.git('show', `${valid.stdout.trim()}:changed`), 'candidate bytes\n');
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
+  assert.equal(f.git('ls-files', '--stage'), index);
+});
+
 test('patches authored before HEAD advanced replay from their explicit base', t => {
   const f = fixture(t);
   f.write('changed', 'foreign beginning\nline 2\nline 3\nline 4\nline 5\noriginal tail\n');

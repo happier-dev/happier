@@ -523,6 +523,7 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
   const present = explicitRoots ? [...new Set([...(rootPaths ?? []), ...bundledRoots])]
     .filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
     : changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
+  if (rootPaths && !present.length) return { result, started, projects: [] };
   const discovery = explicitRoots ? { candidates: [] } : git.importerCandidates(tree, changed);
   // The admission identity's project set: the owner programs of the changed files and of every
   // candidate importer, from Git's grep alone (no blob reads or parser before admission). A
@@ -536,12 +537,20 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
   return { git, result, started, slice, treeIndex, present, discovery, projects, scope, bundledPluginSources, bundledRoots };
 }
 
+function requireDiagnosticRoots(result, rootPaths) {
+  if (rootPaths && result.roots === 0) {
+    const code = 'HAPPIER_COMMIT_TYPE_COHERENCE_EMPTY_ROOTS';
+    throw Object.assign(new Error(`${code}: No selected TypeScript files reached a compiler project. Pass repository-relative TypeScript file paths to --diagnostic-roots.`), { code });
+  }
+  return result;
+}
+
 export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPaths, beforeCompiler }) {
   const request = prepareCoherence({ repo, base, tree, rootPaths });
   if (request.scope) beforeCompiler?.(request.projects, request.scope);
   // Only the programmatic checker returns dependency groups. CLI verdicts
   // consume the same diagnostics without needing the additional snapshot.
-  return compileCoherence(request, { repo, onlyGroups, rootPaths, captureDependencies: !rootPaths });
+  return requireDiagnosticRoots(compileCoherence(request, { repo, onlyGroups, rootPaths, captureDependencies: !rootPaths }), rootPaths);
 }
 
 function openCompiler(API, repo, compilerClass) {
@@ -934,7 +943,7 @@ async function main(argv) {
       return 0;
     }
     if (diagnostics || diagnosticRoots || bundledPluginSources) {
-      const { fresh, resolved = [], unowned, roots } = result;
+      const { fresh, resolved = [], unowned, roots } = requireDiagnosticRoots(result, rootPaths);
       console.log(JSON.stringify({ fresh, resolved, unowned, roots }));
       return 0;
     }

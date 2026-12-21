@@ -248,6 +248,11 @@ from the coordinating checkout. Verify the commit on origin, then run
 `node scripts/workspaces/laneWorktree.mjs release "$lane_path"`. After three
 days without a landing, park the patch before releasing the checkout.
 
+On `v0.3`, run the same command with `--dry-run` when preparing a READY
+packet. Include both `Lane: <board name>` and `Security-Review: <status>`
+as Git trailers in the message file. Missing trailers stop the dry run
+before it checks the candidate's source.
+
 Ordinary commit packets can prepare against the current ref while earlier
 tickets wait to publish. The gate releases a preparation slot when the
 check completes. A later packet can publish first only when the gate
@@ -2560,6 +2565,10 @@ its compiler inputs, it stops so the packet can move to the new parent. A direct
 pair to its verdict even when its base is HEAD's tree, so a landing never ends
 it with exit 75. For a long agent-owned comparison, use the
 [packet-check service](#run-long-packet-checks-in-a-user-service).
+
+For `--diagnostic-roots`, pass a JSON array of repository-relative TypeScript
+file paths from the candidate tree. If no selected file reaches a compiler
+project, the comparison exits with `HAPPIER_COMMIT_TYPE_COHERENCE_EMPTY_ROOTS`.
 
 Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the

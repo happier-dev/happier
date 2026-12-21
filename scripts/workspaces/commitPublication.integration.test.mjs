@@ -50,7 +50,7 @@ function fixture(t, files = {}) {
   git('add', '--all');
   git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');
-  const message = 'fix(tooling): publish\n\nLane: FIXTURE\n';
+  const message = 'fix(tooling): publish\n\nLane: FIXTURE\nSecurity-Review: none\n';
   const commit = (name, bytes, commitMessage = message) => {
     write(name, bytes);
     git('add', '--', name);

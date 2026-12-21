@@ -622,11 +622,17 @@ export function commitMessageLane(git, message) {
   return singleCommitLane(values);
 }
 
-const laneFormat = '%(trailers:key=Lane,valueonly,unfold,separator=%x00)';
+const trailerFormat = key => `%(trailers:key=${key},valueonly,unfold,separator=%x00)`;
+const laneFormat = trailerFormat('Lane');
 
 export function commitLane(git, commit) {
   const values = git(['show', '-s', '--format=' + laneFormat, commit]);
   return singleCommitLane(values.split('\0'));
+}
+
+export function commitSecurityReview(git, commit) {
+  const values = git(['show', '-s', '--format=' + trailerFormat('Security-Review'), commit]).split('\0');
+  return values.length === 1 ? values[0].trim() || undefined : undefined;
 }
 
 export function commitLanesSince(git, base, head) {
