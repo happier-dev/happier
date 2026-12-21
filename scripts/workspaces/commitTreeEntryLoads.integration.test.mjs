@@ -817,8 +817,9 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
   assert.equal(rerender('apps/cli/package.json'), true);
 });
 
-test('type-only Protocol and plugin UI packets render Protocol exports in scoped preparation', async t => {
+test('Protocol and plugin UI edits render scoped exports but escalate multi-plugin work before rendering', async t => {
   const protocol = 'packages/protocol/src/usage/coach.ts';
+  const markdown = 'packages/protocol/src/messages/markdownPlainText.ts';
   const routes = ['actionSpecFamilies', 'actionSpecFamiliesAsync', 'actionRpcRegistrations']
     .map(name => 'packages/protocol/src/actions/' + name + '.generated.ts');
   const approval = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
@@ -856,6 +857,7 @@ test('type-only Protocol and plugin UI packets render Protocol exports in scoped
     ...Object.fromEntries(routes.map(path => [path, 'old'])),
     [approval]: 'old',
     [protocol]: props,
+    [markdown]: 'export const limit = 1;',
     [ui]: props + component,
     [output]: 'old',
   });
@@ -867,6 +869,11 @@ test('type-only Protocol and plugin UI packets render Protocol exports in scoped
     git('add', path);
     return { repo, base, tree: git('write-tree'), paths: [path], env: process.env, rollingOwnsOutputs: true };
   };
+  const isolated = change(markdown, 'export const limit = 2;');
+  assert.equal(await publicationRenderScope(isolated), 'scoped');
+  assert.deepEqual((await renderBundledProductOutputs({ ...isolated, scopedOnly: true })).files, []);
+  assert.deepEqual((await renderRegisteredProductOutputs({ ...isolated, scopedOnly: true })).entries.map(([key]) => key), [output]);
+  change(markdown, 'export const limit = 1;');
   for (const [path, runtime] of [[protocol, ''], [ui, component]]) {
     const typeEdit = change(path, props.replace('string', 'string | number') + runtime);
     assert.equal(await publicationRenderScope(typeEdit), 'scoped', path);
@@ -883,7 +890,7 @@ test('type-only Protocol and plugin UI packets render Protocol exports in scoped
     const rendered = await renderRegisteredProductOutputs({ ...typeEdit, scopedOnly: true });
     assert.deepEqual(rendered.entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
     const valueEdit = change(path, props + runtime + 'export const value = true;\n');
-    assert.equal(await publicationRenderScope(valueEdit), 'full', path);
+    assert.equal(await publicationRenderScope(valueEdit), path === protocol ? 'scoped' : 'full', path);
     assert.equal((await renderBundledProductOutputs({ ...valueEdit, scopedOnly: true })).requiresFullPreparation, true);
     change(path, props + runtime);
   }

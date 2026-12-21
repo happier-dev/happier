@@ -1594,9 +1594,11 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   if (dto && (!protocolExports || needsInlineDto(git, tree, paths, true))) return 'full';
   const scope = runtimeInputScope({ repo, base, tree, paths, git });
   if (protocolExports) {
-    // Keep Protocol exports and scoped inline writers on the borrowed seat.
-    return scope !== 'full' && sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0])
-      ? 'scoped' : 'full';
+    if (scope === 'full') return 'full';
+    // Let the bundled renderer select the actual readers on the replayed tree,
+    // just as for other shared sources. It escalates before a multi-plugin run.
+    if (sources.length && sources.every(path => path.startsWith('packages/protocol/src/'))) return 'scoped';
+    return sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0]) ? 'scoped' : 'full';
   }
   // A shared edit can reach a plugin through an import. Use scoped admission
   // for selection, and return to full preparation if multiple plugins read it.
