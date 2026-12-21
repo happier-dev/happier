@@ -76,6 +76,7 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
         | Readonly<{ kind: 'selected_service'; label: string }>
         | Readonly<{ kind: 'explicit_home' | 'selected_home'; home: HomeTargetInput; label: string }>;
     homeMethods: readonly WelcomeAuthenticationMethod[];
+    preferredSignInMethods?: Readonly<{ home?: string; accountService?: string }>;
     /** No Home or service catalog has settled on this welcome yet; `homeMethods` is empty until one does. */
     catalogFirstLoad?: boolean;
     /** Decision from the exact Home observation, including the client's pairing policy. */
@@ -168,6 +169,22 @@ function executionEquivalent(
     return true;
 }
 
+function preferCatalogSignIn(
+    rows: readonly WelcomeAuthenticationMethod[],
+    preferredMethodId: string | undefined,
+): readonly WelcomeAuthenticationMethod[] {
+    if (!preferredMethodId) return rows;
+    const firstLogin = rows.findIndex((row) => row.action.id === 'login');
+    if (firstLogin < 0) return rows;
+    const preferred = rows.findIndex((row) => row.action.id === 'login' && isRecordedMethod(row, preferredMethodId));
+    if (preferred <= firstLogin) return rows;
+    return [...rows.slice(0, firstLogin), rows[preferred]!, ...rows.slice(firstLogin, preferred), ...rows.slice(preferred + 1)];
+}
+
+function withoutProvision(rows: readonly WelcomeAuthenticationMethod[]): readonly WelcomeAuthenticationMethod[] {
+    return rows.filter((row) => row.action.id !== 'provision');
+}
+
 /**
  * Same-server dual-role dedupe: on a `self` deployment the Home and its own
  * sign-in service advertise the same providers. Only an exact identity match
@@ -175,10 +192,6 @@ function executionEquivalent(
  * Home row is always the one retained, so a Home recovery-key action is never
  * collapsed into a token-only Directory action.
  */
-function withoutProvision(rows: readonly WelcomeAuthenticationMethod[]): readonly WelcomeAuthenticationMethod[] {
-    return rows.filter((row) => row.action.id !== 'provision');
-}
-
 function withoutSameServerDuplicates(
     input: ComposeWelcomeEntryModelInput,
 ): readonly WelcomeAuthenticationMethod[] {
@@ -221,8 +234,8 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         && (input.target.kind !== 'none' || input.serviceCatalogState.kind === 'not_offered' || sameServer);
     if (!showHomeStatus) input = { ...input, homeMethods: [], observedHomeServerIdentityId: undefined };
     const homeProvision = input.homeMethods.filter((row) => row.action.id === 'provision');
-    const homeDirect = input.homeMethods.filter((row) => row.action.id !== 'provision');
-    const serviceMethods = withoutSameServerDuplicates(input);
+    const homeDirect = preferCatalogSignIn(input.homeMethods.filter((row) => row.action.id !== 'provision'), input.preferredSignInMethods?.home);
+    const serviceMethods = preferCatalogSignIn(withoutSameServerDuplicates(input), input.preferredSignInMethods?.accountService);
     const actions: WelcomeAction[] = [];
     const isRestore = input.context.kind === 'restore';
     const waysList = input.context.kind === 'ways';

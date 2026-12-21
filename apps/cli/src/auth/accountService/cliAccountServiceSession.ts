@@ -5,6 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { AccountRefreshCredentialRequestV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
+import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { assertOrganizationPolicyEndpointAllowed, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 
@@ -135,27 +136,7 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return actual.length === keys.length && actual.every((key) => keys.includes(key));
 }
 
-export function normalizeCliAccountServiceEndpoint(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const raw = value.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    if (
-      (url.protocol !== 'https:' && url.protocol !== 'http:')
-      || url.username
-      || url.password
-      || url.search
-      || url.hash
-    ) {
-      return null;
-    }
-    url.pathname = url.pathname.replace(/\/+$/u, '');
-    return url.toString().replace(/\/$/u, '');
-  } catch {
-    return null;
-  }
-}
+export const normalizeCliAccountServiceEndpoint = normalizeAccountServiceEndpoint;
 
 function normalizeProviderId(value: unknown): string | null {
   if (typeof value !== 'string') return null;

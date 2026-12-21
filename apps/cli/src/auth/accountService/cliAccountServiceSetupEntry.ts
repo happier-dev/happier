@@ -53,7 +53,7 @@ import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { createCliAccountServiceSessionOwner, normalizeCliAccountServiceEndpoint, type CliAccountServiceSelection } from './cliAccountServiceSession';
+import { createCliAccountServiceSessionOwner, type CliAccountServiceSelection } from './cliAccountServiceSession';
 import { renewAccountServiceCredential } from './renewAccountServiceCredential';
 import {
   runCliAccountServiceHomeEntry,
@@ -69,7 +69,7 @@ import {
   type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
-import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 
 type CliHomeEnrollmentTransport = Extract<
@@ -609,11 +609,7 @@ export async function runCliAccountServiceSetupEntry(
       }
     }
   }
-  const preferredSignInMethod = policyAccountService && 'signInMethod' in policyAccountService
-    && typeof policyAccountService.signInMethod === 'string'
-    && normalizeCliAccountServiceEndpoint(policyAccountService.url) === service.endpoint
-    ? normalizeAuthMethodId(policyAccountService.signInMethod)
-    : undefined;
+  const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
   const selected = existingAuthentication
     ? null
     : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input, preferredSignInMethod);

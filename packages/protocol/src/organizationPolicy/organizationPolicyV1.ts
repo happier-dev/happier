@@ -14,6 +14,7 @@ import { assertNonEscalatingPermissionMode } from '../actions/permissionPrivileg
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
 import { AuthProviderIdSchema, normalizeAuthMethodId } from '../auth/providers.js';
+import { normalizeAccountServiceEndpoint } from '../auth/accountServiceEndpoint.js';
 
 const OrganizationPolicyAccountServiceSchema = lazyZodSchema(() => z.strictObject({
   ...BuildDefaultProfileAccountServiceFieldSchema.shape,
@@ -250,6 +251,20 @@ export function getOrganizationPolicyLockedFields(result: OrganizationPolicyLoad
   return ORGANIZATION_POLICY_LOCKED_FIELDS.filter(field => field === 'sessionDefaults'
     ? getOrganizationPolicySessionDefaults(result)?.locked === true
     : result.policy[field]?.locked === true);
+}
+
+/** A method preference belongs to the exact sign-in endpoint, including its mount path. */
+export function getOrganizationPolicySignInMethodPreference(
+  result: OrganizationPolicyLoadResult,
+  scope: 'home' | 'accountService',
+  endpoint: string,
+): string | undefined {
+  if (result.status !== 'loaded' || result.policy.schemaVersion !== 4) return undefined;
+  const entry = result.policy[scope];
+  if (!entry?.signInMethod) return undefined;
+  const normalizedEndpoint = normalizeAccountServiceEndpoint(endpoint);
+  return normalizedEndpoint && normalizedEndpoint === normalizeAccountServiceEndpoint(entry.url)
+    ? normalizeAuthMethodId(entry.signInMethod) : undefined;
 }
 
 export function getOrganizationPolicyDisplaySupportUrl(result: OrganizationPolicyLoadResult): string | undefined {

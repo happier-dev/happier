@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { usePendingTerminalConnect } from '@/hooks/session/usePendingTerminalConnect';
 
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
@@ -67,6 +68,7 @@ export type WelcomeDecisionPanelProps = Readonly<{
 export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(props: WelcomeDecisionPanelProps) {
     const homePolicy = readOrganizationPolicyFieldState('home');
     const servicePolicy = readOrganizationPolicyFieldState('accountService');
+    const organizationPolicy = readOrganizationPolicy();
     const options = props.authEntryOptions;
     // welcome-1115 r2: the wide panel reads its intro at the reading size with a s24 step to the doors; a phone
     // column is tighter (40 px headline, body-size intro, s10 and s16 steps).
@@ -177,6 +179,12 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                     ? { kind: 'selected_service', label: serviceName ?? formatAccountServiceHost(accountServiceEntry.endpoint.url) }
                     : { kind: 'none' },
         homeMethods,
+        preferredSignInMethods: {
+            home: getOrganizationPolicySignInMethodPreference(organizationPolicy, 'home', options.serverUrlForCopy),
+            accountService: serviceAuthority && serviceMethods.length > 0
+                ? getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', serviceAuthority.endpointUrl)
+                : undefined,
+        },
         catalogFirstLoad,
         homePairingAvailable: options.homePairingAvailable,
         selectedHomeAddress: customHomeUrl ? shownHomeAddress : undefined,
@@ -237,7 +245,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
             kind: 'managed',
             field: policyField,
             display: { organization: policyLock.organization, hasSupport: Boolean(policyLock.supportUrl) },
-        } : readOrganizationPolicy().status === 'invalid' ? { kind: 'invalid' } : undefined,
+        } : organizationPolicy.status === 'invalid' ? { kind: 'invalid' } : undefined,
         canChooseService: props.onChooseAccountService != null && (props.restoreWays === true || !servicePolicy.disabled),
     }) : frozenView;
     // While Home arrives the page stays what was pressed: signing in changes what a new Welcome would offer.

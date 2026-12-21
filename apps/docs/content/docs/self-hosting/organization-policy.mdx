@@ -81,6 +81,8 @@ Locked controls display **Managed by `{organization}`**, with an accessible expl
 
 Version 4 accepts a `signInMethod` preference and a `clientCertificate` selector on either a Home or an Account Service entry. The selector holds a local managed identity `reference` and a `locked` flag. It applies to the entry's HTTPS origin, including its port. Use the reference your platform administrator configured for that user. A separate private API origin requires its own association.
 
+The `signInMethod` preference applies to the complete sign-in address, including any path. It raises an available choice on the desktop sign-in screen and marks an available Account Service choice in the interactive CLI. The person still chooses how to sign in.
+
 The CLI and daemon require the locked managed identity before accepting the route, even when a file association is saved. Ask your administrator about supported identity provisioning. Policy inspection reports whether a selector is locked and keeps its reference local.
 
 ### Managed phones

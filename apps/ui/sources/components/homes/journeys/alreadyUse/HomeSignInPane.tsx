@@ -1,4 +1,5 @@
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -15,6 +16,7 @@ import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { useHasCompletedAuthOnce, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { isServerProfilePersonalHomeBootstrapCompleted, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -65,6 +67,9 @@ export function HomeSignInPane(props: Readonly<{
         homeMethods: catalog.actions.map(({ method, action, execution }) => ({
             method, action, execution, authority: { purpose: 'home' as const, target }, intendedHome: target,
         })),
+        preferredSignInMethods: {
+            home: getOrganizationPolicySignInMethodPreference(readOrganizationPolicy(), 'home', profile.canonicalServerUrl ?? profile.serverUrl),
+        },
         catalogFirstLoad: catalog.state === 'loading',
         ...(profile.serverIdentityId ? { observedHomeServerIdentityId: profile.serverIdentityId } : {}),
         homePairingAvailable: true,

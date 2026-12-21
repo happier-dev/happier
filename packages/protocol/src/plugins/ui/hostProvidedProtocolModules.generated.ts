@@ -798,6 +798,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/auth/accountRecoveryRotation': () => import('../../auth/accountRecoveryRotation.js'),
     '@happier-dev/protocol/auth/accountSecurity': () => import('../../auth/accountSecurity.js'),
     '@happier-dev/protocol/auth/accountSecurityCrypto': () => import('../../auth/accountSecurityCrypto.js'),
+    '@happier-dev/protocol/auth/accountServiceEndpoint': () => import('../../auth/accountServiceEndpoint.js'),
     '@happier-dev/protocol/auth/accountSessions': () => import('../../auth/accountSessions.js'),
     '@happier-dev/protocol/auth/accountSignIns': () => import('../../auth/accountSignIns.js'),
     '@happier-dev/protocol/auth/apiTokenActionIdsV1': () => import('../../auth/apiTokenActionIdsV1.js'),
