@@ -25,8 +25,8 @@
         "first-open-main",
         "pet_overlay"
       ],
-      "csp": "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-      "dangerousDisableAssetCspModification": ["script-src", "style-src"]
+      "csp": "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; script-src 'self' blob: 'wasm-unsafe-eval'",
+      "dangerousDisableAssetCspModification": ["style-src"]
     },
     "windows": [
       {

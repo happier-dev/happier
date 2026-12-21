@@ -3,6 +3,12 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#protocol-json-schema-engine": {
+      "browser": "./dist/plugins/actions/jsonSchemaEngine.browser.js",
+      "default": "./dist/plugins/actions/jsonSchemaEngine.js"
+    }
+  },
   "sideEffects": [
     "./src/zodRuntimePolicy.ts",
     "./dist/zodRuntimePolicy.js"

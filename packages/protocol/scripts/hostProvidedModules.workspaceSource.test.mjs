@@ -36,6 +36,39 @@ test('analyzes runtime subpaths from workspace source and keeps the shared demo 
   }
 });
 
+test('generates the public schema validator host ABI without the platform-specific implementations', async () => {
+  const packageRoot = await realpath(await mkdtemp(join(tmpdir(), 'protocol-host-provided-schema-')));
+  try {
+    const source = 'plugins/actions';
+    const compiler = `${source}/jsonSchemaValidation`;
+    const defaultEngine = `${source}/jsonSchemaEngine`;
+    const browserEngine = `${source}/jsonSchemaEngine.browser`;
+    await mkdir(join(packageRoot, 'src', source), { recursive: true });
+    await writeFile(join(packageRoot, 'src/package.json'), JSON.stringify({
+      imports: { '#protocol-json-schema-engine': {
+        browser: `./${browserEngine}.ts`, default: `./${defaultEngine}.ts`,
+      } },
+    }));
+    await writeFile(join(packageRoot, `src/${compiler}.ts`), "export { validate } from '#protocol-json-schema-engine';\n");
+    for (const engine of [defaultEngine, browserEngine]) {
+      await writeFile(join(packageRoot, `src/${engine}.ts`), 'export const validate = () => true;\n');
+    }
+
+    const { files } = await deriveHostProvidedProtocolModules({
+      packageRoot,
+      publicSources: new Set([compiler, defaultEngine, browserEngine]),
+      exports: { './plugins/actions/json-schema-validation': { 'happier-source': `./src/${compiler}.ts` } },
+    });
+    for (const { next } of files) {
+      expect(next).toContain("'@happier-dev/protocol/plugins/actions/json-schema-validation'");
+      expect(next).not.toContain(`'@happier-dev/protocol/${defaultEngine}'`);
+      expect(next).not.toContain(`'@happier-dev/protocol/${browserEngine}'`);
+    }
+  } finally {
+    await rm(packageRoot, { recursive: true, force: true });
+  }
+});
+
 test('keeps the ZIP native entry host-loadable while refusing ordinary Node URL imports', async () => {
   const packageRoot = await realpath(await mkdtemp(join(tmpdir(), 'protocol-host-provided-zip-')));
   try {

@@ -23,7 +23,14 @@ export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolMo
 export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts';
 const generatedSources = new Set([HOST_PROVIDED_SUBPATHS_FILE, HOST_PROVIDED_MODULES_FILE, HOST_PROVIDED_MODULE_LOADERS_FILE]
   .map(file => file.slice('src/'.length, -'.ts'.length)));
-const isHostCandidate = source => !generatedSources.has(source) && source !== 'demo/story';
+// The schema compiler imports its private engine through a platform condition. Putting either
+// implementation in a host table adds an unconditional Metro edge to that implementation.
+const schemaEngineImplementations = new Set([
+  'plugins/actions/jsonSchemaEngine',
+  'plugins/actions/jsonSchemaEngine.browser',
+]);
+const isHostCandidate = source => !generatedSources.has(source)
+  && source !== 'demo/story' && !schemaEngineImplementations.has(source);
 const cacheFile = 'node_modules/.cache/happier-protocol-host-provided-modules.json';
 const analyzerIdentity = createHash('sha256')
   .update(await readFile(fileURLToPath(import.meta.url)))

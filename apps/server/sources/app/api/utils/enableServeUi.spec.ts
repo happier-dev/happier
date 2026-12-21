@@ -204,7 +204,7 @@ describe('enableServeUi (mountRoot)', () => {
           const res = await app.inject({ method: 'GET', url });
           expect(res.statusCode).toBe(200);
           expect(res.headers['content-security-policy'], url).toContain("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
-          expect(res.headers['content-security-policy-report-only'], url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
+          expect(res.headers['content-security-policy'], url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
           expect(res.headers['content-security-policy-report-only'], url).toContain("connect-src 'self' https: wss: http: ws:");
         }
         for (const url of ['/embed/session/x', '/embed/new', '/embed/preview?i=preview']) {
@@ -228,14 +228,14 @@ describe('enableServeUi (mountRoot)', () => {
           const res = await app.inject({ method: 'GET', url });
           expect(res.statusCode).toBe(200);
           expect(res.headers['content-security-policy'], url).toContain("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
-          expect(res.headers['content-security-policy-report-only'], url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
+          expect(res.headers['content-security-policy'], url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
           expect(res.headers['content-security-policy-report-only'], url).toContain("connect-src 'self' https: wss: http: ws:");
         }
       });
     });
   });
 
-  it('reports per-document script hashes without enforcing script directives', async () => {
+  it('enforces per-document script hashes', async () => {
     await withTempDir('happier-ui-inline-csp-', async dir => {
       const script = '\nwindow.launchTheme = "dark";\n';
       const rawScript = script.replaceAll('\n', '\r\n');
@@ -260,9 +260,9 @@ describe('enableServeUi (mountRoot)', () => {
           expect(response.bytes.toString(), url).toContain(rawScript);
           expect(response.bytes.toString(), url).toContain('src="/assets/startup.js"');
           const enforced = String(response.headers['content-security-policy'] ?? '');
-          expect(enforced, url).not.toMatch(/(?:^|;)\s*(?:default|script)-src\b/);
+          expect(enforced, url).not.toMatch(/(?:^|;)\s*default-src\b/);
           const reportOnly = String(response.headers['content-security-policy-report-only'] ?? '');
-          const scriptDirective = reportOnly.split(';').map(directive => directive.trim())
+          const scriptDirective = enforced.split(';').map(directive => directive.trim())
             .find(directive => directive.startsWith('script-src ')) ?? '';
           expect(scriptDirective, url).toContain("script-src 'self' blob: 'wasm-unsafe-eval'");
           expect(scriptDirective, url).toContain(`'sha256-${hash}'`);
@@ -275,8 +275,8 @@ describe('enableServeUi (mountRoot)', () => {
         const other = await app.inject({ method: 'GET', url: '/other.html' });
         expect(other.statusCode).toBe(200);
         expect(other.body).toContain(otherScript);
-        expect(other.headers['content-security-policy-report-only']).toContain(`'sha256-${otherHash}'`);
-        expect(other.headers['content-security-policy-report-only']).not.toContain(`'sha256-${hash}'`);
+        expect(other.headers['content-security-policy']).toContain(`'sha256-${otherHash}'`);
+        expect(other.headers['content-security-policy']).not.toContain(`'sha256-${hash}'`);
       });
     });
   });

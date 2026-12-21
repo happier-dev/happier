@@ -1,12 +1,9 @@
-type ReactDom = typeof import('react-dom');
+import * as ReactDom from 'react-dom';
 
-let cachedReactDom: ReactDom | null = null;
-
-export function requireReactDOM(): ReactDom {
-    return cachedReactDom ??= require('react-dom') as ReactDom;
+export function requireReactDOM(): typeof ReactDom {
+    return ReactDom;
 }
 
-/** Metro resolves this browser-only import without pulling React DOM into native graphs. */
-export async function preloadReactDOM(): Promise<ReactDom> {
-    return cachedReactDom ??= await import('react-dom');
+export async function preloadReactDOM(): Promise<typeof ReactDom> {
+    return ReactDom;
 }

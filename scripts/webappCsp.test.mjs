@@ -11,7 +11,7 @@ import { precompressUiWebAssets } from '../apps/stack/scripts/build/precompress_
 
 // Exercise the actual nginx configuration emitted by the webapp Dockerfile,
 // without rebuilding Expo or deploying the hosted image.
-test('webapp HTML reports page script hashes and supports startup and manual form validation', async () => {
+test('webapp HTML enforces page script hashes and supports startup and manual form validation', async () => {
   const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
   const webapp = dockerfile.slice(dockerfile.indexOf('AS webapp\n'));
   const command = webapp.slice(webapp.indexOf("RUN echo '"));
@@ -115,6 +115,11 @@ test('webapp HTML reports page script hashes and supports startup and manual for
     await token.fill('x');
     await connect.click();
     assert.equal(await page.locator('output').textContent(), 'invalid');
+    await page.reload();
+    assert.equal(await page.locator('body').getAttribute('data-started'), 'dark https://home.example.test');
+    await token.fill('synthetic-token');
+    await connect.click();
+    assert.equal(await page.locator('output').textContent(), 'accepted');
 
     for (const route of ['/', '/settings', '/index.html', '/embed/preview', '/embed/page', '/%65mbed/page', '/%65mbed/preview', '/embedder/session/x']) {
       const response = await fetch(`http://${port}${route}`);
@@ -129,10 +134,10 @@ test('webapp HTML reports page script hashes and supports startup and manual for
       assert.match(enforced ?? '', /object-src 'none'; base-uri 'self'; form-action 'self'/);
       assert.equal(enforced.includes('frame-ancestors'), !route.startsWith('/embed/'));
       const enforcedDirectives = enforced.split(';').map(directive => directive.trim());
-      assert.ok(!enforcedDirectives.some(directive => /^(?:default|script)-src\b/.test(directive)), route);
-      const scriptDirective = report.split(';').map(directive => directive.trim())
+      assert.ok(!enforcedDirectives.some(directive => /^default-src\b/.test(directive)), route);
+      const scriptDirective = enforcedDirectives
         .find(directive => directive.startsWith('script-src '));
-      assert.ok(scriptDirective, `missing report-only script-src for ${route}`);
+      assert.ok(scriptDirective, `missing enforced script-src for ${route}`);
       assert.match(scriptDirective, /^script-src 'self' blob: 'wasm-unsafe-eval'/);
       assert.ok(scriptDirective.includes(`'sha256-${hash}'`));
       assert.ok(!scriptDirective.includes(`'sha256-${otherHash}'`));
@@ -143,8 +148,8 @@ test('webapp HTML reports page script hashes and supports startup and manual for
     const other = await fetch(`http://${port}/other.html`);
     assert.equal(other.status, 200);
     assert.match(await other.text(), /other-route/);
-    assert.ok(other.headers.get('content-security-policy-report-only').includes(`'sha256-${otherHash}'`));
-    assert.ok(!other.headers.get('content-security-policy-report-only').includes(`'sha256-${hash}'`));
+    assert.ok(other.headers.get('content-security-policy').includes(`'sha256-${otherHash}'`));
+    assert.ok(!other.headers.get('content-security-policy').includes(`'sha256-${hash}'`));
     for (const encoding of ['identity', 'gzip']) {
       const locale = await fetch(`http://${port}/assets/ja.web.locale.bundle`, { headers: { 'accept-encoding': encoding } });
       assert.equal(locale.status, 200);
