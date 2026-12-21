@@ -5014,6 +5014,44 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('confines a plain requester\'s Review on a Restricted Machine to its single Review ID', async () => {
+            const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
+            const { app, ...shared } = await sharedFullMachine('plain');
+            try {
+                await shared.registerInstallationKey();
+                const requester = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: shared.fixture.account.id,
+                    machineId: shared.machineId, principal: { kind: 'account', accountId: requester.id }, level: 'view' })))
+                    .toMatchObject({ kind: 'saved' });
+                // The Restricted choice is feature-gated here; set the class on the saved grant row, as the Full-to-Restricted case above does.
+                await db.machineGrant.update({ where: { machineId_accountId: { machineId: shared.machineId, accountId: requester.id } },
+                    data: { accessClass: 'restricted' } });
+                const bearer = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                const target = { kind: 'machine' as const, machineId: shared.machineId };
+                const started = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('review.start'),
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: shared.machineId, envelope: {
+                        v: 1, requestId: crypto.randomUUID(), target, input: { target: { kind: 'detached' },
+                            instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] } } } });
+                expect(started.statusCode, started.body).toBe(200);
+                const minted = started.json();
+                expect(minted).toMatchObject({ binding: { actionId: 'review.start', restrictedTarget: true, accountEncryptionMode: 'plain' } });
+                expect(minted.binding).not.toHaveProperty('restrictedReviewStartCodec');
+                authorizationRequests.set(minted.token, { requestId: minted.binding.requestId, target: minted.binding.target,
+                    installationId: minted.binding.installationId });
+                const signedGet = (path: string) => app.inject({ method: 'GET', url: path, headers: machineHeaders({
+                    authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                    method: 'GET', path, body: undefined, privateKey: shared.fixture.keyPair.secretKey }) });
+
+                // The Machine's custodian cannot read the requester's other Artifacts under this Review.
+                const readOther = await signedGet(`/v1/artifacts/${crypto.randomUUID()}`);
+                expect(readOther.statusCode, readOther.body).toBe(401);
+                expect(readOther.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                // Its own Review ID stays readable; the route answers for the missing Artifact.
+                const readScoped = await signedGet(`/v1/artifacts/${encodeURIComponent(deriveAdmittedDetachedReviewIdV1(minted.binding))}`);
+                expect(readScoped.statusCode, readScoped.body).toBe(404);
+            } finally { await app.close(); }
+        });
+
         it('keeps the decision Project and database Actions have on that Machine', async () => {
             const { app, ...shared } = await sharedFullMachine('plain', 'account', 'admin');
             try {

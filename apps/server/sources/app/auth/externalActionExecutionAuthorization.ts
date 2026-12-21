@@ -2311,8 +2311,10 @@ function isSpawnTeamCredentialCatalogRead(
 }
 
 /** The installed Review owner consumes selected visibility consent before detaching reviewers. */
+// A Review on another person's Restricted placement reaches only its own Review, sealed or plain.
 function isRestrictedDetachedReviewStart(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-    return binding.restrictedReviewStartCodec === true && binding.restrictedTarget === true;
+    return binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.restrictedTarget === true
+        && binding.accountId !== binding.custodianAccountId;
 }
 
 function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
