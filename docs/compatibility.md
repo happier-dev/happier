@@ -62,6 +62,13 @@ Firefox's popup setup command selects the existing Firefox native-host installer
 Native-host setup failures retain their typed cause in the app's existing Action
 failure presenter.
 
+Chromium setup uses an explicitly supplied or configured companion extension ID.
+It can also repair the launcher for a supported current-user native registration
+that already points to it. That repair preserves the registered browser's
+existing allowed origins. If neither source is available, Connect returns an
+install refusal and tells the person how to supply the companion ID on that
+Machine. Firefox remains available through its explicit setup command.
+
 ## Firewall closure review and opened-port retention (unreleased 0.3)
 
 `machines.reachability.inspect` accepts an optional `plannedShare` transition

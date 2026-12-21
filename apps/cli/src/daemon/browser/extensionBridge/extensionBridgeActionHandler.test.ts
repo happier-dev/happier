@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -982,7 +982,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
   });
 
-  it('fresh browser.bridge.installHost succeeds with default binary-safe executable and derived extension IDs when omitted', async () => {
+  it('refuses fresh Chromium setup without an ID, then installs only the explicit origin', async () => {
     const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-fresh-install-'));
     tempDirs.push(tempHome);
 
@@ -997,19 +997,24 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     });
 
     try {
-      const result = await handler.execute(
-        'browser.bridge.installHost',
-        { browsers: ['chrome', 'firefox'] },
-        createBrowserRuntimeActionContext({
-          actorAccountId: custodianAccountId,
-          custodianAccountId,
-          sessionId: 'sess-fresh-install',
-          machineId: 'machine-fresh-install',
-          installationId: 'install-fresh-install',
-          accessLevel: 'admin',
-          canApprovePermissions: true,
-        }),
-      );
+      const context = createBrowserRuntimeActionContext({
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+        sessionId: 'sess-fresh-install',
+        machineId: 'machine-fresh-install',
+        installationId: 'install-fresh-install',
+        accessLevel: 'admin',
+        canApprovePermissions: true,
+      });
+      await expect(handler.execute('browser.bridge.installHost', {}, context)).resolves.toMatchObject({
+        status: 'unavailable', code: 'install_failed', message: expect.stringContaining('--extension-ids'),
+      });
+      expect(await readdir(tempHome)).toEqual([]);
+
+      const chromiumId = 'abcdefghijklmnopabcdefghijklmnop';
+      const result = await handler.execute('browser.bridge.installHost', {
+        browsers: ['chrome', 'firefox'], extensionIds: [chromiumId],
+      }, context);
       expect(result).toMatchObject({
         status: 'installed',
         writtenPaths: [
@@ -1026,8 +1031,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         path: string;
         allowed_extensions: string[];
       };
-      expect(chromeManifest.allowed_origins).toHaveLength(1);
-      expect(chromeManifest.allowed_origins[0]).toMatch(/^chrome-extension:\/\/[a-p]{32}\/$/);
+      expect(chromeManifest.allowed_origins).toEqual([`chrome-extension://${chromiumId}/`]);
       expect(firefoxManifest.allowed_extensions).toEqual(['browser-bridge@happier.dev']);
       const wrapperContent = await readFile(chromeManifest.path, 'utf8');
       expect(wrapperContent).not.toMatch(/\/node['"\s]/);

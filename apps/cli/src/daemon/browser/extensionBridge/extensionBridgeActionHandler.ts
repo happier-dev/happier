@@ -165,7 +165,7 @@ export function createExtensionBridgeActionHandler(
         const extensionIds =
           input.extensionIds && input.extensionIds.length > 0
             ? input.extensionIds
-            : (options.defaultExtensionIds ?? resolveDefaultNativeHostExtensionIds({ processEnv: options.processEnv }));
+            : (options.defaultExtensionIds ?? resolveDefaultNativeHostExtensionIds({ processEnv: options.processEnv, browsers }));
         const hostExecutablePath =
           options.hostExecutablePath ?? resolveDefaultNativeHostExecutablePath({ processEnv: options.processEnv });
         try {
@@ -178,7 +178,9 @@ export function createExtensionBridgeActionHandler(
           });
           return {
             status: 'installed',
-            writtenPaths: installed.written.map((target) => target.manifestPath),
+            writtenPaths: installed.written.length > 0
+              ? installed.written.map((target) => target.manifestPath)
+              : [installed.wrapperPath],
           };
         } catch (error) {
           return {

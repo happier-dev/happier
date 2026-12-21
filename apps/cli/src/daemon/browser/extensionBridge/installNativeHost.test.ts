@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -228,7 +228,7 @@ describe('extensionBridge installNativeHost', () => {
     expect(winManifest).not.toHaveProperty('allowed_origins');
   });
 
-  it('derives binary-safe default executable path and Chromium/Firefox extension IDs from runtime/extension owners', () => {
+  it('finds a binary-safe executable and uses deliberately configured extension IDs', () => {
     const tempHome = mkdtempSync(join(tmpdir(), 'happier-nm-defaults-'));
     tempDirs.push(tempHome);
 
@@ -239,17 +239,109 @@ describe('extensionBridge installNativeHost', () => {
     expect(execPath).not.toMatch(/(?:^|[\\/])node(?:\.exe)?$/i);
     expect(execPath).toContain('.happier');
 
-    const defaultIds = resolveDefaultNativeHostExtensionIds({ processEnv: {} });
-    expect(defaultIds).toContain(DEFAULT_FIREFOX_EXTENSION_ID);
-    const chromiumIds = defaultIds.filter((id) => !id.includes('@'));
-    expect(chromiumIds.length).toBeGreaterThanOrEqual(1);
-    expect(chromiumIds[0]).toMatch(/^[a-p]{32}$/);
+    expect(resolveDefaultNativeHostExtensionIds({ processEnv: {} })).toEqual([]);
 
-    const envIds = resolveDefaultNativeHostExtensionIds({
-      processEnv: { HAPPIER_BROWSER_EXTENSION_IDS: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, custom@happier.dev' },
+    const processEnv = { HAPPIER_BROWSER_EXTENSION_IDS: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, custom@happier.dev' };
+    expect(resolveDefaultNativeHostExtensionIds({ processEnv })).toEqual(['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']);
+    expect(resolveDefaultNativeHostExtensionIds({ processEnv, browsers: ['firefox'] })).toContain('custom@happier.dev');
+  });
+
+  it('repairs the existing profile launch without copying its allowlist to other browsers', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-existing-profile-'));
+    tempDirs.push(homeDir);
+    const explicit = await installNativeHostManifests({
+      platform: 'linux', homeDir, hostExecutablePath: '/opt/older/happier',
+      browsers: ['chromium'], extensionIds: ['abcdefghijklmnopabcdefghijklmnop'],
     });
-    expect(envIds).toContain('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
-    expect(envIds).toContain('custom@happier.dev');
+    const target = explicit.written[0]!;
+    const manifest = readFileSync(target.manifestPath, 'utf8');
+
+    const repaired = await installNativeHostManifests({
+      platform: 'linux', homeDir, hostExecutablePath: '/opt/current/happier', extensionIds: [],
+    });
+
+    expect(repaired.written).toEqual([]);
+    expect(readFileSync(target.manifestPath, 'utf8')).toBe(manifest);
+    expect(readFileSync(repaired.wrapperPath, 'utf8')).toContain("'/opt/current/happier' browser native-host");
+    const [chrome] = resolveNativeHostManifestTargets({ platform: 'linux', homeDir, browsers: ['chrome'] });
+    expect(existsSync(chrome!.manifestPath)).toBe(false);
+  });
+
+  it('uses the existing Windows registry binding before repairing its shared launcher', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-existing-registry-'));
+    tempDirs.push(homeDir);
+    const registry = new Map<string, string>();
+    const writeWindowsRegistryKey = vi.fn((key: string, value: string) => { registry.set(key, value); });
+    const readWindowsRegistryKey = async (key: string) => registry.get(key) ?? null;
+    const base = {
+      platform: 'win32' as const, homeDir, localAppDataDir: join(homeDir, 'AppData', 'Local'),
+      writeWindowsRegistryKey, readWindowsRegistryKey,
+    };
+    const { wrapperPath } = await installNativeHostManifests({
+      ...base, hostExecutablePath: 'C:\\old\\happier.exe',
+      browsers: ['chrome'], extensionIds: ['abcdefghijklmnopabcdefghijklmnop'],
+    });
+    writeWindowsRegistryKey.mockClear();
+    await expect(installNativeHostManifests({ ...base, hostExecutablePath: 'C:\\current\\happier.exe',
+      browsers: ['edge'], extensionIds: [],
+    })).rejects.toThrow('--extension-ids');
+    expect(readFileSync(wrapperPath, 'utf8')).toContain('C:\\old\\happier.exe');
+    await installNativeHostManifests({ ...base, hostExecutablePath: 'C:\\current\\happier.exe', extensionIds: [] });
+    expect(readFileSync(wrapperPath, 'utf8')).toContain('C:\\current\\happier.exe');
+    expect(writeWindowsRegistryKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses repair when the Windows registry points outside the current-user manifest path', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-foreign-registry-'));
+    tempDirs.push(homeDir);
+    const writeWindowsRegistryKey = vi.fn();
+    const base = {
+      platform: 'win32' as const, homeDir, localAppDataDir: join(homeDir, 'AppData', 'Local'),
+      browsers: ['chrome'] as const, writeWindowsRegistryKey,
+    };
+    const { wrapperPath, written: [target] } = await installNativeHostManifests({
+      ...base, hostExecutablePath: 'C:\\old\\happier.exe',
+      extensionIds: ['abcdefghijklmnopabcdefghijklmnop'],
+    });
+    const manifest = readFileSync(target!.manifestPath, 'utf8');
+    const otherManifestPath = join(homeDir, 'other-registration.json');
+    writeFileSync(otherManifestPath, manifest);
+    const wrapper = readFileSync(wrapperPath, 'utf8');
+    writeWindowsRegistryKey.mockClear();
+
+    await expect(installNativeHostManifests({ ...base,
+      hostExecutablePath: 'C:\\current\\happier.exe', extensionIds: [],
+      readWindowsRegistryKey: async () => otherManifestPath,
+    })).rejects.toThrow('--extension-ids');
+
+    expect(readFileSync(wrapperPath, 'utf8')).toBe(wrapper);
+    expect(readFileSync(target!.manifestPath, 'utf8')).toBe(manifest);
+    expect(readFileSync(otherManifestPath, 'utf8')).toBe(manifest);
+    expect(writeWindowsRegistryKey).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { path: '/opt/other/launcher' },
+    { allowed_origins: ['https://other.invalid/'] },
+  ])('refuses to repair an incompatible profile manifest (%j)', async overrides => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-nm-foreign-manifest-'));
+    tempDirs.push(homeDir);
+    const base = { platform: 'linux' as const, homeDir, browsers: ['chrome'] as const };
+    const { wrapperPath, written: [target] } = await installNativeHostManifests({
+      ...base, hostExecutablePath: '/opt/old/happier',
+      extensionIds: ['abcdefghijklmnopabcdefghijklmnop'],
+    });
+    const manifestPath = target!.manifestPath;
+    const manifest = JSON.stringify({ ...JSON.parse(readFileSync(manifestPath, 'utf8')), ...overrides });
+    const wrapper = readFileSync(wrapperPath, 'utf8');
+    writeFileSync(manifestPath, manifest);
+
+    await expect(installNativeHostManifests({ ...base,
+      hostExecutablePath: '/opt/current/happier', extensionIds: [],
+    })).rejects.toThrow('--extension-ids');
+
+    expect(readFileSync(wrapperPath, 'utf8')).toBe(wrapper);
+    expect(readFileSync(manifestPath, 'utf8')).toBe(manifest);
   });
 
   it('refuses Chromium install when only a Firefox addon ID is supplied instead of emitting invalid chrome-extension origin', async () => {
@@ -264,6 +356,6 @@ describe('extensionBridge installNativeHost', () => {
         extensionIds: [DEFAULT_FIREFOX_EXTENSION_ID],
         browsers: ['chrome'],
       }),
-    ).rejects.toThrow(/extensionId/i);
+    ).rejects.toThrow('--extension-ids');
   });
 });
