@@ -1,5 +1,9 @@
 //! Main-window reveal intent and the first-content handoff.
 
+// An unmapped GTK window can report a zero- or one-pixel WebKit viewport.
+// Map the requested opaque work window before waiting for its content layout.
+pub(crate) const MAP_WORK_WINDOW_BEFORE_CONTENT: bool = cfg!(target_os = "linux");
+
 /// Who asked for the main window. `User`: the Dock, the app icon or launching it again, a tray or
 /// menu item, a shortcut, a notification click. `App`: the app itself (its launch reveal, which a
 /// login item or `open -g` starts in the background, a restored window, a renderer request).
@@ -27,9 +31,7 @@ pub(crate) struct MainWindowPresentation {
 impl MainWindowPresentation {
     pub(crate) fn for_host() -> Self {
         Self {
-            // GTK can leave an unmapped WebKit webview at 0 × 0. Map the requested
-            // opaque window so the renderer can lay out its launch curtain and content.
-            maps_before_content: cfg!(target_os = "linux"),
+            maps_before_content: MAP_WORK_WINDOW_BEFORE_CONTENT,
             ..Self::default()
         }
     }

@@ -7,7 +7,7 @@ mod preferences;
 mod presentation;
 
 #[cfg(desktop)]
-pub(crate) use presentation::MainWindowRevealRequest;
+pub(crate) use presentation::{MainWindowRevealRequest, MAP_WORK_WINDOW_BEFORE_CONTENT};
 
 #[cfg(desktop)]
 struct MainWindowPresentationState(Mutex<presentation::MainWindowPresentation>);

@@ -523,7 +523,7 @@ pub fn desktop_app_window_open(
         .title("Happier")
         .resizable(true)
         .transparent(cfg!(any(target_os = "macos", target_os = "windows")))
-        .visible(false)
+        .visible(crate::window_chrome::MAP_WORK_WINDOW_BEFORE_CONTENT)
         .focused(false)
         .build()
         .map_err(|error| error.to_string())
