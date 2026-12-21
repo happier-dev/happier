@@ -8478,6 +8478,25 @@ for (const elapsed of [false, true]) test(`a host-blocked compiler yields withou
   await inside.release();
 });
 
+test('a running validation leaves usable memory behind a protected head that requires its release', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    cpuCores: 12, readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 15 * gib, totalMemoryKiB: 22 * gib }),
+  });
+  const holder = await (await acquire(root, 12 * gib, t, { cpuCost: 1, pid: 23111 })).start();
+  const head = await acquire(root, 9 * gib, t, { cpuCost: 3, queueFirst: true, pid: 23112 });
+  assert.equal((await requestAdmissionSample(root)).headWait.check, 'memory-budget');
+  const light = await (await acquire(root, 2 * gib, t,
+    { cpuCost: 1, className: 'focused-validation', noWait: true, pid: 23113 })).admit();
+  assert.equal((await (await acquire(root, 2 * gib, t, { cpuCost: 1, noWait: true })).next()).reason,
+    'HSTACK_MEMORY_BUSY', 'backfill must still cover the running payload growing to its peak');
+  await holder.release();
+  const granted = await head.admit();
+  await granted.release();
+  await light.release();
+});
+
 test('a recovered exact duration informs placement without granting protected memory', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -8508,7 +8527,8 @@ test('a recovered exact duration informs placement without granting protected me
     assert.equal(placement.expectedStartMs, 900, 'the shared start projection uses recovered holder history');
 
     const head = await acquire(root, 80, t, { className: 'validation', cpuCost: 1, queueFirst: true });
-    const follower = p99DurationMs => acquire(root, 10, t,
+    // 21 fits beside the 70 holder but would delay the 80 head after release.
+    const follower = p99DurationMs => acquire(root, 21, t,
       { durationClass: 'validation', p99DurationMs, cpuCost: 1, noWait: true });
     assert.equal((await (await follower(901)).next()).reason, 'HSTACK_MEMORY_BUSY');
     assert.equal((await (await follower(500)).next()).reason, 'HSTACK_MEMORY_BUSY',

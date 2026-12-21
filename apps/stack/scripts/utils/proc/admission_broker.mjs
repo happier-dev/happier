@@ -1870,12 +1870,13 @@ export function createAdmissionBroker({ root,
     for (const slot of slots.values()) {
       const residentKiB = residentOf(slot);
       const launchKiB = growthKiB(slot, residentKiB);
-      const chargeKiB = residentKiB + launchKiB;
       pendingKiB += launchKiB;
       heldCores += slot.cpuCores;
-      // Release frees resident pages and cancels outstanding growth.
-      if (!requiredRelease && retainsCompilerMemoryFloor(slot) && (remainingSlotTimeMs(slot, now) ?? 0) <= 0
-        && headFloorKiB + chargeKiB > sample.achievableMemoryKiB) {
+      // Every started payload retains its floor. Only spend surplus if the
+      // head cannot coexist with that floor, even if its resident set shrinks.
+      if (!requiredRelease && (hasSlotPayload(slot) || retainsCompilerMemoryFloor(slot))
+        && (remainingSlotTimeMs(slot, now) ?? 0) <= 0
+        && headFloorKiB + slot.floorKiB > sample.achievableMemoryKiB) {
         requiredRelease = { residentKiB, launchKiB, cpuCores: slot.cpuCores };
       }
     }

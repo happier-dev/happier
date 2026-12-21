@@ -988,7 +988,9 @@ preparation and admission. Overdue waiters are served in arrival order across
 classes, after named queue-first submissions. While an achievable protected
 head lacks its minimum memory, a younger job cannot borrow
 that memory based on a supplied or learned duration. The broker can still use
-surplus that fits alongside the head after a required compiler release.
+surplus that fits both now and alongside the head after a required release.
+This applies to started payloads as well as compiler reservations. The running
+slot's admitted floor must preclude coexistence with the head.
 When the slice fits and the head waits for physical host memory or a protected
 non-producer waits for CPU, a later job can backfill if it fits current
 capacity and its recorded duration fits before the head's projected start.
