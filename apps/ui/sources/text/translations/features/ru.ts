@@ -24360,6 +24360,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         stopRequested: ({ machine }) => `Запрошена остановка. Ожидаем подтверждения от ${machine}.`,
         occurrenceItem: ({ number }) => `Элемент ${number}`,
         occurrenceRound: ({ number }) => `Раунд ${number}`,
+        confirmingWaitDetails: "Проверяем, ждёт ли этот шаг вашего ответа…",
         evidenceStale: 'Показаны последние известные данные. Happier не смог подтвердить, что они актуальны.',
         pauseAtBoundary: 'Приостановить на ближайшей границе',
         pause: 'Пауза',

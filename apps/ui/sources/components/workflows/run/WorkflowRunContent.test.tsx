@@ -2727,7 +2727,8 @@ describe('WorkflowRunContent', () => {
     expect(listed).not.toContain('workflows.run.attentionWaitRow');
   });
 
-  it('moves the header Stop into ⋯ while the open Wait-for-you card offers Stop beside Continue (U8 R5 A6)', async () => {
+  it.each([1440, 390])('keeps run controls available while the selected Wait cannot act at %i px', async (width) => {
+    viewport.window = { width, height: 844 };
     const definition = createWorkflowDefinitionFixture({
       blocks: [{ kind: 'wait', id: 'approve', name: 'Approve pull request setup',
         document: { text: 'Continue to prepare the PR, or stop this run.', references: [], attachments: [] } }],
@@ -2735,7 +2736,7 @@ describe('WorkflowRunContent', () => {
     const onCancel = vi.fn();
     const base = {
       definition,
-      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'waiting_for_review' }),
+      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'waiting_for_review', availability: { cancel: true, pause: true } }),
       invocations: [
         createWorkflowInvocationIndexFixture({ id: 'root', parentRecordId: null, memberOrdinal: '0', sequence: '0' }),
         createWorkflowInvocationIndexFixture({
@@ -2743,15 +2744,19 @@ describe('WorkflowRunContent', () => {
         }),
       ],
       onCancel,
+      onPause: vi.fn(),
       renderReviewCard: () => React.createElement('ReviewSlot'),
     } as const;
     const open = await renderContent({ ...base, selectedInvocationId: 'held' });
-    // One Stop on the page: the card's, beside Continue. The run's own Stop is still one press away in ⋯.
-    expect(open.findByTestId('workflow-run-cancel')).toBeNull();
+    expect(open.findByTestId('workflow-run-cancel')).not.toBeNull();
+    expect(open.findByTestId('workflow-run-pause')).not.toBeNull();
     const menu = open.findAllByType(ItemRowActions).flatMap((node) => node.props.actions as readonly { id: string }[]);
-    expect(menu.map((action) => action.id)).toContain('workflow-run-cancel');
+    expect(menu.map((action) => action.id)).not.toContain('workflow-run-cancel');
     await open.unmount();
-    // With no card open the header keeps its Stop.
+    const confirmed = await renderContent({ ...base, selectedInvocationId: 'held', reviewOffersRunStop: true });
+    expect(confirmed.findByTestId('workflow-run-cancel')).toBeNull();
+    expect(confirmed.findByTestId('workflow-run-pause')).not.toBeNull();
+    await confirmed.unmount();
     const closed = await renderContent({ ...base, selectedInvocationId: null });
     expect(closed.findByTestId('workflow-run-cancel')).toBeTruthy();
   });
@@ -5091,7 +5096,7 @@ describe('WorkflowRunContent', () => {
       .toContain('workflow-run-run-again');
   });
 
-  it('keeps a running Run\'s header to Stop and `⋯` beside an open step, Pause at boundary one press away', async () => {
+  it('keeps a running Run’s Pause at boundary and Stop visible beside an open step', async () => {
     const running = { run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'running', availability: { cancel: true, pause: true } }),
       invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', parentRecordId: 'run-root', lifecycle: 'running' })],
       onCancel: vi.fn(), onPause: vi.fn() } satisfies Partial<ContentProps>;
@@ -5099,10 +5104,10 @@ describe('WorkflowRunContent', () => {
     expect(wide.findByTestId('workflow-run-pause')).not.toBeNull();
     await wide.unmount();
     const beside = await renderContent({ ...running, selectedInvocationId: 'inv-1' });
-    expect(beside.findByTestId('workflow-run-pause')).toBeNull();
+    expect(beside.findByTestId('workflow-run-pause')).not.toBeNull();
     expect(beside.findByTestId('workflow-run-cancel')).not.toBeNull();
     expect(beside.findAllByType(ItemRowActions).flatMap((menu) => menu.props.actions.map((action: { id: string }) => action.id)))
-      .toContain('workflow-run-pause');
+      .not.toContain('workflow-run-pause');
   });
 
   it('keeps a structured final output in its result pane instead of printing it under the outcome', async () => {

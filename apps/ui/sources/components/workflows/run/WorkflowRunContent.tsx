@@ -187,6 +187,7 @@ export type WorkflowRunContentProps = Readonly<{
     selectedSessionId?: string | null;
     /** Phone's exact invocation route, pushed by the route owner. */
     invocationPage?: boolean;
+    reviewOffersRunStop?: boolean;
     renderReviewCard?: (onDiscuss?: () => void, placement?: Readonly<{ compact: boolean; title: string; subtitle: string | null; belowResult?: React.ReactNode }>) => React.ReactNode;
     run: WorkflowRunSummaryV1;
     replay?: WorkflowRunReplayV1;
@@ -1406,24 +1407,18 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const compactActions = phonePage || (detailsPaneAvailable && props.selectedInvocationId !== null);
     // Run workflow again never folds where the state shows it as its action (07 §6.1, M15): a failed Run (the
     // way forward beside the failure) and, on a phone page's own row, a Completed one with a result to open.
-    // Beside an open details pane the header keeps one action slot on the title's line in every state, so the
-    // completion moment never moves it (FIN-DESIGN-ACCEPT-2 F2): there Run workflow again and Pause at boundary
-    // are `⋯` entries, never both, and Open result or Stop holds the slot.
     const besidePane = compactActions && !phonePage;
     const runAgainIsStateAction = primaryAction === 'run_again' || props.run.state === 'failed'
         || (terminalOutcome?.kind === 'open_result' && !besidePane);
     const runAgainFolded = compactActions && runAgainAction !== null && !runAgainIsStateAction;
     const anotherRoundFolded = compactActions && anotherRoundAction !== null;
-    const pauseFolded = besidePane && props.run.availability.pause && props.onPause !== undefined;
     const secondaryElements = [resumeAction, runAgainFolded ? null : runAgainAction, anotherRoundFolded ? null : anotherRoundAction, outcomeAction,
         remedyAction]
         .filter((element) => element !== null && element !== primaryElement);
     const sourceFolded = phonePage;
-    // The open Wait-for-you card offers Stop beside Continue, so the run's own Stop waits in ⋯ meanwhile: the page
-    // shows Stop once (U8 R5 A6). With no card open the header keeps it.
     const stopAvailable = props.run.availability.cancel && props.onCancel !== undefined;
-    const stopFolded = stopAvailable && props.renderReviewCard !== undefined && selectedInvocation != null
-        && selectedInvocation.lifecycle === 'waiting_for_review' && attentionWaitsForYou(selectedInvocation);
+    // The Wait card owns the paired Stop while it can act. During an exact read the Run header keeps Stop.
+    const stopInReview = stopAvailable && props.reviewOffersRunStop === true;
     const stopLabel = props.pendingControl === 'cancel' ? t('workflows.run.stopping')
         : props.cancelRequested === true ? t('workflows.run.stopAgain') : t('workflows.run.stop');
     const stateMenuActions: ItemAction[] = [
@@ -1431,9 +1426,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             icon: 'play' as const, onPress: onRunAgain }] : []),
         ...(anotherRoundFolded && onAnotherRound ? [{ id: `${testIDPrefix}-another-round`, title: t('workflows.start.anotherRound'),
             icon: 'arrows-clockwise' as const, disabled: operationPending, onPress: onAnotherRound }] : []),
-        ...(pauseFolded && props.onPause ? [{ id: `${testIDPrefix}-pause`, title: t('workflows.run.pauseAtBoundary'),
-            icon: 'pause-circle' as const, disabled: operationPending, onPress: props.onPause }] : []),
-        ...(stopFolded && props.onCancel ? [{ id: `${testIDPrefix}-cancel`, title: stopLabel, icon: 'stop' as const,
+        ...(stopInReview && props.onCancel ? [{ id: `${testIDPrefix}-cancel`, title: stopLabel, icon: 'stop' as const,
             destructive: true, disabled: operationPending, onPress: props.onCancel }] : []),
         ...(sourceFolded && props.sourceAction ? [{ id: `${testIDPrefix}-${props.sourceAction.kind}-workflow`,
             title: props.sourceAction.kind === 'edit' ? t('workflows.run.editWorkflow') : t('workflows.run.openWorkflow'),
@@ -1448,7 +1441,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         <>{phonePage ? [primaryElement, ...secondaryElements] : [...secondaryElements, primaryElement]}</>
     );
 
-    const stopControl = stopAvailable && !stopFolded ? (
+    const stopControl = stopAvailable && !stopInReview ? (
         // Stop is bordered and neutral: a healthy run is never tinted (07 §3).
         <ToolbarButton
             key="stop"
@@ -1471,7 +1464,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         <>
             {stopLeads ? stopControl : null}
             {outcomeActions}
-            {props.run.availability.pause && props.onPause !== undefined && !pauseFolded ? (
+            {props.run.availability.pause && props.onPause !== undefined ? (
                 // Pause is the quiet one beside the bordered Stop (lab run-A): two outlines side by side would
                 // say the two are equals. It reads what it does, "Pause at boundary" (07 §2.3 item 6).
                 <SectionActionButton
@@ -1501,7 +1494,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         || (onRunAgain !== undefined && !runAgainFolded) || (onAnotherRound !== undefined && !anotherRoundFolded)
         || (terminalOutcome !== null && (terminalOutcome.kind !== 'result_absent' || props.view !== 'steps' || resultIsReview))
         || (props.run.availability.pause && props.onPause !== undefined)
-        || (stopAvailable && !stopFolded);
+        || (stopAvailable && !stopInReview);
     const pageStateControls = phone && props.embedded !== true && hasStateControls;
     const runControls = (
         <View style={[styles.headerControls, outcomeUndecided ? styles.headerControlsHeld : null]}>

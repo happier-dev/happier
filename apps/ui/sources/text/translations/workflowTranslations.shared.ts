@@ -961,6 +961,7 @@ export const en = {
         /** One occurrence of a repeated step, by its 1-based position. */
         occurrenceItem: ({ number }: { number: string }) => `Item ${number}`,
         occurrenceRound: ({ number }: { number: string }) => `Round ${number}`,
+        confirmingWaitDetails: 'Checking that this step is still waiting for your answer…',
         evidenceStale: 'Showing the last known details. Happier could not confirm they are current.',
         pauseAtBoundary: 'Pause at boundary',
         pause: 'Pause',

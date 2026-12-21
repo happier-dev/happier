@@ -2313,6 +2313,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         <T,>(callback: T | undefined): T | undefined => (canEdit && selectedEvidenceConfirmed ? callback : undefined),
         [canEdit, selectedEvidenceConfirmed],
     );
+    const stopFromSelectedWait = summary?.availability.cancel && selectedInvocation?.lifecycle === 'waiting_for_review'
+        && selectedReviewProgress?.blockKind === 'wait' && selectedInvocationContentRevision !== null
+        && (visibleAcceptedContext && visibleDefinition)
+        ? whenEvidenceConfirmed(() => submitControl('cancel'))
+        : undefined;
     const stopSelectedGeneration = React.useCallback(async (): Promise<void> => {
         const execution = selectedProgress?.execution;
         const lifetime = accountLifetime;
@@ -2384,13 +2389,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     // One selected-read state, placed inside Review when it exists (including
     // its phone modal), otherwise inside the exact detail. Outer failures are
     // only Run loading/control failures, never a duplicate of this state.
-    // A refresh in flight is not a warning: last-known content stays as it is, quietly, and the stale
-    // line appears only once a read has actually come back without confirming it (DESIGN-15 R7).
+    // Retain already-visible details while a refresh runs. Explain the wait when it holds Continue.
+    const confirmingWaitEvidence = selectedInvocationLifecycle === 'waiting_for_review' && selectedProgress?.blockKind === 'wait';
     const selectedReadState = !selectedContentUnavailable ? null : effectiveSelectedReadPending
-        ? selectedProgress !== null
-            ? null
-            : <SurfaceStateCard testID="workflow-run-read-pending" size="line" kind="loading"
-                title={t('common.loading')} accessibilitySemantics="status" />
+        ? selectedProgress === null || confirmingWaitEvidence
+            ? <SurfaceStateCard testID="workflow-run-read-pending" size="line" kind="loading"
+                title={t(confirmingWaitEvidence ? 'workflows.run.confirmingWaitDetails' : 'common.loading')}
+                accessibilitySemantics="status" />
+            : null
         : effectiveSelectedReadProblem ? <SurfaceStateCard testID="workflow-run-read-problem" size="line"
             kind={effectiveSelectedReadProblem.accessibilitySemantics === 'status' ? 'unavailable' : 'error'}
             title={effectiveSelectedReadProblem.title} reason={effectiveSelectedReadProblem.message}
@@ -2579,6 +2585,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 active={activelyViewed}
                 serverId={activeAccountScope?.serverId ?? null}
                 invocationPage={requestedInvocationId !== null}
+                reviewOffersRunStop={stopFromSelectedWait !== undefined}
                 renderReviewCard={selectedInvocation && selectedReviewProgress && selectedInvocationContentRevision !== null
                     && ((visibleAcceptedContext && visibleDefinition) || isWorkflowAdmissionReviewInvocationV1(selectedInvocation))
                     && (activeGeneration || selectedInvocation.lifecycle === 'waiting_for_review'
@@ -2595,14 +2602,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                         waitPresentation={selectedOpenPrContext ? {
                             title: t('workflows.review.openPrTitle'), waitingLabel: t('workflows.review.openPrWaiting'),
                             primaryLabel: t('workflows.review.openPrContinue'), consequence: t('workflows.review.openPrContinueBody'),
-                            onStop: whenEvidenceConfirmed(() => submitControl('cancel')), stopConsequence: t('workflows.review.openPrStopBody'),
+                            onStop: stopFromSelectedWait, stopConsequence: t('workflows.review.openPrStopBody'),
                             previousResult: selectedRelatedProgress?.result === undefined ? undefined : {
                                 value: selectedRelatedProgress.result,
                                 contract: WorkflowResultContractSchema.safeParse(selectedRelatedProgress.resultContract).data,
                             },
                         // Every Wait for you offers its other decision beside Continue: stopping the run (U8 R4 A2). A Wait has
                         // no deny result of its own; the run's cancel is the "no" its prompt names.
-                        } : summary.availability.cancel ? { onStop: whenEvidenceConfirmed(() => submitControl('cancel')) } : undefined}
+                        } : stopFromSelectedWait ? { onStop: stopFromSelectedWait } : undefined}
                         readState={selectedReadState}
                         belowResult={placement?.belowResult}
                         active={activelyViewed} confirmed={selectedEvidenceConfirmed} compact={placement?.compact === true}

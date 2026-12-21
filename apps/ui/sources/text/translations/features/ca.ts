@@ -24339,6 +24339,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         stopRequested: ({ machine }) => `S’ha demanat l’aturada. S’espera la confirmació de ${machine}.`,
         occurrenceItem: ({ number }) => `Element ${number}`,
         occurrenceRound: ({ number }) => `Ronda ${number}`,
+        confirmingWaitDetails: "S’està comprovant si aquest pas encara espera la teva resposta…",
         evidenceStale: 'Es mostren els darrers detalls coneguts. Happier no ha pogut confirmar que siguin actuals.',
         pauseAtBoundary: 'Fes una pausa al proper límit',
         pause: 'Pausa',

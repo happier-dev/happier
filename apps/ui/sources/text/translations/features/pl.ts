@@ -24349,6 +24349,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         stopRequested: ({ machine }) => `Poproszono o zatrzymanie. Czekamy na potwierdzenie z ${machine}.`,
         occurrenceItem: ({ number }) => `Element ${number}`,
         occurrenceRound: ({ number }) => `Runda ${number}`,
+        confirmingWaitDetails: "Sprawdzanie, czy ten krok nadal czeka na Twoją odpowiedź…",
         evidenceStale: 'Pokazujemy ostatnie znane szczegóły. Happier nie mógł potwierdzić, że są aktualne.',
         pauseAtBoundary: 'Wstrzymaj na najbliższej granicy',
         pause: 'Wstrzymaj',

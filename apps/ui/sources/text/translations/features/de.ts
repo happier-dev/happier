@@ -23833,6 +23833,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         stopRequested: ({ machine }) => `Stopp angefordert. Warten auf die Bestätigung von ${machine}.`,
         occurrenceItem: ({ number }) => `Element ${number}`,
         occurrenceRound: ({ number }) => `Runde ${number}`,
+        confirmingWaitDetails: "Es wird geprüft, ob dieser Schritt noch auf deine Antwort wartet…",
         evidenceStale: 'Zeigt die zuletzt bekannten Details. Happier konnte nicht bestätigen, dass sie aktuell sind.',
         pauseAtBoundary: 'An der nächsten Grenze pausieren',
         pause: 'Pausieren',

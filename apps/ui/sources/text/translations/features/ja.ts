@@ -24257,6 +24257,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         stopRequested: ({ machine }) => `停止を要求しました。${machine} の確認を待っています。`,
         occurrenceItem: ({ number }) => `項目 ${number}`,
         occurrenceRound: ({ number }) => `ラウンド ${number}`,
+        confirmingWaitDetails: "このステップがまだ回答を待っているか確認しています…",
         evidenceStale: '最後に確認できた詳細を表示しています。Happier は最新かどうかを確認できませんでした。',
         pauseAtBoundary: '区切りで一時停止',
         pause: '一時停止',

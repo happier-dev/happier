@@ -732,10 +732,10 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         routerMock.module.router.setParams({ invocationId: heldId });
         const h = await harness({ runScreen: true, wait: true, fieldlessWait: true, exactRead: 'pending' });
         await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(true));
-        // The initial page now opens its exact progress in the same authorized
-        // batch. Keep that last confirmed card quiet while its later exact read waits.
+        // Keep the available card and explain why it cannot be answered while the exact read waits.
         expect(h.screen.findByTestId('workflow-review')).not.toBeNull();
-        expect(h.screen.findByTestId('workflow-run-read-pending')).toBeNull();
+        expect(h.screen.findByTestId('workflow-run-read-pending')).not.toBeNull();
+        expect(h.screen.getTextContent()).toContain(t('workflows.run.confirmingWaitDetails'));
         expect(h.screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
         await h.screen.pressByTestIdAsync('workflow-review-use');
         expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(0);

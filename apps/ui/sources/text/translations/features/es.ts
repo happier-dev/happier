@@ -24261,6 +24261,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         stopRequested: ({ machine }) => `Parada solicitada. Esperando la confirmación de ${machine}.`,
         occurrenceItem: ({ number }) => `Elemento ${number}`,
         occurrenceRound: ({ number }) => `Ronda ${number}`,
+        confirmingWaitDetails: "Comprobando si este paso sigue esperando tu respuesta…",
         evidenceStale: 'Mostrando los últimos detalles conocidos. Happier no pudo confirmar que sean actuales.',
         pauseAtBoundary: 'Pausar en el siguiente límite',
         pause: 'Pausar',
