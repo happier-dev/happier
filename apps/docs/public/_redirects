@@ -4,5 +4,6 @@
 # splat above an exact path under it would swallow that path.
 
 /extending/prompts-and-skills  /extending/prompts  301
+/deployment/self-host-runtime  /self-hosting/self-host-runtime  301
 /docs                          /  301
 /docs/*                        /:splat  301

@@ -18,6 +18,7 @@
 /** @type {{ source: string, destination: string, permanent: boolean }[]} */
 export const REDIRECTS = [
     { source: '/extending/prompts-and-skills', destination: '/extending/prompts', permanent: true },
+    { source: '/deployment/self-host-runtime', destination: '/self-hosting/self-host-runtime', permanent: true },
     // Historical: docs used to live under /docs. Keep old URLs working.
     { source: '/docs', destination: '/', permanent: true },
     { source: '/docs/:path*', destination: '/:path*', permanent: true },
