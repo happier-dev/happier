@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { CollectionCellText, HostCollection as Collection, resolveHappierCollectionTreeShown, useHappierCollection, type HappierCollectionKey, type HostCollectionProps } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { CollectionSessionsGroupingSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
@@ -44,6 +45,7 @@ import { t, usePreferredLanguage } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { formatCachedDateTime } from '@/components/workflows/presentation/workflowDateFormatCache';
+import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
@@ -152,6 +154,7 @@ export function SessionsLibrary() {
     const runWindow = pane.workflowRunWindow;
     const runsById = React.useMemo(() => new Map(runWindow?.rows.map(run => [run.id, run])), [runWindow?.rows]);
     const runHome = runWindow?.serverId;
+    const runScope = runWindow?.accountLifetime?.scope ?? null;
     const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run' && item.serverId === runHome
         ? runsById.get(item.runId) : undefined, [runHome, runsById]);
     const runTitle = React.useCallback((item: SessionListIndexItem) => {
@@ -188,8 +191,14 @@ export function SessionsLibrary() {
         title: titleOf,
         accessibilityLabel: titleOf,
         // Only folder headings become rows here (Sections and Projects are groups), so a heading row is a folder.
-        glyph: row => row.session ? <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />
-            : row.item.type === 'header' ? <SessionsLibraryFolderGlyph /> : null,
+        glyph: row => {
+            if (row.session) return <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />;
+            if (row.item.type === 'header') return <SessionsLibraryFolderGlyph />;
+            if (row.item.type !== 'workflow_run') return null;
+            return <WorkflowRunRowMark serverId={row.item.serverId} scope={runScope}
+                originSessionId={runOf(row.item)?.summary?.origin.originSessionId}
+                dataActive={active} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />;
+        },
         columnTitles: { title: t('sessionsList.library.session') },
         byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
             : row.session ? t(row.session.active ? 'common.active' : 'common.inactive') : null,
@@ -258,7 +267,7 @@ export function SessionsLibrary() {
                         readings={resourceReadings} /> : null })),
         ],
         };
-    }, [filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runTitle]);
+    }, [active, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runScope, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;

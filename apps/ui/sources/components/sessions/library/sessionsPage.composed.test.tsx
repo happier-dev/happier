@@ -24,6 +24,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
 import { t } from '@/text';
 
 // The test renderer has no native viewport. Paint the sidebar's real rows through the recycler boundary,
@@ -1458,6 +1459,19 @@ it.each([
                 });
                 expect(folderDisclosure(), 'the reopened Folder header reads open').toBe(true);
                 expect(subtreeCounts(), 'the mixed Folder and its parent omit Session-only counts while open').toEqual([[], []]);
+
+                await screen.update(tree('both'));
+                const libraryRunRowId = 'sessions-library-row:' + buildSessionListIndexNodeId({
+                    type: 'workflow_run', serverId, runId: 'filed-run',
+                });
+                await waitForHomeGovernance(async () => {
+                    await measureMountedCollections(screen);
+                    expect(screen.findHostByTestId(libraryRunRowId), screen.getTextContent()).not.toBeNull();
+                });
+                const hasWorkflowGlyph = (testID: string) => screen.findHostByTestId(testID)
+                    ?.findAll(node => node.props.name === WORKER_KIND_GLYPHS.workflow_run).length;
+                expect(hasWorkflowGlyph(runRowId), 'the sidebar marks the filed Run').toBeGreaterThan(0);
+                expect(hasWorkflowGlyph(libraryRunRowId), 'the library marks the same filed Run').toBeGreaterThan(0);
                 return;
             }
             await invoke(t('common.collapse'));
