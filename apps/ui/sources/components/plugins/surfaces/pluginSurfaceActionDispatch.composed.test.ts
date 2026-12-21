@@ -386,11 +386,11 @@ const CLIENT_ACTION_ORIGIN: PluginMachineExecutionOriginV1 = Object.freeze({
     }),
 });
 const CLIENT_ACTION_GENERATION = 9;
-function clientAccountLifetime(serverId = 'server-client-action') {
+function clientAccountLifetime(serverId = 'server-client-action', accountId = 'test-account') {
     let current = true;
     const listeners = new Set<() => void>();
     const lifetime = {
-        scope: { serverId, accountId: 'test-account' },
+        scope: { serverId, accountId },
         isCurrent: () => current,
         onRetire(listener: () => void) {
             listeners.add(listener);
@@ -14739,6 +14739,237 @@ describe('mounted Design browser Account placement', () => {
             host.dispose?.(); await activation.composition.unload(); account.dispose(); lifetime.retire(); await homes.reset();
         }
     });
+});
+
+it.each([
+    { operation: 'create', decision: 'approve', retire: false },
+    { operation: 'recipient duplicate', decision: 'approve', retire: false },
+    { operation: 'image', decision: 'approve', retire: false },
+    { operation: 'image', decision: 'reject', retire: false },
+    { operation: 'image under retired Account', decision: 'approve', retire: true },
+    { operation: 'image with sibling upload', decision: 'approve', retire: false },
+] as const)('settles the mounted Design $operation after its Artifact child decision ($decision)', async ({ operation, decision, retire }) => {
+    const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
+    const { designActions } = await import('../../../../../../packages/plugins/design/src/actions/designActions');
+    const { designMediaActions } = await import('../../../../../../packages/plugins/design/src/actions/designMediaActions');
+    const { designWorkDocument } = await import('../../../../../../packages/plugins/design/src/artifacts/designWorkCreation');
+    const { decodeDesignPackageV1 } = await import('../../../../../../packages/plugins/design/src/artifacts/designPackageV1');
+    const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+    const { createStarterDesignWork } = await import('../../../../../../packages/plugins/design/src/ui/native/designNativeActions');
+    const { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+    const { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } = await import('@happier-dev/transfers');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    await homes.reset();
+    const duplicating = operation === 'recipient duplicate';
+    const sourceAccountId = duplicating ? 'owner-account' : 'test-account';
+    const actorAccountId = duplicating ? 'recipient-account' : sourceAccountId;
+    const serverUrl = 'https://design-approval.test';
+    const serverId = await homes.addHome({ name: 'Design approval', serverUrl,
+        accountId: sourceAccountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const artifacts = homes.artifacts(serverId);
+    const sourceContext = { serverId, expectedAccountId: sourceAccountId,
+        authority: 'present_user' as const, surface: 'ui' as const, actionCaller: { kind: 'host' as const } };
+    const work = createStarterDesignWork();
+    const initial = operation === 'create' ? null : designWorkDocument({ title: 'Existing Work', work });
+    const sourceExecute = scopedHomeActionExecutor({ serverId, accountId: sourceAccountId });
+    const seed = initial && await sourceExecute('artifact.create', { header: initial.header, body: initial.snapshot }, sourceContext);
+    if (seed && !seed.ok) throw new Error(JSON.stringify(seed));
+    const source = seed && ArtifactActionOutputSchemasV1['artifact.create'].parse(seed.result);
+    if (duplicating && source) {
+        artifacts.seedAccountGrant(source.artifactId, actorAccountId, 'view');
+        await homes.switchAccount(serverId, actorAccountId, { currentAccount: true });
+    }
+    const account = await captureLazyActionAccountContext(serverId);
+    if (retire) {
+        const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot }
+            = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const previousScope = getStorage().getState().profileScope;
+        const previousSnapshot = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        onTestFinished(() => {
+            retireActiveServerAccountScopeLifetime();
+            getStorage().setState({ profileScope: previousScope });
+            publishAppliedActiveServerSnapshot(previousSnapshot, previousAvailable);
+        });
+        getStorage().setState({ profileScope: { serverId, accountId: actorAccountId } });
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 0 });
+    }
+    const lifetime = retire ? captureActiveServerAccountScopeLifetime() : clientAccountLifetime(serverId, actorAccountId);
+    if (!lifetime?.isCurrent()) throw new Error('The originating Account lifetime is unavailable');
+    expect(lifetime.scope).toEqual({ serverId, accountId: actorAccountId });
+    const accountContext = { ...sourceContext, expectedAccountId: actorAccountId };
+    const decide = scopedHomeActionExecutor(lifetime.scope);
+    const created = !duplicating ? source : null;
+    const storedAssets: string[] = [];
+    if (created) homes.answer(serverId, `POST ${ARTIFACT_UPLOAD_PATH_V1}`, { async select(_input, { init }) {
+        // The Home fixture serves JSON Artifact CAS. Decode the real binary request at the HTTP boundary.
+        const body = init?.body;
+        const frame = body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
+            ? await new (await import('expo-file-system')).File(body.uri).bytes()
+            : new Uint8Array(await new Response(body).arrayBuffer());
+        const separator = frame.indexOf(10);
+        const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, separator));
+        if (metadata.kind !== 'update' || metadata.t !== 'plain' || metadata.artifactId !== created.artifactId) {
+            return { status: 400, body: { error: 'invalid_parameters' } };
+        }
+        const { header, expectedHeaderVersion, body: storedBody, expectedBodyVersion, updateOperationId } = metadata;
+        const response = await artifacts.handle(`/v1/artifacts/${metadata.artifactId}`, { method: 'POST',
+            body: JSON.stringify({ header, expectedHeaderVersion, body: storedBody, expectedBodyVersion, updateOperationId }),
+        });
+        if (!response) throw new Error('Artifact fixture did not recognize the update');
+        const ack: unknown = await response.json();
+        if (response.ok && ack && typeof ack === 'object' && Reflect.get(ack, 'success') === true) {
+            storedAssets.push(...decodeDesignPackageV1(frame.subarray(separator + 1)).assets.keys());
+        }
+        return { status: response.status, body: ack };
+    } });
+    const childId = created ? 'artifact.update' : 'artifact.create';
+    await homes.requireActionApproval(serverId, childId, 'plugin');
+    const localId = created ? DESIGN_ACTION_IDS.assetsAdd : duplicating ? DESIGN_ACTION_IDS.duplicate : DESIGN_ACTION_IDS.create;
+    const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
+    if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Design Account Action');
+    const target = declaration.execution.account;
+    const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
+    const mounted = createDeferred<string>();
+    const siblingMounted = createDeferred<string>();
+    const siblingSettled = createDeferred<ComposedSettlement>();
+    const siblingUploadHandle = operation === 'image with sibling upload' ? crypto.randomUUID() : null;
+    const siblingSawReader: boolean[] = [];
+    const runImage = designMediaActions[DESIGN_ACTION_IDS.assetsAdd].run;
+    const accountHandler: PluginAccountActionHandler = siblingUploadHandle && created && initial ? async (value, context) => {
+        const sibling = mounted.promise.then(async () => {
+            // Both writes reach the same Action and revision before the original reader is used.
+            const result = await settleComposed(context.services.actions.execute('artifact.update', {
+                artifactId: created.artifactId, expectedRevision: created.revision,
+                header: initial.header, uploadHandle: siblingUploadHandle,
+            }, { signal: context.signal }));
+            siblingSettled.resolve(result);
+        });
+        const [saved] = await Promise.all([runImage(value, context), sibling]);
+        return saved;
+    } : created ? runImage : duplicating ? designActions[DESIGN_ACTION_IDS.duplicate].run : designActions[DESIGN_ACTION_IDS.create].run;
+    const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
+        accountPlacement: true, accountLifetime: lifetime, accountActionDeclaration: declaration,
+        confirmationWhen: declaration.confirmationWhen, dangerLevel: declaration.dangerLevel,
+        readOnly: declaration.readOnly, inputSchema: declaration.inputSchema,
+        accountHandler,
+        artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+            artifactId: target.artifactId, executable: { exports: [target.exportName] }, entry,
+            files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+        }),
+    });
+    const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-home-native' };
+    const executeMounted = scopedHomeActionExecutor(lifetime.scope, {});
+    const executeWithSiblingWitness = siblingUploadHandle ? Object.assign(async (...args: Parameters<typeof executeMounted>) => {
+        const [id, value, context] = args;
+        if (id === 'artifact.update') {
+            const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+            if ('uploadHandle' in update && update.uploadHandle === siblingUploadHandle) {
+                siblingSawReader.push(typeof context?.artifactBinaryTransfer?.consume === 'function');
+            }
+        }
+        return executeMounted(...args);
+    }, { confirmed: executeMounted.confirmed, prepare: executeMounted.prepare }) : executeMounted;
+    const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+        callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+            occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
+        actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
+        hostAction: { execute: executeWithSiblingWitness, context: accountContext },
+    });
+    const before = artifacts.list().map(row => row.id);
+    const stop = homes.subscribe(() => {
+        for (const artifact of artifacts.list()) {
+            if (before.includes(artifact.id)) continue;
+            const parsed = ApprovalRequestV2Schema.safeParse(JSON.parse(artifacts.readPlainBody(artifact.id) ?? 'null'));
+            if (!parsed.success || parsed.data.actionId !== childId || parsed.data.status !== 'open') continue;
+            const update = siblingUploadHandle && ArtifactActionInputSchemasV1['artifact.update'].safeParse(parsed.data.actionArgs);
+            if (update && update.success && 'uploadHandle' in update.data && update.data.uploadHandle === siblingUploadHandle) {
+                siblingMounted.resolve(artifact.id);
+            } else {
+                mounted.resolve(artifact.id);
+            }
+        }
+    });
+    nestedActionConfirmation.onShow = approve => approve();
+    accountBrowserRelay.enabled = true;
+    try {
+        expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
+        const carrier = await physicalHostApiCarrier(duplicating ? 'hosted-web' : 'react-native', host, () => lifetime.isCurrent(), 'plain', requestSurface, true);
+        try {
+            const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==';
+            if (duplicating) expect(await account.readArtifact(source!.artifactId)).toMatchObject({
+                isDecrypted: true, access: 'view', ownerAccountId: sourceAccountId,
+            });
+            const input = created ? { ref: { artifactId: created.artifactId, serverId }, expectedRevision: created.revision,
+                mime: 'image/png', data: png } : duplicating && source
+                ? { ref: { artifactId: source.artifactId, serverId }, title: 'Recipient copy', destination: 'personal' }
+                : { title: 'Awaited Work', work };
+            const pending = settleComposed(carrier.api.executeAction({ pluginId: DESIGN_PLUGIN_ID, localId }, input));
+            const earlySettlement = pending.then(result => {
+                expect.fail(`The mounted call completed before its child requested approval: ${JSON.stringify(result)}`);
+            });
+            const approvalId = await Promise.race([mounted.promise, earlySettlement]);
+            const storedBefore = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(approvalId)!));
+            expect(storedBefore).toMatchObject({ actionId: childId, status: 'open', executionOriginV1: {
+                authority: 'account_automation', accountId: actorAccountId, caller: { kind: 'plugin', pluginId: DESIGN_PLUGIN_ID },
+            } });
+            if (!siblingUploadHandle) expect(artifacts.list()).toHaveLength(before.length + 1);
+            if (created) expect(artifacts.read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
+            if (retire) {
+                retireActiveServerAccountScopeLifetime();
+                expect(lifetime.isCurrent()).toBe(false);
+                expect(await pending).toMatchObject({ settled: 'rejected', code: 'approval_canceled' });
+                await decide('approval.request.decide', { artifactId: approvalId, decision }, accountContext);
+                expect(artifacts.read(created!.artifactId)?.bodyVersion).toBe(created!.revision.bodyVersion);
+                expect(storedAssets).toEqual([]);
+                return;
+            }
+            if (siblingUploadHandle) {
+                const siblingId = await Promise.race([siblingMounted.promise, earlySettlement]);
+                expect(siblingId).not.toBe(approvalId);
+                expect(artifacts.list()).toHaveLength(before.length + 2);
+                expect(siblingSawReader).toEqual([false]);
+                expect(await decide('approval.request.decide', { artifactId: siblingId, decision }, accountContext)).toMatchObject({ ok: true });
+                expect(await Promise.race([siblingSettled.promise, earlySettlement])).toMatchObject({ settled: 'rejected', code: 'artifact_blob_stage_unavailable' });
+                expect(artifacts.read(created!.artifactId)?.bodyVersion).toBe(created!.revision.bodyVersion);
+                expect(storedAssets).toEqual([]);
+            }
+            expect(await decide('approval.request.decide', { artifactId: approvalId, decision }, accountContext)).toMatchObject({ ok: true });
+            const result = await pending;
+            if (decision === 'reject') {
+                expect(result).toMatchObject({ settled: 'rejected', code: 'approval_rejected' });
+                expect(artifacts.read(created!.artifactId)?.bodyVersion).toBe(created!.revision.bodyVersion);
+                expect(storedAssets).toEqual([]);
+                return;
+            }
+            expect(result).toMatchObject({ settled: 'fulfilled', result: { artifactId: expect.any(String) } });
+            if (result.settled !== 'fulfilled') throw new Error('The caller did not receive the approved effect');
+            if (created) {
+                expect(storedAssets).toEqual([expect.any(String)]);
+                expect(result.result).toMatchObject({ artifactId: created.artifactId,
+                    revision: { bodyVersion: created.revision.bodyVersion + 1 }, assetIds: storedAssets });
+                expect(artifacts.read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion + 1);
+            } else {
+                const saved = ArtifactActionOutputSchemasV1['artifact.create'].parse(result.result);
+                expect(artifacts.list()).toHaveLength(before.length + 2);
+                expect(await account.readArtifact(saved.artifactId)).toMatchObject({
+                    isDecrypted: true, header: { title: duplicating ? 'Recipient copy' : 'Awaited Work' },
+                    ...(duplicating ? { access: 'owner', ownerAccountId: actorAccountId } : {}),
+                });
+                if (duplicating) {
+                    expect(saved.artifactId).not.toBe(source!.artifactId);
+                    expect(artifacts.read(source!.artifactId)?.bodyVersion).toBe(source!.revision.bodyVersion);
+                }
+            }
+        } finally { await carrier.dispose(); }
+    } finally {
+        stop(); accountBrowserRelay.enabled = false; nestedActionConfirmation.onShow = null;
+        host.dispose?.(); await activation.composition.unload(); account.dispose(); await homes.reset();
+    }
 });
 
 describe('mounted Design exact repo Machine placement', () => {

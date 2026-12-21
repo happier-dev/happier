@@ -872,7 +872,7 @@ function deferActionPort<T>(create: () => T): () => T {
   onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
-  hostActionApprovalLifetime?: Readonly<{ actionId: ActionId; signal: AbortSignal; surface: 'ui' }>;
+  hostActionApprovalLifetime?: Extract<NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>, { actionId: ActionId }>;
   /** Exact mounted view command target; policy and raw terminal remain canonical. */
   scopeActionOwner?: import('./scopeActionFamily').MountedScopeActionOwner;
   /** Original mounted Pending editor; retained with this executor, never serialized for approval replay. */

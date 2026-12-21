@@ -1,7 +1,7 @@
 import { projectDeploymentReadAdmissionV1, isEnvironmentIssuesReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
@@ -295,6 +295,8 @@ export type PluginSurfaceHostActionExecute = ((
 
 /** Branch 1 wiring: the canonical ActionExecutor plus the host front-door context. */
 export type PluginSurfaceActionExecutorContext = ActionExecutorContext & AdmittedAccountActionRequester & Readonly<{
+    /** The mounted Account Action owns the exact Artifact write until its child settles. */
+    mountedArtifactWriteApprovalIsCurrent?: () => boolean;
     /** The host's physical Action Control press, scoped to the request it prepared. */
     presentedActionControlRequestId?: string;
     /** Rebinds the mounted control to a new request issued for its accepted review. Never serialized. */
@@ -796,6 +798,7 @@ function nestedClientHostAction(
 ): DispatchPluginSurfaceActionInput['hostAction'] {
     if (!binding) return undefined;
     const { actionAutomationAdmission: _parentAutomation, prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
+        mountedArtifactWriteApprovalIsCurrent: _parentArtifactWrite,
         ...context } = binding.context ?? {};
     return { ...binding, context: { ...context,
         actionRequestId: randomUUID(),
@@ -1992,6 +1995,10 @@ async function executeClientContributedAction(
                             ? options.artifactBinaryTransfer : undefined;
                         const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
                             ? options.cloudSocialPost : undefined;
+                        const isCurrentChild = () => isCurrent() && options.isCurrent();
+                        const mountedArtifactWriteApprovalIsCurrent = activeOwnMountedUi
+                            && (action === ARTIFACT_CREATE_ACTION_ID_V1 || action === ARTIFACT_UPDATE_ACTION_ID_V1)
+                            ? isCurrentChild : undefined;
                         let nestedInput: DispatchPluginSurfaceActionInput = {
                             actionRequestId: hostAction?.context?.actionRequestId ?? randomUUID(),
                             actionAccountLifetime: accountLifetime,
@@ -2004,9 +2011,10 @@ async function executeClientContributedAction(
                             ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
-                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost
+                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent
                                 ? { ...hostAction, context: { ...hostAction.context, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}),
-                                    ...(cloudSocialPost ? { cloudSocialPost } : {}) } } : hostAction }),
+                                    ...(cloudSocialPost ? { cloudSocialPost } : {}),
+                                    ...(mountedArtifactWriteApprovalIsCurrent ? { mountedArtifactWriteApprovalIsCurrent } : {}) } } : hostAction }),
                             ...(input.contributedAction ? { contributedAction: input.contributedAction } : {}),
                             ...(input.isMachineAvailable ? { isMachineAvailable: input.isMachineAvailable } : {}),
                             // The Account Action is this invocation's caller.
@@ -2022,7 +2030,7 @@ async function executeClientContributedAction(
                             ...(options.expectedContributorOccurrenceId === undefined ? {} : {
                                 expectedContributorOccurrenceId: options.expectedContributorOccurrenceId,
                             }),
-                            isCurrent: () => isCurrent() && options.isCurrent(),
+                            isCurrent: isCurrentChild,
                         };
                         const nestedIdentity = hostActionChild ? null : resolveContributedActionIdentity(nestedInput);
                         if (options.machineId !== undefined) {

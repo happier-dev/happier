@@ -73,6 +73,13 @@ export function scopedHomeActionExecutor(
                 hostActionApprovalLifetime: { actionId, signal: context.signal, surface: 'ui' },
             });
         }
+        if (context?.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
+            && context.mountedArtifactWriteApprovalIsCurrent && context.signal) {
+            const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+            return createFrontDoorActionExecute(undefined, { ...options, hostActionApprovalLifetime: {
+                actionId, signal: context.signal, surface: 'plugin', isCurrent: context.mountedArtifactWriteApprovalIsCurrent,
+            } });
+        }
         return getOrdinary();
     };
     const forAccount = (context: Parameters<ScopedExecute>[2]) => ({

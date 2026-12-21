@@ -2686,6 +2686,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { requesterWorkAttributionV1: liveWorkflowContext.requesterWorkAttributionV1 } : {}),
       ...(liveWorkflowContext?.admittedHostWorkflowRequester
         ? { admittedHostWorkflowRequester: liveWorkflowContext.admittedHostWorkflowRequester } : {}),
+      // The exact live Artifact write keeps its private one-use upload reader.
+      // Approval storage and detached decision callers never carry the bytes.
+      ...((actionId === ARTIFACT_CREATE_ACTION_ID_V1 || actionId === ARTIFACT_UPDATE_ACTION_ID_V1)
+        && retainedPluginContext?.context.artifactBinaryTransfer?.consume ? {
+          artifactBinaryTransfer: {
+            expectedHomeServerId: retainedPluginContext.context.artifactBinaryTransfer.expectedHomeServerId,
+            consume: retainedPluginContext.context.artifactBinaryTransfer.consume,
+          },
+        } : {}),
       ...(retainedPluginContext?.context.machineAdmission
         ? { machineAdmission: retainedPluginContext.context.machineAdmission } : {}),
       ...(retainedPluginContext?.context.admittedHostWorkflowRequester
