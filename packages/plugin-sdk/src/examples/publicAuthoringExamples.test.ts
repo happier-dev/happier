@@ -2413,13 +2413,21 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
     it('authors the Agent Context Companion through the public bounded composition hook only', async () => {
         const manifest = readExampleManifest('public-authoring');
         const publicAuthoringEntry = await loadPublicAuthoringSourceActivationEntry();
-        expect(manifest.contributes.hooks).toContainEqual(expect.objectContaining({
-            id: 'agent-context-companion',
+        const companion = manifest.contributes.hooks.find(hook => hook.id === 'agent-context-companion');
+        expect(companion).toMatchObject({
             on: 'agent.composition.resolve',
             category: 'augmentation',
             scope: 'agent',
             executionKind: 'augment',
-        }));
+        });
+        const selected = manifest.hostAccess.required.filter(request => companion?.hostAccess?.includes(request.id));
+        expect(selected).toEqual([
+            expect.objectContaining({ capability: 'sessions', scope: { access: ['read', 'write'] } }),
+        ]);
+        if (selected[0]) {
+            const writeRequest = selected[0];
+            expect(manifest.contributes.hooks.filter(hook => hook.hostAccess?.includes(writeRequest.id))).toEqual([companion]);
+        }
         expect(manifest.contributes.promptAssets).toContainEqual(expect.objectContaining({
             id: 'agent-context-companion-prompt',
             resource: 'agent-context-companion-guide',

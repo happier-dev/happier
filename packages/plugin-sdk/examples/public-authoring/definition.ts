@@ -166,6 +166,12 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
                 scope: { enabled: true },
             },
             {
+                id: 'agent-context-companion-record',
+                capability: 'sessions',
+                reason: 'Read and update the Companion review cursor in the Agent Session.',
+                scope: { access: ['read', 'write'] },
+            },
+            {
                 id: 'external-session-read',
                 capability: 'sessions',
                 reason: 'List external Agent sessions and read their transcripts to digest them.',
@@ -419,6 +425,7 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
             declaration: {
                 on: 'agent.composition.resolve',
                 priority: 50,
+                hostAccess: ['agent-context-companion-record'],
             },
             handler: resolveAgentContextCompanionComposition,
         },
