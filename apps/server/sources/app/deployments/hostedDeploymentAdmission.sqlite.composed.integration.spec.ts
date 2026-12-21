@@ -1128,6 +1128,7 @@ describe('hosted deployment admission', () => {
     it.each([
         { mode: 'plain', removeVia: 'unlink' }, { mode: 'e2ee', removeVia: 'delete' },
         { mode: 'plain', removeVia: 'second device' }, { mode: 'plain', removeVia: 'Account erasure' },
+        { mode: 'plain', removeVia: 'delete replay' },
     ] as const)('deploys the provider-reviewed branch under an Environment grant on a $mode Account before $removeVia', async ({ mode, removeVia }) => {
         await withHostedDeploymentFixture(async ({ source, account, stranger, other, app, post, linkTarget }) => {
             const { createPrivateDeploymentBroker } = await import('./privateBroker/privateDeploymentBroker');
@@ -1252,6 +1253,7 @@ describe('hosted deployment admission', () => {
                     });
                     vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit) => {
                         const destination = new URL(url);
+                        if (destination.hostname === 'analytics.invalid') throw new TypeError('fetch failed');
                         expect(destination.origin).toBe(privateOrigin);
                         if (brokerCredentialUnreachable && destination.pathname === DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1) {
                             throw new TypeError('fetch failed');
@@ -1346,7 +1348,7 @@ describe('hosted deployment admission', () => {
                         expect((await brokerEffect(JSON.stringify({ ...JSON.parse(admittedBrokerEffect), operationId: randomUUID() }))).statusCode).toBe(409);
                         expect(provider.mock.calls).toHaveLength(reads);
                     }
-                    if (removeVia === 'second device' || removeVia === 'Account erasure') {
+                    if (removeVia === 'second device' || removeVia === 'Account erasure' || removeVia === 'delete replay') {
                         await deploy(() => post(url, intent, originalDevice));
                         if (!admittedBrokerEffect) throw new Error('Home did not relay an admitted effect');
                         const originalEffect = JSON.parse(admittedBrokerEffect);
@@ -1418,6 +1420,32 @@ describe('hosted deployment admission', () => {
                             const closed = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, input, nextDevice);
                             expect.soft(closed.statusCode, closed.body).toBe(200);
                             await deploySibling();
+                        } else if (removeVia === 'delete replay') {
+                            // Broker and Analytics are both unavailable: the committed removal still answers with the
+                            // outstanding grant close, and the person's Retry of exactly that close withdraws the grant.
+                            vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', 'https://analytics.invalid');
+                            brokerCredentialUnreachable = true;
+                            const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                            const removal = { serverId, environmentId: env.environmentId, expectedRevision: current.revision,
+                                requestKey: randomUUID(), detachKeepRunning: true };
+                            const removed = await post(`${path}/delete`, removal, nextDevice);
+                            expect(removed.statusCode, removed.body).toBe(200);
+                            const pending = removed.json<{ pendingBrokerGrantCloses?: unknown[] }>().pendingBrokerGrantCloses;
+                            expect(pending).toMatchObject([{ operation: 'grant.close', resourceId: binding.resourceId,
+                                environmentId: env.environmentId, targetLinkId }]);
+                            await expect(readGrantStorage()).resolves.toEqual({ withdrawn: false, has_envelope: true });
+                            expect(await db.simpleCache.findUnique({ where: {
+                                key: `hosted-analytics.environment-erasure.v1:${env.environmentId}` } })).not.toBeNull();
+                            brokerCredentialUnreachable = false;
+                            // A replay of the same removal keeps the committed answer and settles its admitted close.
+                            const replayed = await post(`${path}/delete`, removal, nextDevice);
+                            expect(replayed.statusCode, replayed.body).toBe(200);
+                            expect(replayed.json()).not.toHaveProperty('pendingBrokerGrantCloses');
+                            await expect(readGrantStorage()).resolves.toEqual({ withdrawn: true, has_envelope: false });
+                            // The sheet's Retry resends exactly the outstanding close; the Broker answers it idempotently.
+                            const retried = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, pending?.[0], nextDevice);
+                            expect(retried.statusCode, retried.body).toBe(200);
+                            vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', undefined);
                         } else {
                             // Erasure closes what an earlier disposition left pending while the Broker was unreachable.
                             brokerCredentialUnreachable = true;

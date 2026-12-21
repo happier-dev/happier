@@ -17075,6 +17075,8 @@ settingsSession: {
     storeCancellationBillingContinues: "Tu suscripción de la tienda sigue facturándose hasta que la canceles en la tienda. Eliminar tu cuenta no la cancela.",
     storeCancellationLink: ({ store }: { store: string }) => `Cancelar la suscripción en ${store === "app_store" ? "App Store" : store === "play_store" ? "Google Play" : "Amazon Appstore"}`,
         deleteAccountOauthRevokeUnconfirmed: "Happier eliminó tu cuenta, pero no pudo confirmar que todos los proveedores OAuth conectados revocaran el acceso. Abre la configuración de cada proveedor y revoca allí el acceso de Happier.",
+        deleteAccountRepairKeyRemainsTitle: "La clave de reparación sigue en tu servidor",
+        deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier no pudo eliminar su clave de reparación de ${machines}. Eliminar tu cuenta desactiva el acceso de reparación, pero la clave sigue en ese servidor. Después, abre ~/.ssh/authorized_keys allí y borra la línea con la clave de reparación de Happier.`,
     deleteAccountCleanupFailed: "El Home confirmó la eliminación, pero este dispositivo no pudo terminar de borrar los datos locales. Vuelve a abrir Happier y cierra sesión si la cuenta aún aparece.",
     encryptionUpdateFailed: "No se pudo actualizar la configuración de cifrado.",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier no pudo abrir la clave de cifrado de ${name}. Vuelve a vincular esta máquina o elimínala de la lista de máquinas y vuelve a intentarlo.`,

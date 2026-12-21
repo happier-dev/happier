@@ -11,6 +11,7 @@ import { t } from '@/text';
 import type { DeploymentActions } from './deploymentActions';
 
 type CloseBrokerGrants = DeploymentActions['closeBrokerGrants'];
+type WithdrawBrokerGrant = DeploymentActions['withdrawBrokerGrant'];
 type TargetLinkRow = DeploymentEnvironmentReadDetailV1['targetLinks'][number];
 
 /**
@@ -30,24 +31,26 @@ export function readDeploymentBrokerGrantClose(environment: DeploymentEnvironmen
 type WithdrawState = Readonly<{ kind: 'idle' | 'running' | 'withdrawn' }> | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>;
 
 /**
- * Withdraw this Environment's platform access from any signed-in device, such as after losing one. The Broker closes
- * the grant by its reference, so no local enrollment key is needed. A failure keeps the row pressable as its Retry.
+ * Withdraw this Environment's platform access from any signed-in device, such as after losing one. The
+ * credential-withdrawal Action closes the grant by its reference and owns the person's approval, so no local
+ * enrollment key is needed. A failure keeps the row pressable as its Retry; a canceled approval changes nothing.
  */
 export function DeploymentBrokerGrantWithdrawRow(props: Readonly<{
     close: DeploymentBrokerGrantCloseV1;
-    closeBrokerGrants: CloseBrokerGrants;
+    withdrawBrokerGrant: WithdrawBrokerGrant;
     platform: string;
     testID: string;
 }>) {
     const [state, setState] = React.useState<WithdrawState>({ kind: 'idle' });
-    const { closeBrokerGrants, close } = props;
+    const { withdrawBrokerGrant, close } = props;
     const withdraw = async () => {
         setState({ kind: 'running' });
         try {
-            const outcome = await closeBrokerGrants([close]);
-            setState(outcome.failure ? { kind: 'failed', failure: outcome.failure } : { kind: 'withdrawn' });
+            await withdrawBrokerGrant(close);
+            setState({ kind: 'withdrawn' });
         } catch (error) {
-            setState({ kind: 'failed', failure: { ok: false, errorCode: readErrorCode(error), error: readErrorCode(error) } });
+            const errorCode = readErrorCode(error);
+            setState(errorCode === 'approval_canceled' ? { kind: 'idle' } : { kind: 'failed', failure: { ok: false, errorCode, error: errorCode } });
         }
     };
     if (state.kind === 'withdrawn') {

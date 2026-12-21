@@ -41,7 +41,7 @@ async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown,
       credentials: { token: 't', secret: 's' },
       accountLifetime: { serverId: SERVER, accountId: ACCOUNT, scope: { serverId: SERVER, accountId: ACCOUNT }, isCurrent: () => true },
       assertCurrent: () => {},
-      request: async (path: string) => path === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1
+      request: async (path: string) => path.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)
         ? Response.json({ sharedEnvironments: [], erasureBlocked: false, managedResources: [] })
         : path === '/v1/account/profile' ? Response.json({ id: ACCOUNT, timestamp: 1, connectedAccountsV4: rows })
         : new Response('{}', { status: 404 }),

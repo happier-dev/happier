@@ -22,10 +22,12 @@ export async function makeSignedAccountResourceRecipient(input: Readonly<{
     homeId: string; accountId: string; recoverySecret: Uint8Array;
     /** The incumbent Ed25519 seed; pass the Account's own signing seed when a caller checks the enrollment against it. */
     incumbentSigningSeed?: Uint8Array;
+    /** The Account ML-DSA-65 seed; pass the Account's own derived seed when a caller signs with the installed signer. */
+    pqSigningSeed?: Uint8Array;
 }>) {
     const { homeId, accountId, recoverySecret } = input;
     const signingSecret = input.incumbentSigningSeed ?? new Uint8Array(32).fill(52);
-    const pqSeed = new Uint8Array(32).fill(53);
+    const pqSeed = input.pqSigningSeed ?? new Uint8Array(32).fill(53);
     const xWingSeed = deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret));
     const xWing = await createXWingDraft11Recipient(xWingSeed);
     const encode = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');

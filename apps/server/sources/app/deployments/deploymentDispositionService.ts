@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -32,7 +33,7 @@ import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevoca
 import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 import { readDeploymentBrokerGrantCloseInTx } from './privateBroker/deploymentBrokerGrantClose';
-import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { DeploymentBrokerGrantCloseV1Schema, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
     'serverId' | 'environmentId' | 'expectedRevision' | 'requestKey' | 'detachKeepRunning'>;
@@ -58,12 +59,30 @@ async function hasTransferredDeploymentCustodyInTx(tx: Tx, link: Link, runtimeTa
 
 const teardownRequired = () => ({ ok: false as const, error: 'deployment_teardown_required' as const });
 
+/** The acknowledgement keeps the admitted Broker grant closes, so a replay settles the same obligations. */
+function writeAcknowledgement(digest: string, revision: number, targetLinkRevision: number, detached: boolean,
+    closes: readonly DeploymentBrokerGrantCloseV1[]) {
+    const obligations = closes.length ? `:${Buffer.from(JSON.stringify(closes)).toString('base64url')}` : '';
+    return `${digest}:${revision}:${targetLinkRevision}:${detached ? 1 : 0}${obligations}`;
+}
+
 function readAcknowledgement(value: string, digest: string) {
-    const [originalDigest, revisionText, targetRevisionText, detached] = value.split(':');
+    const [originalDigest, revisionText, targetRevisionText, detached, obligations] = value.split(':');
     const revision = Number(revisionText), targetLinkRevision = Number(targetRevisionText);
+    const closes = readAcknowledgedCloses(obligations);
     return originalDigest === digest && Number.isSafeInteger(revision) && revision > 0
-        && Number.isSafeInteger(targetLinkRevision) && targetLinkRevision >= 0 && (detached === '0' || detached === '1')
-        ? { revision, targetLinkRevision, detached: detached === '1' } : null;
+        && Number.isSafeInteger(targetLinkRevision) && targetLinkRevision >= 0 && (detached === '0' || detached === '1') && closes
+        ? { revision, targetLinkRevision, detached: detached === '1', closes } : null;
+}
+
+function readAcknowledgedCloses(obligations: string | undefined): DeploymentBrokerGrantCloseV1[] | null {
+    if (obligations === undefined) return [];
+    try {
+        const parsed = z.array(DeploymentBrokerGrantCloseV1Schema).safeParse(JSON.parse(Buffer.from(obligations, 'base64url').toString('utf8')));
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
 }
 
 /** Current proof is shared with Source custody; disposition additionally requires its supplied receipt ids. */
@@ -285,8 +304,10 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     const repeated = await fetchRepeatKey(tx, key, now);
     if (repeated) {
         const result = readAcknowledgement(repeated, digest);
-        return result ? { ok: true as const, environmentId: input.environmentId, targetLinkId: input.targetLinkId, ...result }
-            : deploymentFailure('deployment_conflict');
+        if (!result) return deploymentFailure('deployment_conflict');
+        grantCloses?.push(...result.closes);
+        return { ok: true as const, environmentId: input.environmentId, targetLinkId: input.targetLinkId,
+            revision: result.revision, targetLinkRevision: result.targetLinkRevision, detached: result.detached };
     }
     if (loaded.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.target.unlink.environment', causeKind: 'already_deleted' });
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
@@ -339,7 +360,8 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         data: { ...(selected ? { runtimeTargetLinkId: null, ...clearedDeploymentTelemetryPendingAssignment } : {}), revision: { increment: 1 } } });
     if (environment.count !== 1) throw new Error('Locked deployment Environment changed during disposition');
     const revision = loaded.row.revision + 1, targetLinkRevision = link.revision + 1;
-    await saveRepeatKey(tx, key, `${digest}:${revision}:${targetLinkRevision}:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
+    await saveRepeatKey(tx, key, writeAcknowledgement(digest, revision, targetLinkRevision, input.detachKeepRunning === true,
+        grantClose ? [grantClose] : []), defaultRepeatKeyExpiresAt(now));
     if (telemetryAudiences) {
         await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
     }
@@ -367,8 +389,9 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const repeated = await fetchRepeatKey(tx, key, now);
     if (repeated) {
         const result = readAcknowledgement(repeated, digest);
-        return result ? { ok: true as const, environmentId: input.environmentId, revision: result.revision, detached: result.detached }
-            : deploymentFailure('deployment_conflict');
+        if (!result) return deploymentFailure('deployment_conflict');
+        grantCloses?.push(...result.closes);
+        return { ok: true as const, environmentId: input.environmentId, revision: result.revision, detached: result.detached };
     }
     if (loaded.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.delete', causeKind: 'already_deleted' });
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
@@ -426,7 +449,8 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             }
         }
     }
-    await saveRepeatKey(tx, key, `${digest}:${revision}:0:${input.detachKeepRunning ? 1 : 0}`, defaultRepeatKeyExpiresAt(now));
+    await saveRepeatKey(tx, key, writeAcknowledgement(digest, revision, 0, input.detachKeepRunning === true, closes),
+        defaultRepeatKeyExpiresAt(now));
     return { ok: true as const, environmentId: loaded.row.id, revision, detached: input.detachKeepRunning === true };
 }
 

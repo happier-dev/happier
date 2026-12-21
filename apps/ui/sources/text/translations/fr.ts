@@ -16940,6 +16940,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "Compte supprimé",
     deleteAccountCleanupFailedTitle: "Compte supprimé",
     deleteAccountOauthRevokeUnconfirmed: "Happier a supprimé ton compte, mais n’a pas pu confirmer la révocation de l’accès par tous les fournisseurs OAuth connectés. Ouvre les paramètres de chaque fournisseur et révoque l’accès de Happier.",
+    deleteAccountRepairKeyRemainsTitle: "La clé de réparation reste sur ton serveur",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier n’a pas pu retirer sa clé de réparation de ${machines}. Supprimer ton compte désactive l’accès de réparation, mais la clé reste sur ce serveur. Ensuite, ouvre ~/.ssh/authorized_keys sur ce serveur et supprime la ligne contenant la clé de réparation Happier.`,
     deleteAccountCleanupFailed: "Le Home a confirmé la suppression, mais cet appareil n’a pas pu terminer l’effacement des données locales. Rouvre Happier et déconnecte-toi si le compte apparaît encore.",
     encryptionUpdateFailed: "Échec de la mise à jour du réglage de chiffrement",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier n’a pas pu ouvrir la clé de chiffrement de ${name}. Associez de nouveau cette machine ou retirez-la de la liste des machines, puis réessayez.`,

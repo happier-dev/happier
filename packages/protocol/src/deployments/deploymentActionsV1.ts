@@ -673,9 +673,17 @@ const DeploymentBrokerCredentialActionInputV1Schema = lazyZodSchema(() => z.stri
 export const DeploymentBrokerCredentialSetInputV1Schema = lazyZodSchema(() =>
     DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
         request.projectSourceId === projectSourceId && (request.operation === 'enroll' || request.operation === 'rotate'))));
-export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() =>
+/** Withdraws a Broker grant by its reference: any signed-in device of the grant's Account, no local enrollment key. */
+const DeploymentBrokerGrantWithdrawInputV1Schema = lazyZodSchema(() => z.strictObject({
+    serverId: DeploymentIdentifierV1Schema,
+    projectSourceId: DeploymentIdentifierV1Schema,
+    grantClose: DeploymentBrokerGrantCloseV1Schema,
+}).check(z.refine(({ grantClose, projectSourceId }) => grantClose.projectSourceId === projectSourceId)));
+export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() => z.union([
     DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
-        request.projectSourceId === projectSourceId && request.operation === 'withdraw')));
+        request.projectSourceId === projectSourceId && request.operation === 'withdraw')),
+    DeploymentBrokerGrantWithdrawInputV1Schema,
+]));
 export const DeploymentBrokerCredentialSetResultV1Schema = lazyZodSchema(() => z.strictObject({
     status: z.literal('enrolled'), resourceRevision: DeploymentRevisionV1Schema,
 }));
@@ -683,7 +691,8 @@ export const DeploymentBrokerCredentialWithdrawResultV1Schema = lazyZodSchema(()
     status: z.literal('withdrawn'), resourceRevision: DeploymentRevisionV1Schema,
     localEnrollment: z.enum(['removed', 'unchanged', 'failed']),
 }));
-export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>;
+export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>
+    | z.infer<typeof DeploymentBrokerGrantWithdrawInputV1Schema>;
 export type DeploymentBrokerCredentialActionResultV1 = z.infer<typeof DeploymentBrokerCredentialSetResultV1Schema>
     | z.infer<typeof DeploymentBrokerCredentialWithdrawResultV1Schema>;
 export type DeploymentBrokerInspectionInputV1 = z.infer<typeof DeploymentBrokerInspectionInputV1Schema>;

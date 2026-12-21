@@ -19451,6 +19451,8 @@ const enSettingsAccount = {
   deleteAccountDeletedTitle: 'Account deleted',
   deleteAccountCleanupFailedTitle: 'Account deleted',
   deleteAccountOauthRevokeUnconfirmed: 'Happier deleted your account, but could not confirm that every connected OAuth provider revoked access. Open each provider’s account settings and revoke Happier there.',
+  deleteAccountRepairKeyRemainsTitle: 'Repair key stays on your server',
+  deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier couldn’t remove its repair key from ${machines}. Deleting your account turns repair access off, but the key stays on that server. Afterwards, open ~/.ssh/authorized_keys there and delete the line with the Happier repair key.`,
   deleteAccountCleanupFailed:
     'The Home confirmed deletion, but this device could not finish clearing local data. Reopen Happier, then sign out if this account still appears.',
   encryptionUpdateFailed: 'Failed to update encryption setting',

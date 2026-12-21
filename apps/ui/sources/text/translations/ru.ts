@@ -16919,6 +16919,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "Аккаунт удалён",
     deleteAccountCleanupFailedTitle: "Аккаунт удалён",
     deleteAccountOauthRevokeUnconfirmed: "Happier удалил ваш аккаунт, но не смог подтвердить отзыв доступа у всех подключённых поставщиков OAuth. Откройте настройки аккаунта каждого поставщика и отзовите доступ Happier.",
+    deleteAccountRepairKeyRemainsTitle: "Ключ восстановления остаётся на сервере",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier не смог удалить ключ восстановления с ${machines}. Удаление аккаунта отключит доступ для восстановления, но ключ останется на этом сервере. Затем откройте там ~/.ssh/authorized_keys и удалите строку с ключом восстановления Happier.`,
     deleteAccountCleanupFailed: "Home подтвердил удаление, но этому устройству не удалось полностью очистить локальные данные. Снова откройте Happier и выйдите, если аккаунт всё ещё отображается.",
     encryptionUpdateFailed: "Не удалось обновить настройку шифрования",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier не удалось открыть ключ шифрования для ${name}. Подключите эту машину заново или удалите её из списка машин, затем повторите попытку.`,

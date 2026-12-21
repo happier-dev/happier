@@ -11,6 +11,20 @@ export { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, 
   accountErasureReviewUnavailable, type AccountErasureReviewV1 } from './accountErasureReviewBindingV1.js';
 
 export const ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 = '/v1/auth/account/delete/preview' as const;
+/** Query flag asking the Home to read the Repair Broker for each of the Account's servers. */
+export const ACCOUNT_ERASURE_PREVIEW_REPAIR_CLEANUP_QUERY_V1 = 'includeRepairCleanup' as const;
+
+/**
+ * Machines whose Repair key may still sit on the server, so the installed app withdraws each binding with its own
+ * signature before erasure. `unknown` means the Broker did not answer for that Machine.
+ */
+export const AccountErasureRepairCleanupV1Schema = lazyZodSchema(() => z.strictObject({
+  machines: z.array(z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    state: z.enum(['active', 'pending_activation', 'cleanup_pending', 'unknown']),
+  })),
+}));
+export type AccountErasureRepairCleanupV1 = z.infer<typeof AccountErasureRepairCleanupV1Schema>;
 
 /** The Home provides scope and counts. The owner opens names via their Artifact keys. */
 export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -18,6 +32,7 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
   storeCancellations: z.optional(z.array(AccountErasureStoreCancellationV1Schema)),
   managedResources: z.optional(z.array(ManagedResourceDependencyV1Schema)),
   erasureBlocked: z.optional(z.boolean()),
+  repairCleanup: z.optional(AccountErasureRepairCleanupV1Schema),
 }));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 

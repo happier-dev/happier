@@ -17186,6 +17186,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "Conta excluída",
     deleteAccountCleanupFailedTitle: "Conta excluída",
     deleteAccountOauthRevokeUnconfirmed: "O Happier excluiu sua conta, mas não conseguiu confirmar que todos os provedores OAuth conectados revogaram o acesso. Abra as configurações de cada provedor e revogue o acesso do Happier.",
+    deleteAccountRepairKeyRemainsTitle: "A chave de reparação fica no seu servidor",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `O Happier não conseguiu remover a chave de reparação de ${machines}. Excluir sua conta desativa o acesso de reparação, mas a chave fica nesse servidor. Depois, abra ~/.ssh/authorized_keys nele e apague a linha com a chave de reparação do Happier.`,
     deleteAccountCleanupFailed: "O Home confirmou a exclusão, mas este dispositivo não conseguiu terminar de limpar os dados locais. Reabra o Happier e saia se a conta ainda aparecer.",
     encryptionUpdateFailed: "Falha ao atualizar a configuração de criptografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `O Happier não conseguiu abrir a chave de criptografia de ${name}. Emparelhe esta máquina novamente ou remova-a da lista de máquinas e tente de novo.`,

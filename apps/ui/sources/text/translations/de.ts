@@ -17161,6 +17161,8 @@ settingsSession: {
         deleteAccountDeletedTitle: "Konto gelöscht",
         deleteAccountCleanupFailedTitle: "Konto gelöscht",
         deleteAccountOauthRevokeUnconfirmed: "Happier hat dein Konto gelöscht, konnte aber den Widerruf des Zugriffs bei allen verbundenen OAuth-Anbietern nicht bestätigen. Öffne die Kontoeinstellungen der Anbieter und widerrufe dort den Zugriff für Happier.",
+        deleteAccountRepairKeyRemainsTitle: "Reparaturschlüssel bleibt auf deinem Server",
+        deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier konnte den Reparaturschlüssel nicht von ${machines} entfernen. Das Löschen deines Kontos deaktiviert den Reparaturzugang, aber der Schlüssel bleibt auf diesem Server. Öffne danach dort ~/.ssh/authorized_keys und lösche die Zeile mit dem Happier-Reparaturschlüssel.`,
         deleteAccountCleanupFailed: "Das Home hat die Löschung bestätigt, aber dieses Gerät konnte die lokalen Daten nicht vollständig entfernen. Öffne Happier erneut und melde dich ab, falls das Konto noch erscheint.",
         encryptionUpdateFailed: 'Die Verschlüsselungseinstellung ließ sich nicht ändern',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier konnte den Verschlüsselungsschlüssel für ${name} nicht öffnen. Kopple diesen Computer erneut oder entferne ihn aus der Computerliste und versuche es noch einmal.`,

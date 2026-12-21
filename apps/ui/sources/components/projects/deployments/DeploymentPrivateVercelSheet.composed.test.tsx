@@ -499,9 +499,33 @@ it('withdraws the selected linked Environment grant from a device with no enroll
         expect(withdrawal).toBeUndefined();
         await waitForHomeGovernance(() => expect(screen.findByTestId(withdrawControl)).not.toBeNull());
         await screen.pressByTestIdAsync(withdrawControl);
+        // The credential-withdrawal Action owns the person's approval; nothing reaches the Home before it.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(withdrawal).toBeUndefined();
+        await approveCredential(screen);
         await waitForHomeGovernance(() => expect(withdrawal).toMatchObject({
             operation: 'grant.close', environmentId: environment.id, targetLinkId: targetLink.id,
         }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${withdrawControl}.done`)).not.toBeNull());
+    } finally { await screen.unmount(); }
+});
+
+it('sends no withdrawal when the person rejects the approval', async () => {
+    let attempts = 0;
+    const { screen } = await openPlatformAccess(() => {
+        attempts += 1;
+        return { body: { ok: true, resourceRevision: 2 } };
+    });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(withdrawControl)).not.toBeNull());
+        await screen.pressByTestIdAsync(withdrawControl);
+        const reject = 'actions.confirmation-review.decision-reject';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(reject)).not.toBeNull());
+        await screen.pressByTestIdAsync(reject);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(reject)).toBeNull());
+        expect(attempts).toBe(0);
+        expect(screen.findByTestId(`${withdrawControl}.done`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('projects.deployments.platformLink.grantWithdrawFailed'));
     } finally { await screen.unmount(); }
 });
 
@@ -515,10 +539,12 @@ it('says an unacknowledged withdrawal may have left access on and keeps Retry', 
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId(withdrawControl)).not.toBeNull());
         await screen.pressByTestIdAsync(withdrawControl);
+        await approveCredential(screen);
         await waitForHomeGovernance(() => expect(screen.getTextContent())
             .toContain(t('projects.deployments.platformLink.grantWithdrawUnconfirmed')));
         expect(screen.findByTestId(`${withdrawControl}.done`)).toBeNull();
         await screen.pressByTestIdAsync(withdrawControl);
+        await approveCredential(screen);
         await waitForHomeGovernance(() => expect(attempts).toBe(2));
     } finally { await screen.unmount(); }
 });

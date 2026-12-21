@@ -16583,6 +16583,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "账户已删除",
     deleteAccountCleanupFailedTitle: "账户已删除",
     deleteAccountOauthRevokeUnconfirmed: "Happier 已删除你的账户，但无法确认所有已连接的 OAuth 提供商都已撤销访问权限。请打开每个提供商的账户设置，手动撤销 Happier 的访问权限。",
+    deleteAccountRepairKeyRemainsTitle: "修复密钥仍留在你的服务器上",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier 无法从 ${machines} 移除修复密钥。删除账户会关闭修复访问，但密钥仍留在该服务器上。之后，请在该服务器上打开 ~/.ssh/authorized_keys，删除包含 Happier 修复密钥的那一行。`,
     deleteAccountCleanupFailed: "Home已确认删除，但此设备未能完成本地数据清理。请重新打开 Happier；如果仍显示此账户，请退出登录。",
     encryptionUpdateFailed: "更新加密设置失败",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 无法打开 ${name} 的加密密钥。请重新配对此机器，或将它从机器列表中移除，然后重试。`,

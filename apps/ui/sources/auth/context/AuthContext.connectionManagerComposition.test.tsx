@@ -7,6 +7,7 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import type { SignedMachineRepairBrokerCredentialMutationV1 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
@@ -433,12 +434,14 @@ describe('AuthContext with the production connection manager', () => {
         { name: 'failed Account deletion preserves credentials and typed cause', entrypoint: 'delete-failure' },
         { name: 'refused Account deletion', entrypoint: 'delete-reject' },
         { name: 'retired Account deletion confirmation', entrypoint: 'delete-stale' },
+        { name: 'Account deletion with a Repair key remaining on an unreachable guest', entrypoint: 'delete-repair-pending' },
         { name: 'cancelled Account resource removal review', entrypoint: 'delete-resource-cancel' },
     ] as const)('runs $name through the real Auth owner with exact credential custody', async ({ entrypoint }) => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
-        if (entrypoint === 'stale-forget') {
-            // Native secure-storage reads provide a real asynchronous custody boundary.
+        const repairErasure = entrypoint === 'delete-repair-pending';
+        if (entrypoint === 'stale-forget' || repairErasure) {
+            // Exercise the real Account custody and native signing owners.
             const { Platform } = await import('react-native');
             const previous = Object.getOwnPropertyDescriptor(Platform, 'OS');
             Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
@@ -481,6 +484,23 @@ describe('AuthContext with the production connection manager', () => {
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
         const erasureResponse = createDeferred<Response>();
+        const repairHomeId = `srv_${'r'.repeat(32)}`;
+        const repairMachineId = 'repair-machine';
+        const recoverySecret = new Uint8Array(32).fill(27);
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { MACHINE_REPAIR_BROKER_HOME_ENROLLMENT_HTTP_PATH_V1, MACHINE_REPAIR_BROKER_HOME_WITHDRAWAL_HTTP_PATH_V1,
+            SignedMachineRepairBrokerCredentialMutationV1Schema, verifyMachineRepairBrokerCredentialMutationV1 } =
+            await import('@happier-dev/protocol/machines/managed/repairBrokerV1');
+        const signedWithdrawals: SignedMachineRepairBrokerCredentialMutationV1[] = [];
+        const recipient = repairErasure ? (await makeSignedAccountResourceRecipient({
+            homeId: repairHomeId, accountId: 'account-a', recoverySecret,
+            pqSigningSeed: deriveAccountSigningSeedV2(recoverySecret),
+        })).projection : undefined;
+        const repairPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h';
+        const bindingId = crypto.randomUUID();
         const pendingFeedback = entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing'
             || entrypoint === 'delete-outside-pending' || entrypoint === 'delete-cloud-unconfirmed';
         // Bearers each Home was asked to sign out with; the Home is the network boundary.
@@ -500,7 +520,33 @@ describe('AuthContext with the production connection manager', () => {
                         resources: [retainedResources[erasureRequests.length - 1]] }, { status: 409 })
                     : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
             }
-            if (url.pathname === '/v1/auth/account/delete/preview') return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false });
+            if (url.pathname === '/v1/auth/account/delete/preview') return Response.json({
+                sharedEnvironments: [], managedResources: [], erasureBlocked: false,
+                ...(repairErasure && url.searchParams.get('includeRepairCleanup') === 'true'
+                    ? { repairCleanup: { machines: [{ machineId: repairMachineId, state: 'active' }] } } : {}),
+            });
+            if (recipient && url.origin === 'https://action-logout.test') {
+                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (url.pathname === '/v1/account/encryption/currentness' || url.pathname === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+                    return Response.json({ ...createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret }), ...recipient });
+                }
+                if (url.pathname === MACHINE_REPAIR_BROKER_HOME_ENROLLMENT_HTTP_PATH_V1.replace(':id', repairMachineId)) {
+                    return Response.json({ kind: 'active', enrollment: { v: 1, brokerId: 'repair-broker', bindingId,
+                        homeId: repairHomeId, accountId: 'account-a', machineId: repairMachineId, installationId: 'repair-installation',
+                        credentialRevision: 3, proofLifetimeMs: 60_000, repairPublicKey, dispatchKeyId: 'repair-dispatch',
+                        brokerDispatchPublicKey: recipient.signedXWingRecipient.binding.ed25519Pk,
+                        repairTarget: { address: 'repair.example', port: 22, hostKey: repairPublicKey },
+                        signature: encodeBase64(new Uint8Array(64).fill(5), 'base64url'),
+                    } });
+                }
+                if (url.pathname === MACHINE_REPAIR_BROKER_HOME_WITHDRAWAL_HTTP_PATH_V1.replace(':id', repairMachineId)) {
+                    const signed = SignedMachineRepairBrokerCredentialMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                    expect(await verifyMachineRepairBrokerCredentialMutationV1({ signed,
+                        accountSigningPublicKey: recipient.signedXWingRecipient.binding.mlDsa65Pk })).toBe(true);
+                    signedWithdrawals.push(signed);
+                    return Response.json({ kind: 'withdrawn', remoteCleanup: { kind: 'pending' } });
+                }
+            }
             if (url.pathname === '/v1/account/profile') return Response.json({ id: url.origin === 'https://action-keep.test' ? 'account-b' : 'account-a' });
             if (url.pathname === '/test/approval') return Response.json({ ok: true });
             if (url.pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -516,12 +562,15 @@ describe('AuthContext with the production connection manager', () => {
             return new Response('{}', { status: 404 });
         });
         const profiles = await import('@/sync/domains/server/serverProfiles');
-        const home = await profiles.upsertServerProfile({ serverUrl: 'https://action-logout.test' });
+        const home = repairErasure ? await profiles.adoptHomeProfile({ descriptor: { serverUrl: 'https://action-logout.test',
+            homeServerIdentityId: repairHomeId, displayName: 'Repair owner' }, source: 'manual' })
+            : await profiles.upsertServerProfile({ serverUrl: 'https://action-logout.test' });
         const otherHome = await profiles.upsertServerProfile({ serverUrl: 'https://action-keep.test' });
-        retainedResources = [7, 8].map(revision => ({ ...createManagedResourceDependencyFixture(revision),
+        retainedResources = (repairErasure ? [] : [7, 8]).map(revision => ({ ...createManagedResourceDependencyFixture(revision),
             homeId: home.id, custodianAccountId: 'account-a' }));
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }),
+            ...(repairErasure ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
         const other = { token: createAccountTokenForTests('account-b', { currentAccount: true }) };
         const replacement = { token: createAccountTokenForTests('replacement-account', { currentAccount: true }) };
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -750,6 +799,21 @@ describe('AuthContext with the production connection manager', () => {
                     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, replacement);
                 }
                 confirmations[0]!.resolve(entrypoint !== 'delete-reject');
+                if (repairErasure) {
+                    await vi.waitFor(() => expect(erasureRequests.length > 0
+                        || presentations.some(presentation => presentation.config.type === 'confirm')).toBe(true));
+                    expect(signedWithdrawals).toMatchObject([{ request: { bindingId, homeId: repairHomeId,
+                        accountId: 'account-a', machineId: repairMachineId, credentialRevision: 3 } }]);
+                    expect(erasureRequests).toEqual([]);
+                    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
+                    const warning = presentations.find(presentation => presentation.config.type === 'confirm');
+                    if (!warning) throw new Error('Expected to review the leftover key before erasing the Account');
+                    Modal.resolveConfirm(warning.id, true);
+                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: { status: 'deleted' } });
+                    expect(erasureRequests).toHaveLength(1);
+                    expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
+                    return;
+                }
                 if (pendingFeedback) {
                     await vi.waitFor(() => expect(erasureRequests).toHaveLength(1));
                     // The Home request is the pending authority, and credentials remain until it settles.

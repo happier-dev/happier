@@ -238,8 +238,10 @@ export function registerDeploymentRoutes(app: Fastify): void {
             return deleteDeploymentEnvironmentInTx(tx, request.userId, request.body,
                 readTeamOperationAuthenticationFromRequest(request), app.forwardManagedPluginWebhookToMachine, grantCloses);
         }, { isolationLevel: 'ReadCommitted' });
-        const settled = !result.ok ? result : !(await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env))
-            ? deploymentFailure('deployment_conflict') : await settleDeploymentBrokerGrantCloses(result, grantCloses);
+        // The committed removal answers with its unacknowledged grant closes. A pending Analytics erasure keeps its
+        // stored marker, which the retention sweep finishes.
+        const settled = result.ok ? await settleDeploymentBrokerGrantCloses(result, grantCloses) : result;
+        if (settled.ok) await finishHostedAnalyticsEnvironmentErasure(settled.environmentId, process.env);
         return reply.code(status(settled)).send(settled);
     });
     app.post('/v1/deployments/environments/:environmentId/targets/:targetLinkId/unlink', {
@@ -509,9 +511,10 @@ export function registerDeploymentRoutes(app: Fastify): void {
                     readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined);
         },
             { isolationLevel: 'ReadCommitted' });
-        const settled = !result.ok ? result : 'nothingDeployed' in result && result.nothingDeployed
-            && !(await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env))
-            ? deploymentFailure('deployment_conflict') : await settleDeploymentBrokerGrantCloses(result, grantCloses);
+        const settled = result.ok ? await settleDeploymentBrokerGrantCloses(result, grantCloses) : result;
+        if (settled.ok && 'nothingDeployed' in settled && settled.nothingDeployed) {
+            await finishHostedAnalyticsEnvironmentErasure(settled.environmentId, process.env);
+        }
         return reply.code(status(settled)).send(settled);
     });
     app.post('/v1/deployments/environments/:environmentId/rollback', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,

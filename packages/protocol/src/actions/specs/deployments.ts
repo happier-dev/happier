@@ -592,7 +592,7 @@ const deploymentBrokerCredentialApproval = {
   safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'present_user', executionPlacement: 'client',
   placements: [], surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
   approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('brokerCredential'),
-  approvalPresentation: { technicalInputPaths: ['serverId', 'brokerCredential'] },
+  approvalPresentation: { technicalInputPaths: ['serverId', 'brokerCredential', 'grantClose'] },
 } as const;
 
 // Name the per-id schema union so declaration emission does not serialize the

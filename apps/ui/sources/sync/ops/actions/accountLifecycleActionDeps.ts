@@ -1,5 +1,6 @@
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
-    openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_PREVIEW_REPAIR_CLEANUP_QUERY_V1, AccountErasurePreviewResponseV1Schema,
+    accountErasureReviewUnavailable, openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
@@ -25,6 +26,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 export function createUiAccountErasureReviewReader(account: LazyActionAccountContext):
@@ -168,10 +170,35 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
         let progress: ReturnType<typeof openAccountDeletionProgress> | undefined;
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
             readManagedResourcePreview: async () => {
-                const response = await account.request(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, { signal: context.signal });
+                const response = await account.request(`${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?${ACCOUNT_ERASURE_PREVIEW_REPAIR_CLEANUP_QUERY_V1}=true`,
+                    { signal: context.signal });
                 const preview = response.ok && AccountErasurePreviewResponseV1Schema.safeParse(await response.json());
                 return preview && preview.success && preview.data.managedResources && preview.data.erasureBlocked !== undefined
-                    ? { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked } : null;
+                    ? { resources: preview.data.managedResources, erasureBlocked: preview.data.erasureBlocked,
+                        ...(preview.data.repairCleanup ? { repairCleanup: preview.data.repairCleanup } : {}) } : null;
+            },
+            withdrawRepairAccess: async ({ machines }) => {
+                // The same signed withdrawal the Machine page runs; only an installed app holds the Account signer.
+                const { bindMachineRepairBrokerAction } = await import('@/sync/api/machines/privateRepairBroker');
+                const withdraw = bindMachineRepairBrokerAction(account);
+                const remaining = (await Promise.all(machines.map(async ({ machineId, state }) => {
+                    const result = await withdraw({ actionId: MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1,
+                        input: { machineId, ...(state === 'cleanup_pending' ? { retryCleanup: true } : {}) } }, context.signal)
+                        .catch(() => null);
+                    const removed = result && 'kind' in result
+                        && (result.kind === 'not_enrolled' || result.remoteCleanup.kind === 'removed');
+                    return removed ? [] : [machineId];
+                }))).flat();
+                if (remaining.length === 0) return true;
+                account.assertCurrent();
+                const names = resolveMachineDisplayNames(storage.getState().machineListByServerId[account.serverId] ?? []);
+                // The app dialog, like the managed-resource review: it closes with the admitted deletion's signal.
+                return await Modal.confirm(t('settingsAccount.deleteAccountRepairKeyRemainsTitle'), undefined, {
+                    messageParagraphs: [{ text: t('settingsAccount.deleteAccountRepairKeyRemains', {
+                        machines: remaining.map(id => names.get(id) ?? id).join(', ') }) }],
+                    confirmText: t('settingsAccount.deleteAccount'), cancelText: t('common.cancel'), destructive: true,
+                    signal: context.signal,
+                });
             },
             revokeOauthConnectedAccounts: async () => {
                 const response = await account.request('/v1/account/profile', {

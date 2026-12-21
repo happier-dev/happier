@@ -372,7 +372,7 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
           accountLifetime: { serverId: "srv-w84-del", accountId: "acc-w84-del", scope: { serverId: "srv-w84-del", accountId: "acc-w84-del" }, isCurrent: () => true },
           assertCurrent: () => {},
           request: async (path: string) => {
-            if (path === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1) {
+            if (path.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)) {
               return Response.json({
                 sharedEnvironments: [],
                 erasureBlocked: false,

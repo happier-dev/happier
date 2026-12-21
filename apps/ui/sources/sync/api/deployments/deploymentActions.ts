@@ -205,8 +205,8 @@ export type DeploymentBrokerGrantClosesOutcome = Readonly<{
 }>;
 
 /**
- * Close Broker grants by their reference. Any signed-in device of the grant's Account may: the Broker matches its
- * stored scope, so no local enrollment key is needed. Serves the explicit withdrawal and a disposition's pending closes.
+ * Settle a disposition's admitted Broker grant closes by their reference on the Home credential route. The explicit
+ * withdrawal goes through the credential-withdrawal Action instead, which owns present-user approval.
  */
 export async function closeDeploymentBrokerGrants(scope: ServerAccountScope, closes: readonly DeploymentBrokerGrantCloseV1[],
     signal?: AbortSignal): Promise<DeploymentBrokerGrantClosesOutcome> {
@@ -460,6 +460,17 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage, undefined,
             context => account.assertResultCurrent('read', context.signal)),
         deploymentBrokerCredential: async (actionId, input, context) => {
+            if ('grantClose' in input) {
+                // By reference: the Broker matches its stored scope, so any signed-in device of the grant's Account may withdraw.
+                const close = input.grantClose;
+                if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)
+                    || close.homeId !== account.serverIdentityId || close.accountId !== account.accountId) {
+                    return failure('action_account_scope_changed');
+                }
+                const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, close, context.signal, account);
+                return answer.ok ? { status: 'withdrawn', resourceRevision: answer.value.resourceRevision, localEnrollment: 'unchanged' }
+                    : homeDomainActionFailureFromDomainFailure(actionId, answer.failure);
+            }
             const { brokerCredential } = input;
             const { request } = brokerCredential;
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)

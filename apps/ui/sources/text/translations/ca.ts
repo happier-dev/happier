@@ -16140,6 +16140,8 @@ settingsSession: {
         deleteAccountDeletedTitle: "Compte suprimit",
         deleteAccountCleanupFailedTitle: "Compte suprimit",
         deleteAccountOauthRevokeUnconfirmed: "Happier ha suprimit el teu compte, però no ha pogut confirmar que tots els proveïdors OAuth connectats hagin revocat l’accés. Obre la configuració de cada proveïdor i revoca-hi l’accés de Happier.",
+        deleteAccountRepairKeyRemainsTitle: "La clau de reparació es queda al servidor",
+        deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier no ha pogut eliminar la clau de reparació de ${machines}. Suprimir el compte desactiva l’accés de reparació, però la clau es queda en aquest servidor. Després, obre-hi ~/.ssh/authorized_keys i elimina la línia amb la clau de reparació de Happier.`,
         deleteAccountCleanupFailed: "El Home ha confirmat la supressió, però aquest dispositiu no ha pogut acabar d’esborrar les dades locals. Torna a obrir Happier i tanca la sessió si el compte encara apareix.",
         encryptionUpdateFailed: 'No s\'ha pogut actualitzar la configuració de xifrat',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `El Happier no ha pogut obrir la clau de xifrat de ${name}. Torna a vincular aquesta màquina o elimina-la de Màquines i torna-ho a provar.`,

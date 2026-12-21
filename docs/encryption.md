@@ -9142,6 +9142,15 @@ An uncertain reply after dispatch leaves the occurrence consumed. The Linux
 SSH path requires a trusted stopped-state proof for the guest's pinned system
 service. SSH stays unavailable for user-mode daemon installations.
 
+Account deletion from the installed app withdraws each repair binding with
+the app's own signature before it submits erasure, while the guests can still
+answer. Its deletion preview asks the Home (`includeRepairCleanup=true`) which
+of the Account's servers the broker still holds a binding or pending key
+removal for. When a guest does not confirm removal, or the app cannot sign, the
+app names that server before the person confirms deletion and explains how to
+delete the repair key line from its `authorized_keys`. Erasure then proceeds
+and still withdraws every remaining binding at the broker.
+
 Reboot and cleanup retry in Always-On ask for approval. Withdrawing repair
 access disables new broker authorizations immediately. On a reachable guest,
 the installed daemon accepts the broker-signed removal for the enrolled key

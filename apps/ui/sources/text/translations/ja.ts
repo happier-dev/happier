@@ -17357,6 +17357,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "アカウントを削除しました",
     deleteAccountCleanupFailedTitle: "アカウントを削除しました",
     deleteAccountOauthRevokeUnconfirmed: "Happier はアカウントを削除しましたが、接続されたすべての OAuth プロバイダーでアクセスが取り消されたことを確認できませんでした。各プロバイダーのアカウント設定で Happier のアクセスを取り消してください。",
+    deleteAccountRepairKeyRemainsTitle: "修復キーがサーバーに残ります",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier は ${machines} から修復キーを削除できませんでした。アカウントを削除すると修復アクセスは無効になりますが、キーはそのサーバーに残ります。削除後、そのサーバーの ~/.ssh/authorized_keys を開き、Happier の修復キーの行を削除してください。`,
     deleteAccountCleanupFailed: "Homeは削除を確認しましたが、この端末のローカルデータを完全に消去できませんでした。Happier を開き直し、アカウントが残っている場合はログアウトしてください。",
     encryptionUpdateFailed: "暗号化設定の更新に失敗しました",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,

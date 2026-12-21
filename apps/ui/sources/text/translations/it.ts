@@ -17294,6 +17294,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "Account eliminato",
     deleteAccountCleanupFailedTitle: "Account eliminato",
     deleteAccountOauthRevokeUnconfirmed: "Happier ha eliminato il tuo account, ma non ha potuto confermare la revoca dell’accesso da parte di tutti i provider OAuth collegati. Apri le impostazioni di ciascun provider e revoca l’accesso di Happier.",
+    deleteAccountRepairKeyRemainsTitle: "La chiave di riparazione resta sul tuo server",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier non è riuscito a rimuovere la chiave di riparazione da ${machines}. Eliminare l’account disattiva l’accesso di riparazione, ma la chiave resta su quel server. Poi apri ~/.ssh/authorized_keys su quel server ed elimina la riga con la chiave di riparazione di Happier.`,
     deleteAccountCleanupFailed: "L’Home ha confermato l’eliminazione, ma questo dispositivo non ha completato la cancellazione dei dati locali. Riapri Happier ed esci se l’account è ancora visibile.",
     encryptionUpdateFailed: "Impossibile aggiornare l’impostazione di crittografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier non ha potuto aprire la chiave di crittografia di ${name}. Associa nuovamente questa macchina o rimuovila dall’elenco delle macchine, quindi riprova.`,

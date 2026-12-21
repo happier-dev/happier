@@ -16908,6 +16908,8 @@ settingsSession: {
     deleteAccountDeletedTitle: "Konto usunięte",
     deleteAccountCleanupFailedTitle: "Konto usunięte",
     deleteAccountOauthRevokeUnconfirmed: "Happier usunął Twoje konto, ale nie mógł potwierdzić cofnięcia dostępu u wszystkich połączonych dostawców OAuth. Otwórz ustawienia konta u każdego dostawcy i cofnij tam dostęp Happier.",
+    deleteAccountRepairKeyRemainsTitle: "Klucz naprawczy zostaje na serwerze",
+    deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier nie mógł usunąć klucza naprawczego z ${machines}. Usunięcie konta wyłącza dostęp naprawczy, ale klucz zostaje na tym serwerze. Następnie otwórz tam ~/.ssh/authorized_keys i usuń wiersz z kluczem naprawczym Happier.`,
     deleteAccountCleanupFailed: "Home potwierdził usunięcie, ale to urządzenie nie zakończyło czyszczenia danych lokalnych. Otwórz Happier ponownie i wyloguj się, jeśli konto nadal jest widoczne.",
     encryptionUpdateFailed: "Nie udało się zaktualizować ustawienia szyfrowania",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier nie mógł otworzyć klucza szyfrowania maszyny ${name}. Sparuj tę maszynę ponownie lub usuń ją z listy maszyn i spróbuj jeszcze raz.`,
