@@ -1,3 +1,8 @@
+/**
+ * Use the shared browser/CLI bed flags and a private fixture file. For
+ * --palette, use a seeded Free project and supply projectRef, providerAccountId,
+ * token, marker and the approved native login as paletteReader.
+ */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -8,6 +13,8 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
+import { openWorkbenchFromPalette } from './databaseWorkbenchPaletteReplay.mjs';
+import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
 const statement = 'SELECT label FROM public.dbw_invoices WHERE id = 1';
 const supabase = { pluginId: 'happier.deploy.supabase', localId: 'supabase' };
@@ -112,7 +119,7 @@ async function replaySupabaseLastLook(resources, { projectSourceId, environmentI
     console.log('PASS Supabase selected Last look remains populated after reopening and explains restricted statistics');
 }
 
-async function replay(resources, fixture, { rebindOnly, lastLook }) {
+async function replay(resources, fixture, { rebindOnly, lastLook, palette }) {
     const { accountId, homeId: serverId, signed, reviewed, cli } = resources;
     const { machineId } = signed;
     const { projectRef, providerAccountId, marker, token, writer, directReader, poolerReader } = fixture;
@@ -200,6 +207,22 @@ async function replay(resources, fixture, { rebindOnly, lastLook }) {
         assert.equal(matches.length, 1);
         const target = matches[0];
 
+        if (palette) {
+            await bind('readOnlyPassword', (await saveSecret('Palette reader', fixture.paletteReader)).source);
+            assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
+            const catalogue = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'catalog' } });
+            assert.equal(catalogue.targets.filter(item => item.target.targetLinkId === owned.linkId).length, 1);
+            await resources.browserStep(async (page, open) => {
+                await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+                await openWorkbenchFromPalette(page, {
+                    targetLinkId: owned.linkId, environmentId: owned.environmentId, query: target.database,
+                });
+                await page.getByRole('button', { name: 'dbw_invoices', exact: true }).filter({ visible: true }).last().click();
+                await page.getByTestId('database-data').getByText(marker, { exact: true }).waitFor();
+            }, { restoreAccount: true });
+            console.log('PASS Supabase row 4 exact Palette Link shows the native Browse marker');
+            return;
+        }
         if (lastLook) {
             await bind('readOnlyPassword', (await saveSecret('restricted statement-statistics reader', fixture.statsReader)).source);
             await replaySupabaseLastLook(resources, { ...owned, marker });
@@ -232,15 +255,17 @@ async function replay(resources, fixture, { rebindOnly, lastLook }) {
 }
 
 const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' },
-    'last-look': { type: 'boolean' } });
+    'last-look': { type: 'boolean' }, palette: { type: 'boolean' } });
 assert(config.values['fixture-file'], 'Pass the private read-only Supabase fixture description');
-assert(!(config.values['rebind-only'] && config.values['last-look']));
+const { 'rebind-only': rebindOnly, 'last-look': lastLook, palette } = config.values;
+assert([rebindOnly, lastLook, palette].filter(Boolean).length <= 1, 'Select one Supabase replay');
 if (config.values['check-config']) console.log('config parsed');
 else {
     const fixture = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
-    const lastLook = config.values['last-look'];
-    const logins = lastLook ? [fixture.statsReader] : [fixture.writer, fixture.directReader, fixture.poolerReader];
+    const logins = palette ? [fixture.paletteReader]
+        : lastLook ? [fixture.statsReader]
+        : [fixture.writer, fixture.directReader, fixture.poolerReader];
     assert([fixture.projectRef, fixture.providerAccountId, fixture.token, fixture.marker, ...logins]
         .every(value => typeof value === 'string' && value.trim()), 'Supply the fixture credentials and expected marker');
-    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly: config.values['rebind-only'], lastLook }));
+    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly, lastLook, palette }));
 }
