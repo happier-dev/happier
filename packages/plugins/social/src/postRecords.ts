@@ -83,14 +83,29 @@ export const scheduledPosts = defineAccountCollection({
     }, closed),
 });
 
-export function selectedScheduledDraft(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision: number) {
-    const revisions = value.approvedDrafts;
-    if (!revisions) return {
-        parts: value.parts, scheduledAt: value.scheduledAt,
-        ...(value.contentHash === undefined ? {} : { contentHash: value.contentHash }),
-        ...(value.cloudCredential === undefined ? {} : { cloudCredential: value.cloudCredential }),
+type ScheduledPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
+type ScheduledDraftContent = Pick<ReturnType<typeof approvedScheduledDraft.parse>,
+    'parts' | 'scheduledAt' | 'contentHash' | 'cloudCredential'>;
+
+export function scheduledDraftContent({ parts, scheduledAt, contentHash, cloudCredential }: ScheduledDraftContent) {
+    return {
+        parts, scheduledAt,
+        ...(contentHash === undefined ? {} : { contentHash }),
+        ...(cloudCredential === undefined ? {} : { cloudCredential }),
     };
-    return revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null;
+}
+
+export function withScheduledDraft(value: ScheduledPostValue, draft: ScheduledDraftContent): ScheduledPostValue {
+    // An older draft can omit a hash or credential that the current copy has.
+    const { contentHash: _currentHash, cloudCredential: _currentCredential, ...sharedFields } = value;
+    return { ...sharedFields, ...scheduledDraftContent(draft) };
+}
+
+export function selectedScheduledDraft(value: ScheduledPostValue, triggerRevision: number) {
+    const revisions = value.approvedDrafts;
+    return revisions
+        ? revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null
+        : scheduledDraftContent(value);
 }
 
 export function selectedScheduledOutcome(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision?: number) {

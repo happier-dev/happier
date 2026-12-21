@@ -11,8 +11,8 @@ import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
     campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
-    recordPublication, retainedScheduledPublication, scheduledPosts, scheduledProject, scheduledPublicationClaim,
-    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, type ScheduledCalendarRange,
+    recordPublication, retainedScheduledPublication, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
+    selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, withScheduledDraft, type ScheduledCalendarRange,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, publishCompose, selectedAccount } from './posting.js';
@@ -450,9 +450,7 @@ async function sendSaved(
     draftRevision?: number,
 ) {
     const row = saved.value;
-    // Older admitted drafts can omit a hash or credential that the current copy has.
-    const { contentHash: _currentHash, cloudCredential: _currentCredential, ...sharedFields } = row;
-    const publication = approvedDraft ? { ...sharedFields, ...approvedDraft } : row;
+    const publication = approvedDraft ? withScheduledDraft(row, approvedDraft) : row;
     const { signal, invokedAtMs, store } = execution;
     const activeDraft = draftRevision === undefined || row.activeDraftRevision === undefined
         || row.activeDraftRevision === draftRevision;
@@ -899,19 +897,14 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
                 throw refusal('scheduled_post_revision_conflict');
             }
             const isEdited = previous.rowId === saved.rowId;
-            const { contentHash: _contentHash, cloudCredential: _cloudCredential, ...retained } = value;
             const nextDraft = isEdited ? next : {
-                ...retained, parts: currentDraft.parts, scheduledAt: next.scheduledAt, outcome: currentOutcome,
-                ...(currentDraft.contentHash === undefined ? {} : { contentHash: currentDraft.contentHash }),
-                ...(currentDraft.cloudCredential === undefined ? {} : { cloudCredential: currentDraft.cloudCredential }),
+                ...withScheduledDraft(value, currentDraft), scheduledAt: next.scheduledAt, outcome: currentOutcome,
             };
             const approvedDrafts = [...(value.approvedDrafts?.map(draft =>
                 draft.triggerRevision === trigger.revision ? { ...draft, outcome: currentOutcome } : draft) ?? [{
                 triggerRevision: trigger.revision, ...currentDraft, outcome: currentOutcome,
             }]).filter(draft => draft.triggerRevision !== nextTriggerRevision), {
-                triggerRevision: nextTriggerRevision, parts: nextDraft.parts, scheduledAt: nextDraft.scheduledAt,
-                ...(nextDraft.contentHash ? { contentHash: nextDraft.contentHash } : {}),
-                ...(nextDraft.cloudCredential ? { cloudCredential: nextDraft.cloudCredential } : {}),
+                triggerRevision: nextTriggerRevision, ...scheduledDraftContent(nextDraft),
                 ...(nextDraft.outcome === null ? {} : { outcome: nextDraft.outcome }),
             }];
             return { previous, nextDraft, approvedDrafts };
