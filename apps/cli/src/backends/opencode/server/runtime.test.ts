@@ -16783,9 +16783,9 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.permissionReply).toHaveBeenNthCalledWith(3, { requestId: 'perm_allow_auto', reply: 'reject' });
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
-        // 3. Conversely, an explicit user approval on a non-allowlisted tool (`edit`) whose first permissionReply
-        //    fails (`false`) MUST still replay `once` on inventory refresh even if session mode switched to `read-only`,
-        //    without re-entering handleToolCall or creating a second UI prompt.
+        // 3a. An explicit user approval on a non-allowlisted tool (`edit`) whose first permissionReply
+        //     fails (`false`) MUST replay `once` directly on inventory refresh while mode permits it,
+        //     without re-entering handleToolCall or creating a second UI prompt.
         currentPermissionMode = 'default';
         let releaseExplicitList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
         client.permissionReply
@@ -16809,7 +16809,6 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.permissionReply).toHaveBeenNthCalledWith(4, { requestId: 'perm_explicit_keep', reply: 'once' });
         expect(runtime.canSteerPrompt()).toBe(false);
 
-        currentPermissionMode = 'read-only';
         releaseExplicitList!([
           { id: 'perm_explicit_keep', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a.txt'], always: [], metadata: {} },
         ]);
@@ -16817,6 +16816,39 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.permissionReply).toHaveBeenNthCalledWith(5, { requestId: 'perm_explicit_keep', reply: 'once' });
         expect(handleToolCallSpy.mock.calls.length).toBe(handleToolCallCountBeforeExplicitRetry);
         expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_explicit_keep');
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // 3b. If the user tightens the session to `read-only` while an earlier explicit approval has not
+        //     yet reached OpenCode, recovery honors the stricter current mode and sends `reject`.
+        let releaseExplicitTightenList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        client.permissionReply
+          .mockResolvedValueOnce(false)
+          .mockResolvedValueOnce(true);
+        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseExplicitTightenList = resolve;
+        }));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_explicit_tighten');
+        const handleToolCallCountBeforeTightenRetry = handleToolCallSpy.mock.calls.length;
+        await respondToPermission({ id: 'perm_explicit_tighten', approved: true, decision: 'approved' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(6);
+        await expect.poll(() => typeof releaseExplicitTightenList).toBe('function');
+        expect(client.permissionReply).toHaveBeenNthCalledWith(6, { requestId: 'perm_explicit_tighten', reply: 'once' });
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        currentPermissionMode = 'read-only';
+        releaseExplicitTightenList!([
+          { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(7);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_explicit_tighten', reply: 'reject' });
+        expect(handleToolCallSpy.mock.calls.length).toBe(handleToolCallCountBeforeTightenRetry);
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
         // 4. A pending request auto-approved by switching mode to `yolo` must NOT bypass revalidation via
@@ -16842,9 +16874,9 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         // Switching handler mode to `yolo` auto-resolves the pending request (policy-derived, NOT explicit RPC).
         currentPermissionMode = 'yolo';
         permissionHandler.setPermissionMode('yolo');
-        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(6);
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(8);
         await expect.poll(() => typeof releaseModeSwitchList).toBe('function');
-        expect(client.permissionReply).toHaveBeenNthCalledWith(6, { requestId: 'perm_mode_switch_reval', reply: 'once' });
+        expect(client.permissionReply).toHaveBeenNthCalledWith(8, { requestId: 'perm_mode_switch_reval', reply: 'once' });
         expect(runtime.canSteerPrompt()).toBe(false);
 
         // Switch back to `default` before inventory refresh resolves; retry MUST re-prompt the user!
@@ -16854,10 +16886,10 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/b.txt'], always: [], metadata: {} },
         ]);
         await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_mode_switch_reval');
-        expect(client.permissionReply.mock.calls.length).toBe(6);
+        expect(client.permissionReply.mock.calls.length).toBe(8);
         await respondToPermission({ id: 'perm_mode_switch_reval', approved: false, decision: 'denied' });
-        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(7);
-        expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_mode_switch_reval', reply: 'reject' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(9);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(9, { requestId: 'perm_mode_switch_reval', reply: 'reject' });
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
       } finally {
         await runtime.cancel().catch(() => {});
@@ -16869,7 +16901,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     }
   });
 
-  it('guards turnAwaitingUserResponseCount decrements against stale permission and question waits from prior turns', async () => {
+  it('guards turnAwaitingUserResponseCount increments and decrements against stale permission and question waits from prior turns', async () => {
     const restoreEnv = withEnvForTest({
       HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
       HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
@@ -16877,20 +16909,28 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     vi.useFakeTimers();
     vi.setSystemTime(new Date(0));
     const client = createFakeClient();
-    const session = createFakeSession();
-    const pendingDecisions = new Map<string, (result: { decision: 'approved' | 'denied'; answers?: Record<string, string> }) => void>();
-    const permissionHandler = {
-      handleToolCall: vi.fn((toolCallId: string) => new Promise((resolve) => {
-        pendingDecisions.set(toolCallId, resolve as (result: { decision: 'approved' | 'denied'; answers?: Record<string, string> }) => void);
-      })),
-      cancelPendingRequest: vi.fn(),
-    };
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({
+      overrides: {
+        sessionId: session.sessionId,
+        getAgentStateSnapshot: () => agentState,
+        updateAgentState: async (updater) => {
+          agentState = updater(agentState);
+        },
+        updateAgentStateRequestSettlement: async (updater) => {
+          agentState = updater(agentState);
+        },
+      },
+    });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const respondToPermission = (payload: unknown) => permissionSession.rpcHandlerManager.invokeLocal('permission', payload);
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
       session,
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
-      permissionHandler: permissionHandler as unknown as ProviderEnforcedPermissionHandler,
+      permissionHandler,
       getPermissionMode: () => 'default',
       onThinkingChange: vi.fn(),
     }, {
@@ -16910,7 +16950,12 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await flushTranscriptCommitMicrotasks();
         expect(client.sessionPromptAsync).toHaveBeenCalledTimes(1);
 
-        // Emit both a permission and a question in Turn 1; both stay pending in handleToolCall.
+        // Emit a permission, a question, and a bridge-lookup permission in Turn 1.
+        // The first two enter the real permission handler; the third pauses in resolvePermissionAskedToolBridge.
+        let releaseBridgeLookup: ((rows: unknown[]) => void) | null = null;
+        client.sessionMessagesList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseBridgeLookup = resolve;
+        }));
         await client.__emit({
           directory: '/tmp',
           payload: {
@@ -16929,13 +16974,29 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
             },
           },
         });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: {
+              id: 'perm_turn1_bridge',
+              sessionID: 'ses_1',
+              permission: 'edit',
+              patterns: ['/tmp/bridge.txt'],
+              always: [],
+              metadata: {},
+              tool: { messageID: 'msg_bridge_1', callID: 'call_bridge_1' },
+            },
+          },
+        });
         await flushTranscriptCommitMicrotasks();
-        expect(pendingDecisions.has('perm_turn1_stale')).toBe(true);
-        expect(pendingDecisions.has('q_turn1_stale')).toBe(true);
+        expect(Object.keys(agentState.requests ?? {})).toContain('perm_turn1_stale');
+        expect(Object.keys(agentState.requests ?? {})).toContain('q_turn1_stale');
+        expect(typeof releaseBridgeLookup).toBe('function');
         expect(runtime.canSteerPrompt()).toBe(false);
 
         // Cancel Turn 1 (resets turnAwaitingUserResponseCount to 0 and advances turnAwaitingUserResponseEpoch)
-        // and start Turn 2 while Turn 1's handleToolCall promises are still unresolved.
+        // and start Turn 2 while Turn 1's requests are still unresolved.
         await runtime.cancel();
         await turn1Promise.catch(() => undefined);
         turn1Promise = null;
@@ -16950,6 +17011,14 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.sessionPromptAsync).toHaveBeenCalledTimes(2);
         expect(runtime.canSteerPrompt()).toBe(true);
 
+        // Unblock Turn 1's stale bridge lookup during Turn 2: it MUST bail out without incrementing
+        // Turn 2's wait count or creating a prompt in agentState.requests.
+        releaseBridgeLookup!([]);
+        await flushTranscriptCommitMicrotasks();
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_turn1_bridge');
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('call_bridge_1');
+        expect(runtime.canSteerPrompt()).toBe(true);
+
         // Turn 2 enters its own user wait (`turnAwaitingUserResponseCount === 1`).
         await client.__emit({
           directory: '/tmp',
@@ -16959,14 +17028,14 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           },
         });
         await flushTranscriptCommitMicrotasks();
-        expect(pendingDecisions.has('perm_turn2_live')).toBe(true);
+        expect(Object.keys(agentState.requests ?? {})).toContain('perm_turn2_live');
         expect(runtime.canSteerPrompt()).toBe(false);
 
-        // Settle Turn 1's stale permission and question waits; their `finally` blocks MUST NOT
-        // decrement Turn 2's wait counter. Advancing well past the 10s inactivity timeout must
+        // Answer Turn 1's stale permission and question through the real RPC boundary; their `finally` blocks
+        // MUST NOT decrement Turn 2's wait counter. Advancing well past the 10s inactivity timeout must
         // keep Turn 2 alive (deadlock guard still sees turnAwaitingUserResponseCount === 1).
-        pendingDecisions.get('perm_turn1_stale')?.({ decision: 'denied' });
-        pendingDecisions.get('q_turn1_stale')?.({ decision: 'denied' });
+        await respondToPermission({ id: 'perm_turn1_stale', approved: false, decision: 'denied' });
+        await respondToPermission({ id: 'q_turn1_stale', approved: false, decision: 'denied' });
         await flushTranscriptCommitMicrotasks();
         expect(client.permissionReply).toHaveBeenCalledTimes(1);
         expect(client.questionReject).toHaveBeenCalledTimes(1);
@@ -16976,9 +17045,9 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.sessionAbort).toHaveBeenCalledTimes(abortCallsAfterTurn1Cancel);
         expect(runtime.canSteerPrompt()).toBe(false);
 
-        // Resolving Turn 2's live permission decrements Turn 2's wait count to 0, reopens steering,
-        // and allows the deadlock guard to resume normally after inactivity.
-        pendingDecisions.get('perm_turn2_live')?.({ decision: 'approved' });
+        // Answering Turn 2's live permission through the real RPC boundary decrements Turn 2's wait count
+        // to 0, reopens steering, and allows the deadlock guard to resume normally after inactivity.
+        await respondToPermission({ id: 'perm_turn2_live', approved: true, decision: 'approved' });
         await flushTranscriptCommitMicrotasks();
         expect(client.permissionReply).toHaveBeenCalledTimes(2);
         expect(runtime.canSteerPrompt()).toBe(true);

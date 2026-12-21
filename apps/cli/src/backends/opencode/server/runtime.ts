@@ -4533,18 +4533,6 @@ export function createOpenCodeServerRuntime(params: {
         pendingPermissionRepliesByKey?.delete(replyKey);
       }
     };
-    const existingReply = pendingRepliesForOwningTurn.get(replyKey);
-    if (existingReply) {
-      const c = await ensureClient();
-      if (!permissionIsStillCurrent()) return;
-      assertProviderRequestReplyAcknowledged(
-        await c.permissionReply({ requestId: req.id, reply: existingReply }),
-        'permissionReply',
-        req.id,
-      );
-      clearPendingPermissionReply();
-      return;
-    }
     const sendRecordedPermissionReply = async (
       clientToUse: OpenCodeServerRuntimeClient,
       reply: 'once' | 'reject',
@@ -4558,15 +4546,36 @@ export function createOpenCodeServerRuntime(params: {
       clearPendingPermissionReply();
     };
     const isParentRequest = req.sessionID === sessionId;
+    const requestParentEpoch = parentRequestEpoch;
+    const awaitingUserResponseEpoch = isParentRequest ? turnAwaitingUserResponseEpoch : null;
+    const parentRequestStillCurrent = (): boolean => (
+      !isParentRequest
+      || (
+        req.sessionID === sessionId
+        && parentRequestEpoch === requestParentEpoch
+        && turnAwaitingUserResponseEpoch === awaitingUserResponseEpoch
+      )
+    );
+    const existingReply = pendingRepliesForOwningTurn.get(replyKey);
+    if (existingReply) {
+      const c = await ensureClient();
+      if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
+      const currentMode = params.getPermissionMode?.() ?? 'default';
+      const effectiveReply = existingReply === 'once' && (currentMode === 'read-only' || currentMode === 'plan')
+        ? 'reject'
+        : existingReply;
+      await sendRecordedPermissionReply(c, effectiveReply);
+      return;
+    }
     if (isParentRequest) {
       setThinking(false);
       clearIdleSignalState();
       if (turnPromptActive) markTurnActivity();
     }
 
-    const mode = params.getPermissionMode?.() ?? 'default';
     const c = await ensureClient();
-    if (!permissionIsStillCurrent()) return;
+    if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
+    const mode = params.getPermissionMode?.() ?? 'default';
     // Mirror Happier permission mode semantics for provider-native permission prompts.
     if (mode === 'read-only' || mode === 'plan') {
       await sendRecordedPermissionReply(c, 'reject');
@@ -4588,9 +4597,8 @@ export function createOpenCodeServerRuntime(params: {
     let resolvedLocalRequestId: string | null = null;
     try {
       const resolved = await resolvePermissionAskedToolBridge(req);
-      if (!permissionIsStillCurrent()) return;
+      if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
       resolvedLocalRequestId = resolved.localRequestId;
-      const awaitingUserResponseEpoch = isParentRequest ? turnAwaitingUserResponseEpoch : null;
       if (isParentRequest) {
         turnAwaitingUserResponseCount += 1;
         syncInFlightSteerState();
@@ -4647,6 +4655,11 @@ export function createOpenCodeServerRuntime(params: {
       || decision.decision === 'approved'
       || decision.decision === 'approved_execpolicy_amendment'
     ) {
+      const currentMode = params.getPermissionMode?.() ?? 'default';
+      if (currentMode === 'read-only' || currentMode === 'plan') {
+        await sendRecordedPermissionReply(c, 'reject');
+        return;
+      }
       // Happier owns "always allow" persistence and scope. Always reply "once" to OpenCode so
       // vendor-side approvals never leak across sessions via a shared server process.
       // Only cache explicit user approvals on this exact request; policy/allowlist/mode-derived
@@ -4654,11 +4667,6 @@ export function createOpenCodeServerRuntime(params: {
       if (decisionWasExplicit) {
         await sendRecordedPermissionReply(c, 'once');
       } else {
-        const currentMode = params.getPermissionMode?.() ?? 'default';
-        if (currentMode === 'read-only' || currentMode === 'plan') {
-          await sendRecordedPermissionReply(c, 'reject');
-          return;
-        }
         assertProviderRequestReplyAcknowledged(
           await c.permissionReply({ requestId: req.id, reply: 'once' }),
           'permissionReply',
