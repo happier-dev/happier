@@ -32,6 +32,7 @@ import {
     CommunityIndexReportsV1Schema,
     CommunityIndexRestrictedV1Schema,
     CommunityIndexSlugParamsV1Schema,
+    CommunityIndexSlugV1Schema,
     CommunityIndexRepublishInputV1Schema,
     CommunityIndexVersionParamsV1Schema,
     HappierCatalogV1Schema,
@@ -141,8 +142,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
     app.delete(listing, { ...publisher, schema: { params } }, async (request, reply) =>
         sendResult(reply, await deleteCommunityIndexListing(request.userId, request.params.slug)));
-    app.get(`${root}/mine`, { ...publisher, schema: { response: { 200: CommunityIndexMineV1Schema } } }, async (request, reply) =>
-        reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId)));
+    app.get(`${root}/mine`, { ...publisher, schema: {
+        querystring: z.object({ slug: z.optional(CommunityIndexSlugV1Schema) }),
+        response: { 200: CommunityIndexMineV1Schema },
+    } }, async (request, reply) =>
+        reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId, request.query.slug)));
     app.get(COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, { ...publisher, schema: {
         querystring: CommunityIndexPublisherPreviewQueryV1Schema,
         response: { 200: CommunityIndexPublisherPreviewV1Schema, 404: CommunityIndexActionErrorV1Schema },

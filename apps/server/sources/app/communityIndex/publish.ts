@@ -316,10 +316,10 @@ export async function deleteCommunityIndexListing(accountId: string, slug: strin
     });
 }
 
-export async function readOwnedCommunityIndexListings(accountId: string) {
+export async function readOwnedCommunityIndexListings(accountId: string, slug?: string) {
     return inReadSnapshot(async tx => {
         const listings = await tx.communityIndexListing.findMany({
-            where: { publisherAccountId: accountId },
+            where: { publisherAccountId: accountId, ...(slug === undefined ? {} : { slug }) },
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
             select: {
                 id: true, slug: true, kind: true, status: true, restrictionReason: true, title: true, summary: true,

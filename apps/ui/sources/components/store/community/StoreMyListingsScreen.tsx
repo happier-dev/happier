@@ -162,6 +162,7 @@ const NO_DESTINATIONS: readonly StorePublishDestination[] = [];
 
 type ListingsState = Readonly<{
   destinations: readonly StorePublishDestination[];
+  slug: string | null;
   listings: readonly OwnedListing[] | null;
   failure: CommunityIndexPublisherFailure | null;
   loading: boolean;
@@ -172,7 +173,7 @@ function listingKey({ destination, listing }: OwnedListing): string {
 }
 
 /** Read once per destination on open. Mutations patch the addressed listing in the held results. */
-function useMyListings(destinations: readonly StorePublishDestination[]) {
+function useMyListings(destinations: readonly StorePublishDestination[], slug: string | null) {
   const [state, setState] = React.useState<ListingsState>();
   const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
   React.useEffect(() => {
@@ -180,12 +181,13 @@ function useMyListings(destinations: readonly StorePublishDestination[]) {
     const request = new AbortController();
     setState(current => ({
       destinations,
-      listings: current?.destinations === destinations ? current.listings : null,
+      slug,
+      listings: current?.destinations === destinations && current.slug === slug ? current.listings : null,
       failure: null,
       loading: true,
     }));
     void Promise.all(destinations.map(async destination => ({
-      destination, result: await readMyCommunityListings(destination, request.signal),
+      destination, result: await readMyCommunityListings(destination, { slug, signal: request.signal }),
     }))).then(results => {
       if (request.signal.aborted) return;
       setState(current => {
@@ -195,6 +197,7 @@ function useMyListings(destinations: readonly StorePublishDestination[]) {
         const failure = results.find(({ result }) => !result.ok)?.result;
         return {
           destinations,
+          slug,
           listings: listings.length > 0 || results.some(({ result }) => result.ok) ? listings : null,
           failure: failure && !failure.ok ? failure : null,
           loading: false,
@@ -202,15 +205,15 @@ function useMyListings(destinations: readonly StorePublishDestination[]) {
       });
     });
     return () => request.abort();
-  }, [attempt, destinations]);
+  }, [attempt, destinations, slug]);
   const patch = React.useCallback((entry: OwnedListing, change: (listing: MyListing) => MyListing) => {
     const key = listingKey(entry);
-    setState(current => current?.destinations === destinations ? {
+    setState(current => current?.destinations === destinations && current.slug === slug ? {
       ...current,
       listings: current.listings?.map(row => listingKey(row) === key ? { ...row, listing: change(row.listing) } : row) ?? null,
     } : current);
-  }, [destinations]);
-  const held = state?.destinations === destinations ? state : null;
+  }, [destinations, slug]);
+  const held = state?.destinations === destinations && state.slug === slug ? state : null;
   return { listings: held?.listings ?? null, failure: held?.failure ?? null, loading: held?.loading ?? destinations.length > 0, reload: retry, patch };
 }
 
@@ -226,7 +229,7 @@ export function StoreMyListingsScreen(
       ? destinations
       : destinations.filter(destination => destination.id === props.destinationId);
   }, [destinations, loading, props.destinationId]);
-  const mine = useMyListings(requested);
+  const mine = useMyListings(requested, props.slug);
   const router = useRouter();
   const go = React.useCallback(
     (href: string) => {

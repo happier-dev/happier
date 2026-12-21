@@ -378,16 +378,20 @@ describe('Store → My listings', () => {
         { kind: 'web', file: new File([new Uint8Array(secondImage)], 'cover.png', { type: 'image/png' }) },
       ]);
       await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
-        const created = await app.inject({
-          method: 'POST', url: '/v1/community-index/listings', headers,
-          payload: { slug: 'warm-paper', kind: 'asset', version: '5', title: 'Warm Paper', summary: 'Paper stickers',
-            markdownDescription: '', tags: [], category: null, license: 'CC0-1.0', publisherByline: 'Publisher',
-            galleryMedia: [{ key: first, mediaType: 'image/png', contentBase64: firstImage.toString('base64') }],
-            galleryKeys: [first], cover: first,
-            payload: { kind: 'asset', version: '5', itemType: 'sticker', items: [{ id: 'wave', label: 'Wave',
-              mediaType: 'image/png', contentBase64: firstImage.toString('base64') }] } },
-        });
-        expect(created.statusCode, created.body).toBe(201);
+        const publication = { kind: 'asset', version: '5', summary: 'Paper stickers',
+          markdownDescription: '', tags: [], category: null, license: 'CC0-1.0', publisherByline: 'Publisher',
+          galleryMedia: [{ key: first, mediaType: 'image/png', contentBase64: firstImage.toString('base64') }],
+          galleryKeys: [first], cover: first,
+          payload: { kind: 'asset', version: '5', itemType: 'sticker', items: [{ id: 'wave', label: 'Wave',
+            mediaType: 'image/png', contentBase64: firstImage.toString('base64') }] } };
+        for (const [slug, title] of [['warm-paper', 'Warm Paper'], ['unrelated-listing', 'Unrelated listing']]) {
+          const created = await app.inject({
+            method: 'POST', url: '/v1/community-index/listings', headers, payload: { ...publication, slug, title },
+          });
+          expect(created.statusCode, created.body).toBe(201);
+        }
+
+        const collections: string[][] = [];
 
         // Route only the Index's transport to real Fastify and SQLite. The suite's real Action and App state still own Save.
         const index = async (request: ServedHomeRequest): Promise<Response> => {
@@ -397,6 +401,9 @@ describe('Store → My listings', () => {
           const response = await app.inject(request.method === 'GET' ? { method: 'GET', url, headers }
             : { method: 'PATCH', url, headers: { ...headers, 'content-type': 'application/json' },
               payload: JSON.stringify(request.body) });
+          if (request.method === 'GET' && request.path === '/v1/community-index/mine' && response.statusCode === 200) {
+            collections.push(response.json<{ listings: { slug: string }[] }>().listings.map(listing => listing.slug));
+          }
           return new Response(response.body, {
             status: response.statusCode, headers: { 'content-type': 'application/json' },
           });
@@ -431,6 +438,7 @@ describe('Store → My listings', () => {
           expect(image.statusCode, image.body).toBe(200);
           expect(image.headers['content-type']).toBe('image/png');
           expect(image.rawPayload).toEqual(secondImage);
+          expect(collections).toEqual([['warm-paper'], ['warm-paper']]);
         } finally {
           await reopened.unmount();
           await disposeServedHome();

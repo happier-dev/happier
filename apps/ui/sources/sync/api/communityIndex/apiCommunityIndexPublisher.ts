@@ -167,8 +167,17 @@ async function readPublisherEndpoint<T>(
   }
 }
 
-export function readMyCommunityListings(destination: StorePublishDestination, signal?: AbortSignal) {
-  return readPublisherEndpoint(destination, `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`, CommunityIndexMineV1Schema, signal);
+export function readMyCommunityListings(
+  destination: StorePublishDestination,
+  { slug, signal }: Readonly<{ slug?: string | null; signal?: AbortSignal }> = {},
+) {
+  const path = `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`;
+  return readPublisherEndpoint(
+    destination,
+    slug == null ? path : `${path}?slug=${encodeURIComponent(slug)}`,
+    CommunityIndexMineV1Schema,
+    signal,
+  );
 }
 
 export async function readCommunityIndexPublisherPreview(destination: StorePublishDestination, slug: string | undefined, signal: AbortSignal) {
