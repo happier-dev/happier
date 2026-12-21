@@ -9,6 +9,7 @@ const {
   TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TriageReadTaskOriginReviewResultV1Schema,
 } = await fromRepo('packages/plugins/triage/src/actions/taskReviewProtocol.ts');
 const title = 'Fix the two selected regressions';
+const findingCount = '2 findings · decisions stay on the Review';
 const findings = [
   { title: 'Validate the subtotal', filePath: 'README.md', startLine: 1 },
   { title: 'Report the unsupported quantity', filePath: 'src/file-00.txt', startLine: 2 },
@@ -41,9 +42,13 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
     const createTask = visible(page, 'review-detail:bulk:create-task');
     if (!await createTask.isVisible()) await bar.getByRole('button', { name: /more actions/i }).click();
     await createTask.click();
+    const draftTitle = visible(page, 'triage-task-draft-title');
+    await expect(draftTitle).toBeVisible();
     await expect(page.getByRole('button', { name: 'From Review', exact: true })).toBeVisible();
-    await visible(page, 'triage-task-draft-title').fill(title);
+    await expect(page.getByText(findingCount, { exact: true })).toBeVisible();
+    await draftTitle.fill(title);
     await page.getByRole('button', { name: 'Create task', exact: true }).click();
+    await expect(draftTitle).toBeHidden();
     await expect(page.getByRole('button', { name: 'From Review', exact: true })).toBeVisible();
   });
 
@@ -63,7 +68,7 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
     await open(page, '/plugins/happier.triage/tasks/tasks,mine');
     const row = visible(page, 'triage-shell-list-region').getByText(title, { exact: true });
     await row.click();
-    await expect(page.getByText('2 findings · decisions stay on the Review', { exact: true })).toBeVisible();
+    await expect(page.getByText(findingCount, { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'From Review', exact: true }).click();
     await page.waitForURL(url => url.pathname.includes(reviewId));
     await expect(visible(page, `review-finding:${items[0].id}`)).toBeVisible();
