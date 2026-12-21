@@ -263,6 +263,8 @@ export type DropdownMenuProps = Readonly<{
     /** When true, shows a search field and enables keyboard navigation on web. */
     search?: boolean;
     searchPlaceholder?: string;
+    /** The key that opens this menu, shown in its empty search field where there is a hardware keyboard. */
+    searchShortcut?: string;
     /** Optional directory-owned query; ordinary menus retain their local search. */
     searchControl?: Parameters<typeof useSelectableMenu>[0]['searchControl'];
     /** What an empty menu says: a sentence, or a composed empty state; `null` draws nothing. */
@@ -1102,6 +1104,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 value={searchQuery}
                 onChangeText={handleSearchChange}
                 placeholder={props.searchPlaceholder ?? t('common.search')}
+                trailing={props.searchShortcut && hasHardwareKeyboard && searchQuery.length === 0
+                    ? <KeyHint label={props.searchShortcut} /> : undefined}
                 onKeyPress={handleKeyDown}
             />
         </View>

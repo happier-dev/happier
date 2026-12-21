@@ -22755,6 +22755,7 @@ settingsSession: {
      recent: "Letzte Sitzungen und Bots",
      newOnThisScreen: "Neuer Nebenchat auf diesem Bildschirm",
      allSessions: "Alle Sitzungen",
+     here: "Hier",
      agentHistory: ({ count }: { count: number }) => `Agent-Verlauf · ${count}`,
      new: "Neuer Nebenchat",
      unavailable: "Diese Sitzung lässt sich im Nebenchat nicht öffnen.",

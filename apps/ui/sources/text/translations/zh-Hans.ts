@@ -22269,6 +22269,7 @@ settingsSession: {
      recent: "最近的会话和机器人",
      newOnThisScreen: "在此屏幕新建侧边聊天",
      allSessions: "所有会话",
+     here: "此处",
      agentHistory: ({ count }: { count: number }) => `智能体历史 · ${count}`,
      new: "新建侧边聊天",
      unavailable: "无法在侧边聊天中打开此会话。",

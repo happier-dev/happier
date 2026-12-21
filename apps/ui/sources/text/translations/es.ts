@@ -22648,6 +22648,7 @@ settingsSession: {
      recent: "Sesiones y bots recientes",
      newOnThisScreen: "Nuevo chat lateral en esta pantalla",
      allSessions: "Todas las sesiones",
+     here: "Aquí",
      agentHistory: ({ count }: { count: number }) => `Historial del agente · ${count}`,
      new: "Nuevo chat lateral",
      unavailable: "Esta sesión no se puede abrir en el chat lateral.",

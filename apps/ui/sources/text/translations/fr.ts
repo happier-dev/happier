@@ -22523,6 +22523,7 @@ settingsSession: {
      recent: "Sessions et bots récents",
      newOnThisScreen: "Nouvelle discussion latérale sur cet écran",
      allSessions: "Toutes les sessions",
+     here: "Ici",
      agentHistory: ({ count }: { count: number }) => `Historique de l’agent · ${count}`,
      new: "Nouvelle discussion latérale",
      unavailable: "Cette session ne peut pas être ouverte dans une discussion latérale.",

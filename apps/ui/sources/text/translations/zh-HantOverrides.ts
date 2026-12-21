@@ -16877,6 +16877,7 @@ settingsSession: {
     recent: "最近的工作階段和機器人",
     newOnThisScreen: "在此畫面新增側邊聊天",
     allSessions: "所有工作階段",
+    here: "此處",
     agentHistory: ({ count }: { count: number }) => `代理歷史 · ${count}`,
     new: "新增側邊聊天",
     unavailable: "無法在側邊聊天中開啟此工作階段。",

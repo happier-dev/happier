@@ -265,8 +265,7 @@ it('finds a chat by name among its grouped rows and keeps New and All Sessions i
         await type('launch');
         expect(ids()).toContain('side-chat-switcher-active-launch');
         expect(ids()).not.toContain('side-chat-switcher-recent-notes');
-        expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-open-session', 'side-chat-switcher-open-bot']));
-        // Nothing listed matches: the pickers that search every Session and Bot remain the way on.
+        // Nothing listed matches: the footer stays, and All Sessions leads to every Session.
         await type('zzz');
         expect(ids().filter(id => id?.includes('-active-') || (id?.includes('-recent-') && !id.includes('-recent-more')))).toEqual([]);
         expect(ids()).toEqual(expect.arrayContaining(['side-chat-switcher-all-sessions']));

@@ -154,6 +154,9 @@ it('lists recent Sessions and Bots inline from the Session pages, searches them 
     expect(node('active-active-chat')).not.toBeNull();
     expect(node('recent-active-chat')).toBeNull();
     expect(document.body.textContent).toContain(t('sideChat.recent'));
+    // A Bot shows its face; an ordinary Session its Agent mark.
+    expect(node('recent-reviewer-face')).not.toBeNull();
+    expect(node('recent-drafts-face')).toBeNull();
 
     // A Session on a later page: search keeps More in reach, and the next page brings the match in.
     await type('release notes');

@@ -22607,6 +22607,7 @@ settingsSession: {
      recent: "Недавние сессии и боты",
      newOnThisScreen: "Новый боковой чат на этом экране",
      allSessions: "Все сессии",
+     here: "Здесь",
      agentHistory: ({ count }: { count: number }) => `История агента · ${count}`,
      new: "Новый боковой чат",
      unavailable: "Эту сессию нельзя открыть в боковом чате.",

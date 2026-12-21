@@ -4,19 +4,26 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { useOpenAppSection } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { BOTS_ROSTER_WIDTH_PX } from '@/components/sessions/bots/BotsPopoverContent';
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
+import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { projectSessionSelectionRows } from '@/components/sessions/selection/projectSessionSelectionRows';
 import { createOpenSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
-import { readRowStatusLine } from '@/components/sessions/selection/SessionSelectionList';
 import { isReadableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
 import { usePagedSessionSelectionRows } from '@/components/sessions/selection/usePagedSessionSelectionRows';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useSessionListRowViewModelInput } from '@/components/sessions/shell/row/useSessionListRowViewModelInput';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { Text } from '@/components/ui/text/Text';
+import { workStatusUnreadInk } from '@/components/work/status/workStatusTreatment';
+import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
@@ -43,8 +50,10 @@ export type SideChatSwitcherProps = Readonly<{
     recordScope?: ServerAccountScope | null;
 }>;
 
-const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }: Readonly<{
+const SwitcherRow = React.memo(function SwitcherRow({ address, here, action, render }: Readonly<{
     address: SideChatTarget;
+    /** A chat about this record that is already open on this screen. */
+    here: boolean;
     action: SelectableMenuItem;
     render: (action: SelectableMenuItem) => React.ReactNode;
 }>) {
@@ -53,19 +62,34 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }:
     const { session } = useSessionListRowViewModelInput(
         React.useMemo(() => ({ type: 'session' as const, serverId: address.serverId, sessionId: address.sessionId }), [address.serverId, address.sessionId]), gate);
     if (session && !isReadableSessionSelectionCandidate(session)) return null;
-    // The same row facts and one-line status the Session pickers draw (`SessionSelectionList` inline rows).
     const row = session ? projectSessionSelectionRows([{ ...session, serverId: address.serverId }])[0] : undefined;
+    const botFace = session ? readSessionBotFaceFacts(session, address.serverId) : null;
+    const speaks = row !== undefined && (row.working || row.statusTone !== 'neutral');
+    const unread = session !== null && hasSessionListUnreadAttention({
+        hasUnreadMessages: session.hasUnreadMessages === true, personalAttentionReason: session.viewer?.attention.primary,
+    });
+    // One slot, one fact: work in progress, else unread news, else where it is open, else its age. The age moves to
+    // the meta line whenever the slot says something else.
+    const slot = !row ? null : row.working ? 'working' : unread ? 'unread' : here ? 'here' : 'age';
+    const status = !row ? '' : speaks ? row.statusText : slot === 'age' ? '' : row.activityLabel;
     return render({
         ...action,
         title: session ? getSessionName(session, address.serverId, { snapshotOnly: true }) : t('session.untitled'),
-        subtitle: row ? [readRowStatusLine(row), row.place].filter(Boolean).join(' · ') : undefined,
-        left: session ? <SessionAgentCatalogIdentityIcon
+        subtitle: row ? [row.place, status].filter(Boolean).join(' · ') : undefined,
+        left: botFace ? <SessionBotFace facts={botFace} size={20} testID={`${action.testID}-face`}
+            mood={row?.working ? 'working' : row?.statusTone === 'attention' ? 'needsYou' : undefined} /> : session ? <SessionAgentCatalogIdentityIcon
             agentId={readSessionRowPresentationAgentId(session) ?? ''}
             machineId={session.metadata?.machineId ?? null}
             serverId={address.serverId}
             size={18}
             color={theme.colors.text.secondary}
         /> : <Icon name="chat-circle" size={18} color={theme.colors.text.secondary} />,
+        right: slot === 'working' ? <ActivitySpinner size={12} color={theme.colors.text.secondary} />
+            : slot === 'unread' ? <StatusDot size={6} color={workStatusUnreadInk(theme.colors)} testID={`${action.testID}-unread`} />
+            : slot === 'here' || (slot === 'age' && row?.activityLabel) ? <Text variant="meta" numberOfLines={1}
+                style={{ color: theme.colors.text.secondary }} testID={`${action.testID}-${slot}`}>
+                {slot === 'here' ? t('sideChat.here') : row?.activityLabel}
+            </Text> : undefined,
     });
 });
 
@@ -95,6 +119,8 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     const color = theme.colors.text.secondary;
     const isRecordingVisible = useSessionRecordingVisibility();
     const openSection = useOpenAppSection();
+    const shortcut = useKeyboardShortcutLabel('sideChat.switcher.open');
+    const activeKeys = React.useMemo(() => new Set(active.map(sessionAddressKey)), [active]);
     const readPage = React.useMemo(() => createOpenSessionPageReader(serverId), [serverId]);
     const sessionPages = usePagedSessionSelectionRows(readPage);
     const pagedRecents = React.useMemo(() => sessionPages.rows.map(row => row.address), [sessionPages.rows]);
@@ -164,8 +190,9 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         recordCategory, sessionPages.nextCursor, sessionPages.status]);
     const renderItem = React.useCallback((item: SelectableMenuItem, render: (item: SelectableMenuItem) => React.ReactNode) => {
         const target = entries.get(item.id);
-        return target ? <SwitcherRow address={target.address} action={item} render={render} /> : render(item);
-    }, [entries]);
+        return target ? <SwitcherRow address={target.address}
+            here={target.record !== undefined && activeKeys.has(sessionAddressKey(target.address))} action={item} render={render} /> : render(item);
+    }, [activeKeys, entries]);
     const handleSelect = React.useCallback((id: string) => {
         const target = entries.get(id);
         if (target) { void choose(target.address, target.record); return; }
@@ -199,6 +226,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         popoverSheetHeightFraction={SIDE_CHAT_SHEET_LARGE}
         search
         searchPlaceholder={t('sideChat.findSessionOrBot')}
+        searchShortcut={shortcut}
         matchTriggerWidth={false}
         maxWidthCap={BOTS_ROSTER_WIDTH_PX}
         placement="bottom"

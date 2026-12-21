@@ -22562,6 +22562,7 @@ settingsSession: {
      recent: "最近のセッションとボット",
      newOnThisScreen: "この画面で新しいサイドチャット",
      allSessions: "すべてのセッション",
+     here: "ここ",
      agentHistory: ({ count }: { count: number }) => `エージェントの履歴 · ${count}`,
      new: "新しいサイドチャット",
      unavailable: "このセッションはサイドチャットで開けません。",

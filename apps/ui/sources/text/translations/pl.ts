@@ -22478,6 +22478,7 @@ settingsSession: {
      recent: "Ostatnie sesje i boty",
      newOnThisScreen: "Nowy czat boczny na tym ekranie",
      allSessions: "Wszystkie sesje",
+     here: "Tutaj",
      agentHistory: ({ count }: { count: number }) => `Historia agenta · ${count}`,
      new: "Nowy czat boczny",
      unavailable: "Tej sesji nie można otworzyć w czacie bocznym.",

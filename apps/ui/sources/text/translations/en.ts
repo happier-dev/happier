@@ -394,6 +394,7 @@ const enSideChat = {
   recent: "Recent Sessions & Bots",
   newOnThisScreen: "New side chat on this screen",
   allSessions: "All Sessions",
+  here: "Here",
   agentHistory: ({ count }: { count: number }) => `Agent history · ${count}`,
   new: "New Side Chat",
   unavailable: "This Session can’t be opened in Side Chat.",
