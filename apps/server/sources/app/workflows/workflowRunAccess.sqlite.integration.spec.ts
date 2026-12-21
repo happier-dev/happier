@@ -403,6 +403,63 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
     });
 
+    it('projects skipped and failed pre-execution Events without reporting unreadable Run history', async () => {
+        const f = await fixture();
+        const now = new Date();
+        const automation = await db.automation.create({ data: {
+            accountId: f.owner.id, name: 'Scheduled Workflow', targetType: null, templateCiphertext: '{}',
+        } });
+        const outcomes = [
+            { id: crypto.randomUUID(), state: 'skipped', errorCode: 'overlap_coalesced' },
+            { id: crypto.randomUUID(), state: 'failed', errorCode: 'invalid_input' },
+        ] as const;
+        await db.automationRun.update({ where: { id: f.runId }, data: { state: 'failed', startedAt: now, finishedAt: now } });
+        for (const outcome of outcomes) {
+            await db.automationRun.create({ data: {
+                ...outcome, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
+                causeKind: 'manual', causeOccurredAt: now, workflowCustodyState: 'settled',
+                scheduledAt: now, dueAt: now, finishedAt: now,
+                assignments: { create: { machineId: f.machine.id, priority: 0 } },
+            } });
+        }
+        const unreadableRunId = crypto.randomUUID();
+        await db.automationRun.create({ data: {
+            id: unreadableRunId, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
+            causeKind: 'manual', causeOccurredAt: now, state: 'failed', workflowCustodyState: 'settled',
+            scheduledAt: now, dueAt: now, finishedAt: now, workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope,
+            assignments: { create: { machineId: f.machine.id, priority: 0 } },
+        } });
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const read = (accountId: string) => {
+                const owner = createWorkflowAccountRunActionOwner({
+                    resolveAccountId: async () => accountId,
+                    storage: { execute: async operation => {
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                            headers: { 'x-test-user-id': accountId }, payload: operation });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return response.json();
+                    } },
+                    definitions: { get: async () => { throw new Error('Events do not read mutable definitions'); } },
+                    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+                    resolveRunReportPolicy: async () => ({ preset: 'important' }),
+                    normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+                    randomBytes: () => { throw new Error('Plain reads stay keyless'); },
+                });
+                return owner.execute({ actionId: 'workflow.run.list', input: { projection: 'activity' }, context: {} });
+            };
+            const page = WorkflowRunListResultV1Schema.parse(await read(f.owner.id));
+            expect(page.runs).toEqual(expect.arrayContaining(outcomes.map(outcome => expect.objectContaining(outcome))));
+            for (const { id } of outcomes) {
+                expect(page.metadataByRunId[id]).toBeUndefined();
+                expect(page.callerAccessByRunId?.[id]).toBeDefined();
+            }
+            expect(page.metadataByRunId[f.runId]).toMatchObject({ kind: 'available' });
+            expect(page.metadataByRunId[unreadableRunId]).toEqual({ kind: 'unavailable', reason: 'content_unavailable' });
+            const shared = WorkflowRunListResultV1Schema.parse(await read(f.viewer.id));
+            expect(shared.runs.map(run => run.id)).toEqual([f.runId]);
+        });
+    });
+
     it('keeps failure seen owner-only, rejects stale observations, and preserves independent holds and new failures', async () => {
         const f = await fixture();
         const failedAt = new Date('2026-10-23T10:00:00.000Z');

@@ -169,6 +169,7 @@ const workflowRunProjectionSelect = {
 const workflowRunListSelect = {
     ...workflowRunProjectionSelect,
     workflowAcceptedSnapshotEnvelope: true,
+    startedAt: true,
 } satisfies Prisma.AutomationRunSelect;
 const workflowRunTransitionRowSelect = {
     ...workflowRunProjectionSelect,
@@ -185,7 +186,6 @@ const workflowRunSelect = {
     resultEnvelope: true,
     resultEnvelopeBytes: true,
     scheduledAt: true,
-    startedAt: true,
     finishedAt: true,
 } satisfies Prisma.AutomationRunSelect;
 
@@ -2013,9 +2013,11 @@ function workflowRunVisibilityWhere(accountId: string,
     ] };
 }
 
-/** A summarized row ships its display summary in place of the snapshot; other rows keep the snapshot slot (null when absent). */
-function shipsAcceptedEnvelope(row: Readonly<{ workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null }>): boolean {
-    return row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null;
+/** A missing pair marks a Run settled before content existed. A null snapshot slot preserves a content read refusal. */
+function shipsAcceptedEnvelope(row: Readonly<{
+    workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; settledBeforeContent: boolean;
+}>): boolean {
+    return !row.settledBeforeContent && (row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null);
 }
 
 /** SQL adaptation of `workflowActivityDisplayRunIdsV1`: only terminal Runs with `finishedAt` or activity-eligible lifecycle triggers produce Events. */
@@ -2120,8 +2122,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const rows = await tx.automationRun.findMany({
             where: { ...where, AND: [...pageConditions, callerScope] },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: batchSize + 1,
-            select: programRequired ? workflowRunListSelect
-                : { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: false, workflowDisplaySummaryEnvelope: !membershipOnly },
+            select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly },
         }) as WorkflowRunListCapturedRow[];
         const pageRows = rows.slice(0, batchSize);
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
@@ -2175,7 +2176,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         materialize: async ({ callerScope, readPageKeys, batch: firstBatch, triggerDispositions }) => {
             let pageAfterDate = afterDate;
             let pageAfterId = afterId;
-            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
+            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; settledBeforeContent: boolean;
+                keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
                 invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }>;
                 heldProgress: ReturnType<typeof projectWorkflowHeldProgress>;
                 rootProgress: ReturnType<typeof projectWorkflowInvocationProgress> }> = [];
@@ -2197,7 +2199,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         const keyCensus = pageKeys?.get(candidate.id);
                         if (membershipOnly || (activity && !keyCensus)) return {
                             ...candidate, frontierContinuationAvailable: continuation.has(candidate.id), invocationAttentionRequired: attentionIds.has(candidate.id),
-                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] };
+                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, settledBeforeContent: false,
+                            keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] };
                         if (!keyCensus) throw new WorkflowRunServiceError("run_not_found");
                         const root = rootsByRunId.get(candidate.id);
                         const rootProgress = projectWorkflowInvocationProgress(root, keyCensus);
@@ -2206,8 +2209,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             return progress ? [progress] : [];
                         });
                         const heldProgress = projectWorkflowHeldProgress(heldByRunId.get(candidate.id), approvalHoldsByRunId.get(candidate.id) ?? [], keyCensus);
+                        // Check the persisted facts before validating present envelopes. A malformed envelope must still produce a refusal.
+                        const settledBeforeContent = candidate.originKind === "automation" && candidate.startedAt === null
+                            && candidate.workflowCustodyState === "settled" && (candidate.state === "skipped" || candidate.state === "failed")
+                            && candidate.workflowAcceptedSnapshotEnvelope == null && candidate.workflowDisplaySummaryEnvelope == null;
                         const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,
-                            workflowDisplaySummaryEnvelope: candidate.workflowDisplaySummaryEnvelope ?? null,
+                            workflowDisplaySummaryEnvelope: programRequired ? null : candidate.workflowDisplaySummaryEnvelope ?? null, settledBeforeContent,
                             invocationAttentionRequired: attentionIds.has(candidate.id), frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress };
                         const readable = (raw: string | null, purpose: "accepted_snapshot" | "display_summary") => {
                             if (raw === null) return null;

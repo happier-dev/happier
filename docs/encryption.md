@@ -6120,6 +6120,11 @@ binding owners. The Events Activity projection can carry display content for
 the admitted Runs that appear in the feed. It uses the same Account-mode,
 recipient-key and envelope owners while keeping the other rows access-only.
 The host opens the display sidecars, and the server does not decrypt them.
+When an Automation settles as Skipped or Failed before execution and stores no
+accepted snapshot or display summary, Home omits both content slots for the Run.
+The host still projects the Run's outcome and caller access. When stored
+content yields neither usable envelope, Home keeps the snapshot slot with a
+null value so the private projection can report the read refusal.
 Membership includes failed Runs, even when they have no Session or invocation,
 and non-cancelled Runs with an indexed approval, review, needs-attention or
 uncertain-outcome invocation. An interrupted state or pending

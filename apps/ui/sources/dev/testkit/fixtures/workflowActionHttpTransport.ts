@@ -240,7 +240,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             if (operation.operation === 'summaries') return json(await reply('workflow.run.summaries', input));
             if (operation.operation !== 'list') throw new Error(`Unexpected Run storage operation ${operation.operation}`);
             const page = WorkflowRunListResultV1Schema.parse(await reply('workflow.run.list', input));
-            const acceptedEnvelopesByRunId: Record<string, string> = {};
+            const acceptedEnvelopesByRunId: Record<string, string | null> = {};
             const keyCensusByRunId: Record<string, unknown> = {};
             for (const run of page.runs) {
                 const metadata = page.metadataByRunId?.[run.id];
@@ -259,7 +259,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
                     ...(run.startedBy ? { startedBy: run.startedBy } : {}),
                     ...(metadata?.kind === 'available' ? { metadata: metadata.value } : {}),
                 });
-                if (metadata?.kind !== 'unavailable') acceptedEnvelopesByRunId[run.id] = serializeWorkflowStoredContentEnvelopeV1(
+                acceptedEnvelopesByRunId[run.id] = metadata?.kind === 'unavailable' ? null : serializeWorkflowStoredContentEnvelopeV1(
                     sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                         binding: { v: 1, purpose: 'accepted_snapshot', accountId: requestAccountId, runId: run.id }, acceptedSnapshot: accepted }));
                 keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: requestAccountId,
