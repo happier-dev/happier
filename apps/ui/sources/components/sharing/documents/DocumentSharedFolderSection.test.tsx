@@ -514,7 +514,7 @@ describe('DocumentSharedFolderSection', () => {
     }
   });
 
-  it('does not refetch folder placement or folder list when parent re-renders with an equal scope object', async () => {
+  it('reads placement once when grants enable destinations and the parent re-renders with an equal scope', async () => {
     let placementReads = 0;
     let folderListReads = 0;
     served = await serveActionHomes({
@@ -538,8 +538,8 @@ describe('DocumentSharedFolderSection', () => {
           return Response.json({
             folders: [
               {
-                id: 'folder-1',
-                name: 'Design Reviews',
+                id: 'folder-2',
+                name: 'Design Archive',
                 parentId: null,
                 projectKey: null,
                 ownerAccountId: accountId,
@@ -553,17 +553,17 @@ describe('DocumentSharedFolderSection', () => {
     });
     const serverId = served.homes.home!.id;
     const screen = await renderScreen(
-      <DocumentSharedFolderSection scope={{ serverId, accountId }} artifactId="art-1" editable />,
+      <DocumentSharedFolderSection scope={{ serverId, accountId }} artifactId="art-1" editable={false} />,
     );
     try {
-      await vi.waitFor(() => expect(placementReads).toBe(1));
-      await vi.waitFor(() => expect(folderListReads).toBe(1));
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.via')).not.toBeNull());
+      expect(folderListReads).toBe(0);
       for (let i = 0; i < 3; i += 1) {
         await screen.update(
           <DocumentSharedFolderSection scope={{ serverId, accountId }} artifactId="art-1" editable />,
         );
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.option.folder-2')).not.toBeNull());
       expect(placementReads).toBe(1);
       expect(folderListReads).toBe(1);
     } finally {

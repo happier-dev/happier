@@ -55,7 +55,7 @@ export function useDocumentSharedFolderSections(
   const [loaded, setLoaded] = React.useState(false);
   const [available, setAvailable] = React.useState(true);
   const [currentFolder, setCurrentFolder] = React.useState<ArtifactSharedFolderV1 | null>(null);
-  const [folders, setFolders] = React.useState<readonly ArtifactSharedFolderV1[]>([]);
+  const [folders, setFolders] = React.useState<readonly ArtifactSharedFolderV1[] | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
@@ -72,15 +72,11 @@ export function useDocumentSharedFolderSections(
   React.useEffect(() => {
     const requestScope: ServerAccountScope = { serverId, accountId };
     const controller = new AbortController();
-    let cancelled = false;
     setLoaded(false);
     setErrorMessage(null);
     showKeyPreparation();
-    void Promise.all([
-      readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal),
-      editable ? listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal) : Promise.resolve(null),
-    ]).then(([placement, listed]) => {
-      if (cancelled) return;
+    void readArtifactSharedFolderPlacement(requestScope, artifactId, controller.signal).then((placement) => {
+      if (controller.signal.aborted) return;
       if (!placement.ok) {
         if (placement.code === 'unavailable' || placement.code === 'artifact_folder_not_found') {
           setAvailable(false);
@@ -92,14 +88,22 @@ export function useDocumentSharedFolderSections(
       }
       setAvailable(true);
       setCurrentFolder(placement.value.folder);
-      if (listed?.ok) setFolders(listed.value);
       setLoaded(true);
     });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [accountId, artifactId, editable, projectKey, serverId, showKeyPreparation]);
+    return () => controller.abort();
+  }, [accountId, artifactId, serverId, showKeyPreparation]);
+
+  React.useEffect(() => {
+    setFolders(null);
+    if (!editable) return;
+    const requestScope: ServerAccountScope = { serverId, accountId };
+    const controller = new AbortController();
+    void listArtifactSharedFolders(requestScope, projectKey ? { projectKey } : undefined, controller.signal).then((listed) => {
+      if (controller.signal.aborted) return;
+      setFolders(listed.ok ? listed.value : []);
+    });
+    return () => controller.abort();
+  }, [accountId, editable, projectKey, serverId]);
 
   const moveTo = React.useCallback(
     async function move(targetFolderId: string | null, options?: Readonly<{ skipPreview?: boolean }>) {
@@ -182,7 +186,7 @@ export function useDocumentSharedFolderSections(
       setErrorMessage(presentSharedFolderFailure(created.code).message);
       return;
     }
-    setFolders((previous) => [...previous, created.value]);
+    setFolders((previous) => [...(previous ?? []), created.value]);
     await moveTo(created.value.id);
   }, [busy, moveTo, projectKey, scope]);
 
@@ -210,6 +214,7 @@ export function useDocumentSharedFolderSections(
       return [{ kind: 'static', id: 'shared-folder', options: [{ id: 'shared-folder-via', testID: 'document-shared-folder.via',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, disabled: true }] }];
     }
+    if (folders === null) return NO_SECTIONS;
     const destinations = folders.filter((folder) => folder.id !== currentFolder?.id);
     const options: SelectionListOption[] = [
       ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
