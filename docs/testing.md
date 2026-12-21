@@ -2562,6 +2562,12 @@ Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
 recorded base and give test paths relative to the component.
 
+If a queued pair ends with `stale-launcher` and prints `--retry-stale=<id>`,
+put that option first after the current primary `runExactTree.mjs` and repeat
+the original arguments in the same checkout. The identical pair can use its
+original submission time once. A changed request needs a normal submission.
+Keep an existing replacement running. Never submit it twice or add `--queue-first`.
+
 Single focused checks staged after admission use the coordinating checkout's
 committed runner at grant time. This lets queued checks pick up launcher fixes.
 The submitted source stays fixed. Paired checks and their baseline use the

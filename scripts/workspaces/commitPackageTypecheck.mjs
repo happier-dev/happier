@@ -2688,22 +2688,32 @@ function exactGrantedWorkerLaunch({ remoteRepo, turnRef, commit, controllerTree,
 }
 
 /** Prepare only the worker and phase selected by the real admission grant. */
-export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id }, { phase, worker, connection, signal, env = process.env }) {
+export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt }, { phase, worker, connection, signal, env = process.env }) {
   const { exactTreePhases, readExactTreeCommand } = await import('../testing/lib/exactTreeInput.mjs');
   const selected = exactTreePhases(request).find(candidate => candidate.name === phase);
   if (!selected) throw new Error(`Unknown exact phase ${phase}`);
   // Only legacy submitters can still carry the pre-9b2dee80f872 launcher.
   // Its direct policy call waits on the worker's own checkout writer. Throw
   // before Git transfer so the existing failed-preparation path releases it.
-  if (!selection?.placement && (request.red || request.baselineProbe)
+  if ((!selection?.placement || !toolingTree) && (request.red || request.baselineProbe)
     && request.validationKind !== 'typecheck'
     && (request.preparationComponent === 'apps/ui' && request.component === 'apps/ui'
       || request.preparationComponent === 'apps/cli' && !request.tests.length)) {
-    const [launcher] = readBlobs(toolingRoot, [`${toolingTree}:scripts/testing/runExactTree.mjs`]);
+    const [launcher] = toolingTree ? readBlobs(toolingRoot, [`${toolingTree}:scripts/testing/runExactTree.mjs`]) : [];
     const { isDirectVitestCommand } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
-    if (launcher?.includes('const policy = await resolvePackageCommandPolicy(argv,')
+    if ((!launcher || launcher.includes('const policy = await resolvePackageCommandPolicy(argv,'))
       && (request.tests.length || isDirectVitestCommand(readExactTreeCommand(request.command).argv, resolve(repo, request.component)))) {
-      const message = '[exact-tree] stale-launcher: resubmit once with the current primary runExactTree.mjs';
+      let message = '[exact-tree] stale-launcher: resubmit once with the current primary runExactTree.mjs';
+      // A standalone baseline probe no longer contains both original trees.
+      if (id && submittedAt && request.red && !request.queueFirst) {
+        try {
+          const { retainStaleSubmission } = await import('../testing/lib/exactTreeSubmit.mjs');
+          retainStaleSubmission({ id, repo, request, submittedAt });
+          message += ` --retry-stale=${id} followed by the identical original arguments`;
+        } catch (error) {
+          console.error(`[exact-tree] cannot retain arrival: ${error.message}`);
+        }
+      }
       console.error(message);
       throw Object.assign(new Error(message), { code: 'stale-launcher' });
     }

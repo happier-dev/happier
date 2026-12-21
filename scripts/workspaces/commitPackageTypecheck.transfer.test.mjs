@@ -10,14 +10,17 @@ import { runExactTreeValidation, stageExactTreePhase } from './commitPackageType
 test('retiring independent exact turns leaves only shared tooling advertised for the next transfer',
   { skip: process.platform !== 'linux' }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-exact-transfer-'));
-    const { HOME, PATH } = process.env;
+    const { HOME, PATH, TMPDIR } = process.env;
     t.after(async () => {
       Object.assign(process.env, { HOME, PATH });
+      if (TMPDIR === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = TMPDIR;
       await rm(repo, { recursive: true, force: true });
     });
     // Replace SSH only. The real sender and bare receiver negotiate each pack.
     await writeFile(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
     process.env.HOME = repo;
+    process.env.TMPDIR = repo;
     process.env.PATH = `${repo}:${PATH}`;
     const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
     git('init', '--quiet');
@@ -38,8 +41,10 @@ test('retiring independent exact turns leaves only shared tooling advertised for
       'commit', '--quiet', '-m', 'repair the worker while validation waits');
     const remote = join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git');
     const advertised = () => new Set(git('--git-dir', remote, 'log', '--all', '--format=%T').split('\n').filter(Boolean));
+    const request = (green, red) => ({ green, red, tests: ['value.test.ts'], component: 'apps/ui', preparationComponent: 'apps/ui', resourceClass: 'focused-validation-ui' });
+    const submittedAt = Date.now() - 8754700;
     const stage = (green, red, runner = queuedTooling) => stageExactTreePhase({ repo, selection: { repo: remote }, toolingRoot: repo, toolingTree: runner,
-      id: green, request: { green, red, tests: ['value.test.ts'], component: 'apps/ui', preparationComponent: 'apps/ui', resourceClass: 'focused-validation-ui' } },
+      id: green, submittedAt, request: request(green, red) },
       { phase: 'GREEN', worker: 'linux1', connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: repo },
         signal: t.signal, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') } });
     const first = await tree('candidate one');
@@ -52,7 +57,15 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     assert.deepEqual(advertised(), new Set([second, toolingTree]));
     await b.cleanup({ status: 1 });
     assert.deepEqual(advertised(), new Set([toolingTree]));
-    await assert.rejects(stage(second, first), { code: 'stale-launcher' });
+    await assert.rejects(stage(second, first), { code: 'stale-launcher', message: /--retry-stale=/ });
+    const { takeStaleArrival } = await import('../testing/lib/exactTreeSubmit.mjs');
+    const original = { ...request(second, first), revisionInstalls: { [second]: { nodeAbi: '137' } } };
+    assert.throws(() => takeStaleArrival(second, repo, { ...original, green: first }), /identical/);
+    assert.throws(() => takeStaleArrival(second, repo, { ...original, tests: ['other.test.ts'] }), /identical/);
+    assert.equal(takeStaleArrival(second, repo, original), submittedAt);
+    assert.throws(() => takeStaleArrival(second, repo, original), { code: 'ENOENT' });
+    await assert.rejects(stage(first, second, null), { code: 'stale-launcher' });
+    assert.equal(takeStaleArrival(first, repo, request(first, second)), submittedAt);
     assert.deepEqual(advertised(), new Set([toolingTree]), 'no candidate transferred before refusing a stale launcher');
     await tree('a later launcher');
     git('-c', 'user.name=Worker Transfer Test', '-c', 'user.email=transfer@example.invalid',

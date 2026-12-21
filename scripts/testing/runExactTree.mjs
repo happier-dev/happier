@@ -490,7 +490,12 @@ async function main(argv, signal) {
     const { admissionArrival } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
     arrivedAt = admissionArrival(process.env);
   }
+  const retry = argv[0]?.startsWith('--retry-stale=') ? argv.shift().slice('--retry-stale='.length) : undefined;
   const { repo, ...request } = await prepareExactTreeRequest(process.cwd(), argv);
+  if (retry !== undefined) {
+    const { takeStaleArrival } = await import('./lib/exactTreeSubmit.mjs');
+    arrivedAt = takeStaleArrival(retry, repo, request);
+  }
   if (request.windowsTarget) {
     const { runExactWindowsTree } = await import('./lib/exactTreeWindows.mjs');
     const { detail, ...result } = await runExactWindowsTree({ repo, ...request }, { signal });
