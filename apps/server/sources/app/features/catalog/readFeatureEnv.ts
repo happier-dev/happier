@@ -4,7 +4,7 @@ import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } f
 import { LocalServiceHomeExposureModeV1Schema, type LocalServiceHomeExposureModeV1, type LocalServicePublicPolicyV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
-import { HOME_CERTIFICATE_DIRECTORY_ID_SOURCE, HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT, type HomeCertificateForwardedFormat } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { parseServerConfigRaw, readServerConfig, readServerConfigRaw, splitHomeCertificateIssuers } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { normalizeMachineTunnelAllowedPorts, normalizeMachineTunnelPreferredEncoding, normalizeMachineTunnelPositiveInt, normalizeMachineTunnelSupportedEncodings, type MachineTunnelSubstreamCapabilities } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { type PeerTcpTunnelEncoding } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
@@ -302,12 +302,15 @@ export type AuthEmailPasswordFeatureEnv = Readonly<{
   provisionEnabled: boolean;
 }>;
 
-export type AuthMtlsIdentitySource = typeof HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT.legacy_headers[number];
+export type AuthMtlsForwardedFormat = HomeCertificateForwardedFormat;
+export type AuthMtlsIdentitySource = typeof HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT[AuthMtlsForwardedFormat][number];
 export type AuthMtlsFeatureEnv = Readonly<{
   enabled: boolean;
   mode: "forwarded" | "direct";
   autoProvision: boolean;
   trustForwardedHeaders: boolean;
+  forwardedFormat: AuthMtlsForwardedFormat;
+  forwardingConfigured: boolean;
   identitySource: AuthMtlsIdentitySource;
   allowedEmailDomains: readonly string[];
   allowedIssuers: readonly string[];
@@ -1009,13 +1012,16 @@ export function readAuthMtlsFeatureEnv(env: NodeJS.ProcessEnv): AuthMtlsFeatureE
   const formatDeclaration = FEATURE_CONFIG.authMtlsForwardedFormat;
   const rawFormat = readServerConfigRaw(env, formatDeclaration);
   const format = rawFormat ? parseServerConfigRaw(formatDeclaration, rawFormat.raw) : null;
-  const usesLegacyFormat = format === null || (format.kind === 'value' && format.value === 'legacy_headers');
-  const rawIdentitySource = readServerConfigRaw(env, FEATURE_CONFIG.authMtlsIdentitySource);
-  const usesDirectoryId = rawIdentitySource?.raw.trim().toLowerCase() === HOME_CERTIFICATE_DIRECTORY_ID_SOURCE;
-  // Until whole-certificate settings can be applied atomically, legacy evidence is the only supported input.
-  const trustForwardedHeaders = usesLegacyFormat && !usesDirectoryId && readFeatureConfig(env, 'authMtlsTrustForwardedHeaders');
-
-  const identitySource = readFeatureConfig(env, 'authMtlsIdentitySource') as AuthMtlsFeatureEnv["identitySource"];
+  const forwardedFormat = format?.kind === 'value'
+    ? format.value : FEATURE_READER_DEFAULTS.authMtlsForwardedFormat.default;
+  const sourceDeclaration = FEATURE_CONFIG.authMtlsIdentitySource;
+  const rawSource = readServerConfigRaw(env, sourceDeclaration);
+  const source = rawSource ? parseServerConfigRaw(sourceDeclaration, rawSource.raw) : null;
+  const identitySource = source?.kind === 'value'
+    ? source.value : FEATURE_READER_DEFAULTS.authMtlsIdentitySource.default;
+  const forwardingConfigured = (format === null || format.kind === 'value') && (source === null || source.kind === 'value')
+    && HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT[forwardedFormat].some(choice => choice === identitySource);
+  const trustForwardedHeaders = forwardingConfigured && readFeatureConfig(env, 'authMtlsTrustForwardedHeaders');
 
   const allowedEmailDomains = Object.freeze(parseCsvList(env[FEATURE_ENV_KEYS.authMtlsAllowedEmailDomains]).map((s) => s.toLowerCase()));
   const allowedIssuers = Object.freeze(splitHomeCertificateIssuers(env[FEATURE_ENV_KEYS.authMtlsAllowedIssuers]).map(normalizeAuthMtlsIssuerValue).filter(Boolean));
@@ -1056,6 +1062,8 @@ export function readAuthMtlsFeatureEnv(env: NodeJS.ProcessEnv): AuthMtlsFeatureE
     mode,
     autoProvision,
     trustForwardedHeaders,
+    forwardedFormat,
+    forwardingConfigured,
     identitySource,
     allowedEmailDomains,
     allowedIssuers,

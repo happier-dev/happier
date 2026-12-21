@@ -14,6 +14,7 @@ import {
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -514,6 +515,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const proposedEnv = buildHomeConfigEnvFromRecord(prospectiveBase, {
             revision: current.revision, values, sealedSecrets: sealed,
         }, registry, policyValues);
+        if (changes.some(change => change.key === FEATURE_ENV_KEYS.authMtlsIdentitySource
+            || change.key === FEATURE_ENV_KEYS.authMtlsForwardedFormat) && !readAuthMtlsFeatureEnv(proposedEnv).forwardingConfigured) {
+            return { status: "invalid", key: FEATURE_ENV_KEYS.authMtlsIdentitySource, reason: "invalid_type" };
+        }
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
             ...(input.admission === undefined ? {} : { accountIds: input.admission.accountIds }),

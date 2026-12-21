@@ -166,7 +166,7 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
             misconfig.push({
                 code: "auth_mtls_not_configured",
                 message:
-                    "mTLS requires trusted legacy identity headers. Check the forwarded format, identity source and trust settings.",
+                    "mTLS requires a trusted gateway input. Check the forwarded format, identity source and trust settings.",
                 kind: "auth-mtls-config",
                 envVars: [
                     "HAPPIER_FEATURE_AUTH_MTLS__ENABLED",

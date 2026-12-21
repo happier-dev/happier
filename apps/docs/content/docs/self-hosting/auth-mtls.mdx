@@ -104,6 +104,10 @@ Note: switching encryption mode does not retroactively decrypt or re-encrypt his
 
 ### Identity mapping
 
+In 0.3 development builds, `ad_sid` selects Directory ID from the personal
+certificate's Active Directory SID extension when you use whole-certificate
+input. Configure your CA and gateway to
+verify that certificates are issued to people in your intended directory.
 - `HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE` (`san_email` | `san_upn` | `subject_cn` | `fingerprint`)
 - `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS` (CSV; recommended with `san_email` / `san_upn`)
 - `HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS` (recommended; supports CN or exact DN matching)
@@ -117,6 +121,26 @@ Notes:
   - if an allowlist entry is a full DN, Happier requires an exact DN match (after normalization).
 
 ### Forwarded-header configuration (forwarded mode only)
+
+In 0.3 development builds, set `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT`
+to match the header your gateway sends after verifying the client certificate.
+
+- `legacy_headers` is the default and uses the configured identity headers below.
+- `nginx_escaped_pem` uses the percent-escaped verified leaf in
+  `X-Happier-Client-Cert`. At nginx use
+  `proxy_set_header X-Happier-Client-Cert $ssl_client_escaped_cert;`.
+- `rfc9440_client_cert` uses the verified leaf's DER bytes in the
+  `Client-Cert` structured byte sequence.
+
+Have the gateway remove client-supplied certificate and identity headers.
+Restrict upstream access to the gateway. The gateway must verify client TLS
+before it forwards certificate evidence.
+
+Keep independent operator access when changing the mapping. If deployment
+variables lock the old mapping, first record the same values in Home settings
+with the overrides removed, then use **Sign-in providers → Certificate** to
+review and save the proposed rule. Resolve the listed links before confirming.
+Avoid deploying a different rule over the saved values.
 
 - `HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS` (`0`/`1`)
 - `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER` (default `x-happier-client-cert-email`)

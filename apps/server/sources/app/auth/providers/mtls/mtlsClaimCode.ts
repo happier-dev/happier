@@ -85,6 +85,8 @@ export function resolveMtlsSecurityBinding(env: NodeJS.ProcessEnv, policy = read
             mode: policy.mode,
             trustForwardedHeaders: policy.trustForwardedHeaders,
             identitySource: policy.identitySource,
+            // Existing legacy claims retain their binding when their interpretation is unchanged.
+            ...(policy.forwardedFormat === "legacy_headers" ? {} : { forwardedFormat: policy.forwardedFormat }),
             allowedEmailDomains: canonicalSet(policy.allowedEmailDomains),
             allowedIssuers: canonicalSet(policy.allowedIssuers),
             forwardedEmailHeader: policy.forwardedEmailHeader,

@@ -10,6 +10,7 @@ import type { IncomingMessage } from 'node:http';
 import { isCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { hasDedicatedCertificateGateways } from '@/app/api/utils/apiProxyTrust';
 import { z } from "zod/mini";
+import { certificateHeaderForFormat, decodeForwardedCertificate } from "./decodeForwardedCertificate";
 
 /** Forwarded certificate identity is meaningful only behind its trusted ingress. */
 export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -17,6 +18,7 @@ export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
     if (!mtlsEnv.enabled) return false;
     if (mtlsEnv.mode !== "forwarded") return false;
     if (!mtlsEnv.trustForwardedHeaders) return false;
+    if (mtlsEnv.identitySource === "ad_sid" && mtlsEnv.forwardedFormat === "legacy_headers") return false;
     if (!hasDedicatedCertificateGateways(env) || !resolveKeylessAccountsEnabled(env)) return false;
     return true;
 }
@@ -59,6 +61,10 @@ export const MtlsIdentityProfileSchema = z.strictObject({
     subject: z.nullable(z.string()),
     fingerprint: z.nullable(z.string()),
     issuer: z.nullable(z.string()),
+    subjectCommonName: z.optional(z.nullable(z.string())),
+    issuerCommonName: z.optional(z.nullable(z.string())),
+    directorySid: z.optional(z.nullable(z.string())),
+    evidence: z.optional(z.literal("verified_leaf_v1")),
 });
 
 export type MtlsIdentityProfile = Readonly<z.infer<typeof MtlsIdentityProfileSchema>>;
@@ -72,8 +78,9 @@ export function projectMtlsIdentity(profile: MtlsIdentityProfile, settings: Auth
     const values = {
         san_email: profile.email,
         san_upn: profile.upn,
-        subject_cn: extractSubjectCommonName(profile.subject),
+        subject_cn: profile.evidence === "verified_leaf_v1" ? profile.subjectCommonName : extractSubjectCommonName(profile.subject),
         fingerprint: profile.fingerprint,
+        ad_sid: profile.evidence === "verified_leaf_v1" ? profile.directorySid : null,
     };
     const providerUserId = values[settings.identitySource];
     if (!providerUserId) return null;
@@ -93,9 +100,13 @@ export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = read
     "compatible" | "changed" | "unrecorded" {
     const origin = readHomeConfigEnvOrigin(env);
     const source = origin?.settingsValues[FEATURE_ENV_KEYS.authMtlsIdentitySource];
-    if (typeof source === "string" && source !== settings.identitySource) return "changed";
-    if (source === undefined && settings.identitySource !== "san_email"
-        && origin?.base[FEATURE_ENV_KEYS.authMtlsIdentitySource] !== undefined) return "unrecorded";
+    const format = origin?.settingsValues[FEATURE_ENV_KEYS.authMtlsForwardedFormat];
+    if ((typeof source === "string" && source !== settings.identitySource)
+        || (typeof format === "string" && format !== settings.forwardedFormat)) return "changed";
+    if ((source === undefined && settings.identitySource !== "san_email"
+        && origin?.base[FEATURE_ENV_KEYS.authMtlsIdentitySource] !== undefined)
+        || (format === undefined && settings.forwardedFormat !== "legacy_headers"
+        && origin?.base[FEATURE_ENV_KEYS.authMtlsForwardedFormat] !== undefined)) return "unrecorded";
     return "compatible";
 }
 
@@ -110,7 +121,8 @@ export function acceptsMtlsIdentityBinding(
     const previous = MtlsIdentityProfileSchema.safeParse(existing.profile);
     if (mapping === "changed" || (mapping === "unrecorded" && (!previous.success
         || projectMtlsIdentity(previous.data, settings)?.providerUserId !== existing.providerUserId))) return false;
-    return true;
+    return !previous.success || ((!previous.data.directorySid || previous.data.directorySid === identity.profile.directorySid)
+        && (previous.data.evidence !== "verified_leaf_v1" || identity.profile.evidence === "verified_leaf_v1"));
 }
 
 type MtlsRequestInput = Readonly<{
@@ -121,6 +133,12 @@ type MtlsRequestInput = Readonly<{
 
 function readForwardedMtlsIdentity(params: MtlsRequestInput, mtlsEnv: AuthMtlsFeatureEnv): MtlsIdentity | null {
     if (!mtlsEnv.trustForwardedHeaders) return null;
+    if (mtlsEnv.forwardedFormat !== "legacy_headers") {
+        const raw = readSingleHeader(params.headers, params.request, certificateHeaderForFormat[mtlsEnv.forwardedFormat]);
+        const profile = raw && decodeForwardedCertificate(mtlsEnv.forwardedFormat, raw);
+        return profile ? projectMtlsIdentity(profile, mtlsEnv) : null;
+    }
+
     const email = normalizeEmailLikeIdentity(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedEmailHeader));
     const upn = normalizeEmailLikeIdentity(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedUpnHeader));
     const subject = readSingleHeader(params.headers, params.request, mtlsEnv.forwardedSubjectHeader);
@@ -144,7 +162,7 @@ function isAllowedIssuer(profile: MtlsIdentityProfile, allowedIssuers: readonly 
     const normalizedDnLower = profile.issuer.trim().replace(/\s+/g, " ").toLowerCase();
     if (!normalizedDnLower) return false;
 
-    const cn = (() => {
+    const cn = profile.evidence === "verified_leaf_v1" ? profile.issuerCommonName?.toLowerCase() : (() => {
         if (!normalizedDnLower.includes("=")) return normalizedDnLower;
         const match = normalizedDnLower.match(/(?:^|,|\/)\s*cn\s*=\s*([^,\/]+)\s*(?:,|\/|$)/i);
         const value = match?.[1]?.trim() ?? "";

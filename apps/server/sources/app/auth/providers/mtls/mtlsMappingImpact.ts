@@ -26,7 +26,7 @@ const keys = FEATURE_ENV_KEYS;
 const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
 
 const mappingKeys = new Set<string>([
-    proxyKey, keys.authMtlsMode, keys.authMtlsIdentitySource, keys.authMtlsTrustForwardedHeaders,
+    proxyKey, keys.authMtlsMode, keys.authMtlsForwardedFormat, keys.authMtlsIdentitySource, keys.authMtlsTrustForwardedHeaders,
     keys.authMtlsAllowedIssuers, keys.authMtlsAllowedEmailDomains, keys.authMtlsForwardedEmailHeader,
     keys.authMtlsForwardedUpnHeader, keys.authMtlsForwardedIssuerHeader, keys.authMtlsForwardedSubjectHeader,
     keys.authMtlsForwardedFingerprintHeader,
@@ -44,13 +44,14 @@ function normalizedMapping(env: NodeJS.ProcessEnv) {
         gateway: gateway.kind === "list" ? sortedSet(gateway.addresses) : gateway.kind,
         mode: config.mode,
         source: config.identitySource,
+        format: config.forwardedFormat,
         trust: config.trustForwardedHeaders,
         issuers: sortedSet(config.allowedIssuers),
         domains: sortedSet(config.allowedEmailDomains),
-        legacyInput: [
+        legacyInput: config.forwardedFormat === "legacy_headers" ? [
             config.forwardedEmailHeader, config.forwardedUpnHeader, config.forwardedIssuerHeader,
             config.forwardedSubjectHeader, config.forwardedFingerprintHeader,
-        ],
+        ] : null,
     };
 }
 
@@ -98,7 +99,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     const targets = new Map<string, number>();
     const impactByAccount = new Map<string, Proposed>();
     const sourceChanged = currentMapping.source !== proposedMapping.source;
-    const evidenceChanged = sourceChanged
+    const evidenceChanged = sourceChanged || currentMapping.format !== proposedMapping.format
         || JSON.stringify(currentMapping.issuers) !== JSON.stringify(proposedMapping.issuers)
         || JSON.stringify(currentMapping.domains) !== JSON.stringify(proposedMapping.domains);
     const inputChanged = JSON.stringify(currentMapping.legacyInput) !== JSON.stringify(proposedMapping.legacyInput);
@@ -106,10 +107,13 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         const profile = MtlsIdentityProfileSchema.safeParse(row.profile);
         const oldIdentity = profile.success ? projectMtlsIdentity(profile.data, current) : null;
         const nextIdentity = profile.success ? projectMtlsIdentity(profile.data, proposed) : null;
+        const hasProposedEvidenceClass = (proposedMapping.format !== "legacy_headers")
+            === (nextIdentity?.profile.evidence === "verified_leaf_v1");
         const requiresRelink = !oldIdentity || oldIdentity.providerUserId !== row.providerUserId || !isMtlsIdentityEligible(oldIdentity, current)
             || !nextIdentity || !isMtlsIdentityEligible(nextIdentity, proposed)
             || (sourceChanged && proposedMapping.source === "fingerprint")
-            || inputChanged;
+            || !hasProposedEvidenceClass
+            || (inputChanged && currentMapping.format === "legacy_headers" && proposedMapping.format === "legacy_headers");
         if (!evidenceChanged && !inputChanged) {
             impactByAccount.set(row.accountId, { accountId: row.accountId, status: "automatic", reason: null,
                 next: { providerUserId: row.providerUserId, providerLogin: row.providerLogin, profile: profile.success ? profile.data : {} },

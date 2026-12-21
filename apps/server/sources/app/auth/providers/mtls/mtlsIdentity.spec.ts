@@ -1,3 +1,5 @@
+import { X509Certificate } from "node:crypto";
+import { personCertificatePem } from "./person-certificate.fixture";
 import { describe, expect, it } from "vitest";
 import { Socket } from 'node:net';
 
@@ -108,6 +110,43 @@ describe("readMtlsRequestEvidence", () => {
             },
             headers: { "x-happier-client-cert-email": "alice@example.com" },
         })).toBeNull();
+    });
+
+    describe("verified gateway certificate formats", () => {
+        const pem = personCertificatePem;
+        const der = new X509Certificate(pem).raw.toString("base64");
+        const resolve = (format: string, headers: Record<string, unknown>) => readEvidenceIdentity({
+            request,
+            env: {
+                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "ad_sid",
+                HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: format,
+            },
+            headers,
+        });
+
+        it.each([
+            { format: "nginx_escaped_pem", header: { "x-happier-client-cert": encodeURIComponent(pem) } },
+            { format: "rfc9440_client_cert", header: { "client-cert": `:${der}:` } },
+        ])("derives the Directory ID and profile from a $format leaf", ({ format, header }) => {
+            expect(resolve(format, { ...header, "x-happier-client-cert-email": "other@example.com" })).toMatchObject({
+                providerUserId: "S-1-5-21-10-20-30-1100",
+                providerLogin: null,
+                profile: { email: "operator@example.com", upn: "alice@directory.example.com", subjectCommonName: "Alice Example" },
+            });
+        });
+
+        it("refuses the Traefik comma-separated chain and other non-leaf encodings", () => {
+            // Traefik passTLSClientCert forwards comma-separated base64 DER entries in its own header.
+            const traefikChain = `${der},${der}`;
+            expect(resolve("rfc9440_client_cert", { "x-forwarded-tls-client-cert": traefikChain })).toBeNull();
+            expect(resolve("rfc9440_client_cert", { "client-cert": traefikChain })).toBeNull();
+            expect(resolve("nginx_escaped_pem", { "x-happier-client-cert": traefikChain })).toBeNull();
+            expect(resolve("rfc9440_client_cert", { "client-cert": `:${der}:, :${der}:` })).toBeNull();
+            expect(resolve("nginx_escaped_pem", { "x-happier-client-cert": encodeURIComponent(pem + pem) })).toBeNull();
+            expect(resolve("nginx_escaped_pem", { "client-cert": `:${der}:` })).toBeNull();
+            expect(resolve("rfc9440_client_cert", { "client-cert": `:${der}:;chain` })).toBeNull();
+        });
     });
 
     it("normalizes SAN email/UPN to lowercase and includes issuer in the profile", () => {

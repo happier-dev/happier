@@ -6,7 +6,7 @@ import { auth } from "@/app/auth/auth";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
-import { linkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
+import { applyMtlsIdentityChangesInTx, linkIdentityInTx, MtlsIdentitySnapshotStaleError } from "@/app/auth/providers/accountIdentityLifecycle";
 import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -20,6 +20,7 @@ import { isTeamMembershipAdmissionEnabled } from "@/app/teams/memberships/member
 import type { Tx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import {
     consumeAcquiredMtlsAuthenticationClaimInTx,
@@ -95,7 +96,7 @@ export async function finalizeMtlsAuthenticationInTx(
 
     const existingIdentity = await tx.accountIdentity.findFirst({
         where: { provider: "mtls", providerUserId: params.identity.providerUserId },
-        select: { accountId: true, providerUserId: true, profile: true, eligibilityStatus: true },
+        select: { id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true, eligibilityStatus: true },
     });
     const settings = readAuthMtlsFeatureEnv(env);
     const mapping = readMtlsMappingAdmission(env, settings);
@@ -104,7 +105,19 @@ export async function finalizeMtlsAuthenticationInTx(
     let accountId: string;
     if (existingIdentity) {
         if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
-        await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
+        // Unchanged sign-ins keep the standard Account fence and leave the private profile untouched.
+        const evidenceChanged = !isDeepStrictEqual(existingIdentity.profile, params.identity.profile)
+            || existingIdentity.providerLogin !== params.identity.providerLogin;
+        if (evidenceChanged) {
+            try {
+                await applyMtlsIdentityChangesInTx(tx, [{ current: existingIdentity, next: params.identity }]);
+            } catch (error) {
+                if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
+                throw error;
+            }
+        } else {
+            await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
+        }
         if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
             env,
             homeGovernancePolicy,
