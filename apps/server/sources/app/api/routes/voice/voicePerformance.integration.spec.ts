@@ -163,6 +163,40 @@ describe("Voice database cost contracts", () => {
         } finally { observed.restore(); await app.close(); }
     });
 
+    it("reads account and global daily voice spend in one raw SQL query during mint admission", async () => {
+        harness.resetEnv({
+            VOICE_FREE_MINUTES_PER_MONTH: "10",
+            VOICE_MAX_MINUTES_PER_DAY: "2",
+            VOICE_GLOBAL_MAX_MINUTES_PER_DAY: "60",
+            VOICE_MAX_SESSION_SECONDS: "300",
+        });
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const periodKey = new Date().toISOString().slice(0, 7);
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, grantPeriodKey: periodKey, grantedBy: "free",
+            providerId: hostedRealtimeBridgeProviderId, providerConversationId: "daily-pair-acct", durationSeconds: 50,
+        } });
+        await db.voiceConversation.create({ data: {
+            accountId: other.id, grantPeriodKey: periodKey, grantedBy: "free",
+            providerId: hostedRealtimeBridgeProviderId, providerConversationId: "daily-pair-other", durationSeconds: 80,
+        } });
+        const app = createAuthenticatedTestApp();
+        registerVoiceMintRoute(app, () => true);
+        const observed = observeTransactions();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": account.id }, payload: {} });
+            expect(response.statusCode, response.body).toBe(200);
+            // Account daily remaining = 120 - 50 = 70s (< global daily remaining and session cap).
+            expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 70, deadlineCause: "voice_daily_cap_reached" });
+            const dailyRawReads = observed.calls.filter(({ model, method, args }) =>
+                model === "raw" && method === "$queryRaw" && args !== null && typeof args === "object"
+                && "sql" in args && typeof args.sql === "string" && /["`]createdAt["`]\s*>=/.test(args.sql),
+            );
+            expect(dailyRawReads).toHaveLength(1);
+        } finally { observed.restore(); await app.close(); }
+    });
+
     it("releases a bound lease with one precheck and no separate conversation-by-lease lookup", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const lease = await db.voiceSessionLease.create({ data: { accountId: account.id, periodKey: "2026-11", grantedBy: "free",

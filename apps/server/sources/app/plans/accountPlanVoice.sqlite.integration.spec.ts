@@ -8,6 +8,7 @@ import { hostedVoiceBridgeTestEnv } from '@/app/api/routes/voice/hostedVoiceBrid
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { hostedRealtimeBridgeProviderId } from '@/voice/providers/hostedRealtimeBridge';
 
 import { formatUtcUsagePeriod } from './hostedUsageBucket';
@@ -66,6 +67,41 @@ it('publishes the Home’s available Voice allowance and preserves recorded usag
         expect(offer(unavailable)?.limits).toMatchObject({ voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
         expect(unavailable.offers?.baseLimits).toMatchObject({ voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
         expect(meter(unavailable)).toMatchObject({ used: 11, baseLimit: 0, limit: 0, remaining: 0 });
+
+        // Applied voice_seconds grants must be read via readBucketMetersInTx's single UsageGrant.groupBy (0 aggregate calls).
+        const now = new Date();
+        await db.usageGrant.create({
+            data: {
+                ownerKind: 'account',
+                ownerId: account.id,
+                accountId: account.id,
+                meter: 'voice_seconds',
+                period: formatUtcUsagePeriod(now),
+                amount: 120,
+                status: 'applied',
+                expiresAt: new Date(now.getTime() + 86_400_000),
+            },
+        });
+        let usageGrantAggregates = 0;
+        let usageGrantGroupBys = 0;
+        const stop = observeSqliteRequests({
+            after(request) {
+                if (request.model === 'UsageGrant' && request.action === 'aggregate') usageGrantAggregates += 1;
+                if (request.model === 'UsageGrant' && request.action === 'groupBy') usageGrantGroupBys += 1;
+            },
+        });
+        try {
+            const withGrant = await readPlan(true);
+            expect(meter(withGrant)).toMatchObject({
+                used: 11,
+                granted: 120,
+                limit: (meter(available)?.baseLimit ?? 0) + 120,
+            });
+            expect(usageGrantGroupBys).toBe(1);
+            expect(usageGrantAggregates).toBe(0);
+        } finally {
+            stop();
+        }
     } finally {
         await harness.close();
     }

@@ -36,6 +36,40 @@ export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: s
     return Number(row?.used ?? 0);
 }
 
+export async function readDailyHostedVoiceUsagePair(
+    tx: Tx, now: Date, accountId: string,
+): Promise<Readonly<{ accountUsed: number; globalUsed: number }>> {
+    const { dayStart } = resolveVoiceQuotaWindow(now);
+    const { sql, identifier: id } = storageSql();
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const since = sqlite ? dayStart.getTime() : dayStart;
+    const unsettled = unsettledVoiceDurationSql(now);
+    const [row] = await tx.$queryRaw<Array<{ accountUsed: number | bigint; globalUsed: number | bigint }>>(sql.sql`
+        SELECT
+            conv.${id('accountUsed')} + lease.${id('accountUsed')} AS ${id('accountUsed')},
+            conv.${id('globalUsed')} + lease.${id('globalUsed')} AS ${id('globalUsed')}
+        FROM (
+            SELECT
+                COALESCE(SUM(CASE WHEN ${id('accountId')} = ${accountId} THEN ${id('durationSeconds')} ELSE 0 END), 0) AS ${id('accountUsed')},
+                COALESCE(SUM(${id('durationSeconds')}), 0) AS ${id('globalUsed')}
+            FROM ${id('VoiceConversation')}
+            WHERE ${id('createdAt')} >= ${since}
+        ) conv,
+        (
+            SELECT
+                COALESCE(SUM(CASE WHEN lease.${id('accountId')} = ${accountId} THEN ${unsettled} ELSE 0 END), 0) AS ${id('accountUsed')},
+                COALESCE(SUM(${unsettled}), 0) AS ${id('globalUsed')}
+            FROM ${id('VoiceSessionLease')} lease
+            WHERE lease.${id('createdAt')} >= ${since}
+              AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+                  WHERE completed.${id('leaseId')} = lease.${id('id')})
+        ) lease`);
+    return {
+        accountUsed: Number(row?.accountUsed ?? 0),
+        globalUsed: Number(row?.globalUsed ?? 0),
+    };
+}
+
 type VoiceEntitlement = Extract<HostedAccountLimitsResult, { ok: true }>;
 
 function isDefaultSelfHostedVoice(env: NodeJS.ProcessEnv, entitlement: VoiceEntitlement): boolean {
@@ -55,7 +89,8 @@ export function resolveHostedVoicePackOffers(env: NodeJS.ProcessEnv, entitlement
 }
 
 export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date,
-    admittedEntitlement?: HostedAccountLimitsResult) {
+    admittedEntitlement?: HostedAccountLimitsResult,
+    preloaded?: Readonly<{ monthlyGrantSeconds?: number }>) {
     const entitlement = admittedEntitlement ?? await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!entitlement.ok) return entitlement;
 
@@ -67,12 +102,13 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     // allowances on self-hosted Homes use the same meter as plan allowances.
     const selfHostedDefault = isDefaultSelfHostedVoice(env, entitlement);
     const { periodKey, resetsAt } = resolveVoiceQuotaWindow(now);
-    const reset = selfHostedDefault || entitlement.voiceBillingBlocked ? null : await tx.usageGrant.aggregate({
-        where: { ownerKind: 'account', ownerId: accountId, meter: 'voice_seconds', period: periodKey,
-            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
-        _sum: { amount: true },
-    });
-    const monthlyGrantSeconds = reset?._sum.amount ?? 0;
+    const monthlyGrantSeconds = selfHostedDefault || entitlement.voiceBillingBlocked ? 0
+        : preloaded?.monthlyGrantSeconds !== undefined ? preloaded.monthlyGrantSeconds
+        : (await tx.usageGrant.aggregate({
+            where: { ownerKind: 'account', ownerId: accountId, meter: 'voice_seconds', period: periodKey,
+                status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
+            _sum: { amount: true },
+        }))._sum.amount ?? 0;
     const monthlyIncludedSeconds = selfHostedDefault ? 0
         : Number.isSafeInteger(included) && included >= 0
             ? included + monthlyGrantSeconds : 0;

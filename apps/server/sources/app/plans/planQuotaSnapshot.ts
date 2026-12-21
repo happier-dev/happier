@@ -43,6 +43,7 @@ export function bucketLimitIsPooledPerSeat(metric: BucketMetric): boolean {
 async function readBucketMetersInTx(tx: Tx, input: Readonly<{
     ownerKind: 'account' | 'team'; ownerId: string; limits: AccountLimitsV1; selfHosted: boolean; now: Date;
     personalQuota?: { accountId: string; limits: AccountLimitsV1 };
+    includeVoiceGrant?: boolean;
 }>) {
     const period = formatUtcUsagePeriod(input.now);
     const metrics = [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS];
@@ -51,15 +52,19 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
         { ...owner, metrics: metrics.filter(metric => !isPersonalAccountQuotaMeter(metric)) },
         { ownerKind: 'account', ownerId: input.personalQuota.accountId, metrics: metrics.filter(isPersonalAccountQuotaMeter) },
     ] : [{ ...owner, metrics }];
+    const grantScopes = input.includeVoiceGrant
+        ? scopes.map((scope, index) => (input.personalQuota ? index === 1 : index === 0)
+            ? { ...scope, metrics: [...scope.metrics, 'voice_seconds'] } : scope)
+        : scopes;
     const buckets = await tx.hostedUsageBucket.findMany({ where: { period,
         OR: scopes.map(({ metrics, ...owner }) => ({ ...owner, metric: { in: metrics } })) },
         select: { metric: true, reserved: true, settled: true } });
     const grants = await tx.usageGrant.groupBy({ by: ['meter'], where: { period,
-        OR: scopes.map(({ metrics, ...owner }) => ({ ...owner, meter: { in: metrics } })),
+        OR: grantScopes.map(({ metrics, ...owner }) => ({ ...owner, meter: { in: metrics } })),
         status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: input.now } }, _sum: { amount: true } });
     const usedByMetric = new Map(buckets.map(row => [row.metric, row.reserved + row.settled]));
     const grantedByMetric = new Map(grants.map(row => [row.meter, row._sum.amount ?? 0]));
-    return RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
+    const meters = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
         const limits = input.personalQuota && isPersonalAccountQuotaMeter(metric) ? input.personalQuota.limits : input.limits;
         const baseLimit = bucketLimit(limits, metric, input.selfHosted);
         const granted = grantedByMetric.get(metric) ?? 0;
@@ -67,6 +72,7 @@ async function readBucketMetersInTx(tx: Tx, input: Readonly<{
         const used = usedByMetric.get(metric) ?? 0;
         return { metric, used, baseLimit, granted, limit, remaining: limit === null ? null : Math.max(0, limit - used) };
     });
+    return { meters, voiceGrantSeconds: grantedByMetric.get('voice_seconds') ?? 0 };
 }
 
 /** Demand-only Account quota projection; ordinary plan reads never call it. */
@@ -81,9 +87,12 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     if (!entitlement.ok) return null;
     const owner = resolveAccountQuotaOwner(input.accountId, entitlement.team);
     const limits = entitlement.teamPool?.limits ?? entitlement.limits;
-    const meters = await readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now,
+    const { meters, voiceGrantSeconds } = await readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now,
+        includeVoiceGrant: true,
         ...(entitlement.team ? { personalQuota: { accountId: input.accountId, limits: entitlement.limits } } : {}) });
-    const voice = await readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement);
+    const voice = await readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement, {
+        monthlyGrantSeconds: voiceGrantSeconds,
+    });
     const connectedMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now);
     const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, entitlement.runPool);
     const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, entitlement.runPool);
@@ -127,7 +136,7 @@ export async function readTeamQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const entitlement = await readHostedTeamLimitsInTx(tx, input.teamId, input.env, now);
     if (!entitlement.ok) return null;
     const period = formatUtcUsagePeriod(now);
-    const meters = await readBucketMetersInTx(tx, { ownerKind: 'team', ownerId: input.teamId,
+    const { meters } = await readBucketMetersInTx(tx, { ownerKind: 'team', ownerId: input.teamId,
         limits: entitlement.value.pooledLimits, selfHosted: false, now });
     const attribution = await tx.hostedUsageAttribution.findMany({ where: { ownerKind: 'team', ownerId: input.teamId, period },
         select: { accountId: true, metric: true, reserved: true, settled: true } });

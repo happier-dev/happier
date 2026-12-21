@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { computeSessionLeavesAt } from '@happier-dev/protocol';
+import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
@@ -525,6 +526,95 @@ describe('GET /v2/sessions/leaving single-scan fast path and single-row aggregat
             expect(afterSwap.body.count).toBe(24);
             expect(afterSwap.body.newestLeavesAt).toBe(expectedNewestLeavesAt);
             expect(afterSwap.body.batchId).not.toBe(afterRemove.body.batchId);
+        });
+    });
+
+    it('counts pinnedOlderThanCutoff in SQL without transferring old pinned Session rows on retention summary', async () => {
+        const nowMs = Date.now();
+        stubRetentionEnv(nowMs - 200 * DAY_MS);
+
+        const ownerId = `acct-summary-${randomUUID()}`;
+        await db.account.create({ data: { id: ownerId, publicKey: `pk-${ownerId}` } });
+
+        // 15 pinned sessions older than both the 30-day summary window and the 60-day retention cutoff.
+        for (let i = 0; i < 15; i += 1) {
+            const id = `old-pinned-${i}`;
+            const oldAt = new Date(nowMs - (90 + i) * DAY_MS);
+            await db.session.create({
+                data: {
+                    id,
+                    tag: id,
+                    seq: i + 1,
+                    metadata: '{}',
+                    accountId: ownerId,
+                    active: false,
+                    currentStorageState: 'hosted',
+                    updatedAt: oldAt,
+                    lastActiveAt: oldAt,
+                },
+            });
+            await db.sessionPin.create({ data: { accountId: ownerId, sessionId: id } });
+        }
+
+        // 2 recent sessions inside the 30-day window (1 pinned, 1 unpinned).
+        const recentAt = new Date(nowMs - 5 * DAY_MS);
+        await db.session.create({
+            data: {
+                id: 'recent-pinned',
+                tag: 'recent-pinned',
+                seq: 3,
+                metadata: '{}',
+                accountId: ownerId,
+                active: false,
+                currentStorageState: 'hosted',
+                updatedAt: recentAt,
+                lastActiveAt: recentAt,
+            },
+        });
+        await db.sessionPin.create({ data: { accountId: ownerId, sessionId: 'recent-pinned' } });
+        await db.session.create({
+            data: {
+                id: 'recent-plain',
+                tag: 'recent-plain',
+                seq: 7,
+                metadata: '{}',
+                accountId: ownerId,
+                active: false,
+                currentStorageState: 'hosted',
+                updatedAt: new Date(nowMs - 4 * DAY_MS),
+                lastActiveAt: new Date(nowMs - 4 * DAY_MS),
+            },
+        });
+
+        await withAuthenticatedTestApp(registerSessionLeavingRoutes, async (app) => {
+            const findManyRowCounts: number[] = [];
+            const stop = observeSqliteRequests({
+                after(request, result) {
+                    if (request.model === 'Session' && request.action === 'findMany') {
+                        findManyRowCounts.push(Array.isArray(result) ? result.length : 0);
+                    }
+                },
+            });
+            try {
+                const res = await app.inject({
+                    method: 'GET',
+                    url: SESSION_RETENTION_SUMMARY_PATH_V1,
+                    headers: { 'x-test-user-id': ownerId },
+                });
+                expect(res.statusCode).toBe(200);
+                const body = res.json() as {
+                    sessions: number;
+                    ticks: Array<{ pinned: boolean }>;
+                    pinnedOlderThanCutoff: number;
+                };
+                expect(body.pinnedOlderThanCutoff).toBe(15);
+                expect(body.sessions).toBe(2);
+                expect(body.ticks).toHaveLength(2);
+                // Old pinned sessions must be counted in SQL, not transferred in Session.findMany (17 -> 2 rows).
+                expect(findManyRowCounts).toEqual([2]);
+            } finally {
+                stop();
+            }
         });
     });
 });

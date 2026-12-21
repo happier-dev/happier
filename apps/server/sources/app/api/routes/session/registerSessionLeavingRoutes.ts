@@ -574,42 +574,48 @@ export function registerSessionLeavingRoutes(app: Fastify) {
     }, async (request, reply) => {
         const now = new Date();
         const env = await readRequestHomeEnv(request);
-        const admission = await inReadSnapshot(tx => readAccountLeavingNoticeInTx(tx, request.userId, now, env));
-        const rule = admission?.rule ?? null;
         const windowStartMs = now.getTime() - SUMMARY_WINDOW_DAYS * RETENTION_DAY_MS;
-        const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
-        const rows = await db.session.findMany({
-            where: {
-                accountId: request.userId,
-                ...retentionSessionStorageWhere(admission?.notice.mode ?? 'remove_cloud_copy'),
-                OR: [
-                    { updatedAt: { gte: new Date(windowStartMs) } },
-                    ...(olderThan ? [{
+        const windowStart = new Date(windowStartMs);
+        const { rule, rows, pinnedOlderThanCutoff } = await inReadSnapshot(async tx => {
+            const admission = await readAccountLeavingNoticeInTx(tx, request.userId, now, env);
+            const rule = admission?.rule ?? null;
+            const storageWhere = retentionSessionStorageWhere(admission?.notice.mode ?? 'remove_cloud_copy');
+            const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
+            const rows = await tx.session.findMany({
+                where: {
+                    accountId: request.userId,
+                    ...storageWhere,
+                    updatedAt: { gte: windowStart },
+                },
+                select: {
+                    updatedAt: true,
+                    lastActiveAt: true,
+                    seq: true,
+                    active: true,
+                    sessionPins: { take: 1, select: { sessionId: true } },
+                },
+                orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+            });
+            const pinnedOlderThanCutoff = olderThan
+                ? await tx.session.count({
+                    where: {
+                        accountId: request.userId,
+                        ...storageWhere,
                         updatedAt: { lt: olderThan },
                         lastActiveAt: { lt: olderThan },
                         sessionPins: { some: {} },
-                    }] : []),
-                ],
-            },
-            select: {
-                updatedAt: true,
-                lastActiveAt: true,
-                seq: true,
-                active: true,
-                sessionPins: { take: 1, select: { sessionId: true } },
-            },
-            orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+                    },
+                })
+                : 0;
+            return { rule, rows, pinnedOlderThanCutoff };
         });
-        let pinnedOlderThanCutoff = 0;
-        const ticks = rows.flatMap(row => {
+        const ticks = rows.map(row => {
             const atMs = row.updatedAt.getTime();
             const activity = latestActivityMs(row.updatedAt, row.lastActiveAt);
             const pinned = row.sessionPins.length > 0;
-            if (pinned && olderThan !== null && activity < olderThan.getTime()) pinnedOlderThanCutoff++;
-            if (atMs < windowStartMs) return [];
             const leaving = Boolean(rule && !pinned && !row.active
                 && computeSessionLeavesAt(activity, rule) <= now.getTime() + rule.noticeDays * RETENTION_DAY_MS);
-            return [{ atMs, messages: row.seq, pinned, leaving }];
+            return { atMs, messages: row.seq, pinned, leaving };
         });
         return reply.send({ rule, windowDays: SUMMARY_WINDOW_DAYS, sessions: ticks.length, ticks, pinnedOlderThanCutoff });
     });
