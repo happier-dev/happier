@@ -53,7 +53,7 @@ describe('Machine vitals Machine admission', () => {
         const handlers: RpcHandlerMap = new Map();
         const rpc: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
         registerDaemonMachineVitalsRpcHandlers(rpc, { machineId: identity.machineId, sampler, target: options.target ?? (() => identity) });
-        return { sampler, handlers, setMonitoring };
+        return { sampler, handlers, historyStore, setMonitoring };
     }
     function context(actorAccountId: string, role: 'use' | 'manage', verify = async () => true, controller = new AbortController()): RpcHandlerContext {
         controllers.push(controller);
@@ -255,6 +255,31 @@ describe('Machine vitals Machine admission', () => {
             expect(await handlers.get(RPC_METHODS.MACHINES_VITALS_HISTORY_GET)!({ machineId: 'm', range: '1h' }, admitted))
                 .toMatchObject({ range: '1h', today: { rxBytes: 0, txBytes: 0 } });
         }
+    });
+    it('serves a cold snapshot with work bounded by its chart window', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(initialTime);
+        const { handlers, historyStore } = await setup();
+        const minuteMs = 60_000;
+        const metrics = { cpu: 20, cpuMax: 50, mem: 10, memMax: 20, lvl: 'calm' as const, swp: null, rx: 30, tx: 40 };
+        for (let offset = 133; offset > 5; offset--) {
+            await historyStore.append({ ...metrics, t: initialTime - offset * minuteMs });
+        }
+        // Observe how many records the real store copies to answer each request.
+        const minutes = vi.spyOn(historyStore, 'minutes');
+        const recordsRead = () => minutes.mock.results.reduce((total, result) =>
+            total + (result.type === 'return' ? result.value.length : 0), 0);
+        const read = async () => MachineVitalsSnapshotV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!(
+            { machineId: identity.machineId, view: 'summary' }, context('owner', 'manage')));
+        const gaps = Array.from({ length: 5 }, (_, index) => ({ t: initialTime - (4 - index) * minuteMs, y: null }));
+
+        expect((await read()).series5m.cpu).toEqual(gaps);
+        expect(recordsRead()).toBe(0);
+
+        const recent = { ...metrics, t: initialTime };
+        await historyStore.append(recent);
+        expect((await read()).series5m.cpu).toEqual([...gaps.slice(0, -1), { t: recent.t, y: recent.cpu }]);
+        expect(recordsRead()).toBe(1);
     });
     it('reads vitals for a caller-local label of the admitted Home', async () => {
         const { handlers } = await setup({ target: () => ({ ...identity, serverId: 'daemon-home' }) });

@@ -59,6 +59,7 @@ export interface MachineVitalsSampler {
     demandOverview(): () => void;
     /** A successful parked reply can resume its accounting from the delivered cursor. */
     demandWatch(view: 'summary' | 'overview', cursor: number): (rearming: boolean) => void;
+    hasMinutes(): boolean;
     minutes(sinceMs: number): readonly MachineVitalsMinuteRecordV1[];
     samplesSince(cursor: number, view?: 'summary' | 'overview'): readonly MachineVitalsSampleV1[];
     history(range: MachineVitalsHistoryV1['range'], serviceId?: string): MachineVitalsHistoryV1;
@@ -376,6 +377,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         demand,
         demandOverview: () => demand('live', true),
         demandWatch: (view, cursor) => demand('summary', view === 'overview', cursor),
+        hasMinutes: () => input.historyStore.hasMinutes(),
         minutes: (sinceMs: number) => input.historyStore.minutes(sinceMs),
         samplesSince: (cursor: number, view?: 'summary' | 'overview'): readonly MachineVitalsSampleV1[] => {
             // A retained cursor identifies a position in observation order even after a wall-clock step.

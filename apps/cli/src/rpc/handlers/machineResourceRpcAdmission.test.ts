@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import { emptyVitalsHistoryStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import {
     MachineProcessesAnswerV1Schema,
     MachineProcessesWatchResultV1Schema,
@@ -183,13 +185,10 @@ describe('bindMachineResourceRpcAdmission', () => {
         registerDaemonMachineVitalsRpcHandlers(registrar, {
             machineId: baseTarget.machineId,
             target: readTarget,
-            sampler: {
-                latest: () => null,
-                host: () => null,
-                state: () => ({ state: 'reporting' }),
-                minutes: () => [],
-                samplesSince: () => [],
-            } as unknown as Parameters<typeof registerDaemonMachineVitalsRpcHandlers>[1]['sampler'],
+            sampler: createMachineVitalsSampler({
+                readers: { async read() { throw new Error('Unexpected native metrics read during a cold snapshot'); } },
+                historyStore: emptyVitalsHistoryStore,
+            }),
         });
         await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!({ machineId: baseTarget.machineId }, makeContext());
         expect(readTarget).toHaveBeenCalledTimes(1);

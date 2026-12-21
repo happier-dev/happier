@@ -24,7 +24,7 @@ export function projectMachineVitalsSnapshot(
     const firstLive = live[0]?.sampledAt ?? end + 1;
     const memoryTotal = latest?.memory.reported ? latest.memory.totalBytes : sampler.host()?.memoryTotalBytes;
     const series: MachineVitalsSnapshotV1['series5m'] = { cpu: [], memory: [], networkRx: [], networkTx: [] };
-    if (latest || sampler.minutes(0).length) {
+    if (latest || sampler.hasMinutes()) {
         const minutes = new Map(sampler.minutes(start).map(record => [record.t, record]));
         for (let at = (Math.floor(start / 60_000) + 1) * 60_000; at < firstLive && at <= end; at += 60_000) {
             const minute = minutes.get(at);

@@ -5,6 +5,7 @@ export const emptyVitalsHistoryStore = {
     append: async () => true,
     prune: async () => undefined,
     appendAlert: async () => undefined,
+    hasMinutes: () => false,
     minutes: () => [],
     alerts: () => [],
     alertTransitions: () => [],
