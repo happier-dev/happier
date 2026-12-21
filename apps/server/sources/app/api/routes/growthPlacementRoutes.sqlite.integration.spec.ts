@@ -12,6 +12,7 @@ import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/session
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { registerApiRoutes } from '@/app/api/api';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -36,7 +37,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 let harness: LightSqliteHarness;
 const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
@@ -250,12 +251,13 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     await store.createPlacement(siteId, { kind: 'cloud' });
     const resourceId = randomUUID();
     const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const credential = { v: 1, name: 'GSC', kind: 'token',
+        value: JSON.stringify({ client_email: 'search@example.com', private_key: privateKey }) } as const;
     await db.savedSecretResource.create({ data: {
         id: resourceId, ownerAccountId: owner.id, displayName: 'GSC', kind: 'token', revision: 1,
         encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
             contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
-            content: { t: 'plain', v: { v: 1, name: 'GSC', kind: 'token',
-                value: JSON.stringify({ client_email: 'search@example.com', private_key: privateKey }),
+            content: { t: 'plain', v: { ...credential,
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }],
             } }, contentSchema: SavedSecretResourceStoredContentV1Schema,
         }),
@@ -319,8 +321,24 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         await db.hostedUsageBucket.update({ where: { ownerKind_ownerId_period_metric: {
             ownerKind: bucket.ownerKind, ownerId: bucket.ownerId, period: bucket.period, metric: bucket.metric,
         } }, data: { settled: 31 } });
+        const retainedDays = (await read(token)).json().rows;
+        expect(retainedDays.map((row: { value: { property: string } }) => row.value.property).sort())
+            .toEqual(['sc-domain:example.com', 'sc-domain:other.example']);
         const callsBeforeExhaustion = provider.mock.calls.length;
         expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'bucket_limit_exceeded' });
+        expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
+        const withdrawn = await app.inject({
+            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+            headers: { authorization: `Bearer ${token}` },
+            payload: { resourceId, expectedRevision: 1, displayName: 'GSC', kind: 'token',
+                storedContent: { t: 'plain', v: credential } },
+        });
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        expect(withdrawn.json()).toEqual({ resourceId, revision: 2 });
+        expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'resource_changed' });
+        expect(await sync(siteId, owner.id, { ...body, secret: { resourceId, revision: 2 } }))
+            .toEqual({ state: 'failed', errorCode: 'hosted_worker_use_not_allowed' });
+        expect((await read(token)).json().rows).toEqual(retainedDays);
         expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
         const machineId = randomUUID();
         await store.createPlacement(machineId, { kind: 'machine', machineId: 'machine-1' });
@@ -621,7 +639,39 @@ it('requires a funded plan and a deliberate hosted opt-in before admitting Cloud
         expect(admitted.json()).toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
         expect(await recorded()).toEqual([{ context: 'always_on', termsVersion: HAPPIER_CLOUD_TERMS_VERSION }]);
         expect((await move()).json()).toEqual(admitted.json());
+
+        const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+        const rows = [
+            { kind: 'crawl', id: 'crawl-1', value: { header: {}, summary: {} } },
+            { kind: 'seoHistory', id: JSON.stringify(['search_daily', siteId, 'gsc', 'sc-domain:example.com', '2026-12-05']),
+                value: { table: 'search_daily', row: { site_id: siteId, source: 'gsc', property: 'sc-domain:example.com',
+                    date: '2026-12-05', clicks: 4, impressions: 10, ctr: 0.4, position: 2, synced_at: 1 } } },
+        ];
+        const transfer = (step: 'page' | 'finish', bearer: string, payload: object) => app.inject({
+            method: 'POST', url: `/v1/growth/sites/${siteId}/placement/cloud-import-${step}`,
+            headers: { authorization: `Bearer ${bearer}` },
+            payload,
+        });
+        expect((await transfer('page', strangerToken, { revision: 2, rows })).statusCode).toBe(409);
+        expect((await transfer('page', token, { revision: 2, rows })).json()).toEqual({ ok: true });
+        expect((await transfer('finish', token, { revision: 2 })).json()).toEqual({ ok: true });
+        const settled = { ok: true, revision: 3, placement: { kind: 'cloud' } };
+        const settling = await captureSqliteTransactionModes('UserKVStore', () => move());
+        expect(settling.result.json()).toEqual(settled);
+        expect(settling.writeTransactions).toBe(1);
+        const retry = await captureSqliteTransactionModes('UserKVStore', () => move());
+        expect(retry.result.json()).toEqual(settled);
+        expect(retry.writeTransactions).toBe(0);
         expect(await recorded()).toHaveLength(1);
+        for (const row of rows) {
+            const read = (bearer: string) => app.inject({
+                method: 'GET', url: `/v1/growth/sites/${siteId}/rows?kind=${row.kind}&take=10`,
+                headers: { authorization: `Bearer ${bearer}` },
+            });
+            expect((await read(token)).json()).toEqual({ rows: [row] });
+            expect((await read(strangerToken)).statusCode).toBe(409);
+        }
     } finally {
         vi.unstubAllEnvs();
     }
