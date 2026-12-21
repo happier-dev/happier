@@ -60,9 +60,10 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+    ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -507,7 +508,22 @@ describe('current Source deployment authority', () => {
                 expect(openExternalActionRequesterAccountContextV1({ ...receiver, purpose: { kind: 'external_action' } })).toBeNull();
                 expect(openManagedControllerActionCodecV1(receiver)).toStrictEqual(request.material);
                 const countBefore = relayed.length;
-                const delivered = await post(memberTerminal, route, { ...request.carrier, executionAuthorization });
+                const delivery = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ ...request.carrier, executionAuthorization });
+                const { actionId, installationId, requestId, target } = authorization.binding;
+                const delivered = await app.inject({
+                    method: 'POST', url: route, payload: delivery,
+                    headers: {
+                        [AUTHORITY_CEILING_HEADER_V1]: 'account_automation',
+                        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                        // The Session source signs the exact collector destination in the admitted binding.
+                        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                            authorizationToken: authorization.token, effectActionId: actionId, target, installationId, requestId,
+                            method: 'POST', path: route, body: delivery, privateKey: memberSigning.secretKey,
+                        }),
+                    },
+                });
                 expect(relayed.slice(countBefore), delivered.body).toMatchObject([{ machineId: collector.id, installationId: collector.installationId }]);
             }
             // A plain terminal root does not authorize raw Capture. With no installed Session proof,
