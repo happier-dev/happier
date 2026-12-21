@@ -1302,6 +1302,19 @@ export async function probeServerFeaturesAtUrl(
     const cached = cachedEntry?.kind === 'success' ? cachedEntry.value : null;
     if (!force && cached && cachedEntry && endpointCache.isFresh(cachedEntry)) return cached;
 
+    if (!force && !input.homeCarrier && !input.certificateEndpoint && !input.redirect && endpointUrl && runtimeOrigin === endpointUrl) {
+        const canonicalKey = getCacheKey(input.serverId);
+        const canonicalEntry = cache.get(canonicalKey);
+        if (
+            canonicalEntry?.kind === 'success'
+            && canonicalEntry.value.status === 'ready'
+            && cache.isFresh(canonicalEntry)
+            && normalizeExplicitEndpointUrl(publicSnapshotServerUrl(canonicalKey) ?? '') === endpointUrl
+        ) {
+            return canonicalEntry.value;
+        }
+    }
+
     const observe = (observerSignal: AbortSignal, onStart: () => void) => endpointCache.runDedupe(cacheKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
         onStart();
         const publishSnapshot = (value: ServerFeaturesSnapshot): ServerFeaturesSnapshot => {
