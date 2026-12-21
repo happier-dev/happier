@@ -1466,7 +1466,9 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
         policy.commandClass = child.commandClass;
       }
     }
-    return { ...policy, ...sessionPreparation, kind: 'source-test', selfPublisher: '0',
+    // Every runnable plan loads Server sources, through migrations, fixtures,
+    // or the Session harness, even when submitted from the repository root.
+    return { ...policy, ...sessionPreparation, kind: 'source-test', serverSource: true, selfPublisher: '0',
       localCompile: HEAVYWEIGHT_COMPILE_CLASSES.includes(policy.heavyClass) ? '1' : '0',
       ...(nestedWorkspaceCustody ? { nestedWorkspaceCustody: true } : {}),
       requiredTools: [...requiredTools].join(' ') };

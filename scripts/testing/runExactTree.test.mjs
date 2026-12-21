@@ -807,7 +807,7 @@ function pickPreparation({ requiredTools, preparationScope }) {
   return { ...(requiredTools ? { requiredTools } : {}), ...(preparationScope ? { preparationScope } : {}) };
 }
 
-async function workerFixture(t, { component = 'component', setupSource, workspaceLinks, tests = [],
+async function workerFixture(t, { component = 'component', setupSource, setupInstall, workspaceLinks, tests = [],
   inputCommand = command, workerEnv = {}, changeLayout, scoped = false } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource, changeLayout });
   const request = await prepareExactTreeRequest(repo, ['--base', baseTree, '--component', component,
@@ -823,6 +823,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
   const { installIdentity } = await inspectDependencyInputs({ installDir: repo });
   const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
   mkdirSync(join(install, 'node_modules'), { recursive: true });
+  setupInstall?.(install);
   writeFileSync(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [], workspaceLinks }));
 
   const toolingRoot = new URL('../../', import.meta.url).pathname;
@@ -864,6 +865,89 @@ function warmExactToolingTip(git, remote) {
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
+
+workerTest('generates the Prisma client before a root exact Docker contract on a fresh install', async t => {
+  const bin = mkdtempSync(join(tmpdir(), 'happier-exact-contract-tools-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh
+case "$1" in
+  info|ps|rm) ;;
+  run) echo '${'a'.repeat(64)}' ;;
+  inspect) echo healthy ;;
+  port) echo 127.0.0.1:5432 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+  const login = join(bin, 'worker-login');
+  writeFileSync(login, 'export PATH="$EXACT_FIXTURE_TOOL_BIN:$PATH"\n');
+  const runner = 'packages/tests/scripts/run-extended-db-docker.mjs';
+  const server = 'apps/server';
+  const { request, start } = await workerFixture(t, {
+    component: '.',
+    inputCommand: ['--required-tools=docker', '--', process.execPath, runner, '--db', 'postgres', '--mode', 'contract'],
+    workerEnv: { BASH_ENV: login, EXACT_FIXTURE_TOOL_BIN: bin },
+    setupSource(repo) {
+      for (const [file, contents] of [
+        ['pnpm-workspace.yaml', "packages:\n  - 'apps/server'\n"],
+        ['pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  apps/server: {}\n"],
+        [runner, `import { main } from ${JSON.stringify(new URL(`../../${runner}`, import.meta.url).href)};
+          process.exitCode = await main();`],
+        ['apps/stack/scripts/utils/proc/pm.mjs', `export { ensureServerGeneratedProviderOutputs } from
+          ${JSON.stringify(new URL('../../apps/stack/scripts/utils/proc/pm.mjs', import.meta.url).href)};`],
+        [`${server}/package.json`, JSON.stringify({
+          name: '@happier-dev/server',
+          scripts: {
+            'generate:providers': 'node prisma-fixture.mjs generate',
+            'migrate:full:deploy': 'node prisma-fixture.mjs migrate',
+            'test:db-contract': 'node prisma-fixture.mjs contract',
+          },
+        })],
+        [`${server}/scripts/prismaInstallLayout.mjs`,
+          readFileSync(new URL(`../../${server}/scripts/prismaInstallLayout.mjs`, import.meta.url))],
+        // Stand in for the Prisma generator's subprocess and the DB payload.
+        // The real preparer must place a client in each private phase tree.
+        [`${server}/prisma-fixture.mjs`, `
+          import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          import { resolve } from 'node:path';
+          import { resolveServerPrismaInstallLayout } from './scripts/prismaInstallLayout.mjs';
+          const require = createRequire(import.meta.url);
+          const { defaultClientDir, installedDefaultClientDir, ownsInstalledClient } =
+            resolveServerPrismaInstallLayout({ serverRoot: process.cwd() });
+          if (ownsInstalledClient || existsSync(installedDefaultClientDir)) throw new Error('Expected a cold borrowed installation');
+          const client = resolve(defaultClientDir, 'index.js');
+          const operation = process.argv[2];
+          if (operation === 'generate') {
+            mkdirSync(defaultClientDir, { recursive: true });
+            writeFileSync(client, 'module.exports = "run-local Prisma";');
+          } else if (operation === 'migrate') {
+            require(existsSync(client) ? client : '@prisma/client');
+            console.log('Migration loaded the run-local Prisma client');
+          } else {
+            const red = readFileSync('../../value', 'utf8') === 'red\\n';
+            console.log('PG contract body ' + (red ? 'RED' : 'GREEN'));
+            process.exitCode = Number(red);
+          }
+        `],
+      ]) {
+        const path = join(repo, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, contents);
+      }
+    },
+    setupInstall(install) {
+      const client = join(install, 'node_modules/@prisma/client');
+      mkdirSync(client, { recursive: true });
+      writeFileSync(join(client, 'package.json'), '{"name":"@prisma/client","main":"default.js"}');
+      writeFileSync(join(client, 'default.js'), "module.exports = require('.prisma/client/default');");
+    },
+  });
+  let output = '';
+  const result = await start(request.command, t.signal, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.equal(output.match(/^Migration loaded the run-local Prisma client$/gmu)?.length, 2, output);
+  assert.deepEqual(output.match(/^PG contract body .+$/gmu), ['PG contract body RED', 'PG contract body GREEN'], output);
+});
 
 workerTest('exact CLI Docker contract phases give the nested CLI its workspace custody', async t => {
   const component = 'packages/tests';

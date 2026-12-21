@@ -421,6 +421,7 @@ export async function prepareExactTreeRequest(cwd, argv) {
   if (!input.windowsTarget) input.revisionInstalls = await exactRevisionInstalls(input);
   if (!input.requiredTools?.split(',').includes('docker')) return input;
   const policy = await resolvePackageCommandPolicy(input.command, { repoRoot: input.repo, cwd: resolve(input.repo, input.component) });
+  if (policy.serverSource) input.serverSource = true;
   const preparationScope = policy.component === input.preparationComponent ? policy.preparationScope : undefined;
   if (!preparationScope && !policy.nestedWorkspaceCustody) return input;
   input.requiredTools = [...new Set([...input.requiredTools.split(','), ...policy.requiredTools.split(/\s+/u).filter(Boolean)])].join(',');
