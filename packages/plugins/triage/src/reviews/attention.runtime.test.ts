@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
-import { runTriageAttention } from '../attention/runtime.js';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { TRIAGE_PLUGIN } from '../manifest.js';
 import { REVIEW_DESCRIPTOR_V1 } from './contribution.js';
 import { readReviewAttentionV1 } from './source.js';
 import type { TriageReadAttentionInputV1 } from '@happier-dev/triage-protocol/v1';
@@ -10,9 +12,15 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 type Notice = Parameters<PluginInvocationContext['services']['notifications']['send']>[0];
 
 describe('Review attention invalidation', () => {
-  it('updates the same notice from requested verdict to pending decision to settled', async () => {
+  it.each([
+    { storage: 'ready', refusal: undefined },
+    { storage: 'unbound', refusal: 'triage_account_storage_unavailable' },
+    { storage: 'collection refused', refusal: 'collection_unavailable' },
+  ])('publishes and settles the same Review notice with Account storage $storage', async ({ storage, refusal }) => {
     vi.useFakeTimers();
     const { watchableCollections } = createTestkitCorpusCollections();
+    const sourceInstances = watchableCollections.sourceInstances;
+    const storageRefusals: string[] = [];
     const listeners = new Map<string, (event: { payload: unknown }) => Promise<void>>();
     const calls: string[] = [];
     const notices: Notice[] = [];
@@ -25,7 +33,11 @@ describe('Review attention invalidation', () => {
     const counts = { total: 3, needsDecision: 1, findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1 };
     const controller = new AbortController();
     const context = { signal: controller.signal, services: {
-      storage: { account: { collection: () => watchableCollections.sourceInstances } },
+      storage: storage === 'unbound' ? {} : { account: { collection: () => ({ ...sourceInstances, query: async (...args: Parameters<typeof sourceInstances.query>) => {
+        // The Home Collection transport refuses its roster, independent of signed Review reads.
+        if (storage === 'collection refused') throw new PluginError({ code: 'collection_unavailable' });
+        return sourceInstances.query(...args);
+      } }) } },
       events: { host: { subscribe: (target: { eventId: string }, listener: (event: { payload: unknown }) => Promise<void>) => {
         listeners.set(target.eventId, listener); return { dispose() {} };
       } } },
@@ -51,13 +63,20 @@ describe('Review attention invalidation', () => {
         },
       }, notifications: { send: async (notice: Notice) => {
         notices.push(notice); return { deliveries: [], replayed: false };
-      } }, logger: { warn() {} },
+      } }, logger: { warn(_message: string, fields?: { code?: string }) {
+        if (fields?.code) storageRefusals.push(fields.code);
+      } },
     } } as unknown as BackgroundServiceContext;
-    const running = runTriageAttention(context);
+    const kit = await createPluginTestkit({ manifest: TRIAGE_PLUGIN.manifest, module: TRIAGE_PLUGIN });
+    const runner = kit.registration('backgroundServices', 'attention');
+    if (!runner) throw new Error('Review attention producer is not registered');
+    const running = runner(context);
+    void running.catch(() => {});
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(calls).toEqual(['list']);
       expect(notices).toHaveLength(1);
+      expect(storageRefusals).toEqual(refusal === undefined ? [] : [refusal]);
       expect(notices[0]).toMatchObject({ type: 'decision', resolved: false, title: 'Review title',
         reviewAttention: { requestedVerdict: true, subjectKind: 'comparison', requestedBy: requester },
         noticeActivity: { kind: 'review', findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1, verdictOwed: true } });
@@ -91,6 +110,6 @@ describe('Review attention invalidation', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(calls).toEqual(['list', 'review.get:review-a', 'review.get:review-a', 'review.get:review-a', 'list']);
       expect(notices.at(-1)).toMatchObject({ itemId: notices[0]?.itemId, resolved: true });
-    } finally { controller.abort(); await running; vi.useRealTimers(); }
+    } finally { controller.abort(); await running.catch(() => {}); await kit.dispose(); vi.useRealTimers(); }
   });
 });
