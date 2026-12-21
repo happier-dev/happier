@@ -2452,6 +2452,11 @@ export function createOpenCodeServerRuntime(params: {
 
   const reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort = async (): Promise<boolean> => {
     if (!turnDeferred || !turnPromptActive || !sessionId) return false;
+    const ownedTurn = turnDeferred;
+    const ownedSessionId = sessionId;
+    const isStillOwnedTurn = (): boolean => (
+      turnDeferred === ownedTurn && turnPromptActive && sessionId === ownedSessionId
+    );
     const prePromptMessageIds = turnPrePromptMessageIdsAll;
     if (!prePromptMessageIds) return false;
 
@@ -2459,15 +2464,16 @@ export function createOpenCodeServerRuntime(params: {
     try {
       const c = await ensureClient();
       rawMessages = c.sessionMessagesListRaw
-        ? await c.sessionMessagesListRaw({ sessionId })
-        : await c.sessionMessagesList({ sessionId });
+        ? await c.sessionMessagesListRaw({ sessionId: ownedSessionId })
+        : await c.sessionMessagesList({ sessionId: ownedSessionId });
     } catch (error) {
       logger.debug('[OpenCodeServer] failed to reconcile current-turn terminal assistant from authoritative inventory (non-fatal)', {
-        sessionId,
+        sessionId: ownedSessionId,
         error,
       });
       return false;
     }
+    if (!isStillOwnedTurn()) return false;
     if (!Array.isArray(rawMessages)) return false;
 
     let currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
@@ -2495,6 +2501,7 @@ export function createOpenCodeServerRuntime(params: {
       const localId = readNonBlankOpaqueIdentifier(turnPromptLocalId);
       if (localId) {
         await rememberVendorAssignedUserMessageIdBestEffort(localId, currentUserMessageId);
+        if (!isStillOwnedTurn()) return false;
       }
     }
 
@@ -2598,6 +2605,7 @@ export function createOpenCodeServerRuntime(params: {
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
+      if (!isStillOwnedTurn()) return false;
       if (isAbortLikeError(failureError)) {
         params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
       } else {
