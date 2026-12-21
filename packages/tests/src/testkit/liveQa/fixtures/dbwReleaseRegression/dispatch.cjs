@@ -1,8 +1,12 @@
 const { createServer } = require('node:http');
 const { randomBytes } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { Pool } = require('pg');
 
-const shipments = new Pool({ connectionString: process.env.DATABASE_URL });
+const connectionString = process.env.DATABASE_URL_FILE
+    ? readFileSync(process.env.DATABASE_URL_FILE, 'utf8').trim()
+    : process.env.DATABASE_URL;
+const shipments = new Pool({ connectionString });
 const attributes = (values) => Object.entries(values).map(([key, value]) => ({
     key, value: typeof value === 'string' ? { stringValue: value } : { intValue: String(value) },
 }));
