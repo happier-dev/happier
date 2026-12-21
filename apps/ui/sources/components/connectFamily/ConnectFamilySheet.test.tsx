@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { usePageBarFoldsChrome } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
 
 // The window is the platform boundary: each case sets the size the sheet is judged at.
 const windowSize = vi.hoisted(() => ({ width: 390, height: 667 }));
@@ -22,6 +23,26 @@ const { ConnectFamilySheet } = await import('./ConnectFamilySheet');
 afterEach(standardCleanup);
 
 const CHOICES = Array.from({ length: 12 }, (_, index) => `choice-${index}`);
+
+it('gives a phone question the bottom edge until it leaves', async () => {
+    Object.assign(windowSize, { width: 390, height: 844 });
+    function Dock() {
+        return usePageBarFoldsChrome() ? null : <View testID="nav-dock" />;
+    }
+    const app = await renderScreen(<Dock />);
+    expect(app.findByTestId('nav-dock')).not.toBeNull();
+    const question = await renderScreen(
+        <ConnectFamilySheet end="link" phase="ready" title="Connect an assistant?"
+            footer={<View testID="answer" />} />,
+    );
+    try {
+        expect(question.findByTestId('answer')).not.toBeNull();
+        expect(app.findByTestId('nav-dock')).toBeNull();
+    } finally {
+        await question.unmount();
+    }
+    expect(app.findByTestId('nav-dock')).not.toBeNull();
+});
 
 // A body the frame only clips cuts its last choices off a short screen with no way to reach them.
 it.each([

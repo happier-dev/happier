@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { ModalCardFrame, useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { MODAL_CARD_TOP_PLACEMENT_GAP_PX } from '@/modal/components/card/useModalCardDimensions';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -71,6 +72,7 @@ export function ConnectFamilySheet(
   }>,
 ) {
   const phone = useDeviceType() === 'phone';
+  useClaimPhoneBottomForPageBar(props.footer != null);
   return (
     <View style={phone ? stylesheet.pagePhone : stylesheet.page}>
       <ModalCardFrame
