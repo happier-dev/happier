@@ -539,6 +539,7 @@ export function createOpenCodeServerRuntime(params: {
     return false;
   };
   let turnAwaitingUserResponseCount = 0;
+  let turnAwaitingUserResponseEpoch = 0;
   let compactionInProgress = false;
   let retryBackoffUntilMs: number | null = null;
   let firstGenericRetryAtMs: number | null = null;
@@ -1719,6 +1720,7 @@ export function createOpenCodeServerRuntime(params: {
     resolveOnIdleEpoch += 1;
     rerunMaybeResolveOnIdleAfterCurrent = false;
     turnAwaitingUserResponseCount = 0;
+    turnAwaitingUserResponseEpoch += 1;
     compactionInProgress = false;
     retryBackoffUntilMs = null;
     firstGenericRetryAtMs = null;
@@ -4430,6 +4432,7 @@ export function createOpenCodeServerRuntime(params: {
       })),
     };
 
+    const awaitingUserResponseEpoch = isParentRequest ? turnAwaitingUserResponseEpoch : null;
     if (isParentRequest) {
       turnAwaitingUserResponseCount += 1;
       syncInFlightSteerState();
@@ -4466,7 +4469,7 @@ export function createOpenCodeServerRuntime(params: {
       }
       return;
     } finally {
-      if (isParentRequest) {
+      if (isParentRequest && turnAwaitingUserResponseEpoch === awaitingUserResponseEpoch) {
         turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
         syncInFlightSteerState();
       }
@@ -4582,9 +4585,12 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     let decision: Awaited<ReturnType<typeof params.permissionHandler.handleToolCall>>;
+    let resolvedLocalRequestId: string | null = null;
     try {
       const resolved = await resolvePermissionAskedToolBridge(req);
       if (!permissionIsStillCurrent()) return;
+      resolvedLocalRequestId = resolved.localRequestId;
+      const awaitingUserResponseEpoch = isParentRequest ? turnAwaitingUserResponseEpoch : null;
       if (isParentRequest) {
         turnAwaitingUserResponseCount += 1;
         syncInFlightSteerState();
@@ -4596,7 +4602,7 @@ export function createOpenCodeServerRuntime(params: {
           resolved.toolInput,
         );
       } finally {
-        if (isParentRequest) {
+        if (isParentRequest && turnAwaitingUserResponseEpoch === awaitingUserResponseEpoch) {
           turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
           syncInFlightSteerState();
         }
@@ -4630,16 +4636,35 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
+    const decisionWasExplicit = resolvedLocalRequestId !== null
+      && typeof params.permissionHandler.consumeExplicitUserDecision === 'function'
+      ? params.permissionHandler.consumeExplicitUserDecision(resolvedLocalRequestId)
+      : true;
     if (!permissionIsStillCurrent()) return;
 
-    if (decision.decision === 'approved_for_session') {
+    if (
+      decision.decision === 'approved_for_session'
+      || decision.decision === 'approved'
+      || decision.decision === 'approved_execpolicy_amendment'
+    ) {
       // Happier owns "always allow" persistence and scope. Always reply "once" to OpenCode so
       // vendor-side approvals never leak across sessions via a shared server process.
-      await sendRecordedPermissionReply(c, 'once');
-      return;
-    }
-    if (decision.decision === 'approved' || decision.decision === 'approved_execpolicy_amendment') {
-      await sendRecordedPermissionReply(c, 'once');
+      // Only cache explicit user approvals on this exact request; policy/allowlist/mode-derived
+      // automatic approvals must revalidate against the current permission mode on retry.
+      if (decisionWasExplicit) {
+        await sendRecordedPermissionReply(c, 'once');
+      } else {
+        const currentMode = params.getPermissionMode?.() ?? 'default';
+        if (currentMode === 'read-only' || currentMode === 'plan') {
+          await sendRecordedPermissionReply(c, 'reject');
+          return;
+        }
+        assertProviderRequestReplyAcknowledged(
+          await c.permissionReply({ requestId: req.id, reply: 'once' }),
+          'permissionReply',
+          req.id,
+        );
+      }
       return;
     }
     await sendRecordedPermissionReply(c, 'reject');
@@ -6541,6 +6566,8 @@ export function createOpenCodeServerRuntime(params: {
       inFlightQuestionIds = new Set<string>();
       unconfirmedPermissionBlockerIds = new Set<string>();
       unconfirmedQuestionBlockerIds = new Set<string>();
+      turnAwaitingUserResponseCount = 0;
+      turnAwaitingUserResponseEpoch += 1;
       parentRequestEpoch += 1;
       if (!hasPendingRequestReplyRecovery()) {
         clearRequestReplyRecoveryTimer();

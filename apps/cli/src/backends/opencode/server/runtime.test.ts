@@ -16693,6 +16693,311 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     }
   });
 
+  it('revalidates handler session-allowance auto-approvals on mode switch while retaining explicit user approvals', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({
+      overrides: {
+        sessionId: session.sessionId,
+        getAgentStateSnapshot: () => agentState,
+        updateAgentState: async (updater) => {
+          agentState = updater(agentState);
+        },
+        updateAgentStateRequestSettlement: async (updater) => {
+          agentState = updater(agentState);
+        },
+      },
+    });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const handleToolCallSpy = vi.spyOn(permissionHandler, 'handleToolCall');
+    const respondToPermission = (payload: unknown) => permissionSession.rpcHandlerManager.invokeLocal('permission', payload);
+    let currentPermissionMode: 'default' | 'read-only' | 'yolo' = 'default';
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler,
+      getPermissionMode: () => currentPermissionMode,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        promptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'run allowance check', localId: 'local-allowlist-reval-u1' });
+        void promptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+        // 1. User explicitly approves `perm_seed` with `approved_for_session` so `bash` is added to the session allowlist.
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_seed', sessionID: 'ses_1', permission: 'bash', patterns: ['echo ok'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_seed');
+        await respondToPermission({ id: 'perm_seed', approved: true, decision: 'approved_for_session' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(1, { requestId: 'perm_seed', reply: 'once' });
+
+        // 2. Subsequent matching `perm_allow_auto` is auto-approved by the handler via session allowance (no UI prompt).
+        //    Its first permissionReply fails (`false`), and user switches to `read-only` before inventory refresh completes:
+        //    retry MUST revalidate current mode and send `reject`, NOT replay a cached `once`.
+        let releaseAllowAutoList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        client.permissionReply
+          .mockResolvedValueOnce(false)
+          .mockResolvedValueOnce(true);
+        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseAllowAutoList = resolve;
+        }));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_allow_auto', sessionID: 'ses_1', permission: 'bash', patterns: ['echo ok'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(2);
+        await expect.poll(() => typeof releaseAllowAutoList).toBe('function');
+        expect(client.permissionReply).toHaveBeenNthCalledWith(2, { requestId: 'perm_allow_auto', reply: 'once' });
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_allow_auto');
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        currentPermissionMode = 'read-only';
+        releaseAllowAutoList!([
+          { id: 'perm_allow_auto', sessionID: 'ses_1', permission: 'bash', patterns: ['echo ok'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(3);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(3, { requestId: 'perm_allow_auto', reply: 'reject' });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // 3. Conversely, an explicit user approval on a non-allowlisted tool (`edit`) whose first permissionReply
+        //    fails (`false`) MUST still replay `once` on inventory refresh even if session mode switched to `read-only`,
+        //    without re-entering handleToolCall or creating a second UI prompt.
+        currentPermissionMode = 'default';
+        let releaseExplicitList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        client.permissionReply
+          .mockResolvedValueOnce(false)
+          .mockResolvedValueOnce(true);
+        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseExplicitList = resolve;
+        }));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_explicit_keep', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a.txt'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_explicit_keep');
+        const handleToolCallCountBeforeExplicitRetry = handleToolCallSpy.mock.calls.length;
+        await respondToPermission({ id: 'perm_explicit_keep', approved: true, decision: 'approved' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(4);
+        await expect.poll(() => typeof releaseExplicitList).toBe('function');
+        expect(client.permissionReply).toHaveBeenNthCalledWith(4, { requestId: 'perm_explicit_keep', reply: 'once' });
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        currentPermissionMode = 'read-only';
+        releaseExplicitList!([
+          { id: 'perm_explicit_keep', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a.txt'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(5);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(5, { requestId: 'perm_explicit_keep', reply: 'once' });
+        expect(handleToolCallSpy.mock.calls.length).toBe(handleToolCallCountBeforeExplicitRetry);
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_explicit_keep');
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // 4. A pending request auto-approved by switching mode to `yolo` must NOT bypass revalidation via
+        //    coordinator cachedDecisions if delivery fails and mode returns to `default` before retry:
+        //    retry must re-publish the prompt to the user in `default` mode instead of replaying `once`.
+        currentPermissionMode = 'default';
+        permissionHandler.setPermissionMode('default');
+        let releaseModeSwitchList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        client.permissionReply
+          .mockResolvedValueOnce(false)
+          .mockResolvedValueOnce(true);
+        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseModeSwitchList = resolve;
+        }));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/b.txt'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_mode_switch_reval');
+        // Switching handler mode to `yolo` auto-resolves the pending request (policy-derived, NOT explicit RPC).
+        currentPermissionMode = 'yolo';
+        permissionHandler.setPermissionMode('yolo');
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(6);
+        await expect.poll(() => typeof releaseModeSwitchList).toBe('function');
+        expect(client.permissionReply).toHaveBeenNthCalledWith(6, { requestId: 'perm_mode_switch_reval', reply: 'once' });
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        // Switch back to `default` before inventory refresh resolves; retry MUST re-prompt the user!
+        currentPermissionMode = 'default';
+        permissionHandler.setPermissionMode('default');
+        releaseModeSwitchList!([
+          { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/b.txt'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_mode_switch_reval');
+        expect(client.permissionReply.mock.calls.length).toBe(6);
+        await respondToPermission({ id: 'perm_mode_switch_reval', approved: false, decision: 'denied' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(7);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_mode_switch_reval', reply: 'reject' });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('guards turnAwaitingUserResponseCount decrements against stale permission and question waits from prior turns', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(0));
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const pendingDecisions = new Map<string, (result: { decision: 'approved' | 'denied'; answers?: Record<string, string> }) => void>();
+    const permissionHandler = {
+      handleToolCall: vi.fn((toolCallId: string) => new Promise((resolve) => {
+        pendingDecisions.set(toolCallId, resolve as (result: { decision: 'approved' | 'denied'; answers?: Record<string, string> }) => void);
+      })),
+      cancelPendingRequest: vi.fn(),
+    };
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: permissionHandler as unknown as ProviderEnforcedPermissionHandler,
+      getPermissionMode: () => 'default',
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let turn1Promise: Promise<void> | null = null;
+    let turn2Promise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({});
+        runtime.beginTurn();
+        turn1Promise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'turn 1', localId: 'local-stale-wait-u1' });
+        void turn1Promise.catch(() => undefined);
+        await flushTranscriptCommitMicrotasks();
+        expect(client.sessionPromptAsync).toHaveBeenCalledTimes(1);
+
+        // Emit both a permission and a question in Turn 1; both stay pending in handleToolCall.
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_turn1_stale', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+          },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'question.asked',
+            properties: {
+              id: 'q_turn1_stale',
+              sessionID: 'ses_1',
+              questions: [{ question: 'Proceed?', header: 'Q1', options: [{ label: 'Yes', description: 'Yes' }] }],
+            },
+          },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(pendingDecisions.has('perm_turn1_stale')).toBe(true);
+        expect(pendingDecisions.has('q_turn1_stale')).toBe(true);
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        // Cancel Turn 1 (resets turnAwaitingUserResponseCount to 0 and advances turnAwaitingUserResponseEpoch)
+        // and start Turn 2 while Turn 1's handleToolCall promises are still unresolved.
+        await runtime.cancel();
+        await turn1Promise.catch(() => undefined);
+        turn1Promise = null;
+        const abortCallsAfterTurn1Cancel = client.sessionAbort.mock.calls.length;
+
+        runtime.beginTurn();
+        turn2Promise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'turn 2', localId: 'local-stale-wait-u2' });
+        const turn2Outcome = observePromiseSettlement(turn2Promise);
+        await flushTranscriptCommitMicrotasks();
+        expect(client.sessionPromptAsync).toHaveBeenCalledTimes(2);
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        // Turn 2 enters its own user wait (`turnAwaitingUserResponseCount === 1`).
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_turn2_live', sessionID: 'ses_1', permission: 'bash', patterns: ['pwd'], always: [], metadata: {} },
+          },
+        });
+        await flushTranscriptCommitMicrotasks();
+        expect(pendingDecisions.has('perm_turn2_live')).toBe(true);
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        // Settle Turn 1's stale permission and question waits; their `finally` blocks MUST NOT
+        // decrement Turn 2's wait counter. Advancing well past the 10s inactivity timeout must
+        // keep Turn 2 alive (deadlock guard still sees turnAwaitingUserResponseCount === 1).
+        pendingDecisions.get('perm_turn1_stale')?.({ decision: 'denied' });
+        pendingDecisions.get('q_turn1_stale')?.({ decision: 'denied' });
+        await flushTranscriptCommitMicrotasks();
+        expect(client.permissionReply).toHaveBeenCalledTimes(1);
+        expect(client.questionReject).toHaveBeenCalledTimes(1);
+
+        await advanceTimersAndFlush(20_000);
+        expect(turn2Outcome.status).toBe('pending');
+        expect(client.sessionAbort).toHaveBeenCalledTimes(abortCallsAfterTurn1Cancel);
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        // Resolving Turn 2's live permission decrements Turn 2's wait count to 0, reopens steering,
+        // and allows the deadlock guard to resume normally after inactivity.
+        pendingDecisions.get('perm_turn2_live')?.({ decision: 'approved' });
+        await flushTranscriptCommitMicrotasks();
+        expect(client.permissionReply).toHaveBeenCalledTimes(2);
+        expect(runtime.canSteerPrompt()).toBe(true);
+
+        await advanceTimersAndFlush(12_000);
+        expect(turn2Outcome.status).toBe('rejected');
+        expect(client.sessionAbort).toHaveBeenCalledTimes(abortCallsAfterTurn1Cancel + 1);
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await turn1Promise?.catch(() => undefined);
+        await turn2Promise?.catch(() => undefined);
+        vi.useRealTimers();
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
   it('reconciles an uncertain resumed-session steer from live user message events and reopens steering before idle', async () => {
     const restoreEnv = withEnvForTest({
       HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',

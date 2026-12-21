@@ -85,6 +85,7 @@ export abstract class BasePermissionHandler {
     private allowedToolIdentifiers = new Set<string>();
     /** Pending requests the provider keeps waiting on after the turn that asked them ended. */
     private readonly requestsRetainedPastTurn = new Set<string>();
+    private readonly explicitlyDecidedRequestIds = new Set<string>();
     private readonly requestStore: AgentStateRequestStore;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
     private readonly onAbortRequested: (() => void | Promise<void>) | null;
@@ -419,6 +420,7 @@ export abstract class BasePermissionHandler {
             requestSource,
         );
         const onAdmitted = () => {
+            this.recordExplicitUserDecision(response.id);
             if (choice) return;
             this.applyPermissionResponseSideEffects({
                 response,
@@ -471,6 +473,19 @@ export abstract class BasePermissionHandler {
         return this.requestCoordinator.isRequestClaimed(requestId);
     }
 
+    private recordExplicitUserDecision(requestId: string): void {
+        this.explicitlyDecidedRequestIds.delete(requestId);
+        if (this.explicitlyDecidedRequestIds.size >= 256) {
+            const oldest = this.explicitlyDecidedRequestIds.values().next().value;
+            if (oldest !== undefined) this.explicitlyDecidedRequestIds.delete(oldest);
+        }
+        this.explicitlyDecidedRequestIds.add(requestId);
+    }
+
+    consumeExplicitUserDecision(requestId: string): boolean {
+        return this.explicitlyDecidedRequestIds.delete(requestId);
+    }
+
     protected recordAutoDecision(
         toolCallId: string,
         toolName: string,
@@ -480,6 +495,7 @@ export abstract class BasePermissionHandler {
         if (this.isPermissionRequestClaimed(toolCallId)) {
             throw new Error(`Permission request ${toolCallId} is reserved by a newer runtime`);
         }
+        this.explicitlyDecidedRequestIds.delete(toolCallId);
         const allowedTools = decision === 'approved_for_session'
             ? [makeToolIdentifier(toolName, input)]
             : undefined;
@@ -503,6 +519,7 @@ export abstract class BasePermissionHandler {
         if (this.isPermissionRequestClaimed(toolCallId)) {
             return Promise.reject(new Error(`Permission request ${toolCallId} is reserved by a newer runtime`));
         }
+        this.explicitlyDecidedRequestIds.delete(toolCallId);
         const normalizedInput = normalizeAskUserQuestionInputForPublication(toolName, input);
         const hasExistingContext = this.requestCoordinator.getResponseContext(toolCallId) !== null;
         if (!hasExistingContext) {
@@ -561,6 +578,7 @@ export abstract class BasePermissionHandler {
             this.pendingRequests.delete(requestId);
             return;
         }
+        this.explicitlyDecidedRequestIds.delete(requestId);
 
         this.completePendingPermissionRequest(
             requestId,
@@ -570,6 +588,8 @@ export abstract class BasePermissionHandler {
                 status: result.decision === 'denied' || result.decision === 'abort' ? 'denied' : 'approved',
                 decision: result.decision,
             },
+            undefined,
+            result.decision === 'denied' || result.decision === 'abort',
         );
     }
 
@@ -579,6 +599,7 @@ export abstract class BasePermissionHandler {
         result: PermissionResult,
         completedRequest: PermissionRequestCoordinatorCompletedRequest,
         onAdmitted?: () => void,
+        cacheDecision: boolean = true,
     ): boolean {
         const completed = this.requestCoordinator.completeResponse({
             context,
@@ -587,6 +608,7 @@ export abstract class BasePermissionHandler {
                 completedRequest,
             },
             onAdmitted,
+            cacheDecision,
         });
         return completed;
     }
@@ -599,6 +621,7 @@ export abstract class BasePermissionHandler {
         if (this.isPermissionRequestClaimed(requestId)) return false;
         const context = this.requestCoordinator.getResponseContext(requestId);
         if (!context || (context.correlation === 'agent_state' && !this.ownsPersistedRequest(requestId))) return false;
+        this.explicitlyDecidedRequestIds.delete(requestId);
         return this.completePendingPermissionRequest(
             requestId,
             context,
@@ -639,6 +662,7 @@ export abstract class BasePermissionHandler {
         for (const [requestId, pending] of pendingSnapshot) {
             if (this.pendingRequests.get(requestId) === pending) {
                 this.pendingRequests.delete(requestId);
+                this.explicitlyDecidedRequestIds.delete(requestId);
             }
         }
     }
@@ -676,6 +700,7 @@ export abstract class BasePermissionHandler {
 
             this.allowedToolIdentifiers.clear();
             this.requestsRetainedPastTurn.clear();
+            this.explicitlyDecidedRequestIds.clear();
             // A turn reset can be followed by another request on this handler.
             // Keep its session RPC subscription; updateSession moves it when the session swaps.
             this.requestStore.dispose();
