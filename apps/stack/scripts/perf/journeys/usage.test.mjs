@@ -83,6 +83,27 @@ test('the large Work budget admits the signed encrypted batch and still flags an
   ]);
 });
 
+test('the large Recap budget admits an encrypted Session batch within the retained payload boundary', () => {
+  const flow = 'usageRecap';
+  const route = 'POST /v2/sessions/read-batch';
+  const url = 'https://home.test/v2/sessions/read-batch?projection=owner-metadata';
+  const batch = { method: 'POST', url, encodedBytes: 98_994, decodedBytes: 123_907 };
+  const check = requests => checkCensusBudgets({ flows: {
+    [flow]: { status: 'ok', ...summarizeCensusFlow({ flow, requests }) },
+  } }, registeredBudgets('large', [flow]));
+
+  assert.deepEqual(check([batch]).failures, []);
+  assert.deepEqual(check([{ ...batch, encodedBytes: 123_908 }]).failures, [
+    { flow, metric: `routeBytes:${route}:encoded`, budget: 123_907, observed: 123_908 },
+  ]);
+  assert.deepEqual(check([{ ...batch, decodedBytes: 123_908 }]).failures, [
+    { flow, metric: `routeBytes:${route}:decoded`, budget: 123_907, observed: 123_908 },
+  ]);
+  assert.deepEqual(check([{ ...batch, encodedBytes: 1, decodedBytes: 1 }, { ...batch, encodedBytes: 1, decodedBytes: 1 }]).failures, [
+    { flow, metric: `routes:${route}`, budget: 1, observed: 2 },
+  ]);
+});
+
 test('large How You Work gates cold transcript reads by exact demand and keeps the retained byte cap', () => {
   const flow = 'usageHowYouWork';
   const route = 'POST /v2/usage/session-evidence';

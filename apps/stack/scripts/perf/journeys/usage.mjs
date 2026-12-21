@@ -244,6 +244,11 @@ function howYouWorkFixtureBudgets(retained) {
 
 // Cut 91 (466a68ba197). Each budget is the maximum across two quiet captures
 // of the named fixture. Route keys are the measured allowlist.
+// Work and Recap read the same owner metadata projection. Its encrypted cells
+// need not compress like the original JSON fixture, so both measures use the
+// existing large Session batch payload boundary.
+const largeUsageOwnerMetadataBatchBytes = 123_907;
+
 const measuredBudgets = {
   "open-usage": {
     small: {
@@ -1228,7 +1233,7 @@ const measuredBudgets = {
         "POST /v1/plugins/availability/materializations/read": { encoded: 1106, decoded: 1448 },
         "GET /v2/sessions/metadata-upgrades": { encoded: 177, decoded: 17 },
         "GET /assets/___inputs/artifacts/triage/:id/react-native/triage-entity-drag-drop-native/entry.cjs.b083acaeac44e1ee522ac8e0d71493ea.bundle": { encoded: 0, decoded: 173152 },
-        "POST /v2/sessions/read-batch": { encoded: 123907, decoded: 123907 },
+        "POST /v2/sessions/read-batch": { encoded: largeUsageOwnerMetadataBatchBytes, decoded: largeUsageOwnerMetadataBatchBytes },
         "POST /v1/machines/read-batch": { encoded: 964, decoded: 1722 },
       },
     },
@@ -1436,7 +1441,7 @@ const measuredBudgets = {
         "GET /v1/machines/presets/recipient-census/owed": { encoded: 36, decoded: 12 },
         "GET /v1/account/saved-secrets/resources/envelope-census/owed": { encoded: 43, decoded: 16 },
         "GET /assets/___inputs/artifacts/triage/:id/react-native/triage-entity-drag-drop-native/entry.cjs.b083acaeac44e1ee522ac8e0d71493ea.bundle": { encoded: 0, decoded: 173152 },
-        "POST /v2/sessions/read-batch": { encoded: 25641, decoded: 123907 },
+        "POST /v2/sessions/read-batch": { encoded: largeUsageOwnerMetadataBatchBytes, decoded: largeUsageOwnerMetadataBatchBytes },
         "POST /v1/machines/read-batch": { encoded: 964, decoded: 1722 },
       },
     },
