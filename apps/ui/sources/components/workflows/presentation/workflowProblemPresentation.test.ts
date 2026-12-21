@@ -284,6 +284,11 @@ describe('workflowProblemPresentation', () => {
         const unread = resolveWorkflowRunDisplayName({ kind: 'unavailable', reason: 'history_not_readable' });
         expect(formatWorkflowRunDisplayName(unread, 'failed')).toBe('workflows.run.untitled');
         expect(formatWorkflowRunDisplayName(unread, 'succeeded')).toBe(formatWorkflowRunDisplayName(unread));
+        // A failed Run whose own history is unreadable still leads its list row with its source Workflow's name.
+        const fromSource = resolveWorkflowRunDisplayName({ kind: 'unavailable', reason: 'history_not_readable' }, undefined, 'Memory upkeep');
+        expect(fromSource).toMatchObject({ kind: 'unavailable', reason: 'history_not_readable' });
+        expect(formatWorkflowRunDisplayName(fromSource, 'failed')).toBe('Memory upkeep');
+        expect(formatWorkflowRunDisplayName(fromSource)).toBe(formatWorkflowRunDisplayName(unread));
         expect(formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName({ kind: 'available', value: { title: 'My known run' } }), 'failed'))
             .toBe('My known run');
     });
