@@ -229,6 +229,7 @@
     "sources/app/(app)/dev/browser-workflows.tsx",
     "sources/app/(app)/dev/browser.tsx",
     "sources/app/(app)/dev/capabilities-where.tsx",
+    "sources/app/(app)/dev/certificate.tsx",
     "sources/app/(app)/dev/changes.tsx",
     "sources/app/(app)/dev/check-widget.tsx",
     "sources/app/(app)/dev/colors.tsx",
