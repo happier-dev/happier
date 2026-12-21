@@ -5,6 +5,7 @@ import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
+import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
@@ -52,7 +53,7 @@ import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { createCliAccountServiceSessionOwner, type CliAccountServiceSelection } from './cliAccountServiceSession';
+import { createCliAccountServiceSessionOwner, normalizeCliAccountServiceEndpoint, type CliAccountServiceSelection } from './cliAccountServiceSession';
 import { renewAccountServiceCredential } from './renewAccountServiceCredential';
 import {
   runCliAccountServiceHomeEntry,
@@ -324,6 +325,7 @@ async function chooseMethod(
     catalogOrder: readonly [number, number];
   }>[],
   input: CliAccountServiceSetupEntryInput,
+  preferredSignInMethod?: string,
 ): Promise<Readonly<{ method: CliAccountServiceRequestedMethod; key?: CliAccountServiceRecoveryKey }> | null> {
   const presentedMethods = [
     ...oauthMethods.map((method, index) => ({ kind: 'oauth' as const, method, displayIndex: index + 1 })),
@@ -349,15 +351,18 @@ async function chooseMethod(
   if (choices.length === 1) return null;
   const promptInputFn = input.promptInputFn;
   if (!promptInputFn) return null;
+  const preferenceLabel = (methodId: string): string => preferredSignInMethod === normalizeAuthMethodId(methodId)
+    ? ' (suggested by your organization)'
+    : '';
   const selected = await promptMultipleChoice(
     [
       'How would you like to find your Homes?',
       ...presentedMethods.map((entry) => entry.kind === 'oauth'
         ? entry.method.action === 'provision'
           ? `  ${entry.displayIndex}) New here? Continue with ${entry.method.displayName}`
-          : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}`
+          : `  ${entry.displayIndex}) Continue with ${entry.method.displayName}${preferenceLabel(entry.method.providerId)}`
         : entry.method.action === 'login'
-          ? '  k) Use an account key'
+          ? `  k) Use an account key${preferenceLabel('key_challenge')}`
           : '  n) New here? Create an account key'),
       '  x) Cancel',
     ].join('\n'),
@@ -604,9 +609,14 @@ export async function runCliAccountServiceSetupEntry(
       }
     }
   }
+  const preferredSignInMethod = policyAccountService && 'signInMethod' in policyAccountService
+    && typeof policyAccountService.signInMethod === 'string'
+    && normalizeCliAccountServiceEndpoint(policyAccountService.url) === service.endpoint
+    ? normalizeAuthMethodId(policyAccountService.signInMethod)
+    : undefined;
   const selected = existingAuthentication
     ? null
-    : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input);
+    : await chooseMethod(service, discovery.keyMethods, discovery.oauthMethods, input, preferredSignInMethod);
   const authenticationInput = existingAuthentication
     ? { existingAuthentication } as const
     : selected
