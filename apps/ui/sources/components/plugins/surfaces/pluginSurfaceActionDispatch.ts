@@ -30,7 +30,7 @@ import { resolveAccountMessageActionReference } from '@/sync/api/session/session
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { ACTION_INVOKE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -2539,13 +2539,13 @@ export async function dispatchPluginSurfaceAction(
 
 /** Exact routing retains the original caller's Home and Account constraints. */
 function routePluginActionSessionContext(context: ActionExecutorContext, address: ActionSessionAddressV1,
-    workflowOrigin?: true): ActionExecutorContext | null {
+    useAsInvocationSession = false): ActionExecutorContext | null {
     const constrained = context.surface === 'agent' || context.actionCaller?.kind === 'session'
         || context.sessionListAccess === 'current_session' || context.sessionListAccess === 'led_subtree'
         || context.sessionListAccess === 'unavailable';
     if (constrained && (!context.serverId || !areServerProfileIdentifiersEquivalent(address.serverId, context.serverId))) return null;
     return { ...context, serverId: address.serverId,
-        ...(workflowOrigin ? { defaultSessionId: address.sessionId } : { expectedSessionAddress: address }) };
+        ...(useAsInvocationSession ? { defaultSessionId: address.sessionId } : { expectedSessionAddress: address }) };
 }
 
 async function executeHostAction(
@@ -2598,11 +2598,20 @@ async function executeHostAction(
             externalActionTarget: undefined, bypassApprovals: false };
     }
     if (input.sessionAddress !== undefined) {
-        const address = validateActionSessionAddressV1({ actionId, sessionTarget: getActionSpec(actionId).sessionTarget,
-            input: input.input, sessionAddress: input.sessionAddress,
-            admittedParentSessionTargets: input.admittedParentSessionTargetsV1 });
+        // The Computer owner takes this Session from the invocation, while its input names the Machine.
+        const lifetime = input.actionAccountLifetime;
+        const fromComputerSessionPicker = actionId === COMPUTER_TARGETS_LIST_ACTION_ID_V1 && caller !== null
+            && lifetime?.isCurrent() === true && isDirectActiveMountedUi(input, binding.context)
+            && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, input.sessionAddress.serverId);
+        const address = fromComputerSessionPicker
+            ? validateContributedActionSessionAddressV1({ sessionAddress: input.sessionAddress,
+                selectionScope: lifetime, callerPluginId })
+            : validateActionSessionAddressV1({ actionId, sessionTarget: getActionSpec(actionId).sessionTarget,
+                input: input.input, sessionAddress: input.sessionAddress,
+                admittedParentSessionTargets: input.admittedParentSessionTargetsV1 });
         if (!address.ok) return failure('invalid_payload', address.errorCode);
-        const routedContext = routePluginActionSessionContext(context, address.sessionAddress, address.workflowOrigin);
+        const routedContext = routePluginActionSessionContext(context, address.sessionAddress,
+            fromComputerSessionPicker || ('workflowOrigin' in address && address.workflowOrigin === true));
         if (!routedContext) return failure('unavailable', 'action_scope_restricted');
         context = routedContext;
     }

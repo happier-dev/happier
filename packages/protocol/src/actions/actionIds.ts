@@ -22,6 +22,7 @@ export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
 export const EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 = 'execution.run.permission.respond' as const;
 export const EXECUTION_RUN_WAIT_ACTION_ID_V1 = 'execution.run.wait' as const;
+export const COMPUTER_TARGETS_LIST_ACTION_ID_V1 = 'computer.targets.list' as const;
 export const SESSION_FOLDERS_REORDER_ACTION_ID_V1 = 'session.folders.reorder' as const;
 
 export function isExecutionRunObservationActionIdV1(actionId: string): boolean {
@@ -1233,7 +1234,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.automation.drag',
   ],
   computer: [
-    'computer.targets.list',
+    COMPUTER_TARGETS_LIST_ACTION_ID_V1,
     'computer.target.get',
     'computer.target.select',
     'computer.permissions.openSettings',

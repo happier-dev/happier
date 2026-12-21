@@ -2379,6 +2379,7 @@ afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWe
     entriesById: projectPluginPortableUiDeclarationsV1(bundledHostedWebFixture.releaseManifest, [bundledHostedWebFixture.graph]) }]));
 
 async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
+    accountId?: 'account-a' | 'account-b';
     accountEncryptionMode?: 'plain' | 'e2ee';
     bundled?: boolean;
     pluginId?: string;
@@ -2414,7 +2415,8 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             }
         };
     }
-    const secret = new Uint8Array(32).fill(47);
+    const accountId = input.accountId ?? 'account-a';
+    const secret = new Uint8Array(32).fill(accountId === 'account-a' ? 47 : 97);
     const encryption = await Encryption.create(secret);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
     const currentness: AccountEncryptionCurrentnessResponse = { mode: 'e2ee', version: 1, settingsVersion: 1,
@@ -2430,11 +2432,11 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     }] });
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const artifacts = input.mountedRender ? createArtifactStoreBoundary({
-        ownerAccountId: () => 'account-a', encryptionMode: 'e2ee',
+        ownerAccountId: () => accountId, encryptionMode: 'e2ee',
     }) : undefined;
-    if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, {
+    if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId }, {
         ...(input.accountEncryptionMode === 'plain' ? {} : {
-            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
             encryptedAccount: { currentness, settings, projectRows, artifacts },
         }),
         hostedWebEnabled: input.hostedWebEnabled,
@@ -2665,7 +2667,7 @@ async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
-    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string }>,
+    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string; retainedVisible?: boolean }>,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
@@ -2683,13 +2685,19 @@ async function mountEncryptedAccountHostedWeb(
     const renderSurface = (
         projection = fixture.projection,
         launch = initialLaunch,
-    ) => <AppShellPluginUiProjectionValueProvider value={{
-        pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-        machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
-        accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
-        clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
-    }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
-        pluginUiProjection={projection} platform="web" {...launch} /></AppShellPluginUiProjectionValueProvider>;
+    ) => {
+        const { retainedVisible, ...launchProps } = launch ?? {};
+        const surface = <AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, platform: 'web',
+            accountLifetime: pluginSurfaceAccountLifetime.value, reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
+            pluginUiProjection={projection} platform="web" {...launchProps} /></AppShellPluginUiProjectionValueProvider>;
+        return retainedVisible === undefined ? surface : (
+            <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{surface}</RetainedPanelSurface>
+        );
+    };
     function ObservedSurface() {
         const reader = usePluginAccountAvailabilityReader(pluginSurfaceAccountLifetime.value!.scope,
             fixture.pluginId, { observeOnly: true, exact: true });
@@ -8630,10 +8638,10 @@ describe('PluginSurfacePlacementHost', () => {
         },
     );
 
-    it('opens a new guest launch from the same E2EE Artifact without re-adopting its bytes', async () => {
+    it('reopens a frozen hosted tab and never renders its bytes for a different Account', async () => {
         const fixture = await prepareEncryptedAccountHostedWebFixture();
         const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
-            mountInstanceKey: 'first-launch', subPath: 'figma',
+            mountInstanceKey: 'first-launch', subPath: 'figma', retainedVisible: true,
         });
         try {
             const first = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
@@ -8643,8 +8651,10 @@ describe('PluginSurfacePlacementHost', () => {
             expect(artifactReads()).toHaveLength(1);
 
             await screen.update(screen.renderSurface(fixture.projection, {
-                mountInstanceKey: 'second-launch',
-                subPath: 'systems/create',
+                mountInstanceKey: 'first-launch', subPath: 'figma', retainedVisible: false,
+            }));
+            await screen.update(screen.renderSurface(fixture.projection, {
+                mountInstanceKey: 'second-launch', subPath: 'systems/create', retainedVisible: true,
             }));
 
             expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
@@ -8657,10 +8667,29 @@ describe('PluginSurfacePlacementHost', () => {
             expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
             expect(artifactReads()).toHaveLength(1);
 
-            // The retained Artifact still belongs to the retired Account.
-            await act(async () => { await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-b' }); });
+            const nextAccount = await prepareEncryptedAccountHostedWebFixture({ accountId: 'account-b', version: '1.2.4' });
             await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(0));
             expect(artifactReads()).toHaveLength(1);
+
+            const pendingAccountArtifact = createDeferred<Response>();
+            const serve = pluginDataTransport.request.getMockImplementation()!;
+            pluginDataTransport.request.mockImplementation(async (path, init) =>
+                path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read']
+                    ? await pendingAccountArtifact.promise
+                    : await serve(path, init));
+            try {
+                await screen.update(screen.renderSurface(nextAccount.projection, {
+                    mountInstanceKey: 'account-b-launch', subPath: 'systems/create', retainedVisible: true,
+                }));
+                await vi.waitFor(() => expect(artifactReads()).toHaveLength(2));
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+
+                await act(async () => { pendingAccountArtifact.resolve(Response.json(nextAccount.response)); });
+                const next = await loadCommittedEncryptedAccountHostedWebGuest(screen, nextAccount);
+                expect(next.html).not.toContain(fixture.marker);
+            } finally {
+                pendingAccountArtifact.resolve(Response.json(nextAccount.response));
+            }
         } finally { await screen.unmount(); }
     });
 

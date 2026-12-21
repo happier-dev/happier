@@ -7705,6 +7705,61 @@ function executeActionRequest(payload: PluginUiJsonValueV1): PluginUiHostApiRequ
     };
 }
 
+it.each(['selected', 'unissued', 'other Account lifetime', 'inactive mount'] as const)(
+    'lists computer targets only for the mounted UI’s issued invocation Session (%s)', async (selection) => {
+        const lifetime = clientAccountLifetime('window-home');
+        const pluginId = 'happier.design';
+        const surface = surfaceContext(pluginId);
+        const sessionAddress = { serverId: lifetime.scope.serverId, sessionId: 'selected-session' };
+        const machineId = 'selected-machine';
+        const listAction = 'computer.targets.list';
+        const listing = {
+            targets: [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 42 }, title: 'Preview fixture' }],
+            grants: { capture: 'granted', input: 'denied' },
+        } as const;
+        const transport = vi.fn<NonNullable<ActionExecutorDeps['runtimeActionExecute']>>(async () => listing);
+        const { createComputerRuntimeActionExecutor } = await import('@/sync/domains/computer/actions/runtimeActionExecutor');
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            sessionList: async () => ({ sessions: [{ id: sessionAddress.sessionId, serverId: sessionAddress.serverId,
+                machineId, updatedAt: 1, active: false, presence: null }], nextCursor: null, hasNext: false }),
+            runtimeActionExecute: createComputerRuntimeActionExecutor({ executeAgentAction: transport, fallback: transport }),
+        }));
+        const apiFor = (actionLifetime: ActiveServerAccountScopeLifetime) => {
+            const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+                callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: actionLifetime,
+                hostAction: { execute: executor.execute, context: {
+                    serverId: actionLifetime.scope.serverId, runtimeAccountId: actionLifetime.scope.accountId,
+                    defaultSessionId: 'ambient-session', authority: 'present_user',
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [listAction]: ['plugin'] } }),
+                } },
+            });
+            onTestFinished(() => api.dispose?.());
+            return api;
+        };
+        const mounted = { activeHostedWebUi: true } as const;
+        const listApi = apiFor(lifetime);
+        expect(await listApi.handleRequest({ ...executeActionRequest({ action: 'session.list', input: {} }), surface }, mounted))
+            .toMatchObject({ sessions: [{ id: sessionAddress.sessionId, machineId }] });
+        const actionLifetime = selection === 'other Account lifetime'
+            ? { ...lifetime, scope: { ...lifetime.scope, accountId: 'other-account' } } : lifetime;
+        const actionApi = actionLifetime === lifetime ? listApi : apiFor(actionLifetime);
+        const address = selection === 'unissued' ? { ...sessionAddress, sessionId: 'unissued-session' } : sessionAddress;
+        const result = await actionApi.handleRequest({ ...executeActionRequest({ action: listAction,
+            input: { machineId }, sessionAddress: address }), surface }, selection === 'inactive mount' ? undefined : mounted);
+        if (selection === 'selected') {
+            expect(result).toEqual(listing);
+            expect(transport).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId: listAction, input: { machineId },
+                context: expect.objectContaining({ serverId: sessionAddress.serverId, defaultSessionId: sessionAddress.sessionId,
+                    authority: 'account_automation', actionCaller: expect.objectContaining({ kind: 'plugin', pluginId }),
+                    externalActionTarget: { kind: 'machine', machineId } }),
+            }));
+        } else {
+            expect(result).toMatchObject({ code: 'invalid_payload', diagnostics: ['session_address_unsupported'] });
+            expect(transport).not.toHaveBeenCalled();
+        }
+    },
+);
+
 it.each([
     { active: true, explicitAsk: false, writes: true },
     { active: false, explicitAsk: false, writes: false },
