@@ -10,6 +10,7 @@ import {
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
@@ -4291,6 +4292,28 @@ async function readSessionPullRequestBindings(sessionId: string, context: Plugin
   return readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal });
 }
 
+/** The credential of the Session's current PR-link connection for one repository, when it names a Connected Account. */
+async function readSessionRepositoryLinkCredential(input: Readonly<{
+  bindings: readonly ConversationBindingV1[];
+  isRequestedRepository(repository: string): boolean;
+  context: PluginInvocationContext;
+}>): Promise<QualifiedConnectedAccountRef | undefined> {
+  const connectionIds = new Set(input.bindings.flatMap(binding => binding.target.kind === 'session'
+    && binding.target.pullRequestLink !== undefined && input.isRequestedRepository(binding.target.pullRequestLink.repository)
+    ? [binding.connectionId] : []));
+  const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
+  for (const connectionId of connectionIds) {
+    const row = await collection.get(connectionId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (row === null) continue;
+    const admitted = admitBindingResolutionConnection({ row, connectionId });
+    if (admitted.kind !== 'current') continue;
+    const credential = QualifiedConnectedAccountRefSchema.safeParse(own(admitted.connection.payload, 'credentialRef'));
+    if (credential.success) return credential.data;
+  }
+  return undefined;
+}
+
 /** The incumbent poll refreshes retained PR links; the existing Account Actions own settlement. */
 export async function refreshSessionPullRequestBindingsForInvocation(input: Readonly<{
   provider: SessionPullRequestProvider;
@@ -4921,22 +4944,32 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository: pr.repository })))) {
     throw pluginError('channels_pr_link_checkout_not_verified', 'The pull request repository does not match the Session’s accepted checkout.');
   }
-  const sourceOrigin = request.credentialRef === null ? getSelfStampedPluginCallerExecutionOrigin(context.caller) : undefined;
-  if (request.credentialRef === null && (sourceOrigin === undefined || context.caller?.kind !== 'plugin' || context.caller.pluginId !== provider.pluginId)) {
+  const retainedBindingRows = await readSessionPullRequestBindings(request.sessionId, context);
+  // A Workflow trigger names only the Session and PR, so an attach without a
+  // credential joins the connection this Session already linked for the
+  // repository rather than the purpose-selected default.
+  const credentialRef = request.credentialRef !== undefined ? request.credentialRef : await readSessionRepositoryLinkCredential({
+    bindings: retainedBindingRows.map(({ binding }) => binding),
+    isRequestedRepository: repository => sameScmHostingRepositoryIdentity(requestedRepository,
+      normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository })),
+    context,
+  });
+  const sourceOrigin = credentialRef === null ? getSelfStampedPluginCallerExecutionOrigin(context.caller) : undefined;
+  if (credentialRef === null && (sourceOrigin === undefined || context.caller?.kind !== 'plugin' || context.caller.pluginId !== provider.pluginId)) {
     throw pluginError('channels_pr_link_native_origin_unavailable', 'Native PR attach requires the admitted provider source placement.');
   }
   assertSelectedTransportRoleAvailable({ provider, selectedTransport: 'checkpointedPull' });
   // Admit the native credential and source once; private continuations consume
   // these facts without another setup or a public-input bypass.
   const nativeSetup = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(provider.setup, {
-    repository: request.pullRequest.repository, ...(request.credentialRef === undefined ? {} : { credentialRef: request.credentialRef }),
-  }, { signal: context.signal, ...(request.credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: request.credentialRef }),
+    repository: request.pullRequest.repository, ...(credentialRef === undefined ? {} : { credentialRef }),
+  }, { signal: context.signal, ...(credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: credentialRef }),
     ...(sourceOrigin === undefined ? {} : { expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(sourceOrigin), provider.pluginId) }) });
   const setup = ConversationProviderSetupOutcomeV1Schema.parse(nativeSetup.result);
   if ('kind' in setup) throw pluginError('channels_pr_link_provider_not_ready', 'The selected native SCM account is not ready to attach this PR.', true);
   assertProviderSetupTransportFacts(setup);
   assertProviderExecutionOrigin({ provider, executionOrigin: nativeSetup.executionOrigin, operation: 'setup' });
-  if (request.credentialRef !== undefined && !pluginJsonValuesEqual(request.credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
+  if (credentialRef !== undefined && !pluginJsonValuesEqual(credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
   if (request.expectedRepositoryId !== undefined && setup.providerConnectionKey !== `${native.repositoryConnectionKeyPrefix}${request.expectedRepositoryId}`) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated repository does not match the immutable source identity.');
   const createInput: ConversationConnectionCreateInputV1 = { providerSelection, providerSetupInput: { repository: request.pullRequest.repository, credentialRef: setup.credentialRef }, credentialRef: setup.credentialRef, selectedTransport: 'checkpointedPull' };
   const connectionIdForTest = createConnectionId();
@@ -4962,7 +4995,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       credentialRef: prepared.setup.credentialRef,
     },
   };
-  const retainedBindings = (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding);
+  const retainedBindings = retainedBindingRows.map(({ binding }) => binding);
   const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
   const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
   for (const binding of retainedBindings) {
