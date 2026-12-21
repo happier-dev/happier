@@ -216,8 +216,17 @@ test('renderMutagenProject creates one-way source replicas while retaining targe
   for (const replicaOwnedProjection of [
     'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js',
     'apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js',
+    'apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts',
+    'apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts',
+    'apps/ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.js',
   ]) {
-    assert.ok(rendered.includes(`- "${replicaOwnedProjection}"`));
+    assert.ok(rendered.includes(`- "${replicaOwnedProjection}"`), replicaOwnedProjection);
+  }
+  for (const trackedViewerSource of [
+    'apps/ui/sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.d.ts',
+    'apps/ui/sources/components/artifacts/artifactReadOnlyViewerIds.generated.ts',
+  ]) {
+    assert.ok(!rendered.includes(`- "${trackedViewerSource}"`), trackedViewerSource);
   }
   for (const retiredProjection of [
     'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginArtifacts.ts',
