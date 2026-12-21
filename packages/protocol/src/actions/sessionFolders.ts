@@ -278,7 +278,7 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
   }
   const createFolderId = actionId === 'session.folders.create' ? port.allocateFolderId() : null;
   const readSiblingIdentity = async (project: SessionSectionV1['project']) => createSessionFolderSiblingIdentityV1(
-    project ? await port.readWorkspaceRefs?.() : undefined,
+    project && project.t !== 'managedSessions' ? await port.readWorkspaceRefs?.() : undefined,
     port.workspaceRefResolutionContext,
   );
   const snapshot = await port.readSnapshot(definitionsRequest);

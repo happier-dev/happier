@@ -43,6 +43,33 @@ describe('Session section Actions', () => {
     expect(port.upsertFolder).toHaveBeenCalledTimes(2);
   });
 
+  it('reorders managed-session roots without reading unrelated Project rows', async () => {
+    const folders = ['before', 'moving', 'other-machine'].map((folderId, index): SessionSectionFolderV1 => {
+      const display = { t: 'plain' as const, v: { name: folderId,
+        workspace: { t: 'managedSessions', serverId: 'home', machineId: index === 2 ? 'foreign' : 'machine' } } };
+      return { folderId, folderKey: folderId, parentFolderId: null, parentFolderKey: null, sortKey: ['a1', 'a2', 'a0'][index]!,
+        display, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: display }), archivedAt: null, createdAt: 1, updatedAt: 1 };
+    });
+    const requests: string[] = [];
+    const result = await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'moving', beforeFolderId: 'before' }, {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async () => { requests.push('folders'); return { folders, folderAssignments: [] }; },
+      readWorkspaceRefs: async () => { requests.push('project-rows'); return []; },
+      upsertFolder: async request => {
+        requests.push('write');
+        const index = folders.findIndex(folder => folder.folderId === request.folderId);
+        const updated = { ...folders[index]!, sortKey: request.sortKey ?? null };
+        folders[index] = updated;
+        return updated;
+      },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    });
+    expect(result).toEqual({ folderId: 'moving', sortKey: 'a0' });
+    expect(folders.find(folder => folder.folderId === 'other-machine')?.sortKey).toBe('a0');
+    expect(requests).toEqual(['folders', 'write']);
+  });
+
   it('refuses another Project before writing to a child with inherited Project scope', async () => {
     const project = { t: 'workspaceRef' as const, serverId: 'home', workspaceRefId: 'project-a' };
     const display = { name: 'Root', workspace: project };
