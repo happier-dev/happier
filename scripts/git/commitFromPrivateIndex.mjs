@@ -49,13 +49,25 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
   const advanceRegularPaths = () => {
     // Attribute edits can change how paths later in the packet are checked out.
     if (names.length < 2 || names.some(name => path.posix.basename(name) === '.gitattributes')) return;
-    const candidates = git('diff', '--name-only', '--no-renames', '--diff-filter=M', '-z', parent, commit)
-      .split('\0').filter(name => name && !isSdkActionDtoOutput(name)
-        && fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false })?.isFile());
+    const changes = git('diff', '--raw', '--no-renames', '--diff-filter=AMD', '-z', parent, commit).split('\0');
+    const candidates = [];
+    const present = [];
+    for (let i = 0; i < changes.length - 1; i += 2) {
+      const name = changes[i + 1];
+      if (isSdkActionDtoOutput(name) || !/^:(?:100644|100755|000000) (?:100644|100755|000000) /.test(changes[i])) continue;
+      const stat = fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false });
+      if (changes[i].endsWith(' A')) {
+        if (stat) continue;
+      } else {
+        if (!stat?.isFile()) continue;
+        present.push(name);
+      }
+      candidates.push(name);
+    }
     if (candidates.length < 2) return;
 
     git('read-tree', '--empty');
-    git('add', '--force', '--', ...candidates);
+    if (present.length) git('add', '--force', '--', ...present);
     const differentFromIndex = (readGit, tree) => new Set(readGit('diff', '--cached', '--ita-invisible-in-index',
       ...diffOptions, '--name-only', '-z', tree, '--', ...candidates).split('\0'));
     const notLanded = differentFromIndex(git, commit);
@@ -71,8 +83,12 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       const tab = entry.indexOf('\t');
       return [entry.slice(tab + 1), entry.slice(0, tab).split(' ')[1]];
     }));
-    const raw = git('hash-object', '--no-filters', '--', ...pending).trim().split('\n');
-    const proven = pending.filter((name, index) => raw[index] === blobs.get(name));
+    // Absent additions have no blob to hash. Git apply --index checks that
+    // they are still absent alongside the existing files' live preimages.
+    const existing = pending.filter(name => blobs.has(name));
+    const raw = existing.length ? git('hash-object', '--no-filters', '--', ...existing).trim().split('\n') : [];
+    const converted = new Set(existing.filter((name, index) => raw[index] !== blobs.get(name)));
+    const proven = pending.filter(name => !converted.has(name));
     if (!proven.length || headChanges(...proven)) return;
 
     // Read the live checkout conversion settings after the snapshot and HEAD check.

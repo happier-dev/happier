@@ -43,6 +43,31 @@ function observeGit(t, before) {
   return () => commands;
 }
 
+test('mixed Cloud publication installs 340 edits, 104 additions and 21 deletions in one checked apply', async t => {
+  const f = await fixture(t);
+  const paths = (kind, count) => Array.from({ length: count }, (_, i) => kind + i);
+  const modified = paths('edit', 340);
+  const added = paths('new', 104);
+  const deleted = paths('remove', 21);
+  const parent = () => Promise.all([...modified, ...deleted].map(name => f.write(name, 'parent\n')));
+  await parent();
+  f.commit();
+  await Promise.all([...modified, ...added].map(name => f.write(name, 'published\n')));
+  await Promise.all(deleted.map(name => fs.unlink(join(f.repo, name))));
+  const commit = f.commit();
+  await parent();
+  await Promise.all(added.map(name => fs.unlink(join(f.repo, name))));
+  let applies = 0;
+  const commands = observeGit(t, args => {
+    if (args.includes('apply') && args.includes('--index')) applies++;
+  });
+  const started = performance.now();
+  await reconcileExactTreeCheckout({ repo: f.repo, commit });
+  t.diagnostic(`340M/104A/21D in ${Math.round(performance.now() - started)}ms, ${commands()} Git calls, ${applies} checked applies`);
+  assert.equal(f.git('diff', '--name-only', 'HEAD'), '');
+  assert.equal(applies, 1);
+});
+
 test('exact checkout reconciles a batch of clean paths and preserves independently held paths', async t => {
   const f = await fixture(t);
   const names = Array.from({ length: 240 }, (_, index) => `entry-${index}.txt`);
@@ -118,9 +143,14 @@ test('exact checkout preserves an edit made after the batch snapshot', async t =
   const f = await fixture(t);
   const names = ['changed', 'other'];
   await Promise.all(names.map(name => f.write(name, 'parent\n')));
+  await f.write('deleted', 'parent\n');
   f.commit();
   await Promise.all(names.map(name => f.write(name, 'landed\n')));
+  await f.write('added', 'landed\n');
+  await fs.unlink(join(f.repo, 'deleted'));
   const commit = f.commit();
+  await fs.unlink(join(f.repo, 'added'));
+  await f.write('deleted', 'parent\n');
   await Promise.all(names.map(name => f.write(name, 'parent\n')));
   const index = f.git('ls-files', '--stage', '-z');
   let edited = false;
@@ -128,6 +158,8 @@ test('exact checkout preserves an edit made after the batch snapshot', async t =
     if (!edited && args.includes('apply') && args.includes('--index')) {
       edited = true;
       writeFileSync(join(f.repo, 'changed'), 'draft written during reconciliation\n');
+      writeFileSync(join(f.repo, 'added'), 'independent creation\n');
+      writeFileSync(join(f.repo, 'deleted'), 'edited before deletion\n');
     }
   });
   const warnings = t.mock.method(console, 'error');
@@ -136,6 +168,8 @@ test('exact checkout preserves an edit made after the batch snapshot', async t =
 
   assert.ok(edited);
   assert.equal(await f.read('changed'), 'draft written during reconciliation\n');
+  assert.equal(await f.read('added'), 'independent creation\n');
+  assert.equal(await f.read('deleted'), 'edited before deletion\n');
   assert.equal(await f.read('other'), 'landed\n');
   assert.equal(f.git('ls-files', '--stage', '-z'), index);
   assert.ok(warnings.mock.calls.some(({ arguments: [line] }) => line.includes('"path":"changed","reason":"unproven-preimage"')));
