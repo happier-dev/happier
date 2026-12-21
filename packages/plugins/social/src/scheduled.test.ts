@@ -210,7 +210,7 @@ async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text
     return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
 }
 
-it.each(['current', 'legacy', 'grouped'] as const)(
+it.each(['current', 'legacy', 'grouped', 'retained attachment without alt text'] as const)(
     'reschedules %s Machine rows through strict Account Collection storage',
     async shape => {
         const fixture = harness();
@@ -221,12 +221,15 @@ it.each(['current', 'legacy', 'grouped'] as const)(
             }
             return fixture.store.put(value, options);
         });
+        const parts = [{ text: 'Ready to ship',
+            ...(shape === 'retained attachment without alt text' ? { media: [{ ...photo, altText: 'Previous alt text' }] } : {}),
+        }];
         const scheduled = shape === 'grouped' ? await social.actions[SOCIAL_ACTIONS.schedule].run({
             project, scheduledAt: 2000, targets: [
                 { account, parts: [{ text: 'Ready to ship' }] },
                 { account: { ...account, accountId: 'bob' }, parts: [{ text: 'Peer copy' }] },
             ],
-        }, fixture.context(1000)) : await schedulePost(fixture);
+        }, fixture.context(1000)) : await schedulePost(fixture, parts);
         const [selected, ...peers] = 'targets' in scheduled ? scheduled.targets.map(target => target.outcome) : [scheduled];
         const { scheduledPostId, automationId } = selected!;
         if (shape === 'legacy') {
@@ -238,6 +241,8 @@ it.each(['current', 'legacy', 'grouped'] as const)(
 
         await expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({
             account, scheduledPostId, scheduledAt: 3000,
+            ...(shape === 'retained attachment without alt text'
+                ? { parts: [{ text: 'Ready to ship', media: [{ path: photo.path }] }] } : {}),
         }, fixture.context(1500))).resolves.toMatchObject({ scheduledPostId, scheduledAt: 3000 });
 
         const row = (await fixture.store.get(scheduledPostId))!.value;
@@ -250,6 +255,13 @@ it.each(['current', 'legacy', 'grouped'] as const)(
                 { triggerRevision: 1, scheduledAt: 3000, parts: [{ text: 'Ready to ship' }] },
             ],
         });
+        if (shape === 'retained attachment without alt text') {
+            expect(row.approvedDrafts?.[0]?.parts[0]?.media?.[0]).toMatchObject({
+                ...photo, altText: 'Previous alt text',
+            });
+            expect(row.parts[0]?.media?.[0]).toMatchObject(photo);
+            expect(row.parts[0]?.media?.[0]).not.toHaveProperty('altText');
+        }
         if (shape === 'grouped') {
             expect(peers).toHaveLength(1);
             const peer = (await fixture.store.get(peers[0]!.scheduledPostId))!.value;
@@ -800,7 +812,7 @@ describe('Social scheduled publication', () => {
             occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution)).rejects.toMatchObject({ code: 'already_settled' });
         expect(fixture.calls).toHaveLength(1);
     });
-    it('keeps an older hosted draft independent of a newer published receipt', async () => {
+    it('keeps an older hosted draft and its missing credential independent of a newer published receipt', async () => {
         const fixture = harness();
         const { scheduledPostId, automationId } = await social.actions['post-schedule'].run({ account, project,
             siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
@@ -829,7 +841,10 @@ describe('Social scheduled publication', () => {
                 },
             }, signal: new AbortController().signal, invokedAtMs: 2000,
             prepareParts: async (parts: readonly { text: string }[]) => parts.map(part => ({ text: part.text })),
-            acquireProvider: (selected: typeof account) => provider(fixture.context(2000, true), selected),
+            acquireProvider: (selected: typeof account, _signal: AbortSignal, row: Parameters<typeof fixture.store.put>[0]) => {
+                expect(row.cloudCredential).toBeUndefined();
+                return provider(fixture.context(2000, true), selected);
+            },
         };
         await expect(executeHostedScheduledPost({ scheduledPostId, automationId, siteId: 'site-1',
             scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey, teamId: null, triggerRevision: 0 }, execution))
@@ -1267,9 +1282,13 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
-    it('publishes the draft selected by an admitted schedule after a later copy edit', async () => {
-        const fixture = harness();
+    it('publishes the admitted hashless legacy copy and the edited copy from their own revisions', async () => {
+        const fixture = harness(() => ({ data: { id: String(fixture.calls.length) } }));
         const { scheduledPostId, automationId } = await schedulePost(fixture);
+        const saved = (await fixture.store.get(scheduledPostId))!;
+        const { contentHash, ...legacy } = saved.value;
+        expect(contentHash).toBeDefined();
+        await fixture.store.put(legacy, { expectedRevision: saved.revision });
         const admittedRun = fixture.context(2000, true);
         await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId,
             parts: [{ text: 'Edited after admission' }],
@@ -1278,9 +1297,11 @@ describe('Social scheduled publication', () => {
         expect(activeRevision).toBe(fixture.automations.get(automationId)?.triggers[0]?.revision);
         expect(activeRevision).toBe(1);
         await social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, admittedRun);
-        const sent = fixture.calls.find(request => request.url.endsWith('/tweets'));
-        expect(sent).toBeDefined();
-        expect(JSON.parse(Buffer.from(sent!.body!).toString())).toMatchObject({ text: 'Ready to ship' });
+        await social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
+            fixture.context(2001, true, activeRevision));
+        const sent = fixture.calls.filter(request => request.url.endsWith('/tweets'));
+        expect(sent.map(request => JSON.parse(Buffer.from(request.body!).toString()).text))
+            .toEqual(['Ready to ship', 'Edited after admission']);
     });
 
     it('keeps an older admitted draft independent when the newer draft publishes first', async () => {

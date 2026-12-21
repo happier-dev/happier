@@ -450,7 +450,9 @@ async function sendSaved(
     draftRevision?: number,
 ) {
     const row = saved.value;
-    const publication = approvedDraft ? { ...row, ...approvedDraft } : row;
+    // Older admitted drafts can omit a hash or credential that the current copy has.
+    const { contentHash: _currentHash, cloudCredential: _currentCredential, ...sharedFields } = row;
+    const publication = approvedDraft ? { ...sharedFields, ...approvedDraft } : row;
     const { signal, invokedAtMs, store } = execution;
     const activeDraft = draftRevision === undefined || row.activeDraftRevision === undefined
         || row.activeDraftRevision === draftRevision;
@@ -854,8 +856,10 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
         const edited = resolveDraft(request.parts ?? row.parts, request, account);
         const draft = edited.map(part => ({ ...part, ...(part.media ? { media: part.media.map(media => {
             const retained = attachments.find(saved => saved.path === media.path);
-            return retained && (media.sha256 === undefined || media.sha256 === retained.sha256)
-                ? { ...retained, ...media, altText: media.altText } : media;
+            if (!retained || (media.sha256 !== undefined && media.sha256 !== retained.sha256)) return media;
+            const { altText: _previousAltText, ...retainedReceipt } = retained;
+            const { altText, ...updatedMedia } = media;
+            return { ...retainedReceipt, ...updatedMedia, ...(altText === undefined ? {} : { altText }) };
         }) } : {}) }));
         if (row.siteId !== undefined && draft.some(part => part.media?.some(media => !media.artifactId || !media.artifactRevision))) {
             throw refusal('artifact_source_unavailable');
