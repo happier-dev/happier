@@ -51,6 +51,7 @@ export type RegistriesActionInputById = {
         sourceId: string;
         itemId: string;
         version?: string | undefined;
+        creatorProfile?: true | undefined;
         appMappingCorrection?: ActionDtoShape_8d74eb74b9ef1423;
     };
 };
@@ -195,6 +196,10 @@ export type RegistriesActionResultById = {
                 }[];
             } | ActionDtoShape_b2052cdd6bec6ef1 | ActionDtoShape_ca0469b973819b65 | ActionDtoShape_34e15c3e712ffafe | ActionDtoShape_738feadee75eec9c;
             fetchedAt: number;
+            creatorProfile?: undefined | {
+                profileUrl: string;
+                avatarUrl?: string | undefined;
+            };
         };
     };
 };
