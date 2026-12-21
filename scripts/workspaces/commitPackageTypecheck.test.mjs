@@ -29,7 +29,7 @@ async function extractWorkerTools(repo, target) {
 }
 
 test('a linked checkout reaches the ranked gate and rolling app workers through their distinct resource classes', { skip: process.platform === 'win32' }, async t => {
-  const { workerCommitTypeCoherence, prepareExactTreeSubmission, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
+  const { workerCommitTypeCoherence, prepareExactTreeSubmission, runExactTreeValidation, COMMIT_GATE_TYPECHECK_ENTRY } = await import('./commitPackageTypecheck.mjs');
   const root = await mkdtemp(join(tmpdir(), 'happier-linked-gate-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = join(root, 'primary');
@@ -50,6 +50,8 @@ test('a linked checkout reaches the ranked gate and rolling app workers through 
   await mkdir(dirname(launcher), { recursive: true });
   await writeFile(launcher, `#!/bin/sh
 case "$1" in
+  --execution-workers-with-resource-floors=runtime-build)
+    printf '%s\\000' nl1 fixture-exact /dev/null /tmp /usr/bin 0 0 ;;
   --execution-workers-with-memory-floor=gate-type-coherence)
     printf '%s\\000' nl3 fixture-worker-a /dev/null /tmp /usr/bin 0 nl1 fixture-worker-b /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation)
@@ -126,6 +128,34 @@ esac
     });
     assert.equal(existsSync(sshAttempts), false);
   });
+  await t.test('scoped exact refuses an excluded pin and reports the projected alternatives', async t => {
+    const logs = [];
+    t.mock.method(console, 'error', message => logs.push(message));
+    const result = await prepareExactTreeSubmission({
+      ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 fixture-token' },
+    });
+    assert.deepEqual(result, { code: 'worker-unavailable' });
+    const output = logs.join('\n');
+    assert.match(output, /class=focused-validation\b/u);
+    assert.match(output, /requested=linux1/u);
+    assert.match(output, /eligible=nl3,nl4,nl2/u);
+    assert.doesNotMatch(output, /fixture-token|fixture-scoped|\/deployed|\/dev\/null/u);
+    assert.equal(existsSync(sshAttempts), false);
+  });
+  await t.test('legacy runtime-build exact reports an excluded worker before Git transfer', async t => {
+    const logs = [];
+    // The exported runner captures the current console callback as its log sink.
+    t.mock.method(console, 'error', message => logs.push(message));
+    const result = await runExactTreeValidation({
+      ...input, request: { ...input.request, resourceClass: 'runtime-build' }, env: submissionEnv,
+    });
+    assert.equal(result.code, 'worker-unavailable');
+    const output = logs.join('\n');
+    assert.match(output, /class=runtime-build\b/u);
+    assert.match(output, /requested=nl4\b/u);
+    assert.match(output, /eligible=nl1\b/u);
+    assert.equal(existsSync(sshAttempts), false);
+  });
   await t.test('the configured nl2 worker can take a scoped exact-tree submission', async () => {
     const submission = await prepareExactTreeSubmission({
       ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' },
@@ -192,12 +222,53 @@ esac
     assert.doesNotMatch(attempts, /fixture-unranked/u, lane || scope);
     assert.match(attempts, new RegExp(expected), lane || scope);
   }
+  await t.test('CLI replay refuses excluded pins using the effective compiler class', async () => {
+    await writeFile(sshAttempts, '');
+    const logs = [];
+    const readRows = workerTreeRows({ repo: linked, state: join(root, 'state'), scope: 'apps/cli', lane: 'replay',
+      env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 mac3-linux fixture-token' },
+      log: message => logs.push(message),
+    });
+    const rows = await readRows(tree, ['apps/cli'], 'replay');
+    assert.equal(rows.failures.get('apps/cli'), 'worker-unavailable');
+    const output = logs.join('\n');
+    assert.match(output, /class=compilation-cli\b/u);
+    assert.match(output, /requested=linux1,mac3-linux/u);
+    assert.match(output, /eligible=[^\n]*windows2-linux/u);
+    assert.doesNotMatch(output, /fixture-token|fixture-app|\/dev\/null/u);
+    assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  });
   await writeFile(sshAttempts, '');
   const restricted = workerTreeRows({ repo: linked, state: join(root, 'state'), scope: 'apps/cli', lane: 'replay',
     workers: ['mac-host'], log: () => {} });
   const rows = await restricted(tree, ['apps/cli'], 'head');
   assert.equal(rows.get('apps/cli'), undefined);
   assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  await t.test('a primary without a launcher still returns worker-unavailable', async t => {
+    await rm(launcher);
+    const logs = [];
+    t.mock.method(console, 'error', message => logs.push(message));
+    const env = { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: undefined,
+      HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'state') };
+    assert.deepEqual(await prepareExactTreeSubmission({ ...input, env }), { code: 'worker-unavailable' });
+    const legacy = await runExactTreeValidation({
+      ...input, request: { ...input.request, resourceClass: 'runtime-build' }, env,
+    });
+    assert.equal(legacy.code, 'worker-unavailable');
+    assert.equal(logs.filter(line => line.includes('requested=auto eligible=none')).length, 2);
+    assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  });
+  await t.test('legacy exact refuses a checkout without a primary projection', async () => {
+    // Substitute the Git process response for the absent primary.
+    await writeFile(join(bin, 'git'), '#!/bin/sh\n[ "$*" = "worktree list --porcelain -z" ] || exit 97\n', { mode: 0o755 });
+    const result = await runExactTreeValidation({
+      ...input, request: { ...input.request, resourceClass: 'runtime-build' },
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: undefined,
+        HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'state') },
+    });
+    assert.equal(result.code, 'worker-unavailable');
+    assert.equal(await readFile(sshAttempts, 'utf8'), '');
+  });
 });
 
 test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {

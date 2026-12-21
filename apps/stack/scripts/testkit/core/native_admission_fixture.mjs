@@ -96,7 +96,7 @@ export function buildNativeAdmissionFixtureEnv(env = process.env) {
 /** Remap only the fixed OS-state filesystem boundary, never a production flag.
  * Real admission, kernel identity, locking and class policy remain unchanged.
  */
-export async function installNativeAdmissionFixture({ root, admissionRoot = null, observedPidsPath = null, processMemoryKiBPath = null, prepareDependencies = false, totalCpuCores,
+export async function installNativeAdmissionFixture({ root, admissionRoot = null, observedPidsPath = null, processMemoryKiBPath = null, prepareDependencies = false, totalCpuCores, hostLoad,
   launcherSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec'),
   admissionStateSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_STATE || join(sourceRoot, 'apps/stack/scripts/utils/proc/native_host_admission_state.sh'),
   admissionBrokerSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_BROKER || join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_broker.mjs'),
@@ -262,6 +262,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   };
   const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))},
     readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)},
+    readHostLoad: ${hostLoad === undefined ? 'undefined' : '() => ' + JSON.stringify(hostLoad)},
     readSlotWorkingSetKiB: readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec: readProcessJobScopeCpuUsageUsec,
     readSlotMemoryPeakBytes: readProcessJobScopeMemoryPeakBytes,
     sampleResources: ({ slots, waiters }) => {

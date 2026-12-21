@@ -2611,8 +2611,10 @@ scratch path if it cannot confirm remote completion.
 
 On Linux, eligible focused exact invocations wait in the coordinating
 checkout's controller by default. `HAPPIER_COMMIT_TYPECHECK_WORKERS`
-restricts the eligible workers. Once selected, the scoped route reports
-its own outcome without retrying through ordinary placement.
+restricts the eligible workers. When the pin has no match, exact validation
+and fixed-tree compiler replay report the resource class, recognized
+requested names and eligible target names before the pin. Once selected, the
+scoped route reports its own outcome without retrying through ordinary placement.
 Pending phases share a carrier per compatible worker.
 For a new phase at the front of two compatible queues, the controller prefers
 the worker reporting lower full I/O pressure. The existing worker events

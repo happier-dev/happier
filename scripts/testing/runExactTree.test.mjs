@@ -654,7 +654,7 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
       return child;
     },
   });
-  return { start, workerOptions, green, ref, repo, remote, git, request, toolingTree, env };
+  return { start, workerOptions, green, ref, repo, remote, git, request, toolingTree, env, baseTree, patch, greenPatch };
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
@@ -1659,7 +1659,71 @@ workerTest('prepares the Server run-local Prisma clients for every tree whose te
   assert.equal(result.status, 0, output);
 });
 
-workerTest('the public exact runner places UI pairs according to their preparation custody', t => {
+workerTest('the public exact runner completes a portable UI pair through scoped worker admission', async t => {
+  const component = 'apps/ui';
+  const payload = [process.execPath, 'check.mjs'];
+  const { repo, remote, git, baseTree, patch, greenPatch, env: workerEnv } = await workerFixture(t, {
+    component, scoped: true, changeLayout: false, inputCommand: ['--', ...payload],
+    setupSource(repo) {
+      // The submitted tree supplies UI preparation. There are no UI packages
+      // to build in this fixture.
+      const preparation = join(repo, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs');
+      mkdirSync(dirname(preparation), { recursive: true });
+      writeFileSync(preparation, 'export async function prepareRemoteValidationWorkspace() {}\n');
+      writeFileSync(join(repo, component, 'check.mjs'), `
+        import { readFileSync } from 'node:fs';
+        const value = readFileSync('value');
+        if (value.toString() === 'red\\n') {
+          console.log('UI payload RED');
+          process.exitCode = 1;
+        } else {
+          if (!value.equals(Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]))) throw new Error('GREEN tree bytes are missing');
+          console.log('UI payload GREEN');
+        }
+      `);
+    },
+  });
+  // Warm workers already advertise the tooling tip. The fixture shares this
+  // Git object store, so packing the entire repository is unnecessary.
+  const toolingRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const toolingTip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: toolingRoot, encoding: 'utf8' }).trim();
+  git('--git-dir', remote, 'update-ref', 'refs/heads/rolling-exact-tooling', toolingTip);
+  const admissionRoot = mkdtempSync('/tmp/ha-pair-');
+  t.after(() => rmSync(admissionRoot, { recursive: true, force: true }));
+  const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, totalCpuCores: 8, hostLoad: 0 });
+  await native.setMemoryObservation({ totalMemoryKiB: 64 * 1024 * 1024, availableMemoryKiB: 64 * 1024 * 1024 });
+  const executor = dirname(native.memoryOverridePath);
+  const carrier = 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs';
+  copyFileSync(new URL(`../../${carrier}`, import.meta.url), join(executor, carrier));
+  // The fake SSH endpoint runs the real worker shell with the fixture HOME
+  // and PATH. Skip login startup because it belongs to the physical host.
+  writeFileSync(join(repo, 'ssh'), `#!/bin/bash
+cd -- "$HOME"
+command=\${!#}
+exec /bin/bash -c "\${command/#exec bash -lc /exec bash -c }"
+`, { mode: 0o700 });
+  const fixtureEnv = { ...buildNativeAdmissionFixtureEnv(), HOME: repo, PATH: `${repo}:${process.env.PATH}`,
+    HAPPIER_STACK_HOME_DIR: repo, HAPPIER_STACK_STORAGE_DIR: workerEnv.HAPPIER_STACK_STORAGE_DIR,
+    HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state'), HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl1' };
+  if (fixtureEnv.TMPDIR === fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete fixtureEnv.TMPDIR;
+  delete fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  mkdirSync(dirname(launcher), { recursive: true });
+  writeFileSync(launcher, `#!/bin/sh
+[ "$1" = --execution-worker-endpoints=focused-validation-ui ] || exit 64
+printf '%s\\000' nl1 fixture /dev/null "$HOME/cli" "$PATH" 0 0 "${executor}"
+`, { mode: 0o700 });
+
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)), '--foreground',
+    '--base', baseTree, '--component', component, '--red-patch', patch, '--patch', greenPatch, '--', ...payload,
+  ], { cwd: repo, env: fixtureEnv, signal: t.signal, encoding: 'utf8' });
+  assert.deepEqual(stdout.match(/^UI payload .*$/gmu), ['UI payload RED', 'UI payload GREEN'], stdout);
+  assert.deepEqual([...stdout.matchAll(/phase=(RED|GREEN) worker=nl1 /gu)].map(match => match[1]), ['RED', 'GREEN'], stdout);
+  assert.match(stdout, /class=focused-validation-ui result=0 /u);
+});
+
+workerTest('the public exact runner preserves scoped endpoint refusals and legacy Server-source placement', t => {
   function uiFixture(changeLayout) {
     const input = fixture(t, {
       component: 'apps/ui', changeLayout,
@@ -1756,17 +1820,16 @@ esac
   const ordinary = ['--execution-workers-with-resource-floors=focused-validation-ui', '--select-git-worker'];
   const scoped = ['--execution-worker-endpoints=focused-validation-ui'];
   const placementIdentity = ({ repo }) => readFileSync(join(repo, 'placement-identity.log'), 'utf8').trim().split('\n');
-  assert.deepEqual(placement({ paired: true }), ordinary);
-  assert.deepEqual(placementIdentity(stable), ['--identity-arg=node', '--identity-arg=check.mjs']);
+  assert.deepEqual(placement({ paired: true }), scoped);
   assert.deepEqual(placement({ input: addedPath, paired: true, server: true }), ordinary);
+  assert.deepEqual(placementIdentity(addedPath), ['--identity-arg=node', '--identity-arg=check.mjs']);
   assert.deepEqual(placement(), scoped);
   assert.deepEqual(placement({ worker: 'nl3' }), scoped);
   for (const preload of [cachedPriorBridge, legacyProjection]) {
-    assert.deepEqual(placement({ input: addedPath, paired: true, preload, script: 'check with private-argument.mjs' }), ordinary);
+    assert.deepEqual(placement({ input: addedPath, paired: true, server: true, preload, script: 'check with private-argument.mjs' }), ordinary);
     assert.deepEqual(placementIdentity(addedPath), ['--identity-arg=node']);
   }
-  // An added tracked path prevents sharing UI preparation. An empty or
-  // invalid scoped inventory must not send the pair to the old selector.
+  // An empty or invalid scoped inventory never enters the legacy selector.
   assert.deepEqual(placement({ input: addedPath, paired: true }), scoped);
   assert.deepEqual(placement({ input: addedPath, paired: true, endpointError: true }), scoped);
 });

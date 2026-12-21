@@ -2146,6 +2146,13 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
   return { connections: parseExecutionWorkerConnections(output, { resourceFloors, endpoints: includeExecutorRepo }), resourceClass };
 }
 
+function describeEmptyGitWorkerPool(resourceClass, requested, eligible) {
+  // Report names from the worker catalog and launcher projection only.
+  const names = requested?.filter(name => LINUX_EXACT_GIT_WORKERS.includes(name) || eligible.includes(name));
+  const pin = names?.join(',') || (requested ? 'none recognized' : 'auto');
+  return `[commit-package-typecheck] no eligible Git worker before placement (class=${resourceClass} requested=${pin} eligible=${eligible.join(',') || 'none'})`;
+}
+
 function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry, projects, queueFirst) {
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
@@ -2490,15 +2497,19 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const placement = primary ? await typecheckWorkerConnections(primary, env, resourceClass, exactTests, rankingScope) : undefined;
     const connections = granted ? new Map([[granted.worker, granted.connection]]) : placement?.connections;
     // An explicit typecheck worker list restricts the executor pool.
-    const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? [...connections?.keys() ?? []];
+    const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
     const rollingCli = activeWorkers && rankingScope === 'apps/cli';
     const pool = granted ? [granted.worker] : transport ? filterExecutionWorkers(workers ?? [], env)
-      : (workers ?? configured).filter(worker => connections.has(worker));
+      : (workers ?? configured ?? [...(connections?.keys() ?? [])]).filter(worker => connections?.has(worker));
     // The projected pool already applies each target's configured admission classes.
     const needsFlock = lane === CHANGED_TESTS_LANE && request.some(file => FLOCK_TESTS.has(file));
     const supportedWorkers = exactTests || needsFlock ? LINUX_EXACT_GIT_WORKERS
       : rollingCli || lane === COHERENCE_LANE ? LINUX_GIT_WORKERS : null;
-    const remaining = new Set(supportedWorkers ? pool.filter(worker => supportedWorkers.includes(worker)) : pool);
+    const supported = worker => !supportedWorkers || supportedWorkers.includes(worker);
+    const remaining = new Set(pool.filter(supported));
+    if (placement && !remaining.size) {
+      log(describeEmptyGitWorkerPool(placement.resourceClass, workers ?? configured, [...connections.keys()].filter(supported)));
+    }
     const lockScope = lane === RUNTIME_ENTRY_LANE
       ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
     let exact;
@@ -2705,11 +2716,15 @@ export async function prepareExactTreeSubmission({ repo, toolingTree, request, i
 
   const git = gitAt(repo);
   const primary = git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
-  const { connections } = await typecheckWorkerConnections(primary, env, request.resourceClass, true, EXACT_TESTS_LANE, true);
+  const { connections, resourceClass } = await typecheckWorkerConnections(primary, env, request.resourceClass, true, EXACT_TESTS_LANE, true);
   const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
-  const workers = [...connections].filter(([name]) => LINUX_EXACT_GIT_WORKERS.includes(name) && (!configured || configured.includes(name)))
-    .map(([name, connection]) => ({ name, connection }));
-  if (!workers.length) return { code: 'worker-unavailable' };
+  const eligible = [...connections.keys()].filter(name => LINUX_EXACT_GIT_WORKERS.includes(name));
+  const workers = (configured ? eligible.filter(name => configured.includes(name)) : eligible)
+    .map(name => ({ name, connection: connections.get(name) }));
+  if (!workers.length) {
+    console.error(describeEmptyGitWorkerPool(resourceClass, configured, eligible));
+    return { code: 'worker-unavailable' };
+  }
   return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers }, phaseRequests };
 }
 
