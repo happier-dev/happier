@@ -2740,6 +2740,56 @@ describe('CLI and MCP personal usage Account transport', () => {
     }
   });
 
+  it('reads selected shared quota through the Stdio requester’s Machine after Home qualifies the Session', async () => {
+    const app = fastify();
+    const sessionId = 'borrower-session';
+    const selection = { resourceId: 'shared-muse', service: { pluginId: 'example.accounts', localId: 'muse' } };
+    const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604800000, remainingPct: 98, resetsAt: null }];
+    const machineReads: string[] = [];
+    const origin = 'http://stdio-recipient-quota.test';
+    const actors = ['borrower', 'foreign'] as const;
+    registerAccountingRoutes(app, async () => response);
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
+    app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    app.get('/v1/account/profile', async request => ({
+      id: request.headers.authorization === 'Bearer borrower' ? 'borrower' : 'foreign',
+      connectedAccountsV4: [], connectedAccountGroupsV4: [],
+    }));
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, async (request, reply) => {
+      expect(actors.map(actor => `Bearer ${actor}`)).toContain(request.headers.authorization);
+      expect(request.body).toEqual({ queries: [{ teamQuotaForSession: { sessionId } }] });
+      const qualified = request.headers.authorization === 'Bearer borrower'
+        ? { selection, value: { ok: false, reasonCode: 'machine_required' } }
+        : { value: { ok: false, reasonCode: 'resource_forbidden' } };
+      return reply.type('application/x-ndjson').send(JSON.stringify({
+        index: 0, kind: 'team_quota_for_session', ...qualified,
+      }) + '\n');
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const query = normalizeUsageQuery({ session: [sessionId], includeAccounting: false, includeComparison: false,
+      includeQuota: true, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const read = async (actor: typeof actors[number]) => {
+      const deps = createAccountServerActionDeps({
+        token: actor, credentials: { token: actor, encryption: null }, serverId: 'home', serverHttpBaseUrl: origin,
+        readTeamCredentialQuotaOnMachine: async (request: Readonly<{ resourceId: string; sessionId?: string }>) => {
+          expect(request).toMatchObject({ resourceId: selection.resourceId, sessionId });
+          machineReads.push(actor);
+          return { ok: true as const, windows };
+        },
+      });
+      return UsageQueryBatchResultSchema.parse(await deps.usageActions!.query({ queries: [query] }, { surface: 'mcp' })).results[0];
+    };
+    try {
+      const [recipient, foreign] = await Promise.all(actors.map(read));
+      expect(foreign?.sharedQuota).toBeUndefined();
+      expect(foreign?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
+      expect(recipient).toMatchObject({ sharedQuota: [{ ...selection, windows }],
+        sources: expect.arrayContaining([{ source: 'quota', status: 'available' }]) });
+      expect(machineReads).toEqual(['borrower']);
+    } finally { await app.close(); }
+  });
+
   it('projects a signed recipient’s broker quota without substituting the installed Account', async () => {
     const app = fastify();
     const signer = tweetnacl.sign.keyPair();

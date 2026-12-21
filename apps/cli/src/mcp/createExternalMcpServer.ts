@@ -5,7 +5,9 @@ import { getActionSpec, hasDeclaredActionDaemonIngress, SignedRootActionIdSchema
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { TeamCredentialQuotaReadResultSchema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -20,6 +22,7 @@ import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals
 import { readControllerDeploymentDispatch } from '@/session/actions/controllerDeploymentDispatch';
 import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
+import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { readCliActionBoundSessionId, resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveReviewCommentAgentActor, type ReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -80,6 +83,7 @@ export function createExternalMcpServer(params: Readonly<{
     return createExternalPatMcpServer(params);
   }
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const machineId = normalizeId(params.machineId);
   const serverId = configuration.activeServerId;
   const serverIdentityId = params.serverFeaturesSnapshot?.status === 'ready'
     ? normalizeServerIdentityIdCapability(
@@ -149,6 +153,17 @@ export function createExternalMcpServer(params: Readonly<{
           serverHttpBaseUrl,
           ...(serverIdentityId ? { serverIdentityId } : {}),
           resolveServerFeaturesSnapshot,
+          ...(machineId ? {
+            readTeamCredentialQuotaOnMachine: async ({ resourceId, sessionId, signal }) => {
+              const result = await callExactMachineRpc({
+                credentials: params.credentials, machineId, serverUrl: serverHttpBaseUrl,
+                method: RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ, request: { resourceId, sessionId },
+                requireCurrentMachine: true, signal,
+              });
+              const parsed = TeamCredentialQuotaReadResultSchema.safeParse(result);
+              return parsed.success ? parsed.data : { ok: false, reasonCode: 'broker_unavailable' };
+            },
+          } : {}),
         });
         const followDeps = createSessionFollowActionDeps({
           token: params.credentials.token,

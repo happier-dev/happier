@@ -286,6 +286,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   /** The daemon shares History across invocations of its finite Action executor. */
   usageHistoryPort?: ReturnType<typeof import('@/usage/readCliUsageHistory').createCliUsageHistoryPort>;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
+  readTeamCredentialQuotaOnMachine?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaReader;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
 }> & AccountServerActionFixedHome): AccountServerActionDeps {
   if (
@@ -1102,6 +1103,12 @@ export function createAccountServerActionDeps(input: Readonly<{
               });
               if (!frame) return { kind: 'none' };
               const { selection, value } = frame;
+              if (!value.ok && value.reasonCode === 'machine_required' && selection && !signed && input.readTeamCredentialQuotaOnMachine) {
+                const quota = await input.readTeamCredentialQuotaOnMachine({ resourceId: selection.resourceId, sessionId, signal: context.signal });
+                if (!quota.ok) return { kind: 'error', errorCode: quota.reasonCode };
+                return { kind: 'available', value: { ...selection, windows: quota.windows,
+                  ...(quota.freshness ? { freshness: quota.freshness } : {}) } };
+              }
               if (!value.ok) return value.reasonCode === 'not_bound'
                 ? { kind: 'none' }
                 : { kind: 'error', errorCode: value.reasonCode };
