@@ -531,6 +531,10 @@ function createSessionStateActionSpecs() {
     bindings: { mcpToolName: 'session_folder_set', voiceClientToolName: 'session_folder_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'folder' },
+    requesterAccountContentDemandForInput: input => {
+      const request = readRecord(input);
+      return 'sessionIds' in request && typeof request.folderId === 'string' ? 'own-account' : false;
+    },
     inputSchema: lazyZodSchema(() => SessionSectionSetInputV1Schema),
     outputSchema: lazyZodSchema(() => SessionSectionSetResultV1Schema),
     inputHints: { description: 'Move sessions to a folder, or clear their folder assignment.', title: 'Assign session folder', fields: [

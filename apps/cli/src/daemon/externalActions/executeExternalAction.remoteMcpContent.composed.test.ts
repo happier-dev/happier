@@ -8,7 +8,8 @@ import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { resolveWorkspaceProjectKeyV1, WorkspaceRefV1WriteSchema, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowPayloadV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -239,8 +240,11 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       dispatchCount += 1;
       const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
       // The daemon can still open the outer request, but its Action executor has no installed content keys.
-      const signedFolderWriter = (request.actionId === folderActionId || request.actionId === reorderActionId) && request.envelope.v === 2;
-      const selectedExecutor = signedFolderWriter ? keylessPatExecutor : patExecutor;
+      const signedFolderAction = request.envelope.v === 2 && (
+        request.actionId === folderActionId || request.actionId === reorderActionId
+        || request.actionId === 'session.folders.list' || request.actionId === 'session.folder.set'
+      );
+      const selectedExecutor = signedFolderAction ? keylessPatExecutor : patExecutor;
       const result = await runWithServerHttpBaseUrl(address, () => executeExternalAction({
         ...request, currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
         machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: request.principal.accountId,
@@ -258,7 +262,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         resolveTarget: async () => ({ kind: 'machine', machineId }),
         executor: selectedExecutor, resolvePatExecutor: () => selectedExecutor,
       }));
-      if (request.actionId === folderActionId && signedFolderWriter && request.executionAuthorization) {
+      if (request.actionId === folderActionId && signedFolderAction && request.executionAuthorization) {
         const authorization = request.executionAuthorization;
         const path = ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
         const forbidden = await app.inject({ method: 'GET', url: path,
@@ -429,7 +433,55 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       expect(reordered.map(row => row.id)).toEqual([retained[1], retained[0]]);
 
       if (custody === 'contentRoot') {
-        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 });
+        const executeFolderAction = async (actionId: 'session.folders.list' | 'session.folder.set', input: unknown, grantContent: boolean) => {
+          const actionBinding = { ...binding, actionId, requestId: randomUUID() };
+          const demand = readExternalActionRequesterAccountContentDemandV1({ actionId, input, target: actionBinding.target });
+          const request = sealExternalActionRequestV2({
+            binding: actionBinding, input, material, randomBytes, writePolicy,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            ...(grantContent && allowsApiTokenContentDelegation(demand, true) ? {
+              apiTokenContentAccess: { contentPublicKey, wrappingSecret: wrappingSecret.toString('base64url') },
+            } : {}),
+          });
+          const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+            headers: { authorization: `Bearer ${pat.token}` }, payload: request });
+          expect(response.statusCode, response.body).toBe(200);
+          return openExternalActionResponseV2({ envelope: response.json(), binding: actionBinding, material, request });
+        };
+        expect.soft(await executeFolderAction('session.folders.list', {}, false)).toMatchObject({
+          ok: true, result: { folders: expect.arrayContaining([expect.objectContaining({
+            folderId: created.value.folder.folderId, displayState: { status: 'locked', reason: 'account_key_unavailable' },
+          })]) },
+        });
+        expect.soft(await executeFolderAction('session.folders.list', {}, true)).toMatchObject({
+          ok: true, result: { folders: expect.arrayContaining([expect.objectContaining({
+            folderId: created.value.folder.folderId, displayState: { status: 'available', value: { icon: null, name: folderName } },
+          })]) },
+        });
+
+        const session = await db.session.create({
+          data: { accountId, tag: randomUUID(), metadata: 'opaque', encryptionMode: mode },
+        });
+        const sessionIds = [session.id];
+        const folderId = retained[0];
+        const readAssignments = async () => {
+          const response = await app.inject({ method: 'GET', url: `/v2/session-organization?assignmentSessionIds=${session.id}`,
+            headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` } });
+          expect(response.statusCode, response.body).toBe(200);
+          return response.json().snapshot.folderAssignments;
+        };
+        expect.soft(await executeFolderAction('session.folder.set', { sessionIds, folderId }, false))
+          .toMatchObject({ ok: false, errorCode: 'account_key_unavailable' });
+        expect(await readAssignments()).toEqual([]);
+        expect.soft(await executeFolderAction('session.folder.set', { sessionIds, folderId }, true)).toMatchObject({
+          ok: true, result: { results: [{ sessionId: session.id, ok: true, folderId, previousFolderId: null }] },
+        });
+        expect.soft(await readAssignments()).toEqual([{ sessionId: session.id, folderId }]);
+        expect.soft(await executeFolderAction('session.folder.set', { sessionIds, folderId: null }, false)).toMatchObject({
+          ok: true, result: { results: [{ sessionId: session.id, ok: true, folderId: null, previousFolderId: folderId }] },
+        });
+        expect(await readAssignments()).toEqual([]);
+
         const rows = createProjectAccountRowCipherV1({ mode, material, writePolicy, randomBytes });
         const accepted: WorkspaceRefV1[] = [];
         const acceptCheckout = (rootPath: string, repository: string) => {
