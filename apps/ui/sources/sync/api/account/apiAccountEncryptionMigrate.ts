@@ -96,8 +96,9 @@ export async function migrateAccountEncryptionMode(
         });
       }
       if (err.error === 'invalid-params' && err.reason) {
-        throw new HappyError(err.reason === 'migration_inventory_changed'
-          ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed'), false, {
+        const message = err.reason === 'workflow_admission_approval_pending' ? t('workflows.review.prAdmissionMigrationBlocked')
+          : err.reason === 'migration_inventory_changed' ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed');
+        throw new HappyError(message, false, {
           status: response.status,
           kind: 'server',
           code: err.reason,

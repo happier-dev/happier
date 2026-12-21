@@ -1242,7 +1242,7 @@ export function startAutomationWorker(params: {
 
       invalidateActiveExecution(update);
       if (body.t === 'automation-run-updated' && body.teamArmedFirstStart && body.targetMachineId === params.machineId) {
-        if (body.state === 'queued' && body.attempt === 0 && params.claimTeamArmedStart) {
+        if ((body.state === 'queued' || body.state === 'claimed') && params.claimTeamArmedStart) {
           const key = `team-armed:${body.runId}`;
           requesterWakes.set(key, { key, teamArmed: true, runId: body.runId, nextClaimAt: Date.now() });
           scheduleClaimSoon('socket-team-armed-first-start');

@@ -3,6 +3,7 @@ import { automationRunClaimExclusionsCte } from '@/app/automations/automationRun
 import { db } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from './workflowRunAttention';
+import { approvedWorkflowTriggerAdmissionWhere } from './workflowTriggerAdmission';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -21,16 +22,24 @@ function isTeamArmedRule(rule: Readonly<{ scopeSessionId: string | null; armedWo
 }
 
 function requesterCustodyWake(
-    run: Pick<WorkflowWakeRun, 'id' | 'automationId' | 'state' | 'attempt' | 'causeKind' | 'triggerId'>,
+    run: Pick<WorkflowWakeRun, 'id' | 'automationId' | 'causeKind' | 'triggerId'>,
     accountId: string, custodianAccountId: string, teamArmed: boolean,
 ): Pick<
     Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0], 'requesterScope' | 'workflowAutomationRequesterAccountId' | 'teamArmedFirstStart'
 > {
     if (accountId === custodianAccountId) return {};
-    if (teamArmed && run.state === 'queued' && run.attempt === 0) return { teamArmedFirstStart: true };
+    if (teamArmed) return { teamArmedFirstStart: true };
     // Run now is admitted for the saved Automation, with no individual trigger as its cause.
     return run.automationId && run.causeKind === 'manual' ? { workflowAutomationRequesterAccountId: accountId }
         : { requesterScope: { kind: 'workflow_trigger', id: run.triggerId ?? run.id } };
+}
+
+async function readApprovedFirstStartIds(tx: Pick<Tx, 'automationRun'>, runIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (runIds.length === 0) return new Set();
+    const rows = await tx.automationRun.findMany({ where: {
+        id: { in: [...runIds] }, ...approvedWorkflowTriggerAdmissionWhere, workflowAcceptedSnapshotEnvelope: null,
+    }, select: { id: true } });
+    return new Set(rows.map(row => row.id));
 }
 
 /** The connect owner has already authenticated this exact installed Machine socket. */
@@ -43,16 +52,24 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
     }, select: { run: { select: {
         id: true, accountId: true, automationId: true, triggerId: true, causeKind: true, state: true,
         scheduledAt: true, startedAt: true, finishedAt: true, updatedAt: true,
-        claimedByMachineId: true, attempt: true, account: { select: { seq: true } },
+        claimedByMachineId: true, leaseExpiresAt: true, attempt: true, account: { select: { seq: true } },
         automation: { select: { scopeSessionId: true, armedWorkflowGrant: true } },
     } } } });
-    for (const { run } of assignments) {
+    const now = new Date();
+    const routes = assignments.map(({ run }) => ({
+        run, teamArmed: run.accountId !== input.custodianAccountId && isTeamArmedRule(run.automation),
+    }));
+    const firstStartCandidates = routes.filter(({ run, teamArmed }) => teamArmed && run.attempt > 0
+        && (run.state === 'queued' || (run.state === 'claimed' && run.leaseExpiresAt !== null && run.leaseExpiresAt <= now)));
+    const approvedContinuations = await readApprovedFirstStartIds(db, firstStartCandidates.map(({ run }) => run.id));
+    for (const { run, teamArmed } of routes) {
         if (!input.socket.connected) return;
         if (run.state === 'queued') log({ event: 'workflow_run_phase', runId: run.id, phase: 'dispatch_publication',
             timestamp: new Date().toISOString(), machineId: input.machineId });
         input.socket.emit('update', buildAutomationRunMachineWakeUpdate({ accountId: input.custodianAccountId,
             machineId: input.machineId, run, cursor: run.account.seq,
-            ...requesterCustodyWake(run, run.accountId, input.custodianAccountId, isTeamArmedRule(run.automation)),
+            ...requesterCustodyWake(run, run.accountId, input.custodianAccountId, teamArmed
+                && ((run.attempt === 0 && run.state === 'queued') || approvedContinuations.has(run.id))),
         }));
     }
 }
@@ -65,10 +82,11 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
     workflowControl?: 'cancel_requested' | 'review_resolved';
     admittedTargets?: readonly AdmittedWorkflowMachineTarget[];
     teamArmed?: boolean;
+    approvedTriggerAdmission?: boolean;
 }>) {
     const targets = params.admittedTargets ?? await readWorkflowRunMachineTargetsInTx(tx, params);
     if (targets.length === 0) return;
-    const teamArmed = params.teamArmed ?? (params.run.state === 'queued' && params.run.attempt === 0
+    const teamArmed = params.teamArmed ?? (params.run.state === 'queued' && (params.run.attempt === 0 || params.approvedTriggerAdmission === true)
         && params.run.automationId !== null && targets.some(target => target.custodianAccountId !== params.accountId)
         && isTeamArmedRule(await tx.automation.findUnique({ where: { id: params.run.automationId },
             select: { scopeSessionId: true, armedWorkflowGrant: true } })));
@@ -109,7 +127,9 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
                 m.${id('accountId')}, m.${id('installationId')},
                 ROW_NUMBER() OVER (PARTITION BY a.${id('machineId')}, a.${id('admittedMachineInstallationId')},
                     CASE WHEN m.${id('accountId')} = r.${id('accountId')} THEN NULL
-                        WHEN ${teamArmed} AND r.${id('attempt')} = 0 THEN r.${id('id')}
+                        WHEN ${teamArmed} AND (r.${id('attempt')} = 0 OR (
+                            r.${id('workflowAcceptedSnapshotEnvelope')} IS NULL AND r.${id('causeTriggerKind')} = 'pluginEvent'
+                        )) THEN r.${id('id')}
                         WHEN r.${id('causeKind')} = 'manual' THEN NULL
                         ELSE COALESCE(r.${id('triggerId')}, r.${id('id')}) END
                     ORDER BY r.${id('id')}) AS ordinal
@@ -123,15 +143,18 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
                     OR (e.kind = 'trigger' AND e.id = r.${id('triggerId')}))
         ) SELECT * FROM ranked WHERE ordinal = 1`);
     const timestamp = (value: Timestamp) => value instanceof Date ? value : new Date(Number(value));
+    const continuedIds = teamArmed ? rows.filter(row => row.attempt > 0).map(row => row.id) : [];
+    const approvedContinuations = await readApprovedFirstStartIds(tx, continuedIds);
     const emittedRoutes = new Set<string>();
     for (const row of rows) {
         const target = workflowRunAdmittedMachineTarget(params.accountId, row, { ...row, id: row.machineId });
         if (!target) continue;
-        const wake = requesterCustodyWake({ ...row, state: 'queued' }, params.accountId, target.custodianAccountId, teamArmed);
+        const teamFirstStart = teamArmed && (row.attempt === 0 || approvedContinuations.has(row.id));
+        const wake = requesterCustodyWake(row, params.accountId, target.custodianAccountId, teamFirstStart);
         const route = JSON.stringify([target.machineId, wake.teamArmedFirstStart ? row.id : wake]);
         if (emittedRoutes.has(route)) continue;
         emittedRoutes.add(route);
-        await publishWorkflowRunMachineWakeInTx(tx, { ...params, teamArmed, admittedTargets: [target], run: {
+        await publishWorkflowRunMachineWakeInTx(tx, { ...params, teamArmed: teamFirstStart, admittedTargets: [target], run: {
             ...row, state: 'queued', scheduledAt: timestamp(row.scheduledAt), updatedAt: timestamp(row.updatedAt),
             startedAt: row.startedAt === null ? null : timestamp(row.startedAt),
             finishedAt: row.finishedAt === null ? null : timestamp(row.finishedAt),

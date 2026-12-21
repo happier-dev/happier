@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -219,7 +220,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   };
   const admitted = async (runId: string, authorAssociation: string, headSha = TESTKIT_OBSERVED_REVISION.headSha, number = 17,
     action: typeof SCM_HOSTING_PULL_REQUEST_LIFECYCLE_ACTIONS_V1[number] = 'opened', catalog = false,
-    baseSha?: string, automation = false) => {
+    baseSha?: string, automation = false, historical = false) => {
     // The provider HTTP boundary supplies native facts. Keep its real classifier
     // and normalization on the path into the workflow's author-approval branch.
     const nativeAssociation = authorAssociation === 'internal' ? 'MEMBER'
@@ -242,6 +243,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     if (sourceTarget.comparisonSource.kind !== 'pullRequest') throw new Error('Provider emitted no PR comparison');
     const catalogSource = catalog ? await resolveWorkflowDefinitionRefV1('builtin:review-pull-request', { event }) : null;
     if (catalog && !catalogSource) throw new Error('Missing built-in for the admitted Event');
+    const authored = historical ? WorkflowDefinitionV1Schema.parse(preManualPrEvent.recipe) : catalogSource?.definition ?? definition;
     return materialize(runId, { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('No native leaf admission'); },
       eventOccurrence: { event, payload: { pullRequest: projectNativeJsonValueForTransport(normalized.payload.pullRequest), reviewTarget: {
         ...sourceTarget, entryRef: { ...reviewTarget.entryRef, entryId: sourceTarget.entryRef.entryId },
@@ -251,7 +253,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
           ...sourceTarget.comparisonSource.locator, providerId: reviewTarget.comparisonSource.locator.providerId,
           repository: reviewTarget.comparisonSource.locator.repository,
         } },
-      } } } }, catalogSource?.definition ?? definition, inputs, undefined, false, automation,
+      } } } }, authored, inputs, undefined, false, automation,
       automation && catalogSource?.kind === 'catalog' ? { kind: 'catalog', ref: catalogSource.ref, version: catalogSource.version } : undefined);
   };
   const manualPreparation = (runId: string, scheduled = false) => {
@@ -766,7 +768,7 @@ describe('PR review automation through the workflow coordinator', () => {
   // fresh Runs freeze the wider Prepare contract, and the pre-manual Event operand still works.
   it.each(preManualPrEvent.cases)('preserves the recipe, operands and behavior for a $association Event', async expected => {
     const h = await createPrWorkflow();
-    const catalog = await h.admitted('event-pr', expected.association, TESTKIT_OBSERVED_REVISION.headSha, 17, 'opened', true);
+    const catalog = await h.admitted('event-pr', expected.association, TESTKIT_OBSERVED_REVISION.headSha, 17, 'opened', false, undefined, false, true);
     expect(catalog.authoredDefinition).toEqual(preManualPrEvent.recipe);
     expect(catalog.triggerEventValues).toEqual(expected.eventOperands);
     const declarations = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST).contributes.actions;
@@ -850,75 +852,37 @@ describe('PR review automation through the workflow coordinator', () => {
     expect(validateWorkflowDefinition(recipe?.definition).issues).toEqual([]);
   });
 
-  it.each(['external', 'unknown'])('holds %s authors before all source/workspace effects, then reviews Standard after ordinary approval', async association => {
+  it.each(['external', 'unknown'])('routes an admitted %s occurrence to Standard without a second approval', async association => {
     const h = await createPrWorkflow();
     const run = await h.admitted(`pr-${association}`, association, TESTKIT_OBSERVED_REVISION.headSha, 17,
-      association === 'external' ? 'reopened' : 'opened');
-    expect(await h.coordinator.run(run)).toMatchObject({ state: 'waiting_for_review' });
-    expect(h.source.events).toEqual([]);
-    expect(h.workspaceReads()).toBe(0);
-    expect(h.reviews).toEqual([]);
-    const hold = h.store.list().find(row => row.blockId === 'approve-pr-setup');
-    if (!hold) throw new Error('Missing ordinary workflow hold');
-    expect(hold.input?.input).toEqual([
-      'first-contributor', '101', association, 'acme/widgets', 17, TESTKIT_OBSERVED_REVISION.headSha,
-      h.inputs.standardReview,
-    ]);
-    expect(hold.input?.renderedText).toEqual(expect.stringContaining('first-contributor'));
-    expect(hold.input?.renderedText).toEqual(expect.stringContaining('engine-b'));
-    await h.store.commitFact({ key: hold.key, lifecycle: 'completed' });
-    const continued = await h.coordinator.run(run);
-    expect(continued, JSON.stringify(h.store.list().map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })))).toMatchObject({ state: 'succeeded' });
+      association === 'external' ? 'reopened' : 'opened', true);
+    expect(await h.coordinator.run(run)).toMatchObject({ state: 'succeeded' });
+    expect(h.store.list().some(row => row.lifecycle === 'waiting_for_review')).toBe(false);
     expect(h.source.prepareInputs).toHaveLength(1);
     expect(h.reviews).toEqual([expect.objectContaining({ instructions: 'Standard composition',
       reviewers: [{ kind: 'engine', engineId: 'engine-a' }, { kind: 'engine', engineId: 'engine-b' }] })]);
   });
 
-  it('holds an unplaced preparation request without replacing its source-owned workspace decision', async () => {
-    const h = await createPrWorkflow({ withoutSelectedWorkspace: true });
-    const run = await h.admitted('unplaced-approval', 'external');
-    expect(await h.coordinator.run(run)).toMatchObject({ state: 'waiting_for_review' });
-    expect(h.source.events).toEqual([]);
-    expect(h.workspaceReads()).toBe(0);
-  });
-
-  it('captures the complete Standard composition including its review and verification steps', async () => {
-    const h = await createPrWorkflow({ standardReview: { instructions: 'Read then verify',
-      reviewers: [{ kind: 'engine', engineId: 'engine-a' }], steps: [
-        { kind: 'review', reviewers: [{ kind: 'engine', engineId: 'engine-a' }], instructions: 'Review the change' },
-        { kind: 'verify', reviewers: [{ kind: 'engine', engineId: 'engine-b' }], instructions: 'Verify the findings' },
-      ] } });
-    expect(await h.coordinator.run(await h.admitted('steps-approval', 'external'))).toMatchObject({ state: 'waiting_for_review' });
-    expect(h.store.list().find(row => row.blockId === 'approve-pr-setup')?.input?.input[6]).toEqual(h.inputs.standardReview);
-    expect(h.source.events).toEqual([]);
-    expect(h.workspaceReads()).toBe(0);
-  });
-
-  it('retains the admitted approval facts when an unanswered wait is resumed with changed caller inputs', async () => {
+  it('continues a previously accepted Standard snapshot using its original wait', async () => {
     const h = await createPrWorkflow();
-    const run = await h.admitted('retained-approval', 'external');
-    expect(await h.coordinator.run(run)).toMatchObject({ state: 'waiting_for_review' });
-    const hold = h.store.list().find(row => row.blockId === 'approve-pr-setup');
-    expect(hold?.input?.input).toContain('first-contributor');
-    const original = hold?.input;
-    expect(await h.coordinator.run({ ...run, inputs: { ...run.inputs,
-      standardReview: { reviewers: [{ kind: 'engine', engineId: 'different-reviewer' }] },
-    } })).toMatchObject({ state: 'waiting_for_review' });
-    expect(h.store.list().find(row => row.blockId === 'approve-pr-setup')?.input).toEqual(original);
+    const accepted = await h.admitted('11111111-1111-4111-8111-111111111111', 'external',
+      TESTKIT_OBSERVED_REVISION.headSha, 17, 'opened', false, undefined, true, true);
+    const { claim, reader, runId, storage } = createDurablePrWorkflow(accepted, h.action, pluginEventCause);
+    expect(await claim(0)).toMatchObject({ state: 'waiting_for_review' });
     expect(h.source.events).toEqual([]);
-    expect(h.workspaceReads()).toBe(0);
-  });
-
-  it('stops a refused external-author hold without any preparation or review effects', async () => {
-    const h = await createPrWorkflow();
-    const run = await h.admitted('denied-external', 'external');
-    expect(await h.coordinator.run(run)).toMatchObject({ state: 'waiting_for_review' });
-    const cancelled = new AbortController();
-    cancelled.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
-    expect(await h.coordinator.run({ ...run, signal: cancelled.signal })).toMatchObject({ state: 'cancelled' });
-    expect(h.source.events).toEqual([]);
-    expect(h.workspaceReads()).toBe(0);
-    expect(h.reviews).toEqual([]);
+    const page = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(await reader.execute({
+      actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: {},
+    }));
+    const hold = page.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'approve-pr-setup');
+    if (!hold) throw new Error('Missing wait from the old accepted snapshot');
+    const stored = storage.rows().find(row => row.index.id === hold.index.id)!;
+    await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
+      invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      mode: 'use_result', contentEnvelope: stored.contentEnvelope });
+    expect(await claim(1)).toMatchObject({ state: 'succeeded' });
+    expect(h.source.prepareInputs).toHaveLength(1);
+    expect(h.reviews).toHaveLength(1);
   });
 
   it.each(['closed', 'merged'] as const)('finishes a %s occurrence before approval or preparation effects', async action => {

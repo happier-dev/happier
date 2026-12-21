@@ -1,3 +1,4 @@
+import { workflowTriggerAdmissionSlotWhere } from '@/app/workflows/workflowTriggerAdmission';
 import type { Prisma } from "@prisma/client";
 
 import { AUTOMATION_V3_RUN_DETAIL_MAX_EVENTS } from '@happier-dev/protocol/automations/automationApiV3';
@@ -12,7 +13,10 @@ export const automationRunWithoutExecutionWhere = {
     executionAttempt: 0, executionDispatchCommittedAt: null,
     executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null,
     workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null,
-    workflowInvocations: { none: {} },
+    workflowInvocations: { none: { NOT: {
+        ...workflowTriggerAdmissionSlotWhere,
+        lifecycle: "completed",
+    } } },
     events: { none: { type: "run_started" } },
     AND: [{ OR: [{ executionDispatchState: null }, { executionDispatchState: "notStarted" }] }],
 } satisfies Prisma.AutomationRunWhereInput;

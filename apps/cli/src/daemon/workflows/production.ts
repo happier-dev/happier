@@ -1,3 +1,5 @@
+import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -5,7 +7,10 @@ import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workf
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { WorkflowRunObservationReservationResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import {
+  WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1,
+  WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
+} from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEventOccurrence } from './postSummaryToSource';
@@ -2189,7 +2194,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       || restricted.accountId !== teamStart.accountId) : Boolean(restricted?.teamArmingGrantId)) {
       return refuseWorkflowTriggerAdmission('content_unavailable');
     }
-    if (restricted && (claim.attempt !== 1 || restricted.runId !== claim.runId
+    if (restricted && (restricted.runId !== claim.runId
       || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
       || restricted.accountId !== params.accountId || !sameStrictJsonValue(restricted.accountCurrentness, claim.accountCurrentness)
       || claim.scopeSessionId != null
@@ -2376,6 +2381,116 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(evidenceContent) : pluginEvent;
       const matchedOccurrence = occurrence?.success && matchesCauseEvidence(claim.automationCause, occurrence.data)
         ? occurrence.data : undefined;
+      const cause = claim.automationCause;
+      let approvedRunCrypto: WorkflowRunEncryptionV1['runCrypto'] | undefined;
+      let admissionRevision = claim.expectedRevision;
+      if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
+        const payload = matchedOccurrence?.payload;
+        const prPayload = isWorkflowJsonObject(payload) ? payload.pullRequest : undefined;
+        const id = cause.evidence.eventRef.localId;
+        // These lifecycle and legacy IDs are shared by the bundled forges.
+        const knownPrEvent = id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
+          || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
+          || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged;
+        const checksEvent = isGithubPullRequestChecksEvent(cause.evidence.eventRef);
+        if (knownPrEvent || checksEvent || prPayload !== undefined) {
+          const pr = ScmHostingPullRequestLifecycleV1Schema.safeParse(prPayload);
+          const checks = checksEvent && isWorkflowJsonObject(payload) ? readGithubPullRequestChecksHead(id, payload.checks) : null;
+          const repository = isWorkflowJsonObject(payload) ? payload.repository : undefined;
+          const admissionFacts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(checksEvent ? {
+            occurrenceKey: cause.occurrenceKey, headSha: checks?.headSha, number: checks?.pullRequestNumber,
+            repository: isWorkflowJsonObject(repository) ? repository.nameWithOwner : undefined,
+          } : pr.success ? {
+            occurrenceKey: cause.occurrenceKey, headSha: pr.data.headSha, repository: pr.data.baseRepository.repository,
+            number: pr.data.number, author: pr.data.author.login ?? pr.data.author.id,
+          } : null);
+          const options = claim.signal ? { signal: claim.signal } : undefined;
+          const claimIdentity = { runId: claim.runId, parentAttempt: claim.attempt,
+            expectedRevision: claim.expectedRevision, occurrenceKey: cause.occurrenceKey };
+          if (!admissionFacts.success) {
+            if (restricted) await storage.execute({ operation: 'invocations.record_admission',
+              ...claimIdentity, ...startAuthorization, accountCurrentness: accountWitness,
+              decision: WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
+            }, options);
+            return refuse('pull_request_admission', WORKFLOW_PR_HEAD_UNAVAILABLE_V1);
+          }
+          const { headSha } = admissionFacts.data;
+          const invocationId = workflowAdmissionReviewIdV1(claim.runId);
+          const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId: params.accountId,
+            runId: claim.runId, recordId: invocationId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1 };
+          const privateKey = restricted ? { mode: 'e2ee' as const, runDataKey: restricted.runDataKey } : undefined;
+          const recorded = restricted
+            ? asRecord(await storage.execute({ operation: 'invocations.read_admission', ...claimIdentity, ...startAuthorization }, options))
+            : await storage.execute({ operation: 'invocations.get', runId: claim.runId, invocationId }, options)
+              .then(asRecord, error => {
+                if (readAxiosResponseErrorCode(error) === 'run_not_found') return null;
+                throw error;
+              });
+          if (recorded?.invocation) {
+            const invocation = asRecord(recorded.invocation);
+            const row = WorkflowRunInvocationIndexV1Schema.parse(invocation.index);
+            if (row.id !== invocationId || row.runId !== claim.runId || typeof invocation.contentEnvelope !== 'string')
+              return refuse('pull_request_admission', 'content_unavailable');
+            let encryption: WorkflowRunEncryptionV1;
+            if (privateKey) {
+              encryption = { witness: accountWitness, runCrypto: privateKey };
+            } else {
+              if (!accountEncryption) return refuse('pull_request_admission', 'content_unavailable');
+              const census = WorkflowRunRecipientCensusResponseV1Schema.parse(recorded.keyCensus);
+              if (census.runId !== claim.runId || census.ownerAccountId !== params.accountId)
+                return refuse('pull_request_admission', 'content_unavailable');
+              const key = await resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+              if (key.kind !== 'available') return refuse('pull_request_admission', key.reason);
+              encryption = key.encryption;
+            }
+            const opened = openWorkflowProgressStoredEnvelopeV1({ ...openMode(encryption), binding,
+              envelope: parseWorkflowStoredContentEnvelopeV1(invocation.contentEnvelope) });
+            const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(opened.kind === 'available' ? opened.content.input : undefined);
+            if (!facts.success || facts.data.occurrenceKey !== cause.occurrenceKey || facts.data.headSha !== headSha)
+              return refuse('pull_request_admission', 'content_unavailable');
+            if (row.lifecycle === 'waiting_for_review') return { state: 'waiting_for_review' };
+            if (row.lifecycle !== 'completed') return refuse('pull_request_admission', 'ineligible_state');
+            approvedRunCrypto = encryption.runCrypto;
+          } else {
+            const park = checksEvent || !pr.success || pr.data.authorAssociation !== 'internal';
+            const census = !restricted && accountWitness.mode === 'e2ee'
+              ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))
+              : undefined;
+            let prepared;
+            try {
+              prepared = restricted && privateKey ? { runCrypto: privateKey, recipientKeyEnvelopes: restricted.recipientKeyEnvelopes }
+                : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
+                  ...(census ? { census } : {}), homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
+            } catch (error) {
+              claim.signal?.throwIfAborted();
+              if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
+              return { state: 'failed', reason: error.code, preInitializationFailure: true };
+            }
+            if (!prepared) return refuse('pull_request_admission', 'content_unavailable');
+            const progress: WorkflowProgressEnvelopeV1 = {
+              kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: binding.attempt,
+              invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
+              logicalInvocationRecordId: invocationId,
+              wait: { waitKind: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 },
+              input: admissionFacts.data,
+            };
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+              ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }), binding, progress,
+            }));
+            const held = asRecord(await storage.execute({ operation: 'invocations.record_admission',
+              ...claimIdentity, ...startAuthorization, accountCurrentness: accountWitness,
+              decision: park ? 'waiting_for_review' : 'admitted', contentEnvelope, recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,
+            }, options));
+            admissionRevision = WorkflowRunSummaryV1Schema.shape.revision.parse(held.revision);
+            if (park) {
+              try { await onReviewEntered({ runId: claim.runId }); }
+              catch (error) { logger.warnLocalFile('[WORKFLOW] Admission review notification failed', { runId: claim.runId, error }); }
+              return { state: 'waiting_for_review', parkRevision: admissionRevision };
+            }
+            approvedRunCrypto = prepared.runCrypto;
+          }
+        }
+      }
       const pluginEventOccurrence = matchedOccurrence
         ? { event: matchedOccurrence.eventRef, payload: matchedOccurrence.payload } : undefined;
       const subject = matchedOccurrence && readAdmittedEventTriageEntryV1({
@@ -2684,7 +2799,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
           recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
         } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
-          ...(census ? { census } : {}), homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
+          ...(census ? { census } : {}),
+          ...(approvedRunCrypto?.mode === 'e2ee' ? { existingRunCrypto: approvedRunCrypto } : {}),
+          homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
       } catch (error) {
         claim.signal?.throwIfAborted();
         if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
@@ -2710,7 +2827,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         runId: claim.runId,
         automationId: claim.automationId,
         expectedAttempt: claim.attempt,
-        expectedRevision: claim.expectedRevision,
+        expectedRevision: admissionRevision,
         definitionEnvelope: claim.definitionEnvelope,
         acceptedEnvelope: candidate,
         displayEnvelope,
@@ -2729,7 +2846,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         const exact = WorkflowRunSummaryV1Schema.parse(resolution.run);
         if (exact.id !== claim.runId || exact.ownerAccountId !== params.accountId || exact.machineId !== params.machineId
-          || exact.state !== 'claimed' || exact.revision !== claim.expectedRevision + 1) {
+          || exact.state !== 'claimed' || exact.revision !== admissionRevision + 1) {
           return refuse('accepted_snapshot', 'content_unavailable');
         }
         const accepted = created.snapshot;

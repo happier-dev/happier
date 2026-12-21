@@ -7,6 +7,7 @@ import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { WorkflowRunRecipientCensusInputV1, WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1, WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from '@/app/automations/automationActionTriggerConfiguration';
@@ -952,7 +953,8 @@ export async function admitWorkflowRunExecutionInTx(tx: Tx, input: Readonly<{
             if (input.encryptionMode !== "e2ee") throw new WorkflowRunAccessError("run_access_denied");
         }
         const attempt = await tx.workflowRunInvocation.findFirst({
-            where: { id: source.sourceAttemptId, runId: source.seededFromRunId, sequence: { gt: 0n } }, select: { id: true },
+            where: { id: source.sourceAttemptId, runId: source.seededFromRunId,
+                sequence: { gt: 0n, lt: BigInt(WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence) } }, select: { id: true },
         });
         if (!attempt) throw new WorkflowRunAccessError("invalid_input");
     }

@@ -12,6 +12,7 @@ import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@
 import { WorkflowMaterializedLeafV1Schema,
     WorkflowAcceptedSnapshotV1Schema, type WorkflowRunExecutionSeedV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -898,10 +899,13 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
         case 'list': {
             const page = fixtureRecord(await detailActions.listRuns(fixtureRecord(operation.request), signal));
             const rows = await Promise.all((page.runs as unknown[]).map(async run => {
-                const detail = await detailActions.getRun.getMockImplementation()?.(fixtureRecord(run).id, signal);
+                const summary = fixtureRecord(run);
+                if (summary.workflowCustodyState === 'pending') return null;
+                const detail = await detailActions.getRun.getMockImplementation()?.(summary.id, signal);
                 return detail ? acceptedStorage({ ...fixtureRecord(detail), run }) : null;
             }));
             return { runs: page.runs, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                ...(page.heldProgressByRunId === undefined ? {} : { heldProgressByRunId: page.heldProgressByRunId }),
                 acceptedEnvelopesByRunId: Object.fromEntries(rows.filter(row => row !== null).map(row => [row.run.id, row.acceptedEnvelope])),
                 keyCensusByRunId: Object.fromEntries((page.runs as unknown[]).map(run => [fixtureRecord(run).id,
                     rows.find(row => row?.run.id === fixtureRecord(run).id)?.keyCensus
@@ -944,7 +948,10 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
         }
         case 'invocations.get': {
             const result = fixtureRecord(await detailActions.getInvocation(fields, signal));
-            return { invocation: result.invocation ? storedInvocation(result.invocation) : null };
+            const detail = storedRunDetails.get(String(fields.runId));
+            const ownerAccountId = String(fixtureRecord(detail?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId);
+            return { invocation: result.invocation ? storedInvocation(result.invocation) : null,
+                keyCensus: runKeyCensus(String(fields.runId), true, ownerAccountId) };
         }
         case 'run-key.census': return runKeyCensus(String(fields.runId), true,
             String(fixtureRecord(storedRunDetails.get(String(fields.runId))?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId));
@@ -1290,6 +1297,35 @@ describe('WorkflowRunScreen', () => {
             expect(readContentProps()?.selectedRelatedExecution).toBeNull();
         }
     });
+    it('opens the exact PR hold on a cold Run link before any Workflow program has been accepted', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const runId = routeState.runId;
+        const holdId = workflowAdmissionReviewIdV1(runId);
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'waiting_for_review', revision: 2, workflowCustodyState: 'pending' });
+        const held = createWorkflowInvocationIndexFixture({ id: holdId, runId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1,
+            lifecycle: 'waiting_for_review' });
+        const headSha = 'a'.repeat(40);
+        const heldDetail = { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: held.attempt,
+            invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
+            logicalInvocationRecordId: held.id,
+            wait: { waitKind: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 },
+            input: { occurrenceKey: 'key', headSha, repository: 'acme/widgets', number: 17, author: 'contributor' },
+        }) };
+        detailActions.getRun.mockRejectedValue(new WorkflowActionError({ message: 'Custody pending', rawCode: 'custody_pending' }));
+        detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {},
+            heldProgressByRunId: { [runId]: storedInvocation(heldDetail) } });
+        detailActions.listInvocations.mockResolvedValue({ invocations: [held], invocationDetails: [heldDetail], parentRevision: run.revision });
+        detailActions.getInvocation.mockResolvedValue({ invocation: heldDetail });
+        const screen = await renderScreen(createRunScreenElement());
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(holdId));
+        await vi.waitFor(() => expect(screen.findAllByType(WorkflowReviewCard)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByType(WorkflowReviewCard).props).toMatchObject({ disabled: false, readOnly: false }));
+        expect(screen.findByType(WorkflowReviewCard).props.waitIdentity).toMatchObject({
+            waitingLabel: `acme/widgets #17 · contributor · ${headSha}`, allowWithdraw: false,
+        });
+    });
+
     it('pairs a held Wait-for-you with stopping the run, the decision its prompt offers (U8 R4 A2)', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', origin: { kind: 'direct' } });
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });

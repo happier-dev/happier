@@ -1,6 +1,8 @@
-import { AccountEncryptionMigrateAutomationsInventoryResponseSchema,
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema,
     type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { serverFetch } from '@/sync/http/client';
+import { HappyError } from '@/utils/errors/errors';
+import { t } from '@/text';
 
 export const ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH = '/v1/account/encryption/migrate/automations/inventory';
 type MigrationInventoryRequest = (path: string, init: RequestInit,
@@ -11,6 +13,14 @@ export async function fetchAccountEncryptionMigrationAutomationsInventory(params
 }> = {}): Promise<AccountEncryptionMigrateAutomationsInventoryResponse> {
     const response = await (params.request ?? serverFetch)(ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH,
         { method: 'GET' }, { includeAuth: true, retry: 'none' });
+    if (response.status === 400) {
+        const refusal = AccountEncryptionMigrateBadRequestResponseSchema.safeParse(await response.json().catch(() => null));
+        if (refusal.success && refusal.data.error === 'invalid-params' && refusal.data.reason === 'workflow_admission_approval_pending') {
+            throw new HappyError(t('workflows.review.prAdmissionMigrationBlocked'), false, {
+                status: response.status, kind: 'server', code: refusal.data.reason,
+            });
+        }
+    }
     if (!response.ok) throw new Error('automations_migration_inventory_fetch_failed');
     return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(await response.json());
 }

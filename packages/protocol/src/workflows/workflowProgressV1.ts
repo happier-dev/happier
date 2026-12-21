@@ -1046,11 +1046,13 @@ export type WorkflowInvocationRetryInputV1 = z.infer<typeof WorkflowInvocationRe
 export const AUTOMATION_EVENT_WATCHER_NOT_CURRENT = 'event_watcher_not_current';
 export const AUTOMATION_EVENT_WATCHER_NOT_OWNED = 'event_watcher_not_owned';
 export const WORKFLOW_STEP_PREPARATION_FAILED = 'workflow_step_preparation_failed';
+export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
 
 const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
+  WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
   'not_authenticated',
   'admission_unavailable', 'invalid_token',
   'run_not_found', 'visible_team_not_granted',
@@ -1134,6 +1136,8 @@ const workflowProblemCopy = {
   keysBody: { key: 'workflows.readState.keysBody', text: "This device is waiting for the keys to open this Workflow." },
   storageBody: { key: 'workflows.readState.storageBody', text: "Happier could not reach Workflow storage." },
   placementRequiresSessionMachine: { key: 'workflows.problem.placementRequiresSessionMachine', text: "Choose the Session’s Machine for steps that read its content." },
+  pullRequestHeadUnavailable: { key: 'workflows.problem.pullRequestHeadUnavailable',
+    text: 'This event has no recorded pull request head commit. Trigger the workflow again from a pull request lifecycle event.' },
   sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
@@ -1192,6 +1196,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   workflow_interaction_capacity_exceeded: workflowProblemCopy.interactionCapacity,
   workflow_conversation_unavailable: workflowProblemCopy.conversationUnavailable,
   continuation_unavailable: workflowProblemCopy.conversationUnavailable,
+  [WORKFLOW_PR_HEAD_UNAVAILABLE_V1]: workflowProblemCopy.pullRequestHeadUnavailable,
   review_reviewer_retry_unavailable: workflowProblemCopy.ineligible,
   workflow_workspace_restore_unavailable: workflowProblemCopy.workspaceRestore,
   workflow_workspace_restore_failed: workflowProblemCopy.workspaceRestore,

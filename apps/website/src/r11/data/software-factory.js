@@ -355,7 +355,7 @@ export default {
           flip: true,
           eyebrow: 'Incoming pull requests',
           title: 'Review pull requests on arrival and publish to GitHub when you say',
-          text: 'When a pull request opens on a configured GitHub repository, Happier captures its head commit and starts a review under your repository rules. Contributions from outside authors hold before workspace setup until you approve. Findings stay private in Happier until you pick your verdict and the exact comments to post on GitHub.',
+          text: 'When a pull request opens on a configured GitHub repository, Happier captures its head commit and starts a review under your repository rules. Pull requests from outside or unknown authors wait for your approval of that exact head before workspace setup. Findings stay private in Happier until you pick your verdict and the exact comments to post on GitHub.',
           points: [
             '<span><b>Captured head, not a moving branch</b>. Each review binds the exact commit that triggered it and checks your <code>.happier/review-rules.json</code> filters.</span>',
             '<span><b>Outside authors wait for setup approval</b>. External or unknown PR authors pause before any workspace is prepared.</span>',

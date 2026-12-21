@@ -743,6 +743,20 @@ an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
 specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
 
+In unreleased 0.3, a pull request Workflow Run from an external or unknown
+author waits for someone who can edit the Run to approve its exact head
+commit. GitHub check events also require approval because they do not carry
+the author's association. The Machine starts preparing the workspace after
+approval. A later head needs its own approval. If the event has no recorded
+head commit, trigger the Workflow again from a pull request lifecycle event.
+
+Approve or stop the waiting Run before changing Account encryption mode. After
+approving, wait for the Run to start before retrying the encryption change.
+
+Pull request triggers currently use a saved Workflow or a built-in definition.
+Repository-defined Workflows are unavailable for these triggers. Future support
+for repository definitions must load them from the pull request's base revision.
+
 In current 0.3 development source, choose **Plugin event** under a trigger's
 **When**, then **Set up event**. Search by the event's name or exact event ID;
 each result shows both. The plugin's current setup form collects the source,

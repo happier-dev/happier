@@ -2246,6 +2246,7 @@ export const AccountEncryptionMigrateInvalidParamsReasonSchema = lazyZodSchema((
   'key_proof_required',
   'recipient_key_unavailable',
   'migration_inventory_changed',
+  'workflow_admission_approval_pending',
 ]));
 export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
   typeof AccountEncryptionMigrateInvalidParamsReasonSchema

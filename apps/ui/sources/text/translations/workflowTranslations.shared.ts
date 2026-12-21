@@ -1,3 +1,4 @@
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowBuiltinTranslationsEnglish as workflowBuiltinTranslations } from './workflowBuiltinTranslations.shared';
 
@@ -46,6 +47,15 @@ const preExecutionProblemCopy = {
     profileUnavailable: 'The launch profile selected by this workflow is unavailable.',
     engineUnavailable: 'The agent selected for this role is unavailable.',
 };
+
+const prAdmissionReviewCopy = {
+    prAdmissionTitle: 'Approve pull request head',
+    prAdmissionApprove: 'Approve this commit',
+    prAdmissionUnknownAuthor: 'Unknown author',
+    prAdmissionMigrationBlocked: 'Approve or stop the pending pull request workflow before changing Account encryption. After approval, wait for the run to start.',
+    prAdmissionConsequence: 'Approving lets the Machine prepare the workspace and start the workflow for this commit.',
+};
+const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
 
 const anomalyConditionCopy = {
     anomalyScore: 'Anomaly score',
@@ -143,10 +153,12 @@ const biCopy = {
 
 type DigestCopyKey = 'digestSchedule' | 'digestName' | 'digestDisclosure';
 
-export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'input' | 'problem'> & Readonly<{
+export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'input' | 'problem' | 'review'> & Readonly<{
     bi: Pick<typeof biCopy, DigestCopyKey> & Partial<Omit<typeof biCopy, DigestCopyKey>>;
     condition: Omit<typeof en.condition, keyof typeof anomalyConditionCopy> & Partial<typeof anomalyConditionCopy>;
-    problem: Omit<typeof en.problem, 'preExecution'> & {
+    review: Omit<typeof en.review, keyof typeof prAdmissionReviewCopy> & Partial<typeof prAdmissionReviewCopy>;
+    problem: Omit<typeof en.problem, 'preExecution' | 'pullRequestHeadUnavailable'> & {
+        pullRequestHeadUnavailable?: string;
         preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
     };
     input: Omit<typeof en.input, keyof typeof workflowReferenceScopeTranslations | keyof typeof workflowValueReferenceTranslations.en>
@@ -164,7 +176,8 @@ export function translated(
         bi: { ...biCopy, ...value.bi },
         condition: { ...anomalyConditionCopy, ...value.condition },
         input: { ...workflowReferenceScopeTranslations, ...valueReferences, ...value.input },
-        problem: { ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
+        review: { ...prAdmissionReviewCopy, ...value.review },
+        problem: { pullRequestHeadUnavailable, ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
     };
 }
 
@@ -304,6 +317,7 @@ export const en = {
         editedNotUsed: 'Edited, not used yet',
         showAgentVersion: "Show the agent’s version",
         generatingAttempt: ({ attempt }: { attempt: string }) => `Generating result · Attempt ${attempt}`,
+        ...prAdmissionReviewCopy,
         openPrTitle: 'Second opinion disagreed',
         openPrWaiting: 'Waiting for you · the pull request is not opened yet',
         openPrContinue: 'Open the pull request anyway',
@@ -1258,6 +1272,7 @@ export const en = {
      * person.
      */
     problem: {
+        pullRequestHeadUnavailable,
         preExecution: preExecutionProblemCopy,
         commandFailed: 'The command failed.',
         title: 'That did not work',

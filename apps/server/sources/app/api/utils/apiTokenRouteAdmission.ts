@@ -372,7 +372,8 @@ export async function readRestrictedMachineSessionPlacementInTx(
     return bindingState === "available" ? session : undefined;
 }
 
-type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";
+type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
+    | "invocations.record_admission" | "invocations.read_admission";
 
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
@@ -385,7 +386,8 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
-    return operation === "accepted-snapshot.resolve" || operation === "initialize" ? operation : undefined;
+    return operation === "accepted-snapshot.resolve" || operation === "initialize"
+        || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
 }
 
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
@@ -412,17 +414,16 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         if (body.scope !== "workflow" || body.machineId !== scope.machineId) return undefined;
     } else if (!grant || body.publisherMachineId !== scope.machineId || body.runId !== grant.runId) {
         return undefined;
-    } else if (route === "initialize") {
-        if (body.parentAttempt !== 1) return undefined;
-    } else {
-        const envelopes = body.recipientKeyEnvelopes;
-        if (body.automationId !== grant.automationId || body.expectedAttempt !== 1
+    } else if (route === "accepted-snapshot.resolve") {
+        if (body.automationId !== grant.automationId
             || body.originSessionId !== undefined || body.resultDelivery !== undefined
-            || body.sourceArtifactId != null || body.visibleTeamId != null
-            || (Array.isArray(envelopes) && envelopes.some(entry => readRecord(entry)?.recipientAccountId !== request.userId))) {
+            || body.sourceArtifactId != null || body.visibleTeamId != null) {
             return undefined;
         }
     }
+    const envelopes = body.recipientKeyEnvelopes;
+    if ((route === "accepted-snapshot.resolve" || route === "invocations.record_admission")
+        && Array.isArray(envelopes) && envelopes.some(entry => readRecord(entry)?.recipientAccountId !== request.userId)) return undefined;
     const publisher = await resolveExactAutomationWorkerPublisher({
         dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
         accountId: request.userId,

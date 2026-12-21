@@ -84,6 +84,7 @@ async function sealWorkflowRunOwnerKey(input: Readonly<{
 export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
   accountId: string;
   census?: WorkflowRunRecipientCensusResponseV1;
+  existingRunCrypto?: Extract<WorkflowRunDataKeyV1, { mode: 'e2ee' }>;
   homeId?: string;
   randomBytes: (length: number) => Uint8Array;
 }> & (
@@ -94,7 +95,7 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
     return { runCrypto: { mode: 'plain' }, recipientKeyEnvelopes: [] };
   }
   if (params.census && params.census.ownerAccountId !== params.accountId) throw new Error('workflow_run_key_owner_mismatch');
-  const runDataKey = new Uint8Array(params.randomBytes(32));
+  const runDataKey = params.existingRunCrypto?.runDataKey ?? new Uint8Array(params.randomBytes(32));
   if (runDataKey.length !== 32) throw new Error('workflow_run_key_unavailable');
   if (params.targetAccountRecipient && params.targetAccountRecipient.recipientAccountId !== params.accountId) {
     throw new Error('workflow_run_key_owner_mismatch');

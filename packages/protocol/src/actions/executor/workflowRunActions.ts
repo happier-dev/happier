@@ -1,3 +1,4 @@
+import { workflowAdmissionReviewIdV1, isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema } from '../../workflows/workflowRunStorageV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { projectTriageEntryAutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
 import type { TriageEntryRefV1 } from '../../tasks/entryRefV1.js';
@@ -987,6 +988,10 @@ function openHeldStep(
       memberOrdinal: index.memberOrdinal, attempt: index.attempt },
     envelope: typeof fact.contentEnvelope === 'string' ? parseWorkflowStoredContentEnvelopeV1(fact.contentEnvelope) : null });
   if (progress.kind !== 'available') return null;
+  if (isWorkflowAdmissionReviewInvocationV1(index)) {
+    const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(progress.content.input);
+    return facts.success ? { invocationId: index.id, label: `Approve pull request #${facts.data.number}` } : null;
+  }
   const execution = progress.content.execution;
   const permissionSessionId = index.lifecycle === 'waiting_for_approval'
     && progress.content.sessionPermissionPending === true && execution?.kind === 'session' ? execution.sessionId : null;
@@ -2335,6 +2340,27 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
   };
 
+  const readAdmissionReview = async (runId: string, invocationId: string, signal?: AbortSignal) => {
+    let raw: unknown;
+    try {
+      raw = await deps.storage.execute({ operation: 'invocations.get', runId, invocationId }, signal ? { signal } : {});
+    } catch (error) {
+      translateStorageError(error);
+    }
+    const body = record(raw);
+    const census = WorkflowRunRecipientCensusResponseV1Schema.parse(body.keyCensus);
+    const exact = record(body.invocation);
+    const index = WorkflowRunInvocationIndexV1Schema.parse(exact.index);
+    if (census.runId !== runId || index.id !== invocationId || index.runId !== runId || typeof exact.contentEnvelope !== 'string')
+      throw workflowError('content_unavailable');
+    const key = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(signal), census });
+    if (key.kind !== 'available') throw workflowError(key.reason);
+    const progress = openProgress(runId, index, exact.contentEnvelope, { accountId: census.ownerAccountId, enc: key.encryption });
+    if (!WorkflowPrAdmissionReviewFactsV1Schema.safeParse(progress.input).success) throw workflowError('content_unavailable');
+    return { index, progress, parentRevision: readProgressParentRevision(exact.parentRevision),
+      contentEnvelope: exact.contentEnvelope, census };
+  };
+
   function readProgressParentRevision(value: unknown): number {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw workflowError('content_unavailable');
     return value;
@@ -3538,6 +3564,28 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   const review = async (args: ReviewArgs, ingressContext?: WorkflowIngressContextV1) => {
     const { input } = args;
     const signal = args.context.signal;
+    if (input.invocation.recordId === workflowAdmissionReviewIdV1(input.runId)) {
+      if (args.context.actionCaller?.kind === 'session'
+        || args.context.actionCaller?.kind === 'workflowRun' || args.context.externalActionTarget !== undefined) {
+        throw workflowError('run_access_denied');
+      }
+      if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
+      if (args.input.mode !== 'use_result' || args.input.value !== undefined || args.input.note !== undefined
+        || args.input.followUp !== undefined) throw workflowError('invalid_input');
+      const prior = await readAdmissionReview(input.runId, input.invocation.recordId, signal);
+      let stored: unknown;
+      try {
+        stored = await deps.storage.execute({ operation: 'invocations.complete_review', runId: input.runId,
+          invocationId: prior.index.id, invocationAttempt: prior.index.attempt, expectedContentRevision: input.expectedContentRevision,
+          contentEnvelope: prior.contentEnvelope, accountCurrentness: prior.census.ownerAccountCurrentness,
+          mode: 'use_result' }, signal ? { signal } : {});
+      } catch (error) {
+        translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
+      }
+      const result = record(stored);
+      return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: result.run,
+        invocation: record(result.invocation).index, disposition: result.disposition });
+    }
     const opened = await openAccepted(input.runId, signal);
     const completing = args.actionId === 'workflow.run.invocations.complete_review';
     // Use and Generate both admit work on the admitted Run: this decide step is
@@ -3832,6 +3880,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const rawDisplay = displayEnvelopesByRunId[run.id];
               const envelope = typeof rawEnvelope === 'string' ? parseWorkflowStoredContentEnvelopeV1(rawEnvelope) : null;
               if (typeof rawEnvelope === 'string' && !envelope) throw workflowError('content_unavailable');
+              if (!envelope && rawDisplay == null && run.state === 'waiting_for_review' && hasHeldProjection) {
+                const hold = projectHeldStep(heldProgressByRunId[run.id], run.id, census.ownerAccountId, resolved.encryption,
+                  () => summarizedStepContext(undefined, { blockId: '$root', scope: [] }));
+                if (hold?.invocationId === workflowAdmissionReviewIdV1(run.id)) {
+                  assertRunResourceRestriction(args.context, { machineId: run.machineId }, deps.normalizeAbsolutePath);
+                  if (matchesDestination && matchesUnder) runs.push(activity ? run : { ...run, heldStep: hold });
+                  continue;
+                }
+              }
               const acceptedOpen = envelope ? { ...openMode(resolved.encryption), envelope,
                 binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId: run.id } } as const : null;
               // A row shows only listed facts: the sealed display summary, or
@@ -4313,6 +4370,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.actionId === 'workflow.run.invocations.get') {
       if (target !== undefined && target.kind !== 'machine') throw workflowError('target_unavailable');
+      if (args.input.invocationId === workflowAdmissionReviewIdV1(args.input.runId)) {
+        if (target !== undefined) throw workflowError('target_unavailable');
+        const { index, progress, parentRevision } = await readAdmissionReview(args.input.runId, args.input.invocationId, args.context.signal);
+        return WorkflowActionOutputSchemasV1[args.actionId].parse({ invocation: { index, progress, parentRevision } });
+      }
       const rawInvocationPromise = deps.storage.execute(
         { operation: 'invocations.get', runId: args.input.runId, invocationId: args.input.invocationId },
         args.context.signal ? { signal: args.context.signal } : {},

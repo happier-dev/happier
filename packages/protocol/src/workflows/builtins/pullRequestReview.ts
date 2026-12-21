@@ -2,7 +2,7 @@ import type { WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
 import type { WorkflowTriggerEventIdentityV1, WorkflowValueReference } from '../workflowReferenceV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
-import { document, input, literal, result } from './definitionParts.js';
+import { input, literal, result } from './definitionParts.js';
 import { SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1 } from '../../scm/pullRequestLifecycleActionsV1.js';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS as triage } from '../workflowEffectActionIdsV1.js';
 
@@ -30,18 +30,12 @@ export function createPullRequestReviewWorkflowV1(
   actions: typeof SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1 = SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1,
 ): WorkflowDefinitionV1 {
   const occurrence = (field: string, ...path: string[]): WorkflowValueReference => ({ kind: 'trigger_event', event, path: ['pullRequest', field, ...path] });
-  const reviewBranch = (name: 'quick' | 'standard'): WorkflowBlock[] => [
-    ...(name === 'standard' ? [{ kind: 'wait' as const, id: 'approve-pr-setup', name: 'Approve pull request setup',
-      document: document('This pull request has an external or unknown author. Review the author, repository and Standard review composition below. Approve to prepare its workspace and run the Standard review. Deny by stopping this Run; no workspace preparation or review will run.'),
-      input: [occurrence('author', 'login'), occurrence('author', 'id'), occurrence('authorAssociation'),
-        occurrence('baseRepository', 'repository'), occurrence('number'), occurrence('headSha'),
-        input('standardReview')] }] : []),
-    ...reviewSteps(name, { v: literal(1), request: input('request'),
-      prepareReviewWorkspaceSelection: input('prepareReviewWorkspaceSelection'), sessionId: input('sessionId'),
-      reviewTarget: { kind: 'trigger_event', event, path: ['reviewTarget'] }, expectedHeadSha: occurrence('headSha'),
-      reviewRules: input('reviewRules'), ruleOccurrence: { kind: 'trigger_event', event, path: ['pullRequest'] },
-    }, input('sessionId')),
-  ];
+  const reviewBranch = (name: 'quick' | 'standard'): WorkflowBlock[] => reviewSteps(name, {
+    v: literal(1), request: input('request'),
+    prepareReviewWorkspaceSelection: input('prepareReviewWorkspaceSelection'), sessionId: input('sessionId'),
+    reviewTarget: { kind: 'trigger_event', event, path: ['reviewTarget'] }, expectedHeadSha: occurrence('headSha'),
+    reviewRules: input('reviewRules'), ruleOccurrence: { kind: 'trigger_event', event, path: ['pullRequest'] },
+  }, input('sessionId'));
   return { version: 1, defaults: {}, inputs: [
     { name: 'request', valueType: 'json', required: true },
     { name: 'prepareReviewWorkspaceSelection', valueType: 'json', required: true },

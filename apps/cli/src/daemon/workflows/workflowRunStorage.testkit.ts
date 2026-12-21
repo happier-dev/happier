@@ -1,3 +1,5 @@
+import { AxiosError } from 'axios';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
@@ -62,7 +64,7 @@ function storageError(code: string): Error {
 }
 
 function notFound(): Error {
-  return Object.assign(new Error('not_found'), { response: { status: 404, data: { error: 'run_not_found' } } });
+  return Object.assign(new AxiosError('not_found'), { response: { status: 404, data: { error: 'run_not_found' } } });
 }
 
 function encodeCursor(after: string): string {
@@ -346,7 +348,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
               && row.index.memberOrdinal === item.previous.index.memberOrdinal
               && BigInt(row.index.attempt) > BigInt(item.previous.index.attempt))) throw storageError('ineligible_state');
         }
-        const last = ordered().at(-1);
+        const last = ordered().filter(row => row.index.sequence !== WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence).at(-1);
         const firstSequence = last ? BigInt(last.index.sequence) + 1n : 0n;
         revision += 1;
         state = 'queued';
@@ -366,10 +368,22 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         });
         return { disposition: 'accepted', run: summary(), invocations };
       }
+      case 'invocations.record_admission': {
+        expectRevision();
+        if (acceptedEnvelope !== null || checkpointEnvelope !== null || rows.size) throw storageError('currentness_conflict');
+        retainAdmissionKeys(operation);
+        admitRow({ ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1, id: workflowAdmissionReviewIdV1(params.runId),
+          lifecycle: operation.decision === 'waiting_for_review' ? 'waiting_for_review' : 'completed',
+          contentEnvelope: String(operation.contentEnvelope) });
+        if (operation.decision === 'waiting_for_review') state = 'waiting_for_review';
+        revision += 1;
+        publishChange();
+        return { revision };
+      }
       case 'invocations.get': {
         const row = rows.get(String(operation.invocationId));
         if (!row) throw notFound();
-        return { invocation: { ...row, parentRevision: revision } };
+        return { invocation: { ...row, parentRevision: revision }, keyCensus };
       }
       case 'invocations.current': {
         if (operation.runId !== params.runId) throw notFound();

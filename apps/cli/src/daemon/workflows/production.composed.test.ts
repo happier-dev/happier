@@ -27,7 +27,10 @@ const { t } = await import('../../../../ui/sources/text');
 import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { encryptWithDataKey } from '@/api/encryption';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -127,6 +130,9 @@ import {
   resolveWorkflowTriggerClaimSource,
   type WorkflowProductionExecutionDeps,
 } from './production';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, normalizeGithubAutomationEvent } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { normalizeGithubRepositoryEventForAutomation } from '../../../../../packages/plugins/scm-github/src/observations/githubRepositoryEventNormalization';
+import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
 import { createDeferred } from '@/testkit/async/deferred';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
@@ -5005,6 +5011,166 @@ describe('production workflow coordinator', () => {
     expect((accepted[1] as { metadata?: unknown }).metadata ?? null).toEqual(
       display ? { title } : null,
     );
+  });
+
+  it.each([
+    { author: 'MEMBER', association: 'internal', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: 'CONTRIBUTOR', association: 'external', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'external', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: undefined, association: 'checks', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'legacy', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'missing-head', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
+  ])('admits a PR Workflow before workspace preparation ($association, $mode)', async ({
+    author, association, mode, state, workspacePrepares, stepStarts,
+  }) => {
+    const captured = capturedRepositoryPullRequestEvent;
+    const repository = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
+    const headSha = captured.payload.pull_request.head.sha;
+    const event = association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
+      checks: { pullRequestNumber: 17, headSha, currentHeadSha: headSha, selection: 'all',
+        state: 'passed', complete: true, passed: true },
+    }) : normalizeGithubRepositoryEventForAutomation({
+      ...captured,
+      payload: { ...captured.payload, pull_request: { ...captured.payload.pull_request,
+        title: 'Update the project', user: { id: 101, login: 'contributor', type: 'User' }, author_association: author,
+      } },
+    }, repository,
+    association === 'legacy' ? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
+      : GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
+    if (!event) throw new Error('Expected the forge occurrence');
+    const pullRequest = 'pullRequest' in event.payload ? event.payload.pullRequest : undefined;
+    if (association !== 'legacy' && association !== 'missing-head' && association !== 'checks') expect(pullRequest).toMatchObject({
+      authorAssociation: association, headSha: captured.payload.pull_request.head.sha,
+    });
+
+    const automationId = 'automation-1';
+    const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
+    const machineKey = new Uint8Array(32).fill(7);
+    const contentRoot = new Uint8Array(32).fill(9);
+    const credentials = { token: 'token', encryption: mode === 'e2ee' ? {
+      type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
+    } : null };
+    const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
+    if (mode === 'e2ee' && !material) throw new Error('Expected the Account key snapshot');
+    const recipientPublicKey = material ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+    const resolveAccountEncryption: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveAccountEncryption'] = async () =>
+      material?.contentPublicKeyFingerprint ? { kind: 'available', material,
+        witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } }
+        : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+    const { witness: accountCurrentness } = await resolveAccountEncryption();
+    expect(accountCurrentness.mode).toBe(mode);
+    const seal = (kind: 'automation_template_payload' | 'automation_trigger_evidence', payload: unknown) => JSON.stringify(material
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind, material: material.material, payload, randomBytes: getRandomBytes }) }
+      : { t: 'plain', v: payload });
+    const buildStorage = (id: string) => createWorkflowRunStorageTestkit({ accountId, runId: id, machineId,
+      origin: { kind: 'automation', automationId },
+      keyCensus: { runId: id, ownerAccountId: accountId, access: 'owner', visibleTeamId: null,
+        ownerAccountCurrentness: accountCurrentness, encryptionMode: accountCurrentness.mode, dataEncryptionKey: null,
+        callerDataEncryptionKey: null, recipients: [], ...(recipientPublicKey ? {
+          ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipientPublicKey),
+            bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
+        } : {}) },
+    });
+    const storage = buildStorage(runId);
+    const prepareAcceptedWorkspaceTarget = vi.fn(async () => ({ ok: true as const,
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }));
+    const enqueue = vi.fn(async () => ({ status: 'accepted' as const, localId: 'local-1' }));
+    const buildCoordinator = (targetStorage: typeof storage) => createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId, storage: targetStorage, prepareAcceptedWorkspaceTarget,
+      resolveAccountEncryption,
+      isAcceptedAuthorizationCurrent: async () => true,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveMaterializationHost: productionMaterializationHost,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: { ...productionExecution({ enqueue, observe: async () => ({ ok: true, sessionId: 'session-1',
+        localId: 'local-1', result: { kind: 'final_text', text: 'Finished' } }) }), credentials },
+    });
+    const coordinate = buildCoordinator(storage);
+    const occurrence = {
+      v: 1 as const, kind: 'pluginEvent' as const, occurredAt: 1, occurrenceId: 'pr-opened',
+      eventRef: event.eventRef, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      payload: association === 'missing-head'
+        ? { ...event.payload, pullRequest: { ...pullRequest, headSha: null } }
+        : event.payload,
+    };
+    const evidence = { ...occurrence, sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+      sourceContractVersion: 1, observationReceivedAt: 1, filter: { version: null, result: 'matched' } };
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1, occurredAt: 1,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+      evidence: { eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: 0, automationId,
+      accountCurrentness, automationCause: cause, causeWorkDepth: 0,
+      automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
+      definitionEnvelope: seal('automation_template_payload', {
+        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
+          version: 1, inputs: [], defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+            conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+          }, blocks: mode === 'e2ee' ? [{ kind: 'wait', id: 'authored-review',
+            document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] : [onlyStep],
+        },
+      }),
+    };
+    const result = await coordinate(claim);
+    expect.soft(result.state, JSON.stringify(result)).toBe(state);
+    if (state === 'failed') expect.soft(result).toMatchObject({ admission: 'refused', reason: 'pull_request_head_unavailable' });
+    else expect.soft(storage.run().state).toBe(state);
+    expect.soft(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(workspacePrepares);
+    expect.soft(enqueue).toHaveBeenCalledTimes(stepStarts);
+    if (state !== 'waiting_for_review' || result.state !== 'waiting_for_review') return;
+
+    expect(storage.acceptedEnvelope()).toBeNull();
+    const holds = storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review');
+    expect(holds).toHaveLength(1);
+    const hold = holds[0]!;
+    if (mode === 'e2ee') expect(hold.contentEnvelope).not.toContain(headSha);
+    else expect(hold.contentEnvelope).toContain(headSha);
+    const rejoined = await coordinate({ ...claim, expectedRevision: storage.run().revision });
+    expect(rejoined.state).toBe('waiting_for_review');
+    expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toHaveLength(1);
+    expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
+    await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
+      invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
+      accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });
+    const approved = await buildCoordinator(storage)({ ...claim, attempt: 1, expectedRevision: storage.run().revision });
+    if (mode === 'e2ee') {
+      expect(approved.state).toBe('waiting_for_review');
+      expect(storage.acceptedEnvelope()).not.toBeNull();
+      expect(storage.rows().find(row => row.index.id === hold.index.id)?.index.lifecycle).toBe('completed');
+      expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
+      expect(enqueue).not.toHaveBeenCalled();
+      return;
+    }
+    expect(approved.state).toBe('succeeded');
+    expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+
+    if (association !== 'external') return;
+    const updatedHead = 'f'.repeat(40);
+    const synchronized = normalizeGithubRepositoryEventForAutomation({ ...captured,
+      payload: { ...captured.payload, action: 'synchronize', pull_request: {
+        ...captured.payload.pull_request, author_association: author,
+        head: { ...captured.payload.pull_request.head, sha: updatedHead },
+      } },
+    }, { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+    GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
+    if (!synchronized || !('pullRequest' in synchronized.payload)) throw new Error('Expected the synchronized occurrence');
+    expect(synchronized.payload.pullRequest).toMatchObject({ headSha: updatedHead });
+    const newRunId = 'c3b499ca-beb9-473f-a2d5-92b0918bf327';
+    const newOccurrence = { ...occurrence, occurrenceId: 'pr-synchronize', payload: synchronized.payload };
+    const newCause = AutomationRunCauseSchema.parse({
+      ...cause, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: newOccurrence }),
+    });
+    const newStorage = buildStorage(newRunId);
+    expect(await buildCoordinator(newStorage)({ ...claim, runId: newRunId, automationCause: newCause,
+      automationEvidenceEnvelope: seal('automation_trigger_evidence', { ...evidence, ...newOccurrence }),
+    })).toMatchObject({ state: 'waiting_for_review' });
+    expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
   });
 
   it('publishes the Workflow completion and returns to the worker while GitHub delivery is pending', async () => {

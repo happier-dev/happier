@@ -4,6 +4,7 @@ import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecy
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { isCloudDeploymentReceiptTriggerV1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
+import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -1510,7 +1511,14 @@ export type AutomationAccountEncryptionMigrationResult =
     | Readonly<{ status: "not_empty" }>
     | Readonly<{ status: "migration_incomplete" }>
     | Readonly<{ status: "migration_too_large" }>
-    | Readonly<{ status: "invalid_content" }>;
+    | Readonly<{ status: "invalid_content" }>
+    | Readonly<{ status: "workflow_admission_approval_pending" }>;
+
+export class AutomationAccountEncryptionMigrationApprovalPendingError extends Error {
+    constructor() {
+        super("workflow_admission_approval_pending");
+    }
+}
 
 export type AutomationAccountEncryptionMigrationPostStateResult =
     | Readonly<{ status: "matched" }>
@@ -2782,6 +2790,9 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
 }>): Promise<AccountEncryptionMigrateAutomationsInventoryResponse> {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
     if (fence.status !== "ready") throw new AutomationAccountEncryptionMigrationConflictError();
+    if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(params.tx, params.accountId)) {
+        throw new AutomationAccountEncryptionMigrationApprovalPendingError();
+    }
     const rows = await loadAutomationAccountEncryptionMigrationRowsInTx(params.tx, params.accountId);
     const runs = (await loadAutomationAccountEncryptionMigrationRunsInTx(params.tx, params.accountId))
         .filter((row) => !isPreCutWorkflowMigrationRun(row));
@@ -3864,6 +3875,9 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
 }>): Promise<AutomationAccountEncryptionMigrationResult> {
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "exclusive");
     if (accountFence.status !== "ready") return { status: "invalid_content" };
+    if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(params.tx, params.accountId)) {
+        return { status: "workflow_admission_approval_pending" };
+    }
     const directive = AccountEncryptionMigrateAutomationsDirectiveSchema.parse(
         params.directive,
     );

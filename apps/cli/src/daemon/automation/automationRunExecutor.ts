@@ -1,3 +1,4 @@
+import { readWorkflowOperationProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
@@ -383,7 +384,9 @@ export async function executeClaimedRun(params: {
         if ('admission' in result && result.admission === 'refused') {
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
             ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
-            : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
+            : result.reason === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
+              ? readWorkflowOperationProblemCopyV1(WORKFLOW_PR_HEAD_UNAVAILABLE_V1).text
+              : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
           const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
             diagnostic: { reason: result.targetUnavailableReason,

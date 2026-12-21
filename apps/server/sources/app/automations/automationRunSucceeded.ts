@@ -24,6 +24,7 @@ import type { Prisma } from '@prisma/client';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectAutomationRunState } from './automationTypes';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { workflowTriggerAdmissionSlotWhere } from '@/app/workflows/workflowTriggerAdmission';
 
 type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped";
 
@@ -66,6 +67,21 @@ export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     return { changed: true, run };
 }
 
+/** A pre-snapshot terminal Run has no remaining Workflow execution to open. */
+async function discardUnstartedWorkflowAdmissionsTx(tx: Tx, runs: readonly AutomationRunItem[]): Promise<void> {
+    const ids = runs.filter(run => run.causeTriggerKind === 'pluginEvent' && run.workflowCustodyState === 'settled'
+        && run.workflowAcceptedSnapshotEnvelope === null && run.attempt > 0).map(run => run.id);
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const holds = await tx.workflowRunInvocation.findMany({
+            where: { ...workflowTriggerAdmissionSlotWhere, runId: { in: [...chunk] } },
+            select: { id: true, runId: true },
+        });
+        if (holds.length === 0) continue;
+        await tx.workflowRunInvocation.deleteMany({ where: { id: { in: holds.map(hold => hold.id) } } });
+        await tx.workflowRunDataKeyEnvelope.deleteMany({ where: { runId: { in: holds.map(hold => hold.runId) } } });
+    }
+}
+
 /**
  * Applies the incumbent Automation-facing consequences after one physical Run
  * reaches a terminal state. Workflow and one-shot recipes share this owner;
@@ -99,6 +115,8 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         !run
         || run.state !== params.state
     ) return null;
+
+    await discardUnstartedWorkflowAdmissionsTx(params.tx, [run]);
 
     if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish' || run.cloudJobKind === 'seo_crawl') {
         const used = params.state === 'succeeded' || (run.cloudJobKind === 'social_publish'
@@ -309,6 +327,7 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
             workflowRunChangeHint ??= uninitializedEventRunChangeHint(settledRun);
         }
     }
+    await discardUnstartedWorkflowAdmissionsTx(params.tx, settledRuns);
     await advanceAutomationScheduleCursorsAfterTerminalRunsTx({
         tx: params.tx,
         runs: settledRuns,

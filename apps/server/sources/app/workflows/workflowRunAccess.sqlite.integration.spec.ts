@@ -1,3 +1,16 @@
+import { AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
+import { auth } from '@/app/auth/auth';
+import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
+import { admitAccountWritePolicy, buildAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-dev/protocol';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { migrateAutomationAccountEncryptionInTx } from '@/app/automations/automationCrudService';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
@@ -36,7 +49,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
@@ -44,7 +57,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnve
 describe("Workflow Run live Team access (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-run-access-", initEncrypt: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-run-access-", initEncrypt: true, initAuth: true,
             env: { HAPPIER_WEB_LATENCY_TRACE: "1" } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -85,6 +98,152 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             assignments: { create: { machineId: machine.id, priority: 0 } } } });
         return { owner, viewer, team, membership, artifact, runId, machine, acceptedEnvelope, displayEnvelope };
     }
+
+    it.each(['approve', 'stop'] as const)('parks an exact PR claim until the editor chooses to %s', async decision => {
+        const { owner, viewer, machine, runId } = await fixture();
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: keyPair.publicKey } });
+        const workflow = { t: 'plain' as const, v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } };
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, workflow, triggerEvidence: null });
+        if (recipe.kind !== 'available') throw new Error('Expected the plain Workflow recipe');
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'PR Workflow', targetType: null, templateVersion: 1, templateCiphertext: recipe.serialized,
+        } });
+        const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
+        const sourceSelectorId = crypto.randomUUID();
+        const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId, occurrenceId: 'pr-opened',
+            occurredAt: Date.now(), payload: { pullRequest: { headSha: 'a'.repeat(40) } } };
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        const cause = AutomationRunCauseSchema.parse({
+            kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+            occurrenceKey, occurredAt: evidence.occurredAt, evidence: { eventRef, sourceSelectorId },
+        });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            automationId: automation.id, originKind: 'automation', ...encodeAutomationRunCause(cause), occurrenceKey,
+            assignments: { updateMany: { where: { machineId: machine.id }, data: { admittedMachineInstallationId: machine.installationId } } },
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+            executionInputEnvelope: JSON.stringify(workflow),
+            workflowAcceptedSnapshotEnvelope: null,
+        } });
+        const claim = () => claimAutomationRun({ accountId: owner.id, machineId: machine.id,
+            scope: 'workflow', leaseDurationMs: 45_000, recipeFeaturePolicy: { workflowsEnabled: true } });
+        const first = (await claim()).run;
+        expect(first?.id).toBe(runId);
+        if (!first || !machine.installationId) throw new Error('Expected claimed installed Machine');
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+            where: { id: owner.id }, select: automationAccountCurrentnessSelect,
+        }));
+        if (!accountCurrentness) throw new Error('Expected available Account currentness');
+        const invocationId = workflowAdmissionReviewIdV1(runId);
+        const seal = (headSha: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
+                recordId: invocationId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1 },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
+                invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
+                logicalInvocationRecordId: invocationId,
+                input: { occurrenceKey, headSha, repository: 'acme/widgets', number: 17, author: 'contributor' } },
+        }));
+        const envelope = seal('a'.repeat(40));
+        const path = '/v3/automations/runs/workflow-storage';
+        const [ownerToken, viewerToken] = await Promise.all([owner, viewer].map(account => auth.createToken(
+            account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } })));
+        const unattendedOwnerToken = await auth.createToken(owner.id, undefined,
+            { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } });
+        await withAuthenticatedTestApp(app => {
+            registerWorkflowRunStorageRoutes(app);
+            registerAccountEncryptionMigrateRoutes(app);
+        }, async app => {
+            const post = (payload: Record<string, unknown>, token = ownerToken, headers: Record<string, string> = {}) =>
+                app.inject({ method: 'POST', url: path, headers: { authorization: `Bearer ${token}`, ...headers }, payload });
+            const record = (key: string) => {
+                const payload = { operation: 'invocations.record_admission', runId, publisherMachineId: machine.id,
+                    parentAttempt: first.attempt, expectedRevision: first.revision, accountCurrentness, occurrenceKey: key,
+                    decision: 'waiting_for_review', contentEnvelope: envelope, recipientKeyEnvelopes: [] };
+                return post(payload, ownerToken, { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                    createSignedPluginInstallationPublisherHeader({ keyPair, machineId: machine.id,
+                        installationId: machine.installationId!, path, body: payload, nonce: crypto.randomUUID() }) });
+            };
+            expect((await record('B'.repeat(43))).json()).toEqual({ error: 'currentness_conflict' });
+            const parked = await record(occurrenceKey);
+            expect(parked.statusCode, parked.body).toBe(200);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+                select: { state: true, claimedByMachineId: true, workflowAcceptedSnapshotEnvelope: true, workflowCheckpointEnvelope: true },
+            })).toEqual({ state: 'waiting_for_review', claimedByMachineId: null,
+                workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null });
+            expect((await claim()).run).toBeNull();
+
+            const held = await post({ operation: 'invocations.get', runId, invocationId }, viewerToken);
+            expect(held.statusCode, held.body).toBe(200);
+            expect(held.json().invocation).toMatchObject({ index: { id: invocationId, lifecycle: 'waiting_for_review' }, contentEnvelope: envelope });
+            const pause = await post({ operation: 'pause', runId, expectedRevision: parked.json().revision });
+            expect(pause.json()).toEqual({ error: 'ineligible_state' });
+            const approve = { operation: 'invocations.complete_review', runId, invocationId, mode: 'use_result',
+                invocationAttempt: '0', expectedContentRevision: held.json().invocation.index.contentRevision,
+                accountCurrentness, contentEnvelope: envelope };
+            const denied = await post(approve, viewerToken);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toEqual({ error: 'run_access_denied' });
+            const unattended = await post(approve, unattendedOwnerToken, { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+            expect(unattended.statusCode, unattended.body).toBe(403);
+            expect(unattended.json()).toEqual({ error: 'run_access_denied' });
+            const readMigrationInventory = () => app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/automations/inventory',
+                headers: { authorization: `Bearer ${ownerToken}`, ...buildAccountStoredContentCompatibilityHttpHeadersV1({
+                    v: 1, protocolVersion: 4,
+                }) } });
+            const migration = await readMigrationInventory();
+            expect(migration.statusCode, migration.body).toBe(400);
+            expect(migration.json()).toEqual({ error: 'invalid-params', reason: 'workflow_admission_approval_pending' });
+            expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
+                tx, accountId: owner.id, toMode: 'e2ee', directive: { action: 'assert_empty' },
+            }))).toEqual({ status: 'workflow_admission_approval_pending' });
+            if (decision === 'stop') {
+                const stopped = await post({ operation: 'cancel', runId, expectedRevision: parked.json().revision });
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect(await db.workflowRunInvocation.findUnique({ where: { id: invocationId } })).toBeNull();
+                const available = await readMigrationInventory();
+                expect(available.statusCode, available.body).toBe(200);
+                const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                    material: { type: 'legacy', secret: tweetnacl.randomBytes(32) } });
+                const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+                const encrypted = (kind: 'automation_template_payload' | 'automation_trigger_evidence', payload: unknown) =>
+                    ({ t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                        writePolicy, kind, material: material.material, payload, randomBytes: tweetnacl.randomBytes,
+                    }) });
+                const targetWorkflow = encrypted('automation_template_payload', workflow.v);
+                const target = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                    v: 2, templateVersion: 2, workflow: targetWorkflow, triggerEvidence: null,
+                });
+                if (target.kind !== 'available') throw new Error('Expected the encrypted Workflow recipe');
+                const retained = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { revision: true } });
+                const result = await inTx(async tx => {
+                    const applied = await migrateAutomationAccountEncryptionInTx({ tx, accountId: owner.id, toMode: 'e2ee',
+                        directive: { action: 'migrate', templates: [{ automationId: automation.id, expectedTemplateVersion: 1,
+                            templateCiphertext: target.serialized, triggerDefinitionEnvelopes: [] }],
+                        runs: [{ runId, expectedRunRevision: retained.revision,
+                            triggerEvidenceEnvelope: JSON.stringify(encrypted('automation_trigger_evidence', evidence)),
+                            occurrenceEvidenceEqualityTag: deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
+                                accountId: owner.id, automationId: automation.id, triggerId, evidence, material: material.material,
+                            }),
+                            executionInputEnvelope: JSON.stringify(targetWorkflow), resultEnvelope: null,
+                            replyContextEnvelope: null, failureDetailEnvelope: null }] } });
+                    if (applied.status === 'applied') await tx.account.update({ where: { id: owner.id },
+                        data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+                    return applied;
+                });
+                expect(result).toEqual({ status: 'applied' });
+                return;
+            }
+            const substituted = await post({ ...approve, contentEnvelope: seal('b'.repeat(40)) });
+            expect(substituted.statusCode, substituted.body).toBe(422);
+            const allowed = await post(approve);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json()).toMatchObject({ run: { state: 'queued' },
+                invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope: envelope } });
+            expect((await post(approve)).statusCode).toBe(409);
+            expect((await claim()).run).toMatchObject({ id: runId, attempt: first.attempt + 1 });
+        }, { authentication: 'real' });
+    });
 
     it("loads Event display envelopes with the Run batch and keeps membership body-free", async () => {
         const f = await fixture();

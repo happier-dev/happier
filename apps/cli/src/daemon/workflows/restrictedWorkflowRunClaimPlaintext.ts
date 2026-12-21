@@ -12,6 +12,7 @@ import {
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import {
@@ -69,7 +70,12 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: AutomationTeamArm
       if (material.definition.visibleTeamId != null
         || !sameAutomationAccountContentIdentityV1(material.runKeyCensus.ownerAccountCurrentness, accountCurrentness)) return null;
       signal?.throwIfAborted();
-      const runDataKey = input.randomBytes(32);
+      // The exact occurrence may hold a Run record before its first snapshot.
+      // Reopening the same installation arm must reopen that record with the same Run key.
+      const runDataKey = triggerOccurrence ? deriveKey(input.installationXWingSeed, 'Happier Team armed Workflow occurrence', [
+        grant.homeId, grant.accountId, grant.armingGrantId, runId,
+        triggerOccurrence.triggerId, String(triggerOccurrence.triggerRevision), triggerOccurrence.occurrenceKey,
+      ]) : input.randomBytes(32);
       try {
         const owner = await sealAccountRecipientDataKey({
           recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(teamController.requesterBinding.binding) },

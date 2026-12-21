@@ -122,6 +122,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     workflow_http_error: { repair: 'retry', accessibilitySemantics: 'alert' },
     workflow_interaction_capacity_exceeded: { repair: 'retry', accessibilitySemantics: 'status' },
     workflow_conversation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    pull_request_head_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     continuation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     review_reviewer_retry_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_workspace_restore_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },

@@ -1,4 +1,5 @@
 import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { approvedWorkflowTriggerAdmissionSelect, approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
@@ -867,16 +868,25 @@ type ArmedWorkflowRunReplay = Readonly<{
     state?: 'running';
     requireClaim?: 'snapshot' | 'initialize';
 }>;
+function hasApprovedArmedOccurrence(run: Readonly<{
+    causeTriggerKind: string | null;
+    occurrenceKey: string | null;
+    workflowInvocations: readonly { id: string }[];
+}>): boolean {
+    return run.causeTriggerKind === 'pluginEvent' && run.occurrenceKey !== null && run.workflowInvocations.length === 1;
+}
+
 function matchesFirstArmedWorkflowClaim(run: Readonly<{
     state: string;
     attempt: number;
     claimedByMachineId: string | null;
     leaseExpiresAt: Date | null;
     workflowCheckpointEnvelope: unknown;
-}>, replay: ArmedWorkflowRunReplay): boolean {
+}> & Parameters<typeof hasApprovedArmedOccurrence>[0], replay: ArmedWorkflowRunReplay): boolean {
     const recordedInitialization = replay.requireClaim === 'initialize'
         && run.state === 'running' && run.workflowCheckpointEnvelope !== null;
-    return (run.state === (replay.state ?? 'claimed') || recordedInitialization) && run.attempt === 1
+    return (run.state === (replay.state ?? 'claimed') || recordedInitialization)
+        && (run.attempt === 1 || hasApprovedArmedOccurrence(run))
         && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
 }
 type TeamControllerArmedWorkflowStart = Readonly<{
@@ -906,6 +916,7 @@ export async function readArmedWorkflowStartForRunInTx(
     const run = await tx.automationRun.findFirst({
         where: { id: runId, accountId },
         select: {
+            ...approvedWorkflowTriggerAdmissionSelect,
             automationId: true, state: true, attempt: true, errorCode: true, claimedByMachineId: true, leaseExpiresAt: true,
             admittedPresetPlacement: true, managedCreationId: true,
             workflowCheckpointEnvelope: true,
@@ -913,10 +924,8 @@ export async function readArmedWorkflowStartForRunInTx(
             triggerEvidenceEnvelope: true,
             triggerId: true,
             causeKind: true,
-            causeTriggerKind: true,
             causeTriggerRevision: true,
             causeScheduledFor: true,
-            occurrenceKey: true,
             automation: { select: {
                 enabled: true, deletedAt: true, scopeSessionId: true, templateVersion: true,
                 templateCiphertext: true, armedWorkflowGrant: true,
@@ -927,7 +936,13 @@ export async function readArmedWorkflowStartForRunInTx(
     if (run.state === 'failed' && run.attempt === 0 && run.errorCode === rearmRequired.status) return rearmRequired;
     const row = run.automation;
     if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
-    const firstStart = !replay?.requireClaim && run.state === 'queued' && run.attempt === 0;
+    const approvedOccurrence = hasApprovedArmedOccurrence(run);
+    const expiredApprovedClaim = approvedOccurrence && replay !== undefined
+        && run.state === 'claimed' && run.claimedByMachineId === replay.machineId
+        && run.leaseExpiresAt !== null && run.leaseExpiresAt <= replay.now;
+    const firstStart = !replay?.requireClaim && (
+        (run.state === 'queued' && (run.attempt === 0 || approvedOccurrence)) || expiredApprovedClaim
+    );
     const sameClaim = replay !== undefined && matchesFirstArmedWorkflowClaim(run, replay);
     if ((!firstStart && !sameClaim) || !row.enabled || row.deletedAt !== null || !run.executionInputEnvelope) {
         return rearmRequired;
@@ -1384,7 +1399,7 @@ export async function readHostedRestrictedWorkflowClaimGrantInTx(tx: Tx, input: 
                 controllerMachineId: null, controllerInstallationId: null,
             } },
         },
-        select: { state: true, attempt: true, errorCode: true, workflowCustodyState: true,
+        select: { ...approvedWorkflowTriggerAdmissionSelect, state: true, attempt: true, errorCode: true, workflowCustodyState: true,
             claimedByMachineId: true, leaseExpiresAt: true, workflowCheckpointEnvelope: true,
             managedCreation: { select: { presetId: true, admittedInput: true } },
             assignments: { where: { machineId: target.machineId, admittedMachineInstallationId: target.installationId },
@@ -1433,7 +1448,8 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
             id: grant.runId, accountId: grant.accountId, automationId: grant.automationId,
             managedCreationId: grant.managedId, originKind: 'automation', workflowCustodyState: 'pending',
             ...(input.firstAttempt ? {
-                attempt: 1, claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: now },
+                claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: now },
+                AND: [{ OR: [{ attempt: 1 }, approvedWorkflowTriggerAdmissionWhere] }],
                 OR: [
                     { state: 'claimed' },
                     ...(input.firstAttempt === "initialize"

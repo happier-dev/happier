@@ -1,3 +1,4 @@
+import { isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
@@ -805,7 +806,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 }
-                const refreshedSummary = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.summary;
+                const readStoredSummary = () => getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.summary;
+                const isAdmissionHold = (run: WorkflowRunSummaryV1 | null | undefined) => run?.state === 'waiting_for_review'
+                    && run.heldStep?.invocationId === workflowAdmissionReviewIdV1(runId);
+                let refreshedSummary = readStoredSummary();
                 const summaryTerminal = refreshedSummary === undefined || refreshedSummary === null
                     ? observedTerminal
                     : isTerminalWorkflowRunState(refreshedSummary.state);
@@ -817,15 +821,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 }
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
-                const exactRead = needsExactDetail
+                let admissionHeld = isAdmissionHold(refreshedSummary);
+                const exactRead = needsExactDetail && !admissionHeld
                     ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
                     : null;
                 const coldHistory = isBackgroundRefresh ? undefined : readHistory();
                 // Observe an early history rejection while the exact read still owns error presentation.
                 void coldHistory?.catch(() => undefined);
-                const detail = exactRead === null ? null : await exactRead;
+                const detail = exactRead === null ? null : await exactRead.catch(async (error: unknown) => {
+                    if (!(error instanceof WorkflowActionError) || error.code !== 'custody_pending') throw error;
+                    await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
+                    refreshedSummary = readStoredSummary();
+                    admissionHeld = isAdmissionHold(refreshedSummary);
+                    if (!admissionHeld) throw error;
+                    return null;
+                });
+                if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 if (detail !== null) {
-                    if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                     // The body lands in the one shared owner; this screen keeps no copy.
                     //
                     // An opened accepted context that carries no authored title
@@ -842,6 +854,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 // answer whenever it opened the Run. Recording the revision the
                 // render happened to hold would leave the ref behind the row it
                 // just published and make the next render repeat the whole load.
+                if (admissionHeld) setContentScopeKey(requestScopeKey);
                 const observedState = detail === null
                     ? { revision: refreshedSummary?.revision ?? observedRevision, terminal: summaryTerminal }
                     : { revision: detail.run.revision, terminal: isTerminalWorkflowRunState(detail.run.state) };
@@ -1022,7 +1035,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 // R12) without also waiting on the separate first-failure lookup, which settles after.
                 const [page, attentionPage] = await Promise.all([
                     historyPromise,
-                    needsAttentionQuery ? workflowRunDetailActions.listInvocations({
+                    needsAttentionQuery || admissionHeld ? workflowRunDetailActions.listInvocations({
                         runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
                     }, controller.signal) : attentionFromHistory(),
                 ]);
@@ -1349,11 +1362,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.
-    const openingInvocationId = summary !== null && isTerminalWorkflowRunState(summary.state)
+    const openingAdmissionReviewId = summary?.state === 'waiting_for_review' && summary.heldStep?.invocationId === workflowAdmissionReviewIdV1(summary.id)
+        ? summary.heldStep.invocationId : null;
+    const lastInvocation = allInvocations.at(-1);
+    const lastExecutionInvocation = lastInvocation && isWorkflowAdmissionReviewInvocationV1(lastInvocation)
+        ? allInvocations.at(-2) : lastInvocation;
+    const openingInvocationId = openingAdmissionReviewId ?? (summary !== null && isTerminalWorkflowRunState(summary.state)
         && firstFailedInvocationResolution !== 'resolved' ? null
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
             // A result that is the Review the page already shows opens no step beside it (U8 R4 R1).
-            ? resultReview?.isResult === true ? null : visibleFinalOutputInvocationId ?? allInvocations.at(-1)?.id ?? null : null);
+            ? resultReview?.isResult === true ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));
     // The opening selection follows the Run (a hold, then its final output or last step) until the person
     // picks a row themselves; a deliberate choice, closing the pane included, is never moved.
     React.useEffect(() => {
@@ -2556,7 +2574,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 active={activelyViewed}
                 serverId={activeAccountScope?.serverId ?? null}
                 invocationPage={requestedInvocationId !== null}
-                renderReviewCard={selectedInvocation && selectedReviewProgress && visibleAcceptedContext && visibleDefinition && selectedInvocationContentRevision !== null
+                renderReviewCard={selectedInvocation && selectedReviewProgress && selectedInvocationContentRevision !== null
+                    && ((visibleAcceptedContext && visibleDefinition) || isWorkflowAdmissionReviewInvocationV1(selectedInvocation))
                     && (activeGeneration || selectedInvocation.lifecycle === 'waiting_for_review'
                         || (selectedInvocation.lifecycle === 'completed' && (
                             selectedReviewProgress.blockKind === 'wait'
@@ -2564,8 +2583,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                                 : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
                     ? (onDiscuss, placement) => <>{pausedReviewFeedback}<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
-                        run={summary} callerAccess={{ canEdit }} acceptedContext={visibleAcceptedContext} invocation={selectedInvocation}
-                        definition={visibleDefinition}
+                        run={summary} callerAccess={{ canEdit }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
+                        definition={visibleDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
                         generation={selectedGeneration}
                         waitPresentation={selectedOpenPrContext ? {

@@ -1328,7 +1328,7 @@ export function registerAutomationV3Routes(
         });
         if (!publisher) return reply.code(401).send(null);
         if (body.errorCode === 'automation_rearm_required' && body.errorDetailEnvelope === null
-            && body.producedSessionId == null && body.terminalState === undefined && body.attempt === 1) {
+            && body.producedSessionId == null && body.terminalState === undefined) {
             const runId = request.params.runId;
             const accountId = await readTeamArmedWorkflowRunRequester(runId, publisher);
             if (accountId && accountId !== request.userId) {

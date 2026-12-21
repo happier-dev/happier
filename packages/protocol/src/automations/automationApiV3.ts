@@ -1472,9 +1472,9 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
   /** The exact fresh Workflow state at the returned claim revision, when requested and available. */
   workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
-  /** Returned only to the exact installed Team controller on its private first claim. */
+  /** Returned only to the exact installed Team controller while its admitted Run has no snapshot. */
   teamArmedStart: z.optional(AutomationTeamArmedWorkflowStartV1Schema),
-  /** Returned only to the installed Restricted guest on the exact hosted first claim. */
+  /** Returned only to the installed Restricted guest for the exact admitted hosted Run. */
   restrictedRunGrant: z.optional(HostedRestrictedRunDeliveryV2Schema),
   /** Content identity observed under the claim fence; version is not revocation. */
   accountCurrentness: zMini.nullable(AutomationAccountCurrentnessWitnessV1Schema),
@@ -1490,17 +1490,24 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
     });
   }
   const start = value.teamArmedStart;
-  if (start && (!value.run || value.run.attempt !== 1 || value.run.automationId !== start.grant.automationId
+  const occurrence = start?.frozenInputs.triggerOccurrence;
+  const cause = value.run && 'cause' in value.run ? value.run.cause : undefined;
+  const matchesOccurrence = occurrence !== undefined && cause?.kind === 'trigger'
+    && cause.triggerId === occurrence.triggerId && cause.triggerRevision === occurrence.triggerRevision
+    && cause.occurrenceKey === occurrence.occurrenceKey;
+  if (start && (!value.run || value.run.automationId !== start.grant.automationId
     || value.run.id !== start.frozenInputs.runId || value.run.id !== start.frozenInputs.automationRunId
-    || value.run.executionInputEnvelope !== start.frozenInputs.definitionEnvelope || value.workflowSnapshot)) {
-    context.addIssue({ code: 'custom', path: ['teamArmedStart'], message: 'Team armed start must match the admitted first claim' });
+    || value.run.executionInputEnvelope !== start.frozenInputs.definitionEnvelope
+    || value.run.workflowAcceptedSnapshotEnvelope || value.workflowSnapshot
+    || ((occurrence !== undefined || (cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent')) && !matchesOccurrence))) {
+    context.addIssue({ code: 'custom', path: ['teamArmedStart'], message: 'Team armed start must match the admitted Run and occurrence' });
   }
   const snapshot = value.workflowSnapshot;
   const restricted = value.restrictedRunGrant;
-  if (restricted && (value.teamArmedStart || snapshot || !value.run || value.run.attempt !== 1
+  if (restricted && (value.teamArmedStart || snapshot || !value.run || value.run.workflowAcceptedSnapshotEnvelope
     || value.run.id !== restricted.runId || restricted.automationRunId !== restricted.runId
     || value.run.automationId !== restricted.automationId)) {
-    context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted delivery must match the admitted first claim' });
+    context.addIssue({ code: 'custom', path: ['restrictedRunGrant'], message: 'Restricted delivery must match the admitted Run' });
   }
   if (snapshot && (!value.run?.workflowAcceptedSnapshotEnvelope
     || snapshot.run.id !== value.run.id || snapshot.run.revision !== value.run.revision

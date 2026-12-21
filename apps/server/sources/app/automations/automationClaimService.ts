@@ -1,4 +1,5 @@
 import { decodeStoredText } from '@/storage/storedContent';
+import { approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -553,10 +554,11 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         : await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
     if (eligibility === null) return [];
     const where: Prisma.AutomationRunWhereInput = {
-        ...eligibility,
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-        ...(params.restrictedRunId ? { id: params.restrictedRunId, state: "queued", attempt: 0 } : {}),
+        AND: [eligibility, ...(params.restrictedRunId ? [{ id: params.restrictedRunId,
+            OR: [{ state: "queued" as const, attempt: 0 }, { ...approvedWorkflowTriggerAdmissionWhere,
+                workflowAcceptedSnapshotEnvelope: null, state: { in: ["queued" as const, "claimed" as const] } }] }] : [])],
     };
     const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
         { automation: { priority: { sort: "desc", nulls: "last" } } },
@@ -793,7 +795,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     const automation = committedResult.result.automation;
     if (
         !run
-        || (params.restrictedRunId !== undefined && (run.id !== params.restrictedRunId || run.attempt !== 1))
+        || (params.restrictedRunId !== undefined && run.id !== params.restrictedRunId)
         || (run.automationId !== null && !automation)
         || (run.automationId === null && automation !== null)
         || (params.expectedTriggerKind !== undefined && (
@@ -1434,7 +1436,8 @@ export async function claimAutomationRun(params: {
                 continue;
             }
 
-            if (!exactRunId && candidateState === "queued" && candidate.attempt === 0
+            if (!exactRunId && candidateState === "queued" && (candidate.attempt === 0
+                || (candidate.causeTriggerKind === "pluginEvent" && candidate.workflowAcceptedSnapshotEnvelope === null))
                 && candidate.workflowCustodyState === "pending" && candidate.automationId !== null) {
                 const arm = await readArmedWorkflowStartForRunInTx(tx, { accountId: params.accountId, runId: candidate.id });
                 if (arm.status === "automation_rearm_required") {
