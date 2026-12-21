@@ -117,6 +117,7 @@ export type VoiceConversationControllerDeps = Readonly<{
     event: VoiceTranscriptCanonicalEventV1;
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
+  onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
   onConnectionReady?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
@@ -1230,9 +1231,11 @@ export function createVoiceConversationController(
       const ownsConnection = () => owns(attempt) && deps.isSelectionCurrent()
         && attempt.connection === connection && connection.state() === 'open';
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
-      for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
-        if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
-        await connection.sendControl(event);
+      if (!await deps.onInputCommitted?.(connection, attempt.abortController.signal)) {
+        for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
+          if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
+          await connection.sendControl(event);
+        }
       }
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
     }

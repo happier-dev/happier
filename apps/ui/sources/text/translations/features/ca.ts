@@ -20717,7 +20717,7 @@ const voicePresenceTranslations = { ca: {
         runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", unavailable: "No s’ha pogut seguir l’execució." },
         browser: {
             chooseTab: "Comparteix una pestanya", noTabs: "Obre una pestanya del navegador gestionat per compartir-la.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",
-            shareDetails: ({ processor }) => `Veu pot enviar el text i l’estructura de la pàgina a ${processor}. Amb l’accés d’ús pot editar camps. Enviar un formulari requereix la teva confirmació.`,
+            shareDetails: ({ processor }) => `Veu pot enviar el text, l’estructura i captures de pantalla de la pàgina a ${processor}. Amb l’accés d’ús pot editar camps. Enviar un formulari requereix la teva confirmació.`,
             selector: "Selector CSS de l’element", waitSeconds: "Temps d’espera en segons", watch: "Espera l’element",
             stopWatch: "Deixa de vigilar", watchUnavailable: "No s’ha pogut vigilar la pestanya.", matched: "L’element ha aparegut.",
         },

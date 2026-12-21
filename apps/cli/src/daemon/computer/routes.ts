@@ -26,7 +26,7 @@ export type ComputerActionContext = RpcActionExecutorContext & Readonly<{ ownDes
 
 export type ComputerRoutes = Readonly<{
   recordingStorage: RecordingStorageOwner;
-  dispatch(actionId: RuntimeActionIdV1, input: unknown, context: ComputerActionContext): Promise<Awaited<ReturnType<RuntimeActionExecute>>>;
+  dispatch(actionId: RuntimeActionIdV1, input: unknown, context: ComputerActionContext, hostInternal?: true): Promise<Awaited<ReturnType<RuntimeActionExecute>>>;
   admitSourceViewing(input: Readonly<{ sourceId: string; streamFamily: string }>, context: ComputerActionContext): Promise<
     Readonly<{ ok: true; source: MachineLiveStreamRegisteredCaptureSource; homeServerIdentityId: string }>
     | Readonly<{ ok: false; reasonCode: string; failureCause?: ActionFailureCauseV1 }>>;
@@ -146,13 +146,14 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
           failureCause: nativeFailure.failureCause };
       }
     },
-    async dispatch(actionId, rawInput, context) {
+    async dispatch(actionId, rawInput, context, hostInternal) {
       const sessionId = context.defaultSessionId;
       const standaloneVoice = !sessionId && context.authority === 'account_automation'
         && context.surface === 'voice' && context.machineAdmission !== undefined;
       if (!context.authority || (!sessionId && !standaloneVoice && context.authority !== 'present_user'
         && actionId !== 'computer.permissions.openSettings')) return failure('computer_session_required');
-      if (standaloneVoice && actionId !== 'computer.target.get' && !isComputerVoiceShareActionId(actionId)) return failure('present_user_required');
+      const privateSelectionRead = hostInternal === true && actionId === 'computer.target.get';
+      if (standaloneVoice && !privateSelectionRead && !isComputerVoiceShareActionId(actionId)) return failure('present_user_required');
       const clipboard = actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write';
       const list = actionId === 'computer.targets.list';
       const computerApprovalPolicy = (COMPUTER_RUNTIME_ACTION_SPEC_FAMILY.approvalPolicies as Partial<Record<string, Readonly<{ computerConsent?: boolean }>>>)[actionId];
@@ -192,7 +193,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       const requestedProvider = parsed.data.provider;
       const recovery = isComputerRecoveryActionIdV1(actionId);
       const requestedSourceId = 'sourceId' in parsed.data ? parsed.data.sourceId : undefined;
-      if (standaloneVoice && actionId !== 'computer.target.get' && !requestedSourceId) {
+      if (standaloneVoice && !privateSelectionRead && !requestedSourceId) {
         return failure('computer_target_selection_required');
       }
       const recoverySource = recovery && requestedSourceId

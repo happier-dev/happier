@@ -140,6 +140,8 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     const target = { kind: 'window', displayId: ':73', pid: 7, windowId: 9 } as const;
     const proposal = { source: { machineId: 'remote', provider: 'cua' as const, target }, access: 'use' as const,
         processingDestination: 'Selected Voice provider' };
+    const updates: Array<string | null> = [];
+    const unsubscribe = feature.subscribeSharedContext(() => updates.push(feature.readSharedContext()));
     const share = feature.reviewComputerShare(proposal, { sourceId: 'selected-source', accountLifetime, signal: mount.signal });
     expect(feature.readComputerShare()).toBeNull();
     expect(share.disclosure).toMatchObject({ source: proposal.source, access: 'use' });
@@ -177,9 +179,19 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     admitted.marks.present({ ...picture, id: 'capture-b' });
     expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: { ...input, reset: true } }))
         .toMatchObject({ status: 'unavailable' });
+    const seeOnly = await feature.reviewComputerShare({ ...proposal, access: 'see' },
+        { sourceId: 'selected-source', accountLifetime, signal: mount.signal }).share();
+    expect(seeOnly).toMatchObject({ access: 'see' });
     mount.abort();
     expect(feature.readComputerShare()).toBeNull();
     expect(admitted.marks.read()).toBeNull();
+    expect(updates).toEqual([
+        expect.stringMatching(/Computer window.*use.*computer.input/i),
+        expect.stringMatching(/Computer window.*see.*computer.capture/i),
+        null,
+    ]);
+    expect(updates[1]).not.toContain('computer.input');
+    unsubscribe();
 });
 
 it.runIf(packagePresent)('lets a See-only share observe a Machine source while refusing input on the same source', async () => {

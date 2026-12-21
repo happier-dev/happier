@@ -20383,7 +20383,7 @@ const voicePresenceTranslations = { de: {
         runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", unavailable: "Dieser Run konnte nicht beobachtet werden." },
         browser: {
             chooseTab: "Browser-Tab teilen", noTabs: "Öffne zum Teilen einen verwalteten Browser-Tab.", shareUnavailable: "Der Tab hat sich geändert. Wähle ihn zum Teilen erneut aus.",
-            shareDetails: ({ processor }) => `Voice kann Seitentext und Seitenstruktur an ${processor} senden. Mit der Berechtigung „Nutzen“ kann Voice Felder bearbeiten. Das Absenden eines Formulars erfordert deine Bestätigung.`,
+            shareDetails: ({ processor }) => `Voice kann Seitentext, Seitenstruktur und Screenshots dieses Tabs an ${processor} senden. Mit der Berechtigung „Nutzen“ kann Voice Felder bearbeiten. Das Absenden eines Formulars erfordert deine Bestätigung.`,
             selector: "CSS-Selektor des Elements", waitSeconds: "Wartezeit in Sekunden", watch: "Auf Element warten",
             stopWatch: "Beobachtung beenden", watchUnavailable: "Dieser Tab konnte nicht beobachtet werden.", matched: "Das Element ist erschienen.",
         },

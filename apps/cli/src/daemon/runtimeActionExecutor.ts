@@ -110,7 +110,7 @@ export function createDaemonRuntimeActionExecutor(
     // browser/server feature bits do not decide native computer-use admission.
     if (resolveRuntimeActionExecutionFamily(args.actionId) === 'computer') {
       const routes = isRuntimeActionExecutorReal(args.actionId) ? input.resolveRouteOwners().computer : undefined;
-      return routes ? await routes.dispatch(args.actionId, args.input, args.context) : unavailableRuntimeActionExecutor(args);
+      return routes ? await routes.dispatch(args.actionId, args.input, args.context, args.hostInternal) : unavailableRuntimeActionExecutor(args);
     }
     // The browser executor falls back to local services, simulator, and peer mediation. Refresh all
     // of their caches before selecting a leaf so every family remains fail-closed on server-disable.

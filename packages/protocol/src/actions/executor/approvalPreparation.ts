@@ -132,14 +132,12 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
 }
 
 export async function resolveComputerActionSelection(
-  deps: ActionExecutorDeps,
+  readSelection: (input: unknown, context: ActionExecutorContext) => Promise<unknown>,
   input: unknown,
   context: ActionExecutorContext,
 ) {
-  if (!deps.runtimeActionExecute) return { ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action' };
-  const requested = readRecord(input);
-  const rawSelection = await deps.runtimeActionExecute({ actionId: 'computer.target.get',
-    input: { machineId: requested.machineId, ...(requested.provider === undefined ? {} : { provider: requested.provider }) }, context });
+  const { machineId, provider } = readRecord(input);
+  const rawSelection = await readSelection({ machineId, ...(provider === undefined ? {} : { provider }) }, context);
   const failure = readActionFailureEnvelope(rawSelection);
   if (failure) return failure;
   const selection = ComputerSelectedTargetResponseV1Schema.safeParse(rawSelection);
@@ -369,6 +367,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   actionArgs: unknown;
   context: ActionExecutorContext;
   computerApprovalDisplay?: ComputerApprovalDisplayV1;
+  readComputerSelection?: Parameters<typeof resolveComputerActionSelection>[0];
   widgetSurfaceRead?: ReturnType<typeof WidgetSurfaceReadV1Schema.parse>;
   deploymentReview?: JsonValue;
   semanticInput?: unknown;
@@ -582,8 +581,9 @@ export async function prepareApprovalRequest(params: Readonly<{
   let computerApprovalDisplay = params.computerApprovalDisplay;
   if (!computerApprovalDisplay && (params.actionId === 'computer.target.select'
     || params.actionId === 'computer.capture' || params.actionId === 'computer.query' || params.actionId === 'computer.input')) {
-    const selection = await resolveComputerActionSelection(params.deps, params.input, params.context);
-    if (!selection.ok) return null;
+    if (!params.readComputerSelection) return null;
+    const selection = await resolveComputerActionSelection(params.readComputerSelection, params.input, params.context);
+    if (!selection.ok) return selection;
     computerApprovalDisplay = selection.selection.approvalDisplay;
   }
   if (computerApprovalDisplay && params.actionId === 'computer.target.select') {

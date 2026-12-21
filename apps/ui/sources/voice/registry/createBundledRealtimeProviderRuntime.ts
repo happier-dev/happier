@@ -35,6 +35,8 @@ import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfi
 import { markVoiceConversationAssistantTurnInterrupted } from '@/voice/transcript/voiceTurnInterruption';
 import { isCanonicalVoiceTranscriptPersistenceEvent } from '@/voice/transcript/voiceConversationTranscript';
 import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
+import { randomUUID } from '@/platform/randomUUID';
+import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import {
@@ -234,6 +236,13 @@ export function createBundledRealtimeProviderRuntime(
     recordedTranscriptDrops.add(key);
     recordVoiceRuntimeFailure(providerId, 'transcript_dropped', kind, reason, undefined, undefined, failureCause);
   };
+  let visualConnection: Readonly<{
+    connection: VoiceRealtimeConnection;
+    feature: Promise<VoiceVisualFeatureRegistration | null> | null;
+    signal: AbortSignal;
+  }> | null = null;
+  let stopPublishingSharedContext: (() => void) | undefined;
+  let spokenObservation: AbortController | null = null;
   let bargeInCoordinator: ReturnType<typeof createRealtimeBargeInCoordinator> | null = null;
   let activeTranscriptAttempt: ActiveTranscriptAttempt | null = null;
   let activeTypedTurnAcceptanceBarrier: Promise<void> | null = null;
@@ -1499,6 +1508,7 @@ export function createBundledRealtimeProviderRuntime(
         outputLevelWriter?.reset();
       }
       if (event.type === 'input_speech_started') {
+        spokenObservation?.abort();
         const playback = bargeInCoordinator?.onInputSpeechStarted();
         if (playback && config.encodePostCancelControls) {
           fireAndForget(sendEvents(config.encodePostCancelControls(playback)), {
@@ -1510,7 +1520,8 @@ export function createBundledRealtimeProviderRuntime(
         bargeInCoordinator?.onInputSpeechStopped();
       }
     },
-    onConnectionReady: async ({ controlSessionId, attemptId, request, session, signal }: Readonly<{
+    onInputCommitted: (connection, signal) => sendSpokenObservation(connection, signal),
+    onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
       attemptId: number;
       request: VoiceRealtimeJsonValue;
@@ -1539,6 +1550,36 @@ export function createBundledRealtimeProviderRuntime(
           if (settledMuted) inputLevelWriter?.reset();
           host.machine.setMuted(controlSessionId, providerId, attemptId, settledMuted);
         }
+      }
+      if (config.execution.kind === 'direct_media' && controlSessionId === host.globalVoiceSessionId) {
+        const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+        abortIfRequested(signal);
+        stopPublishingSharedContext?.();
+        spokenObservation?.abort();
+        const binding = { connection, signal, feature: getRegisteredVoiceVisualFeature() };
+        visualConnection = binding;
+        void binding.feature?.then(feature => {
+          if (!feature?.available || signal.aborted || visualConnection !== binding) return;
+          let lastContext: string | null = null;
+          const publish = () => {
+            if (signal.aborted || visualConnection !== binding || connection.state() !== 'open') return;
+            const next = feature.readSharedContext();
+            if (next === lastContext) return;
+            lastContext = next;
+            for (const event of config.encodeContextUpdate(next ?? 'No Computer window or display is shared with Voice now.')) {
+              fireAndForget(connection.sendControl(event), { tag: 'VoiceConversation.sharedContext' });
+            }
+          };
+          const unsubscribe = feature.subscribeSharedContext(publish);
+          const stop = () => {
+            unsubscribe();
+            signal.removeEventListener('abort', stop);
+            stopPublishingSharedContext = undefined;
+          };
+          stopPublishingSharedContext = stop;
+          signal.addEventListener('abort', stop, { once: true });
+          publish();
+        }).catch(error => fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.visualRegistration' }));
       }
       if (session.initialContextDelivery === 'prepared') return;
       const initialContext = readRequest(request).initialContext;
@@ -1629,6 +1670,41 @@ export function createBundledRealtimeProviderRuntime(
     if (localFailure) throw localFailure;
   };
 
+  async function sendSpokenObservation(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean> {
+    const destination = config.readImageTurnDestination?.();
+    const binding = visualConnection;
+    if (!destination || !binding?.feature || binding.connection !== connection || signal.aborted) return false;
+
+    const turn = new AbortController();
+    spokenObservation?.abort();
+    spokenObservation = turn;
+    const abort = () => turn.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const observation = await binding.feature.then(feature => feature?.available && !turn.signal.aborted
+        ? feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal) : null).catch(error => {
+        fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.spokenObservation', logError: false });
+        return null;
+      });
+      // Cancellation of this audio turn suppresses its response. A missing
+      // picture leaves the ordinary audio response path available.
+      const cancelled = () => turn.signal.aborted || visualConnection !== binding || connection.state() !== 'open';
+      if (cancelled()) return true;
+      if (!observation || observation.sourceSignal.aborted) return false;
+
+      // The provider's existing multimodal encoder puts the image before the response request.
+      const events = config.encodeTextTurn('', observation.images);
+      for (const event of events) {
+        if (cancelled()) return true;
+        await connection.sendControl(event);
+      }
+      return events.length > 0;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      if (spokenObservation === turn) spokenObservation = null;
+    }
+  }
+
   const encodePostBargeInControls = config.encodePostBargeInControls;
   bargeInCoordinator = createRealtimeBargeInCoordinator({
     beginOutputInterruptionCandidate: () => runtime!.beginOutputInterruptionCandidate(),
@@ -1644,7 +1720,11 @@ export function createBundledRealtimeProviderRuntime(
     },
     interrupt: interruptActiveResponse,
     ...(encodePostBargeInControls
-      ? { continueAfterConfirmedSpeech: () => sendEvents(encodePostBargeInControls()) }
+      ? { continueAfterConfirmedSpeech: async () => {
+          const binding = visualConnection;
+          if (binding && await sendSpokenObservation(binding.connection, binding.signal)) return;
+          return sendEvents(encodePostBargeInControls());
+        } }
       : {}),
     onInterruptError: () => {
       if (runtime) fireAndForget(runtime.fail('voice_interruption_failed'), { tag: 'VoiceConversation.interruptionFailure' });

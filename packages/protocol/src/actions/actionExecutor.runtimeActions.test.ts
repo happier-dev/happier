@@ -57,13 +57,21 @@ describe('createActionExecutor (runtime-unification actions)', () => {
                 originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
               frame: { mimeType: 'image/png', base64: 'cG5n' } }
           : { status: 'dispatched', target, sourceId: 'source' };
+      const selection = { consentGranted: true, selectedTarget: target, sourceId: 'source', provider: 'cua',
+        approvalDisplay: { machineDisplayName: 'Workstation', requiresTargetSelection: false } };
+      const receiver = createActionExecutor(createDeps({ runtimeActionExecute: async () => selection }));
       const executor = createActionExecutor(createDeps({
-        runtimeActionExecute: async ({ actionId: invoked }) => invoked === 'computer.target.get'
-          ? { consentGranted: true, selectedTarget: target, sourceId: 'source', provider: 'cua',
-              approvalDisplay: { machineDisplayName: 'Workstation', requiresTargetSelection: false } }
-          : output,
+        runtimeActionExecute: async args => {
+          if (args.actionId !== 'computer.target.get') return output;
+          if ('hostInternal' in args && args.hostInternal === true) return selection;
+          // A separate root reaches the receiving Machine's actual surface admission.
+          const result = await receiver.execute(args.actionId, args.input, args.context);
+          return result.ok ? result.result : result;
+        },
       }));
       const context = { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client' } as const;
+      expect(await executor.execute('computer.target.get', { machineId: source.machineId }, context))
+        .toMatchObject({ ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface' } });
       expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
       expect(await executor.execute(actionId, input, { ...context,
         externalActionTarget: { kind: 'machine', machineId: source.machineId }, bypassApprovals: true }))

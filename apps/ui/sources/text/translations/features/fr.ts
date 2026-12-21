@@ -20779,7 +20779,7 @@ const voicePresenceTranslations = { fr: {
         runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", unavailable: "Impossible de suivre ce Run." },
         browser: {
             chooseTab: "Partager un onglet", noTabs: "Ouvre un onglet du navigateur géré pour le partager.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",
-            shareDetails: ({ processor }) => `Voice peut envoyer le texte et la structure de cette page à ${processor}. Le mode Utiliser permet de modifier les champs. L’envoi d’un formulaire requiert ta confirmation.`,
+            shareDetails: ({ processor }) => `Voice peut envoyer le texte, la structure et des captures d’écran de cette page à ${processor}. Le mode Utiliser permet de modifier les champs. L’envoi d’un formulaire requiert ta confirmation.`,
             selector: "Sélecteur CSS de l’élément", waitSeconds: "Temps d’attente en secondes", watch: "Attendre l’élément",
             stopWatch: "Arrêter la surveillance", watchUnavailable: "Impossible de surveiller cet onglet.", matched: "L’élément est apparu.",
         },

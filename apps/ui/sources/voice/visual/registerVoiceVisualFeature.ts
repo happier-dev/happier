@@ -1,3 +1,5 @@
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { readVoiceVisualPreferences } from './readVoiceVisualPreferences';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -27,6 +29,7 @@ import type {
     VoiceVisualGuidanceResult,
     VoiceVisualGuidanceSource,
     VoiceVisualOverlayPresentation,
+    VoiceMediaImagePart,
     VoiceVisualMediaResult,
     VoiceVisualMediaSource,
     MountedVoiceVisualTurn,
@@ -47,6 +50,8 @@ export type {
     VoiceVisualFeatureModule,
     VoiceVisualSelection,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+
+const executeSharedComputerAction = createFrontDoorActionExecute();
 
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     'executeOrderedWorkflow' | 'showDesktopGuidance'
@@ -70,15 +75,56 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
         stop(runKey: string): void;
     }>;
+    readSharedContext(): string | null;
+    subscribeSharedContext(listener: () => void): () => void;
+    readSharedObservation(label: string, turnKind?: 'spoken'): VoiceVisualMediaSource | null;
+    prepareSharedSpokenTurn(turnId: string, destination: string, signal: AbortSignal):
+        Promise<Readonly<{ images: readonly VoiceMediaImagePart[]; sourceSignal: AbortSignal }> | null>;
     readHeldComputerObservation(
         label: string,
         capture?: (selection: VoiceVisualComputerBinding, signal: AbortSignal) => Promise<boolean>,
+        requireMarks?: boolean,
     ): VoiceVisualMediaSource | null;
     showDesktopGuidance(source: VoiceVisualGuidancePresentationSource, presentation: VoiceVisualOverlayPresentation):
         Promise<VoiceVisualGuidancePresentationResult>;
     showComputerDesktopGuidance(binding: VoiceVisualComputerBinding, picture: ComputerGuidancePicturePort, signal: AbortSignal):
         Promise<VoiceVisualGuidancePresentationResult>;
 }>;
+
+function readSharedBrowserObservation(selection: VoiceVisualSelection, label: string): VoiceVisualMediaSource {
+    const { accountScope, machineId, target, signal: shareSignal } = selection;
+    return {
+        label,
+        signal: shareSignal,
+        async readImage(signal) {
+            const [{ readRegisteredBrowserRuntimeControlAdapter }, { createManagedChromiumBrowserAnnotationCaptureProvider }, { storage }] =
+                await Promise.all([
+                    import('@/sync/domains/browser/actions/runtimeControlRegistry'),
+                    import('@/sync/domains/browser/context/managedChromiumAnnotationProvider'),
+                    import('@/sync/domains/state/storage'),
+                ]);
+            const readView = () => readRegisteredBrowserRuntimeControlAdapter(target.browserSessionId, target.viewId, accountScope)
+                ?.readState()?.viewsById[target.viewId];
+            const view = readView();
+            if (signal.aborted || shareSignal.aborted || view?.navigationGeneration !== target.navigationGeneration) return null;
+            const { serverId } = accountScope;
+            const state = storage.getState();
+            const machine = state.machineRecordsByServerId?.[serverId]?.[machineId]
+                ?? state.machineListByServerId?.[serverId]?.find(candidate => candidate.id === machineId);
+            const provider = createManagedChromiumBrowserAnnotationCaptureProvider({
+                machineId, serverId, machineHappyHomeDir: machine?.metadata?.happyHomeDir, signal,
+            });
+            const outcome = await provider.captureViewport({ ...target, capturedAtMs: Date.now(),
+                adapterKind: view.adapterKind, browserTarget: view.target });
+            if (signal.aborted || shareSignal.aborted || readView()?.navigationGeneration !== target.navigationGeneration
+                || outcome.status !== 'captured') return null;
+            const prefix = 'data:image/png;base64,';
+            const { uri } = outcome.source;
+            if (!uri.startsWith(prefix)) return null;
+            return { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)) };
+        },
+    };
+}
 
 type ComputerGuidancePicturePort = Readonly<{
     primaryDisplayHeight: number;
@@ -282,22 +328,68 @@ export async function registerVoiceVisualFeature(
             return { ok: false, error };
         }
     };
-    return {
+    const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
+        readSharedContext() {
+            const computer = registered.readComputerShare();
+            if (!computer) return null;
+            const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
+            const observe = 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
+            const input = computer.access === 'use'
+                ? ' Use computer.input through action_execute for requested input against the current capture.'
+                : '';
+            return `A ${source} is shared in ${computer.access} mode. ${observe}${input} Handle requests about this source here without delegating to a coding session.`;
+        },
+        subscribeSharedContext: registered.subscribeComputerShare,
+        readSharedObservation(label, turnKind) {
+            const computer = registered.readComputerShare();
+            const browser = registered.readVoiceVisualSelection(attempt.attemptId);
+            const scope = computer?.accountScope ?? browser?.accountScope;
+            if (!scope) return null;
+            const { observationMode } = readVoiceVisualPreferences(scope);
+            const snapshot = observationMode === 'turn_snapshot' || observationMode === 'auto';
+            if (!computer) return browser && snapshot ? readSharedBrowserObservation(browser, label) : null;
+            return mounted.readHeldComputerObservation(label, snapshot ? async (selection, signal) => {
+                const result = await registered.executeComputerAction('computer.capture', {}, scope,
+                    (input, { account, machineId, signal: captureSignal }) => executeSharedComputerAction('computer.capture', input, {
+                        surface: 'ui', authority: 'present_user', defaultSessionId: null,
+                        runtimeAccountId: account.accountId, expectedAccountId: account.accountId, serverId: account.serverId,
+                        externalActionTarget: { kind: 'machine', machineId }, signal: captureSignal,
+                    }), signal, selection);
+                return result.ok && !selection.signal.aborted;
+            } : undefined, turnKind === 'spoken' && !snapshot);
+        },
+        async prepareSharedSpokenTurn(turnId, destination, signal) {
+            const accountScope = attempt.readAccountScope();
+            const source = accountScope && mounted.readSharedObservation('Shared visual source', 'spoken');
+            if (!accountScope || !source || signal.aborted) return null;
+            const lifetime = mergeAbortSignals([source.signal, signal]);
+            try {
+                // Starting the share disclosed sending pictures to this attempt's provider.
+                const observation = await registered.prepareMountedTurn({
+                    turnId, text: '', accountScope, source: { ...source, signal: lifetime.signal }, confirm: async () => true,
+                }, { native: destination, prepare: media => media?.parts.filter(part => part.kind === 'image') ?? [] });
+                return observation.status === 'sent' && observation.result.length
+                    ? { images: observation.result, sourceSignal: source.signal } : null;
+            } finally {
+                lifetime.dispose();
+            }
+        },
         executeOrderedWorkflow,
         bindMountedBrowserTools,
-        readHeldComputerObservation(label, capture) {
+        readHeldComputerObservation(label, capture, requireMarks = false) {
             const selection = registered.readComputerShare();
             if (!selection || selection.signal.aborted) return null;
             const initial = selection.marks.read();
-            if (!capture && !initial?.picture.uri) return null;
+            const annotated = !!(initial?.person.marks.length || initial?.person.crop || initial?.voice.marks.length);
+            if ((!capture && !initial?.picture.uri) || (requireMarks && !annotated)) return null;
             return {
                 label,
                 signal: selection.signal,
                 async readImage(signal) {
                     if (signal.aborted || selection.signal.aborted) return null;
                     let held = initial;
-                    if (capture) {
+                    if (capture && !annotated) {
                         if (!await capture(selection, signal)) return null;
                         held = selection.marks.read();
                     }
@@ -306,7 +398,7 @@ export async function registerVoiceVisualFeature(
                     const isCurrent = () => !signal.aborted && !selection.signal.aborted
                         && selection.marks.read()?.person === held.person;
                     if (!isCurrent()) return null;
-                    if (held.person.marks.length || held.person.crop) {
+                    if (held.person.crop) {
                         const { flattenAnnotatedImage } = await import('@/components/ui/media/annotation/flattenImage');
                         if (!isCurrent()) return null;
                         const image = await flattenAnnotatedImage({ uri, ...held.picture.image }, held.person);
@@ -315,7 +407,8 @@ export async function registerVoiceVisualFeature(
                     const data = /^data:image\/(png|jpeg|webp);base64,/.exec(uri);
                     if (!data) return null;
                     const bytes = decodeBase64(uri.slice(data[0].length));
-                    return bytes.length ? { kind: 'image', mimeType: `image/${data[1]}`, bytes } : null;
+                    return bytes.length ? { kind: 'image', mimeType: `image/${data[1]}`, bytes,
+                        ...(held.person.marks.length ? { marks: held.person } : {}) } : null;
                 },
             };
         },
@@ -374,4 +467,5 @@ export async function registerVoiceVisualFeature(
             }
         },
     };
+    return mounted;
 }

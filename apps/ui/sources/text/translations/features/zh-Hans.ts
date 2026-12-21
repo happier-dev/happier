@@ -20579,7 +20579,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", unavailable: "无法关注此运行。" },
         browser: {
             chooseTab: "共享浏览器标签页", noTabs: "打开受管浏览器标签页即可共享。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",
-            shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字和结构发送给 ${processor}。使用权限允许编辑字段。提交表单需要你确认。`,
+            shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字、结构和截图发送给 ${processor}。使用权限允许编辑字段。提交表单需要你确认。`,
             selector: "要等待的元素的 CSS 选择器", waitSeconds: "等待时间（秒）", watch: "等待元素",
             stopWatch: "停止监视", watchUnavailable: "无法监视此标签页。", matched: "元素已出现。",
         },

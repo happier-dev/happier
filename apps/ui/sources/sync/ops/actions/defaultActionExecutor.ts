@@ -1354,7 +1354,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const pluginInput = args.actionId === 'approval.request.create' && args.input !== null && typeof args.input === 'object'
       && 'actionArgs' in args.input ? args.input.actionArgs : args.input;
     const presetArchive = args.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1;
-    const machineOwnedAction = isMachineOwnedAdmissionAction(args.actionId, args.input) || presetArchive;
+    const machineOwnedAction = isMachineOwnedAdmissionAction(args.actionId, args.input, args.context) || presetArchive;
     const relationshipWrite = isWorkspaceSyncRelationshipWriteActionId(args.actionId);
     // A person's service Move runs at the SOURCE workspace's Machine, addressed exactly like a Sync write.
     const serviceMove = args.actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1;
@@ -6353,7 +6353,7 @@ function deferActionPort<T>(create: () => T): () => T {
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1) return null;
-    if (isMachineOwnedAdmissionAction(actionId, input)) {
+    if (isMachineOwnedAdmissionAction(actionId, input, context)) {
       if (isAnsweredByLiveSession(actionId, input, context)) return null;
       // A start on another person's Machine is confirmed here first (P03 12-10 Option 1): the core review
       // carries the requester disclosure, and only the confirmed relay mints and seals requester material.

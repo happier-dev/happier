@@ -107,7 +107,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', unavailable: 'Could not watch this Run.' },
         browser: {
             chooseTab: 'Share Browser tab', noTabs: 'Open a managed Browser tab to share.', shareUnavailable: 'This tab changed. Choose it again to share it.',
-            shareDetails: ({ processor }) => `Voice can send page text and structure from this tab to ${processor}. Use allows field edits. Submitting a form requires your confirmation.`,
+            shareDetails: ({ processor }) => `Voice can send page text, page structure and screenshots from this tab to ${processor}. Use allows field edits. Submitting a form requires your confirmation.`,
             selector: 'CSS selector to wait for', waitSeconds: 'Wait time in seconds', watch: 'Watch for element',
             stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'The element appeared.',
         },

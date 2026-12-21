@@ -1358,6 +1358,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     };
   }
 
+  const readComputerSelection = async (input: unknown, ctx: ActionExecutorContext): Promise<unknown> => {
+    const actionId = 'computer.target.get';
+    const spec = getActionSpec(actionId);
+    if (!isHostInternalActionEnabled(spec, ctx)) {
+      return actionDisabled(resolveAvailabilityForContext(spec, ctx, true));
+    }
+    if (!deps.runtimeActionExecute) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    return deps.runtimeActionExecute({ actionId, input, context: ctx, hostInternal: true });
+  };
+
   async function readDiscussionPublicationPolicy(actionId: string, input: unknown, ctx: ActionExecutorContext,
     originalSessionId?: string): Promise<DiscussionPublicationPolicy> {
     if (actionId !== 'discussion.post' && actionId !== 'discussion.reply') return null;
@@ -4299,7 +4309,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     let computerSelection: ReturnType<typeof ComputerSelectedTargetResponseV1Schema.parse> | undefined;
     if (actionId === 'computer.target.select' || spec.approvalPolicy?.computerConsent === true) {
-      const selection = await resolveComputerActionSelection(deps, admittedInput, ctx);
+      const selection = await resolveComputerActionSelection(readComputerSelection, admittedInput, ctx);
       if (!selection.ok) return selection;
       computerSelection = selection.selection;
       if (actionId !== 'computer.target.select') {
@@ -9076,6 +9086,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionId: targetActionId,
           input: preparedTargetInput,
           actionArgs: preparedTargetInput,
+          readComputerSelection,
           context: ctx,
           ...(targetChildren.plan ? { hostReviewedChildren: targetChildren.plan } : {}),
           ...(targetChildren.approvalPreview === undefined ? {} : { hostReviewedContent: targetChildren.approvalPreview }),

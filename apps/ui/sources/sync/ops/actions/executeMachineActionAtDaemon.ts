@@ -1,6 +1,6 @@
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -17,7 +17,11 @@ export const readUiAdmittedActionId = (actionId: string, input: unknown) =>
         && 'actionId' in input && typeof input.actionId === 'string' ? input.actionId : actionId;
 
 /** The originating UI delegates these declarations to the receiving Machine. */
-export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown): boolean {
+export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown, context?: ActionExecutorContext): boolean {
+    // The selected desktop lives on the Machine. Forward the whole mounted Action
+    // so the private selection read stays with its parent and admitted requester.
+    if (context?.surface === 'voice' && context.voiceActionTransport === 'mounted_client'
+        && context.externalActionTarget?.kind === 'machine' && isComputerVoiceShareActionId(actionId)) return true;
     // Approval creation is account-owned. Its nested target is dispatched only
     // after the person decides; routing the request itself to the daemon loses
     // the account executor's machine-access capability and reports a false

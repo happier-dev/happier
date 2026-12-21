@@ -21,14 +21,10 @@ import {
 } from '@/voice/session/voiceSessionStore';
 import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import { prepareMountedVoiceVisualTurn, type MountedVoiceVisualTurn, type VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { log } from '@/log';
-
-const execute = createFrontDoorActionExecute();
 
 export type VoiceTextTurnPendingPort = Readonly<{
     enqueuePendingMessage(params: Readonly<{
@@ -336,18 +332,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
             feature = await getRegisteredVoiceVisualFeature(attemptId);
             if (!ownsMountedTurn(accountScope, attemptId)) return cancelled;
             const installed = feature?.available ? feature : null;
-            const { observationMode } = readVoiceVisualPreferences(accountScope);
-            const source = installed?.readHeldComputerObservation(label, observationMode === 'turn_snapshot'
-                ? async (selection, signal) => {
-                    const result = await installed.executeComputerAction('computer.capture', {}, accountScope,
-                        (input, { account, machineId, signal: captureSignal }) => execute('computer.capture', input, {
-                            surface: 'ui', authority: 'present_user', defaultSessionId: null,
-                            runtimeAccountId: account.accountId, expectedAccountId: account.accountId, serverId: account.serverId,
-                            externalActionTarget: { kind: 'machine', machineId }, signal: captureSignal,
-                        }), signal);
-                    return result.ok && !selection.signal.aborted;
-                }
-                : undefined);
+            const source = installed?.readSharedObservation(label);
             if (source) visual = { attemptId, accountScope, source, confirm,
                 ...(transport.helper ? { helper: transport.helper } : {}) };
         }

@@ -1445,6 +1445,8 @@ export type RuntimeActionExecuteArgsFor<TActionId extends RuntimeActionIdV1 = Ru
     actionId: TActionId;
     input: unknown;
     context: ActionExecutorContext;
+    /** A selection read owned by an admitted Computer Action on this executor. */
+    hostInternal?: true;
     /** Host-private canonical child effects for admitted compound runtime Actions. */
     executeCanonicalAction?: (actionId:
       | 'machines.pools.get'

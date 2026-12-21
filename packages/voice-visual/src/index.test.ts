@@ -49,7 +49,7 @@ it('discloses the selected tab, data and processing destination before allowing 
     const decision = disclose(second.key);
     expect(decision?.disclosure).toMatchObject({
         source: { key: second.key, title: 'Second' }, processingDestination: 'Selected provider',
-        data: ['page_text', 'page_structure'], access: 'see',
+        data: ['page_text', 'page_structure', 'screenshots'], access: 'see',
     });
     expect(readSelection()).toBeNull();
     expect(decision?.share()).toBe(true);

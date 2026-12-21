@@ -65,7 +65,7 @@ type BrowserShare = Readonly<{
     disclosure: Readonly<{
         source: BrowserRow;
         processingDestination: string;
-        data: readonly ['page_text', 'page_structure'];
+        data: readonly ['page_text', 'page_structure', 'screenshots'];
         access: VoiceVisualAccess;
     }>;
     share(): boolean;

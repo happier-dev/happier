@@ -20599,7 +20599,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", unavailable: "無法關注此執行。" },
         browser: {
             chooseTab: "分享瀏覽器分頁", noTabs: "開啟受管瀏覽器分頁即可分享。", shareUnavailable: "分頁已變更。請重新選取要分享的分頁。",
-            shareDetails: ({ processor }) => `語音功能可以將此分頁的頁面文字和結構傳給 ${processor}。允許操作後即可編輯欄位。提交表單前須經你確認。`,
+            shareDetails: ({ processor }) => `語音功能可以將此分頁的頁面文字、結構和螢幕截圖傳給 ${processor}。允許操作後即可編輯欄位。提交表單前須經你確認。`,
             selector: "要等待的元素的 CSS 選擇器", waitSeconds: "等待時間（秒）", watch: "等待元素",
             stopWatch: "停止監看", watchUnavailable: "無法監看此分頁。", matched: "元素已出現。",
         },

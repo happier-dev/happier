@@ -20731,7 +20731,7 @@ const voicePresenceTranslations = { pl: {
         runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", unavailable: "Nie udało się obserwować tego uruchomienia." },
         browser: {
             chooseTab: "Udostępnij kartę przeglądarki", noTabs: "Otwórz kartę zarządzanej przeglądarki, aby ją udostępnić.", shareUnavailable: "Karta się zmieniła. Wybierz ją ponownie, aby ją udostępnić.",
-            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst i strukturę tej strony do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,
+            shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst, strukturę i zrzuty ekranu tej strony do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,
             selector: "Selektor CSS elementu", waitSeconds: "Czas oczekiwania w sekundach", watch: "Czekaj na element",
             stopWatch: "Zakończ obserwację", watchUnavailable: "Nie udało się obserwować tej karty.", matched: "Element się pojawił.",
         },

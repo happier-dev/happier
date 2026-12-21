@@ -22,7 +22,7 @@ import { createBrowserWatchSource, createRegionWatchSource, createRunWatchSource
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
 
-const PAGE_DATA = ['page_text', 'page_structure'] as const;
+const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
 function refuse(code: VoiceVisualRefusal['errorCode']): VoiceVisualRefusal {
     return { ok: false, errorCode: code, error: code };

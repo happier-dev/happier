@@ -16,7 +16,7 @@ import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess
 import type { StoredCredentials } from '@/persistence';
 import { assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { sessionInputHandoffSend } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
@@ -1422,6 +1422,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(recordActionStartDiagnostic ? { recordActionStartDiagnostic } : {}),
     surface: pluginCaller ? 'plugin' : actionSurface,
+    // Restore the mounted transport only for the signed, Machine-addressed Computer action.
+    ...(actionSurface === 'voice' && !pluginCaller && invocation?.caller.kind === 'host'
+      && invocation.authority === 'account_automation' && target.kind === 'machine'
+      && admittedAuthorization?.binding.actionId === actionId.data && input.machineAdmission
+      && isComputerVoiceShareActionId(actionId.data) ? { voiceActionTransport: 'mounted_client' as const } : {}),
     authority: unstampedManagedChild || invocation && invocation.authority !== 'present_user'
       ? 'account_automation'
       // The restored Account invocation carries the person's CLI use. A

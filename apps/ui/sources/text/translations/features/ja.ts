@@ -20639,7 +20639,7 @@ const voicePresenceTranslations = { ja: {
         runWatch: { start: "Voiceで実行を見守る", stop: "実行の見守りを停止", finished: "実行が終了しました。", unavailable: "この実行を見守れませんでした。" },
         browser: {
             chooseTab: "ブラウザーのタブを共有", noTabs: "共有するには管理対象ブラウザーのタブを開いてください。", shareUnavailable: "タブが変更されました。共有するには選び直してください。",
-            shareDetails: ({ processor }) => `音声機能はこのタブのページのテキストと構造を${processor}に送信できます。操作を許可すると項目を編集できます。フォームを送信する際は確認が必要です。`,
+            shareDetails: ({ processor }) => `音声機能はこのタブのページのテキスト、構造、スクリーンショットを${processor}に送信できます。操作を許可すると項目を編集できます。フォームを送信する際は確認が必要です。`,
             selector: "要素のCSSセレクター", waitSeconds: "待ち時間（秒）", watch: "要素を待つ",
             stopWatch: "監視を停止", watchUnavailable: "このタブを監視できませんでした。", matched: "要素が表示されました。",
         },

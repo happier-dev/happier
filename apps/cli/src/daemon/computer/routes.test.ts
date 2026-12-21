@@ -564,14 +564,24 @@ describe('native computer route authority', () => {
       expect(await routes.admitSourceViewing(view, other)).toEqual({ ok: false, reasonCode: 'capture_source_denied' });
       expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget }, voice))
         .toMatchObject({ errorCode: 'present_user_required' });
+      expect(await routes.dispatch('computer.target.get', request, voice))
+        .toMatchObject({ errorCode: 'present_user_required' });
       expect(native.tools).toHaveLength(nativeCalls);
-      const observation = ComputerCaptureResponseV1Schema.parse(await routes.dispatch('computer.capture', share,
-        { ...voice, bypassApprovals: true }));
-      expect(observation).toMatchObject({ status: 'captured', sourceId });
+      const { executor } = policyExecutor(routes);
+      const mounted = { ...voice, bypassApprovals: true, voiceActionTransport: 'mounted_client',
+        externalActionTarget: { kind: 'machine', machineId: 'machine' } } as const;
+      const capture = await executor.execute('computer.capture', share, mounted);
+      expect(capture).toMatchObject({ ok: true, result: { status: 'captured', sourceId } });
+      if (!capture.ok) throw new Error('Expected a captured picture');
+      const observation = ComputerCaptureResponseV1Schema.parse(capture.result);
       if (observation.status !== 'captured') throw new Error('Expected a captured picture');
-      expect(await routes.dispatch('computer.input', { ...share, captureId: observation.captureId,
-        operation: { kind: 'click', x: 1, y: 1 } }, { ...voice, bypassApprovals: true }))
-        .toMatchObject(access === 'see' ? { status: 'failed', code: 'computer_access_read_only' } : { status: 'dispatched' });
+      expect(await executor.execute('computer.target.get', request, mounted)).toMatchObject({
+        ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface' },
+      });
+      expect(await executor.execute('computer.input', { ...share, captureId: observation.captureId,
+        operation: { kind: 'click', x: 1, y: 1 } }, mounted))
+        .toMatchObject({ ok: true, result: access === 'see'
+          ? { status: 'failed', code: 'computer_access_read_only' } : { status: 'dispatched' } });
       await routes.dispatch('computer.target.close', share, human);
       expect(await routes.dispatch('computer.capture', share, { ...voice, bypassApprovals: true }))
         .toMatchObject({ errorCode: 'computer_target_not_open' });

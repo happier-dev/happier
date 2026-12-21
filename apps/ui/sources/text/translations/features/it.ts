@@ -20703,7 +20703,7 @@ const voicePresenceTranslations = { it: {
         runWatch: { start: "Segui l’esecuzione con Voice", stop: "Smetti di seguire l’esecuzione", finished: "L’esecuzione è terminata.", unavailable: "Impossibile seguire questa esecuzione." },
         browser: {
             chooseTab: "Condividi scheda del browser", noTabs: "Apri una scheda del browser gestito per condividerla.", shareUnavailable: "La scheda è cambiata. Selezionala di nuovo per condividerla.",
-            shareDetails: ({ processor }) => `Voce può inviare il testo e la struttura della pagina a ${processor}. L’accesso in modalità Usa consente di modificare i campi. L’invio di un modulo richiede la tua conferma.`,
+            shareDetails: ({ processor }) => `Voce può inviare il testo, la struttura e le schermate della pagina a ${processor}. L’accesso in modalità Usa consente di modificare i campi. L’invio di un modulo richiede la tua conferma.`,
             selector: "Selettore CSS dell’elemento", waitSeconds: "Tempo di attesa in secondi", watch: "Attendi l’elemento",
             stopWatch: "Interrompi monitoraggio", watchUnavailable: "Impossibile monitorare questa scheda.", matched: "L’elemento è apparso.",
         },
