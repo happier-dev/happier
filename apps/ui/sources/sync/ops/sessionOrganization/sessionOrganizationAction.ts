@@ -1,6 +1,6 @@
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
-import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, SESSION_FOLDERS_REORDER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
 import { CreateOrUpdateSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagRequestSchema, SetWorkflowFolderAssignmentResponseV1Schema, type MutateSessionTagAssignmentsRequest } from '@happier-dev/protocol/sessions/organization/mutations';
@@ -11,7 +11,7 @@ import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDom
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { applySessionOrganizationBatch } from '@/sync/api/session/sessionOrganizationApi';
 import type { SessionOrganizationDisplayState } from '@/sync/domains/session/organization';
-import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey, sessionOrganizationTupleKeyBelongsToServer } from '@/sync/domains/session/organization/keys';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -118,6 +118,12 @@ function createResourceActionRunner(account: LazyActionAccountContext): NonNulla
                         const folders = request.folderIds.map(id => state.sessionOrganizationFoldersByFolderKey[
                             buildSessionOrganizationServerKey(account.serverId, id)]);
                         if (folders.every(folder => folder !== undefined)) return { folders, folderAssignments: [] };
+                    }
+                    if (actionId === SESSION_FOLDERS_REORDER_ACTION_ID_V1 && state.sessionOrganizationFoldersCompleteByServerId[account.serverId] === true) {
+                        const folders = Object.entries(state.sessionOrganizationFoldersByFolderKey)
+                            .filter(([key]) => sessionOrganizationTupleKeyBelongsToServer(key, account.serverId))
+                            .map(([, folder]) => folder);
+                        return { folders, folderAssignments: [] };
                     }
                     if (actionId === 'session.folder.set') {
                         const snapshot = readMountedFolderMoveSnapshot(state, account.serverId, input);

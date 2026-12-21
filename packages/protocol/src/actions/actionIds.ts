@@ -21,6 +21,7 @@ export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
 export const EXECUTION_RUN_WAIT_ACTION_ID_V1 = 'execution.run.wait' as const;
+export const SESSION_FOLDERS_REORDER_ACTION_ID_V1 = 'session.folders.reorder' as const;
 
 export function isExecutionRunObservationActionIdV1(actionId: string): boolean {
   return actionId === EXECUTION_RUN_GET_ACTION_ID_V1 || actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1;
@@ -959,7 +960,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.presentation.apply',
   ],
   session_organization_resources: [
-    'session.folders.list', 'session.folders.create', 'session.folders.update', 'session.folders.reorder', 'session.folders.delete', 'session.folders.archive',
+    'session.folders.list', 'session.folders.create', 'session.folders.update', SESSION_FOLDERS_REORDER_ACTION_ID_V1, 'session.folders.delete', 'session.folders.archive',
     'session.tags.list', 'session.tags.create', 'session.tags.rename', 'session.tags.delete',
   ],
   collection_space_membership: ['collection.space.membership.set'],
