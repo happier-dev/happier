@@ -113,6 +113,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
 
 export type WelcomeAuthenticationActionContext = Readonly<{
     signal: AbortSignal;
+    automatic?: true;
     emailProvision?: WelcomeAuthenticationMethod;
     /** Opens the shared email/password controller as the next step of this workflow. */
     presentEmailPassword: (request: EmailPasswordAuthStepRequest) => void;
@@ -399,6 +400,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
             await action(request, {
                 signal: controller.signal,
+                ...(automatic ? { automatic } : {}),
                 ...(emailProvision ? { emailProvision } : {}),
                 presentCertificateOutcome: (outcome) => {
                     if (welcomeAuthenticationRef.current !== active || controller.signal.aborted) return;
@@ -446,7 +448,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         }
         if (!automaticEntryAvailable || !props.onContinueWithHomeAuthentication || !automaticEntry
             || automaticTarget?.kind !== 'saved_profile' || (stepId !== 'welcome' && stepId !== 'auth')
-            || automaticEntry.execution.kind !== 'oauth') return;
+            || (automaticEntry.execution.kind !== 'oauth' && automaticEntry.execution.kind !== 'mtls')) return;
         const home = resolveHomeAuthenticationTarget(automaticTarget);
         if (!home || home.serverIdentityId !== automaticSelectedHome
             || !areServerProfileIdentifiersEquivalent(activeServerSnapshot.serverId, home.serverId)

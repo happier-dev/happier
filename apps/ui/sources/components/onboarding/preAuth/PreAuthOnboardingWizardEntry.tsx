@@ -176,6 +176,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             ...(authEntryOptions.homeTransport ? { transport: authEntryOptions.homeTransport } : {}),
             ...(authEntryOptions.verifiedServerFeatures ? { verifiedServerFeatures: authEntryOptions.verifiedServerFeatures } : {}),
             signal: context.signal,
+            ...(context.automatic ? { automatic: context.automatic } : {}),
             keyChallengeV2Available: authEntryOptions.keyChallengeV2Available,
             retryServerCheck: authEntryOptions.retryServerCheck,
             onProvisioned: trackAccountCreated,

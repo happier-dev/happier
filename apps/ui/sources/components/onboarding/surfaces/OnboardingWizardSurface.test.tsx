@@ -1384,7 +1384,13 @@ describe('OnboardingWizardSurface', () => {
         expect(actionSignal?.aborted).toBe(true);
     });
 
-    it.each([false, true])('consumes an offered automatic action once even across rerenders (saved session: %s)', async (savedSession) => {
+    it.each([
+        { methodId: 'github', savedSession: false, admitted: true },
+        { methodId: 'github', savedSession: true, admitted: true },
+        { methodId: 'mtls', savedSession: false, admitted: true },
+        { methodId: 'mtls', savedSession: true, admitted: true },
+        { methodId: 'mtls', savedSession: false, admitted: false },
+    ])('consumes an admitted $methodId automatic action once (saved session: $savedSession, admitted: $admitted)', async ({ methodId, savedSession, admitted }) => {
         desktopHostMockState.kind = null;
         reactNativeMockState.os = 'ios';
         vi.stubGlobal('__TAURI_INTERNALS__', undefined);
@@ -1402,39 +1408,59 @@ describe('OnboardingWizardSurface', () => {
             expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: profile.id }, { token: 'returning-session' })).toBe(true);
         }
         const credentialRead = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
-        const github = {
-            method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }] },
-            action: { id: 'login', mode: 'keyless' },
-            execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
-        } satisfies HomeAuthenticationAction;
-        const onContinueWithHomeAuthentication = vi.fn();
+        const { createUsableAuthEntryObservation } = await import('@/components/account/auth/useAuthEntryOptions');
+        const operation = { methodId, action: 'login', mode: 'keyless' } as const;
+        const observation = createUsableAuthEntryObservation({
+            features: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }),
+            entryProjection: {
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                actions: [{ kind: 'authenticate', ...operation, origin: 'home', presentation: { displayName: methodId } }],
+                autoRedirect: admitted ? operation : null,
+            },
+            authEntryUnavailable: false,
+        });
+        const onContinueWithHomeAuthentication = vi.fn((_request, { signal }: { signal: AbortSignal }) => (
+            new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+        ));
         const { useOnboardingWizardController } = await import('./useOnboardingWizardController');
         const hook = await renderHook(() => useOnboardingWizardController({
             layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false,
             authEntryOptions: {
-                ...baseAuthOptions, homeTarget, requestedHomeTarget: homeTarget,
-                observedHomeServerIdentityId: serverIdentityId,
-                authenticationCatalog: { provenance: 'structured', methods: [github.method] },
-                authenticationActions: [github], automaticAuthenticationAction: github,
+                ...baseAuthOptions, ...observation.options, serverAvailability: observation.serverAvailability,
+                homeTarget, requestedHomeTarget: homeTarget,
             },
             onContinueWithHomeAuthentication,
         }));
-        if (savedSession) {
-            await vi.waitFor(() => expect(credentialRead).toHaveBeenCalledWith(serverUrl, expect.objectContaining({ requireConfirmedAbsence: true })));
-            await expect(credentialRead.mock.results[0]?.value).resolves.toEqual({ token: 'returning-session' });
-        } else {
-            await vi.waitFor(() => expect(onContinueWithHomeAuthentication).toHaveBeenCalledOnce());
+        try {
+            await hook.rerender();
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            if (savedSession) {
+                expect(credentialRead).toHaveBeenCalledWith(
+                    serverUrl, expect.objectContaining({ requireConfirmedAbsence: true }),
+                );
+                await expect(credentialRead.mock.results[0]?.value).resolves.toEqual({ token: 'returning-session' });
+            }
+            if (!admitted || savedSession) {
+                expect(onContinueWithHomeAuthentication).not.toHaveBeenCalled();
+            } else {
+                const execution = methodId === 'mtls'
+                    ? { kind: 'mtls' }
+                    : { kind: 'oauth', providerId: methodId, mode: 'keyless' };
+                expect(onContinueWithHomeAuthentication).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    authority: { purpose: 'home', target: homeTarget }, execution,
+                }), expect.objectContaining({
+                    signal: expect.any(AbortSignal),
+                    ...(methodId === 'mtls' ? { automatic: true } : {}),
+                }));
+                expect(onContinueWithHomeAuthentication.mock.calls[0]?.[1].signal.aborted).toBe(false);
+            }
+        } finally {
+            await hook.unmount();
+            credentialRead.mockRestore();
         }
-        await hook.rerender();
-        await flushHookEffects({ cycles: 2, turns: 2 });
-        if (savedSession) {
-            expect(onContinueWithHomeAuthentication).not.toHaveBeenCalled();
-        } else {
-            expect(onContinueWithHomeAuthentication).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                authority: { purpose: 'home', target: homeTarget }, execution: github.execution,
-            }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        if (admitted && !savedSession) {
+            expect(onContinueWithHomeAuthentication.mock.calls[0]?.[1].signal.aborted).toBe(true);
         }
-        await hook.unmount();
     });
 
     it('uses the provider execution tuple for the New here primary action', async () => {
