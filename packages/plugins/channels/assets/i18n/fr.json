@@ -700,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Ouvrir Canaux",
   "plugins.channels.surface.openInChannels": "Ouvrir dans Canaux",
   "plugins.channels.widget.loading": "Chargement des conversations",
+  "plugins.channels.widget.summaryOne": "conversation liée",
+  "plugins.channels.widget.summaryMany": "conversations liées",
   "plugins.channels.widget.noBotsAnyProvider": "Connecte un bot pour parler à tes sessions depuis une discussion, une boîte mail, un canal ou un ticket.",
   "plugins.channels.widget.noConversations": "Liez une conversation à une session.",
   "plugins.channels.widget.paused": "En pause · {provider}",

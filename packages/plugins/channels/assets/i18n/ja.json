@@ -700,6 +700,8 @@
   "plugins.channels.settings.openChannels": "チャンネルを開く",
   "plugins.channels.surface.openInChannels": "チャンネルで開く",
   "plugins.channels.widget.loading": "会話を読み込んでいます",
+  "plugins.channels.widget.summaryOne": "件の会話をリンク済み",
+  "plugins.channels.widget.summaryMany": "件の会話をリンク済み",
   "plugins.channels.widget.noBotsAnyProvider": "ボットを接続すると、チャット、メールボックス、チャンネル、Issue からセッションとやり取りできます。",
   "plugins.channels.widget.noConversations": "会話をセッションにリンクしてください。",
   "plugins.channels.widget.paused": "一時停止中 · {provider}",

@@ -700,6 +700,8 @@
   "plugins.channels.settings.openChannels": "打开频道",
   "plugins.channels.surface.openInChannels": "在频道中打开",
   "plugins.channels.widget.loading": "正在加载对话",
+  "plugins.channels.widget.summaryOne": "个已关联的会话",
+  "plugins.channels.widget.summaryMany": "个已关联的会话",
   "plugins.channels.widget.noBotsAnyProvider": "连接机器人，即可在聊天、邮箱、频道或 issue 中与你的会话交流。",
   "plugins.channels.widget.noConversations": "把对话关联到会话。",
   "plugins.channels.widget.paused": "已暂停 · {provider}",

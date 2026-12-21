@@ -1674,6 +1674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.widget.noBotsAnyProvider": "ボットを接続すると、チャット、メールボックス、チャンネル、Issue からセッションとやり取りできます。",
   "plugins.channels.widget.noConversations": "会話をセッションにリンクしてください。",
   "plugins.channels.widget.paused": "一時停止中 · {provider}",
+  "plugins.channels.widget.summaryMany": "件の会話をリンク済み",
+  "plugins.channels.widget.summaryOne": "件の会話をリンク済み",
   "plugins.channels.widget.title": "チャンネル",
   "plugins.database.access.agents": "エージェント",
   "plugins.database.access.agentsAsk": "エージェントは読み取れます。書き込む前には確認を求めます。",

@@ -700,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Otwórz Kanały",
   "plugins.channels.surface.openInChannels": "Otwórz w Kanałach",
   "plugins.channels.widget.loading": "Wczytywanie rozmów",
+  "plugins.channels.widget.summaryOne": "połączona rozmowa",
+  "plugins.channels.widget.summaryMany": "połączone rozmowy",
   "plugins.channels.widget.noBotsAnyProvider": "Połącz bota, aby rozmawiać ze swoimi sesjami z czatu, skrzynki pocztowej, kanału lub zgłoszenia.",
   "plugins.channels.widget.noConversations": "Połącz rozmowę z sesją.",
   "plugins.channels.widget.paused": "Wstrzymana · {provider}",

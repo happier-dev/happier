@@ -1674,6 +1674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.widget.noBotsAnyProvider": "連接機器人，即可在聊天、信箱、頻道或 issue 中與你的工作階段交流。",
   "plugins.channels.widget.noConversations": "把對話連結到工作階段。",
   "plugins.channels.widget.paused": "已暫停 · {provider}",
+  "plugins.channels.widget.summaryMany": "個已連結的對話",
+  "plugins.channels.widget.summaryOne": "個已連結的對話",
   "plugins.channels.widget.title": "頻道",
   "plugins.database.access.agents": "代理程式",
   "plugins.database.access.agentsAsk": "代理程式可以讀取資料，寫入前會徵求核准。",

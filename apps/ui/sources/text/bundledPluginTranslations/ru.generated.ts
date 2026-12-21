@@ -1674,6 +1674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.widget.noBotsAnyProvider": "Подключите бота, чтобы общаться со своими сессиями из чата, почтового ящика, канала или задачи.",
   "plugins.channels.widget.noConversations": "Привяжите разговор к сессии.",
   "plugins.channels.widget.paused": "Приостановлен · {provider}",
+  "plugins.channels.widget.summaryMany": "связанных разговоров",
+  "plugins.channels.widget.summaryOne": "связанный разговор",
   "plugins.channels.widget.title": "Каналы",
   "plugins.database.access.agents": "Агенты",
   "plugins.database.access.agentsAsk": "Агенты могут читать данные и запрашивают разрешение на запись.",

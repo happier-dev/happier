@@ -3,18 +3,30 @@ import { useConversationProviderDisplayNameResolver } from '../providerDisplayNa
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
   BrandMark,
+  Button,
+  Collection,
+  type CollectionAnatomy,
   EmptyState,
   ErrorState,
+  HappierBodyEdgeContext,
+  HappierPressable,
   Icon,
   IconButton,
-  Item,
-  ItemGroup,
   LoadingState,
   NavigationList,
+  Text,
+  WidgetSummary,
   defineUiSurface,
+  fitWidgetBodyRows,
+  happierFocusRingStyle,
+  resolveHappierWidgetSummaryHeightPx,
+  useCollectionPreviewGeometry,
+  useHappierCollection,
   usePluginHostApi,
+  usePluginTheme,
   usePluginTranslation,
   useSurfaceContext,
+  useWidgetPresentation,
 } from '@happier-dev/plugin-ui';
 
 import {
@@ -54,7 +66,7 @@ import {
 
 /** The column offers search only once scanning by eye gets slow (lab C1). */
 export const CHANNELS_COLUMN_SEARCH_THRESHOLD = 8;
-/** Home is a glance, not the list: the page holds the rest. */
+/** Without a frame allowance, the glance holds its existing four-row preview. */
 export const CHANNELS_WIDGET_ROWS = 4;
 
 function useProviderName(t: Translate): (providerPluginId: string) => string {
@@ -68,7 +80,7 @@ function useProviderName(t: Translate): (providerPluginId: string) => string {
 
 function useOpenChannels(): Readonly<{
   openConversation: (bindingId: string) => void;
-  openPage: (subPath: string) => void;
+  openPage: (subPath?: string) => void;
   openSettings: () => void;
 }> {
   const hostApi = usePluginHostApi();
@@ -76,8 +88,8 @@ function useOpenChannels(): Readonly<{
     openConversation: (bindingId: string) => {
       void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, { subPath: bindingId }).catch(() => undefined);
     },
-    openPage: (subPath: string) => {
-      void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, { subPath }).catch(() => undefined);
+    openPage: (subPath?: string) => {
+      void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, subPath === undefined ? undefined : { subPath }).catch(() => undefined);
     },
     openSettings: () => {
       void hostApi.openSurface(CHANNELS_SETTINGS_PAGE_ID).catch(() => undefined);
@@ -317,10 +329,12 @@ type WidgetRow = Readonly<{
   attention: boolean;
 }>;
 
+const widgetRowKey = (row: WidgetRow) => row.key;
+
 /**
  * Home's rows (lab W1): a bot that needs you first — one row per cause, naming
  * the conversations it affects — then conversations paused for review, then
- * the rest by name, four rows in all.
+ * the rest by name. The frame fits a prefix of that order.
  */
 function buildWidgetRows(
   groups: readonly ChannelsConversationIndexGroup[],
@@ -366,25 +380,84 @@ function buildWidgetRows(
       }
     }
   }
-  return [...causes, ...paused, ...rest].slice(0, CHANNELS_WIDGET_ROWS);
+  return [...causes, ...paused, ...rest];
+}
+
+function ChannelsWidgetRows({ rows, openConversation, label }: Readonly<{
+  rows: readonly WidgetRow[];
+  openConversation: (bindingId: string) => void;
+  label: string;
+}>): React.ReactElement {
+  const { locale } = useSurfaceContext();
+  const visibleBindings = React.useMemo(() => rows.flatMap(row => row.binding === undefined ? [] : [row.binding]), [rows]);
+  const sessionStates = useConversationSessionStates(visibleBindings);
+  const previewOf = React.useCallback((row: WidgetRow) => channelsConversationActivity(
+    row.binding?.target.kind === 'session' ? sessionStates.get(row.binding.target.sessionId ?? '') : undefined,
+  )?.preview, [sessionStates]);
+  const subtitleOf = React.useCallback((row: WidgetRow) => {
+    const preview = previewOf(row);
+    return preview?.kind === 'ready' ? preview.text : row.subtitle;
+  }, [previewOf]);
+  const anatomy = React.useMemo<CollectionAnatomy<WidgetRow>>(() => ({
+    title: row => row.title,
+    titleTruncates: true,
+    byline: subtitleOf,
+    age: row => {
+      const preview = previewOf(row);
+      return preview?.kind === 'ready' ? formatConversationTime(preview.createdAt, locale) : null;
+    },
+    glyph: row => row.attention ? <Icon name="warning" size="small" tone="attention" /> : null,
+    accessibilityLabel: row => `${row.title}, ${subtitleOf(row)}`,
+    columnTitles: { title: label },
+    testID: row => `channels-widget-row-${row.key}`,
+  }), [label, locale, previewOf, subtitleOf]);
+  const openRow = React.useCallback((key: string | null) => {
+    const row = rows.find(candidate => candidate.key === key);
+    if (row !== undefined) openConversation(row.bindingId);
+  }, [openConversation, rows]);
+  const model = useHappierCollection({ items: rows, keyOf: widgetRowKey, openKey: null, onOpenChange: openRow });
+  return (
+    <HappierBodyEdgeContext.Provider value>
+      <Collection model={model} anatomy={anatomy}
+        presentation="list" titleKind="section" detail="none" scroll="page"
+        minListWidth={0} minDetailWidth={0} preferredListRatio={1}
+        accessibilityLabel={label} testID="channels-widget-rows" />
+    </HappierBodyEdgeContext.Provider>
+  );
 }
 
 function ChannelsHomeWidget(props: Readonly<{ snapshot: ChannelsConversationSnapshot }>): React.ReactElement {
   const t = usePluginTranslation();
+  const theme = usePluginTheme();
   const providerName = useProviderName(t);
   const navigation = useOpenChannels();
   const { bindings, connections } = props.snapshot;
-  const { locale } = useSurfaceContext();
-  const rows = React.useMemo(
-    () => buildWidgetRows(
-      buildChannelsConversationIndex({ bindings, connections, providerName, t }),
-      providerName,
-      t,
-    ),
+  const { textScale } = useSurfaceContext();
+  const presentation = useWidgetPresentation();
+  const index = React.useMemo(
+    () => buildChannelsConversationIndex({ bindings, connections, providerName, t }),
     [bindings, connections, providerName, t],
   );
-  const visibleBindings = React.useMemo(() => rows.flatMap((row) => row.binding === undefined ? [] : [row.binding]), [rows]);
-  const sessionStates = useConversationSessionStates(visibleBindings);
+  const ranked = React.useMemo(() => buildWidgetRows(index, providerName, t), [index, providerName, t]);
+  const conversationCount = index.reduce((count, group) => count + group.rows.length, 0);
+  // The one sentence is the first bot that needs you, in tone; a calm list says nothing more (Home widgets r5).
+  const cause = ranked[0]?.attention ? ranked[0] : undefined;
+  const allowance = presentation?.bodyAllowance;
+  const geometry = useCollectionPreviewGeometry(false);
+  const fit = allowance === undefined ? CHANNELS_WIDGET_ROWS : fitWidgetBodyRows({
+    count: ranked.length,
+    allowance,
+    rowHeight: geometry.listRow,
+    leadingHeight: resolveHappierWidgetSummaryHeightPx({
+      unit: true,
+      sentence: Boolean(cause?.subtitle),
+      widthPx: presentation?.geometry?.width,
+      textScale,
+    }),
+    overflowHeight: geometry.metaLine,
+  }).count;
+  const rows = React.useMemo(() => ranked.slice(0, fit), [ranked, fit]);
+  const hasOverflow = allowance !== undefined && rows.length < ranked.length;
 
   if (props.snapshot.state === 'loading' && bindings.length === 0) {
     return (
@@ -409,33 +482,46 @@ function ChannelsHomeWidget(props: Readonly<{ snapshot: ChannelsConversationSnap
     return (
       <EmptyState
         testID="channels-widget-empty"
-        title={noBots
+        title={t('plugins.channels.column.empty', 'No conversations yet.')}
+        description={noBots
           ? t('plugins.channels.widget.noBotsAnyProvider', 'Connect a bot to talk to your sessions from a chat, a mailbox, a channel or an issue.')
           : t('plugins.channels.widget.noConversations', 'Link a conversation to a session.')}
+        action={<Button
+          testID="channels-widget-open"
+          title={t('plugins.channels.surface.setupGuidanceOpenHost', 'Open {host}', {
+            host: t('plugins.channels.surface.title', 'Conversation Channels'),
+          })}
+          size="small"
+          variant="secondary"
+          onPress={() => navigation.openPage()}
+        />}
       />
     );
   }
+  const showAll = hasOverflow ? t('plugins.channels.page.showAll', 'Show all conversations') : null;
   return (
-    <ItemGroup testID="channels-widget-rows">
-      {rows.map((row) => {
-        const preview = channelsConversationActivity(row.binding?.target.kind === 'session'
-          ? sessionStates.get(row.binding.target.sessionId ?? '') : undefined)?.preview;
-        return (
-          <Item
-            key={row.key}
-            testID={`channels-widget-row-${row.key}`}
-            title={row.title}
-            titleNumberOfLines={1}
-            subtitle={preview?.kind === 'ready' ? preview.text : row.subtitle}
-            subtitleNumberOfLines={1}
-            {...(preview?.kind === 'ready' ? { detail: formatConversationTime(preview.createdAt, locale) } : {})}
-            {...(row.attention ? { icon: <Icon name="warning" size="small" tone="attention" />, tone: 'attention' as const } : {})}
-            density="compact"
-            onPress={() => navigation.openConversation(row.bindingId)}
-          />
-        );
-      })}
-    </ItemGroup>
+    <>
+      <WidgetSummary testID="channels-widget-summary" figure={String(conversationCount)} hairline={rows.length > 0}
+        unit={conversationCount === 1
+          ? t('plugins.channels.widget.summaryOne', 'conversation linked')
+          : t('plugins.channels.widget.summaryMany', 'conversations linked')}
+        {...(cause?.subtitle ? { sentence: cause.subtitle, tone: 'warning' as const } : {})} />
+      {rows.length === 0 ? null : <ChannelsWidgetRows rows={rows} openConversation={navigation.openConversation}
+        label={t('plugins.channels.surface.title', 'Conversation Channels')} />}
+      {showAll === null ? null : <HappierPressable
+        testID="channels-widget-overflow"
+        accessibilityRole="button"
+        accessibilityLabel={showAll}
+        onPress={() => navigation.openPage()}
+        style={(state) => ({
+          alignSelf: 'flex-start',
+          maxWidth: '100%',
+          ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus }),
+        })}
+      >
+        <Text tone="secondary" numberOfLines={1} value={showAll} />
+      </HappierPressable>}
+    </>
   );
 }
 

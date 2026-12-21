@@ -1674,6 +1674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.widget.noBotsAnyProvider": "连接机器人，即可在聊天、邮箱、频道或 issue 中与你的会话交流。",
   "plugins.channels.widget.noConversations": "把对话关联到会话。",
   "plugins.channels.widget.paused": "已暂停 · {provider}",
+  "plugins.channels.widget.summaryMany": "个已关联的会话",
+  "plugins.channels.widget.summaryOne": "个已关联的会话",
   "plugins.channels.widget.title": "频道",
   "plugins.database.access.agents": "代理",
   "plugins.database.access.agentsAsk": "代理可以读取数据，写入前会征求批准。",

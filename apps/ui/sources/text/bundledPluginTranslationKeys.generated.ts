@@ -1672,6 +1672,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.widget.noBotsAnyProvider'
     | 'plugins.channels.widget.noConversations'
     | 'plugins.channels.widget.paused'
+    | 'plugins.channels.widget.summaryMany'
+    | 'plugins.channels.widget.summaryOne'
     | 'plugins.channels.widget.title'
     | 'plugins.database.access.agents'
     | 'plugins.database.access.agentsAsk'
@@ -7653,6 +7655,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.widget.noBotsAnyProvider",
   "plugins.channels.widget.noConversations",
   "plugins.channels.widget.paused",
+  "plugins.channels.widget.summaryMany",
+  "plugins.channels.widget.summaryOne",
   "plugins.channels.widget.title",
   "plugins.database.access.agents",
   "plugins.database.access.agentsAsk",

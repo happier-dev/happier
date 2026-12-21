@@ -700,6 +700,8 @@
   "plugins.channels.settings.openChannels": "Kanäle öffnen",
   "plugins.channels.surface.openInChannels": "In Kanälen öffnen",
   "plugins.channels.widget.loading": "Unterhaltungen werden geladen",
+  "plugins.channels.widget.summaryOne": "Unterhaltung verknüpft",
+  "plugins.channels.widget.summaryMany": "Unterhaltungen verknüpft",
   "plugins.channels.widget.noBotsAnyProvider": "Verbinde einen Bot, um aus einem Chat, einem Postfach, einem Kanal oder einem Issue mit deinen Sitzungen zu sprechen.",
   "plugins.channels.widget.noConversations": "Verknüpfe eine Unterhaltung mit einer Session.",
   "plugins.channels.widget.paused": "Pausiert · {provider}",

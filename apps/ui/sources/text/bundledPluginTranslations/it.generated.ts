@@ -1674,6 +1674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.widget.noBotsAnyProvider": "Collega un bot per parlare con le tue sessioni da una chat, una casella di posta, un canale o una issue.",
   "plugins.channels.widget.noConversations": "Collega una conversazione a una sessione.",
   "plugins.channels.widget.paused": "In pausa · {provider}",
+  "plugins.channels.widget.summaryMany": "conversazioni collegate",
+  "plugins.channels.widget.summaryOne": "conversazione collegata",
   "plugins.channels.widget.title": "Canali",
   "plugins.database.access.agents": "Agenti",
   "plugins.database.access.agentsAsk": "Gli agenti possono leggere e chiedono il permesso prima di scrivere.",

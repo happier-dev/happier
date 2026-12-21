@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, createElement, type ComponentProps } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { ResourceContent, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
+import { getWidgetSizeFootprintV1, type ResourceContent, type SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
@@ -10,11 +10,12 @@ import {
   type PluginUiTestkitHostHandlers,
   type PluginUiTestkitOpenSurfaceInput,
 } from '@happier-dev/plugin-sdk/testing';
+import { defineUiSurface, HappierBodyEdgeContext, WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as conversationRows from '../conversationRows.js';
-import { renderSurface } from './channelsGlance.js';
+import { ChannelsGlanceSurface, renderSurface } from './channelsGlance.js';
 
 /**
  * The Channels column and Home widget (lab `channels` C1 column, W1 widget).
@@ -112,6 +113,8 @@ afterEach(async () => {
 async function mountGlance(input: Readonly<{
   view: 'column' | 'widget';
   subPath?: string;
+  /** The card's size and body room, as its frame gives them. */
+  card?: ComponentProps<typeof WidgetPresentationProvider>['value'];
   bindings?: ResourceContent;
   readResource?: NonNullable<PluginUiTestkitHostHandlers['readResource']>;
   sessionHandlers?: Pick<PluginUiTestkitHostHandlers, 'readSession' | 'watchSession'>;
@@ -122,7 +125,10 @@ async function mountGlance(input: Readonly<{
     fixture = await createPluginUiTestkit({
       identity: { instanceId: `channels-glance-${input.view}`, mountNonce: `mount-${mounted.length}` },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
+      surface: input.card === undefined ? renderSurface : defineUiSurface((context) =>
+        createElement(HappierBodyEdgeContext.Provider, { value: true },
+          createElement(WidgetPresentationProvider, { value: input.card }, createElement(ChannelsGlanceSurface, context)),
+        )),
       surfaceContext: createSurfaceContextFixture({
         mount: input.view === 'column'
           ? {
@@ -144,6 +150,11 @@ async function mountGlance(input: Readonly<{
   });
   mounted.push(fixture);
   return fixture;
+}
+
+function widgetRowTestIds(): (string | null)[] {
+  return [...document.querySelectorAll('[data-testid^="channels-widget-row-"]:not([data-testid$=":cell"])')]
+    .map((row) => row.getAttribute('data-testid'));
 }
 
 function viewName(open: PluginUiTestkitOpenSurfaceInput): string {
@@ -249,7 +260,7 @@ describe('the Channels glance activity and loading', () => {
       },
     });
     await vi.waitFor(() => {
-      expect(document.querySelectorAll('[data-testid^="channels-widget-row-"]')).toHaveLength(presented);
+      expect(widgetRowTestIds()).toHaveLength(presented);
       expect(readIds.length).toBeGreaterThan(0);
     });
     const expected = bindings.slice(0, presented).map((row) => row.target.sessionId);
@@ -267,6 +278,52 @@ describe('the Channels glance activity and loading', () => {
     await vi.waitFor(() => {
       expect(document.querySelector('[data-testid="channels-widget-row-0000"]')?.textContent).toContain(reply);
     });
+  });
+
+  it.each([
+    { name: 'compact', size: 'small' as const, width: 280, bodyAllowance: 104, total: 12, rows: [], overflow: true },
+    { name: 'medium with overflow', size: 'medium' as const, width: 360, bodyAllowance: 170, total: 12, rows: ['0000'], overflow: true },
+    { name: 'medium with every row', size: 'medium' as const, width: 360, bodyAllowance: 170, total: 2, rows: ['0000', '0001'], overflow: false },
+    { name: 'medium with a stacked summary', size: 'medium' as const, width: 280, bodyAllowance: 170, total: 2, rows: ['0000'], overflow: true },
+  ])('fits whole rows in the $name card and acquires previews only for those rows', async ({ size, width, bodyAllowance, total, rows, overflow }) => {
+    const bindings = Array.from({ length: total }, (_, index) => {
+      const id = String(index).padStart(4, '0');
+      const row = binding({ id, connectionId: 'dc-bot', label: `Conversation ${id}` });
+      return { ...row, target: { ...row.target, sessionId: `session-${id}` } };
+    });
+    const readIds: string[] = [];
+    const watchedIds: string[] = [];
+    const opened: PluginUiTestkitOpenSurfaceInput[] = [];
+    const surface = await mountGlance({
+      view: 'widget',
+      openSurface: (open) => { opened.push(open); },
+      card: { size, footprint: getWidgetSizeFootprintV1('home', size)!, bodyAllowance, geometry: { width, height: bodyAllowance } },
+      readResource: async ({ resource }) => {
+        const localId = typeof resource === 'string' ? resource : 'localId' in resource ? resource.localId : '';
+        return localId === 'bindings-v1' ? jsonResource({ bindings }, 'b')
+          : jsonResource({ connections: [connection({ id: 'dc-bot', provider: DISCORD, label: 'Happier bot' })] }, 'c');
+      },
+      sessionHandlers: {
+        readSession: ({ sessionId }): SessionStateV1 => {
+          readIds.push(sessionId);
+          return { sessionId, lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
+            workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' },
+            latestActivity: { kind: 'ready', text: 'A reply', createdAt: 1_700_000_000_000 } };
+        },
+        watchSession: ({ sessionId }) => { watchedIds.push(sessionId); },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channels-widget-summary"]')?.textContent).toContain(String(total));
+      expect(widgetRowTestIds()).toEqual(rows.map((id) => `channels-widget-row-${id}`));
+      expect(readIds).toEqual(rows.map((id) => `session-${id}`));
+      expect(watchedIds).toEqual(readIds);
+    });
+    expect(document.querySelector('[data-testid="channels-widget-overflow"]') !== null).toBe(overflow);
+    if (overflow) {
+      await surface.press(await surface.getByRole('button', { name: 'Show all conversations' }));
+      expect(opened.map((open) => [viewName(open), open.subPath ?? ''])).toEqual([['conversations', '']]);
+    }
   });
 
   it('acquires activity only for mounted column rows and acquires newly presented rows on scroll', async () => {
@@ -415,13 +472,21 @@ describe('the Channels glance activity and loading', () => {
     expect(document.querySelector('[data-testid="channels-widget-loading"]')).toBeNull();
   });
 
+  it('leads Home’s card with how many conversations are linked and, in tone, the bot that needs you (Home widgets r5)', async () => {
+    const widget = await mountGlance({ view: 'widget', openSurface: () => undefined });
+    await vi.waitFor(async () => { await widget.getByText('Leeroy Brun · Ops on-call'); });
+    const summary = document.querySelector<HTMLElement>('[data-testid="channels-widget-summary"]');
+    expect(summary?.textContent).toContain('5');
+    expect(summary?.textContent).toContain('conversations linked');
+    expect(summary?.textContent).toContain('Connection needs attention');
+  });
+
   it('puts a bot that needs you first, then paused conversations, then the rest, four rows in all', async () => {
     const opened: PluginUiTestkitOpenSurfaceInput[] = [];
     const widget = await mountGlance({ view: 'widget', openSurface: (open) => { opened.push(open); } });
 
     await vi.waitFor(async () => { await widget.getByText('Leeroy Brun · Ops on-call'); });
-    const rows = [...document.querySelectorAll<HTMLElement>('[data-testid^="channels-widget-row-"]')]
-      .map((row) => row.getAttribute('data-testid'));
+    const rows = widgetRowTestIds();
     // One row for the Telegram cause (both of its conversations), then #support
     // paused for review, then the rest by name until four rows.
     expect(rows).toEqual([
@@ -430,7 +495,9 @@ describe('the Channels glance activity and loading', () => {
       'channels-widget-row-dev',
       'channels-widget-row-release',
     ]);
-    await expect(widget.getByText('Connection needs attention')).resolves.toBeDefined();
+    // The cause row says its state; the card's summary says it once more above, as its one sentence.
+    expect(document.querySelector('[data-testid="channels-widget-row-cause:provider:com.example.telegram"]')?.textContent)
+      .toContain('Connection needs attention');
 
     const support = document.querySelector<HTMLElement>('[data-testid="channels-widget-row-support"]');
     await act(async () => { support?.click(); });

@@ -1674,6 +1674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.widget.noBotsAnyProvider": "Connecta un bot per parlar amb les teves sessions des d’un xat, una bústia, un canal o una incidència.",
   "plugins.channels.widget.noConversations": "Vincula una conversa a una sessió.",
   "plugins.channels.widget.paused": "En pausa · {provider}",
+  "plugins.channels.widget.summaryMany": "converses enllaçades",
+  "plugins.channels.widget.summaryOne": "conversa enllaçada",
   "plugins.channels.widget.title": "Canals",
   "plugins.database.access.agents": "Accés dels agents",
   "plugins.database.access.agentsAsk": "Els agents poden llegir i demanen permís abans d’escriure.",
