@@ -14,7 +14,8 @@ import { readManagedBootstrapCredential, ManagedMachineControllerError } from '@
 import { createAsyncGeneratorFromEventProducer } from '@happier-dev/cli-common/systemTasks';
 import { runManagedMachineEnrollment, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
-import { listSavedSecretResourceMaterialsForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { listSavedSecretResourceMaterialsForAccountInTx, readOwnedHomeCloudCredentialSecretValuesInTx }
+    from '@/app/account/savedSecrets/savedSecretResourceService';
 import { acquireHostedQualifiedCredential } from '@/app/account/connectedAccounts/hostedQualifiedConnectedAccount';
 import { reportManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, type StoredManagedMachine, projectManagedMachine, readManagedAdmissionState,
@@ -62,6 +63,8 @@ export async function admitHostedManagedSsh(input: Readonly<{
     const credential = await acquireHostedQualifiedCredential({
         ownerAccountId: requester, ref: selection.account, jobId: input.requestId,
         refreshOwnerId: `hosted-growth:${input.requestId}`, signal: input.signal,
+        readReferencedSecrets: references => inReadSnapshot(tx =>
+            readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId: requester, references }), { signal: input.signal }),
         async materialize({ authenticationModeId, credentialValues }) {
             if (authenticationModeId === 'token' && credentialValues.token) {
                 return credentialValues.token;
