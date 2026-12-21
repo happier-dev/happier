@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { listActionSpecs } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { resolveMachineRpcRoutePolicy } from '../machines/peer/mediation/rpc/routePolicyV1.js';
 
 const ids = ['machines.processes.list', 'machines.processes.get', 'machines.processes.check',
@@ -43,6 +44,20 @@ describe('Machine Processes Action contract', () => {
     };
     expect(spec.outputSchema.parse(result)).toEqual(result);
     expect(spec.outputSchema.safeParse({ ...result, owners: [] }).success).toBe(false);
+  });
+
+  it('routes named MCP reads to the Machine when a Session filters the result', () => {
+    const machineId = 'machine-a';
+    const sessionId = 'session-b';
+    const context = { surface: 'mcp' } as const;
+    for (const view of ['tree', 'session-summary'] as const) {
+      expect(resolveExternalActionTargetFromInputV1('machines.processes.list', {
+        machineId, sessionId, view,
+      }, context)).toEqual({ kind: 'machine', machineId });
+    }
+    expect(resolveExternalActionTargetFromInputV1('machines.processes.list', {
+      sessionId, view: 'tree',
+    }, context)).toBeUndefined();
   });
 
   it('defaults stop, kill and cleanup to Ask first and respects each Action’s own waiver', () => {

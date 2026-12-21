@@ -3,7 +3,7 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_
 import { API_TOKEN_DISCOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
-import { readActionMachineSelectorIdsV1, readActionSessionSelectorIdsV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
+import { readActionMachineSelectorIdsV1, readExternalActionSessionSelectionV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { MANAGED_MACHINE_ACTION_IDS_V1, ManagedMachineActionInputSchemasV1, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
@@ -99,16 +99,6 @@ export function resolveSelectedExternalActionMachineTarget(input: Readonly<{
   return resolveExternalActionMachineTarget({ ...input, rawInput: parsed.data });
 }
 
-function isTitleOnlySessionOpen(
-  actionId: ActionId,
-  input: Readonly<Record<string, unknown>>,
-  sessionSelectorIds: readonly string[],
-): boolean {
-  return actionId === 'session.open'
-    && sessionSelectorIds.length === 0
-    && readNonEmptyString(input.sessionTitle) !== null;
-}
-
 function targetNotLocal(phase: 'target_machine_selection' | 'target_machine_locality' | 'target_session_selection'): ActionExecuteResult {
   return { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase } };
 }
@@ -186,13 +176,13 @@ export function reconcileExternalActionTarget(input: Readonly<{
     }
   }
 
-  const sessionSelectorIds = readActionSessionSelectorIdsV1(input.actionId, parsedInput);
-  const distinctSessionSelectorIds = [...new Set(sessionSelectorIds)];
-  if (distinctSessionSelectorIds.length > 1) {
+  const sessionSelection = readExternalActionSessionSelectionV1(input.actionId, parsedInput);
+  if (sessionSelection.kind === 'conflict') {
     return { kind: 'rejected', execution: targetNotLocal('target_session_selection') };
   }
 
-  if (isTitleOnlySessionOpen(input.actionId, parsedInput, sessionSelectorIds)) {
+  const selectedTarget = sessionSelection.kind === 'exact' ? sessionSelection.target : undefined;
+  if (input.actionId === 'session.open' && !selectedTarget && readNonEmptyString(parsedInput.sessionTitle) !== null) {
     return { kind: 'rejected', execution: targetRequired() };
   }
 
@@ -212,15 +202,16 @@ export function reconcileExternalActionTarget(input: Readonly<{
   // the eventual Action. The target resolver still checks requester access.
   const isContextualDiscovery = executionPlacement === 'account'
     && API_TOKEN_DISCOVERY_ACTION_IDS_V1.some(id => id === input.actionId);
-  const sessionSelectorId = distinctSessionSelectorIds[0] ?? null;
+
   // Fluent History names an exact Session. The Machine-placed reader also
   // supports explicit Machine reads, so bind only an explicit Session route.
-  const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && sessionSelectorId !== null;
+  const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && selectedTarget !== undefined;
   // Pending reset controls are Account-placed but their native proof binds the exact Session.
-  const isExactPendingResetStart = spec.originalExecution?.nativePurpose === 'pending_reset_start' && sessionSelectorId !== null;
+  const isExactPendingResetStart = spec.originalExecution?.nativePurpose === 'pending_reset_start' && selectedTarget !== undefined;
   const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
-    || isExactTranscriptRead || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.');
-  const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !sessionSelectorId;
+    || isExactTranscriptRead || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.')
+    || (sessionSelection.kind === 'exact' && sessionSelection.bindsEnvelopeSession);
+  const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !selectedTarget;
   const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId
     ? { kind: 'session' as const, sessionId: input.selectedSessionId }
     : input.target;
@@ -236,10 +227,10 @@ export function reconcileExternalActionTarget(input: Readonly<{
     if (!canDeriveSessionTarget && !bindsEnvelopeSession) {
       return { kind: 'rejected', execution: targetRequired() };
     }
-    if (!bindsEnvelopeSession && !sessionSelectorId && !sessionPlacementFromTarget) {
+    if (!bindsEnvelopeSession && !selectedTarget && !sessionPlacementFromTarget) {
       return { kind: 'rejected', execution: targetRequired() };
     }
-    if (sessionSelectorId && sessionSelectorId !== target.sessionId
+    if (selectedTarget && selectedTarget.sessionId !== target.sessionId
       || input.selectedSessionId && input.selectedSessionId !== target.sessionId) {
       return { kind: 'rejected', execution: targetNotLocal('target_session_selection') };
     }
@@ -252,13 +243,13 @@ export function reconcileExternalActionTarget(input: Readonly<{
     };
   }
 
-  if (canDeriveSessionTarget && sessionSelectorId) {
+  if (canDeriveSessionTarget && selectedTarget) {
     // A local-machine target is compatible only after the canonical Session
     // resolver proves this same daemon still owns the selected Session.
     return {
       kind: 'ready',
-      target: { kind: 'session', sessionId: sessionSelectorId },
-      context: { defaultSessionId: sessionSelectorId },
+      target: selectedTarget,
+      context: { defaultSessionId: selectedTarget.sessionId },
       executionRunRequiresMachineTarget: false,
     };
   }
