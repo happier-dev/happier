@@ -514,6 +514,7 @@ export class AgentStateRequestStore {
         kind?: string;
         source?: string;
         reason?: string;
+        replaceExistingCompletion?: boolean;
     }>): Promise<void> {
         let recordedCompletion = false;
         return Promise.resolve(this.session.updateAgentState(
@@ -524,12 +525,20 @@ export class AgentStateRequestStore {
                     return currentState;
                 }
                 const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
+                const previousCompleted = completedRequests[params.requestId];
+                const now = Date.now();
                 const entry = Object.create(null) as AgentStateCompletedEntry & { source?: string; reason?: string };
                 entry.tool = params.toolName;
                 entry.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
                 entry.arguments = params.toolInput;
-                entry.createdAt = typeof params.createdAt === 'number' ? params.createdAt : Date.now();
-                entry.completedAt = Date.now();
+                entry.createdAt = typeof params.createdAt === 'number'
+                    ? params.createdAt
+                    : (params.replaceExistingCompletion && typeof previousCompleted?.createdAt === 'number'
+                        ? previousCompleted.createdAt
+                        : now);
+                entry.completedAt = params.replaceExistingCompletion && typeof previousCompleted?.completedAt === 'number'
+                    ? Math.max(now, previousCompleted.completedAt)
+                    : now;
                 entry.status = params.status as AgentStateCompletedEntry['status'];
                 if (typeof params.decision === 'string') entry.decision = params.decision as AgentStateCompletedEntry['decision'];
                 if (typeof params.source === 'string') entry.source = params.source;
@@ -552,7 +561,10 @@ export class AgentStateRequestStore {
                 recordedCompletion = true;
                 return { ...currentState, completedRequests } satisfies AgentState;
             },
-            { retainPermissionCompletionsOnFailure: true },
+            {
+                retainPermissionCompletionsOnFailure: true,
+                ...(params.replaceExistingCompletion ? { replacePermissionCompletionsOnFailure: true } : {}),
+            },
         )).then(() => {
             if (recordedCompletion) {
                 this.markPermissionRequestCompletedBestEffort(params.requestId);

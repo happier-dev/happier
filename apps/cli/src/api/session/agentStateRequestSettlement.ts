@@ -20,6 +20,7 @@ export const AgentStateRequestSettlementSchema = lazySchema(() => z.object({
         completed: completedRequestSchema,
         removeRequest: z.boolean(),
         requestAbsent: z.literal(true).optional(),
+        replaceExistingCompletion: z.literal(true).optional(),
     }).strict()),
 }).strict());
 
@@ -29,7 +30,7 @@ export type AgentStateRequestSettlement = z.infer<typeof AgentStateRequestSettle
 export function buildAgentStateRequestSettlement(
     current: AgentState,
     updated: AgentState,
-    options?: Readonly<{ automaticHistory?: boolean }>,
+    options?: Readonly<{ automaticHistory?: boolean; replaceExistingCompletion?: boolean }>,
 ): AgentStateRequestSettlement {
     return AgentStateRequestSettlementSchema.parse({
         v: 1,
@@ -38,6 +39,7 @@ export function buildAgentStateRequestSettlement(
                 requestId, completed,
                 removeRequest: updated.requests?.[requestId] === undefined,
                 ...(options?.automaticHistory ? { requestAbsent: true } : {}),
+                ...(options?.replaceExistingCompletion ? { replaceExistingCompletion: true } : {}),
             }]
         )),
     });
@@ -54,7 +56,7 @@ export function applyAgentStateRequestSettlement(current: AgentState, settlement
         if (hasPermissionResponseClaimV1(request)) continue;
         if (request && !isSameAgentStateRequestOccurrence(request, entry.completed)) continue;
         const previousCompletion = completedRequests[entry.requestId];
-        if (request === undefined && previousCompletion !== undefined) continue;
+        if (request === undefined && previousCompletion !== undefined && !entry.replaceExistingCompletion) continue;
         if (previousCompletion && previousCompletion.createdAt > entry.completed.createdAt) continue;
         if (previousCompletion && previousCompletion.completedAt > entry.completed.completedAt) continue;
         if (deepEqual(previousCompletion, entry.completed)) continue;

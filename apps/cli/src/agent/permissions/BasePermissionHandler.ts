@@ -201,6 +201,26 @@ export abstract class BasePermissionHandler {
         }
     }
 
+    private reseedAllowedToolsExcludingRequest(
+        excludedRequestId: string,
+        fallbackTool: Readonly<{ toolName: string; input: unknown }>,
+    ): void {
+        try {
+            const snapshot = this.session.getAgentStateSnapshot?.() ?? null;
+            const completed = snapshot?.completedRequests;
+            if (!completed) {
+                this.allowedToolIdentifiers.delete(makeToolIdentifier(fallbackTool.toolName, fallbackTool.input));
+                return;
+            }
+            this.allowedToolIdentifiers.clear();
+            const filtered = cloneStringKeyedRecordToNullProto<AgentStateCompletedRequestsRecord[string]>(completed);
+            delete filtered[excludedRequestId];
+            seedAllowlistFromCompletedRequests(this.allowedToolIdentifiers, filtered);
+        } catch (error) {
+            logger.debug(`${this.getLogPrefix()} Failed to reseed allowlist from agentState`, error);
+        }
+    }
+
     private buildPermissionResult(response: PermissionResponse): PermissionResult {
         if (response.approved) {
             const wantsExecpolicyAmendment =
@@ -484,6 +504,27 @@ export abstract class BasePermissionHandler {
 
     consumeExplicitUserDecision(requestId: string): boolean {
         return this.explicitlyDecidedRequestIds.delete(requestId);
+    }
+
+    recordCompletedDenial(
+        toolCallId: string,
+        toolName: string,
+        input: unknown,
+        reason?: string,
+    ): void {
+        if (this.isPermissionRequestClaimed(toolCallId)) return;
+        this.explicitlyDecidedRequestIds.delete(toolCallId);
+        this.requestCoordinator.invalidateCachedDecision(toolCallId);
+        this.reseedAllowedToolsExcludingRequest(toolCallId, { toolName, input });
+        void this.requestStore.recordCompletedRequest({
+            requestId: toolCallId,
+            toolName,
+            toolInput: input,
+            status: 'denied',
+            decision: 'denied',
+            replaceExistingCompletion: true,
+            ...(typeof reason === 'string' && reason.length > 0 ? { reason } : {}),
+        });
     }
 
     protected recordAutoDecision(

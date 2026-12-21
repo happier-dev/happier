@@ -24,6 +24,22 @@ describe('exact AgentState request settlement', () => {
             decided: authoritative, automatic: completed,
         });
     });
+
+    it('replaces an earlier completion when replaceExistingCompletion is explicitly requested and timestamps advance', () => {
+        const request = { tool: 'Edit', arguments: { path: '/tmp/a.txt' }, createdAt: 10 };
+        const earlierApproval = { ...request, completedAt: 20, status: 'approved' as const, decision: 'approved_for_session' as const };
+        const denialOverride = { ...request, completedAt: 20, status: 'denied' as const, decision: 'denied' as const };
+        const intent = buildAgentStateRequestSettlement(
+            { completedRequests: { overridden: earlierApproval } },
+            { completedRequests: { overridden: denialOverride } },
+            { automaticHistory: true, replaceExistingCompletion: true },
+        );
+        expect(applyAgentStateRequestSettlement({ completedRequests: { overridden: earlierApproval } }, intent).completedRequests)
+            .toEqual({ overridden: denialOverride });
+        // Still does not clobber a newly published live request with the same id.
+        const liveCurrent: AgentState = { requests: { overridden: { ...request, createdAt: 30 } } };
+        expect(applyAgentStateRequestSettlement(liveCurrent, intent)).toEqual(liveCurrent);
+    });
     const foreground = { tool: 'Write', arguments: { path: 'foreground' }, createdAt: 10 };
     const background = { tool: 'Write', arguments: { path: 'background' }, createdAt: 11 };
     const original: AgentState = { requests: { foreground, background } };

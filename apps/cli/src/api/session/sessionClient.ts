@@ -5920,7 +5920,10 @@ export class ApiSessionClient extends EventEmitter {
                     toolCallClosedAtMs: this.completedRequestToolCallClosedAtMs,
                 });
                 if (options?.retainPermissionCompletionsOnFailure) {
-                    captured = buildAgentStateRequestSettlement(state, updated, { automaticHistory: true });
+                    captured = buildAgentStateRequestSettlement(state, updated, {
+                        automaticHistory: true,
+                        ...(options.replacePermissionCompletionsOnFailure ? { replaceExistingCompletion: true } : {}),
+                    });
                 }
                 return updated;
             };

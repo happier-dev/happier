@@ -435,6 +435,12 @@ export class PermissionRequestCoordinator<TResult> {
         }
     }
 
+    invalidateCachedDecision(requestId: string): void {
+        if (this.cachedDecisions.delete(requestId)) {
+            this.invalidatedDecisionRequestIds.add(requestId);
+        }
+    }
+
     cancelRequest(requestId: string, reason: string): void {
         if (this.cachedDecisions.delete(requestId)) {
             this.invalidatedDecisionRequestIds.add(requestId);

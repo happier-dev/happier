@@ -16643,6 +16643,54 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         });
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
+        // During an externally active execution (!turnInFlight), an unconfirmed steer closes steering
+        // for the remainder of that external turn until idle, then a subsequent external busy turn reopens it.
+        client.sessionPromptAsync.mockImplementationOnce(async (opts) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          throw new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout');
+        });
+        await expect(runtime.steerPrompt('external uncertain steer')).rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+        expect(runtime.canSteerPrompt()).toBe(false);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // An in-flight external steer that fails unconfirmed AFTER a new Happier turn starts directly
+        // via sendPromptWithMeta (without beginTurn) must NOT poison steering on the new Happier turn.
+        let rejectExternalInFlightSteer!: (error: Error) => void;
+        client.sessionPromptAsync.mockImplementationOnce((opts) => new Promise((_resolve, reject) => {
+          opts?.beforePostCheck?.();
+          opts?.onBeforePost?.();
+          rejectExternalInFlightSteer = reject;
+        }));
+        const externalInFlightSteerPromise = runtime.steerPrompt('external steer racing new turn');
+        await expect.poll(() => typeof rejectExternalInFlightSteer).toBe('function');
+
+        const promptCallsBeforeDirectTurn = client.sessionPromptAsync.mock.calls.length;
+        const directTurnPromptPromise = (runtime as unknown as {
+          sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+        }).sendPromptWithMeta({ text: 'direct happier turn', localId: 'local-direct-turn-u1' });
+        void directTurnPromptPromise.catch(() => undefined);
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(promptCallsBeforeDirectTurn + 1);
+        expect(runtime.canSteerPrompt()).toBe(true);
+        rejectExternalInFlightSteer(new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 408 Request Timeout'));
+        await expect(externalInFlightSteerPromise).rejects.toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+        expect(runtime.canSteerPrompt()).toBe(true);
+        await runtime.cancel();
+        await directTurnPromptPromise.catch(() => undefined);
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
         // Next, arm an external parent blocker backoff (250ms -> attempt 1) and verify starting a new
         // Happier turn via sendPromptWithMeta clears the stale timer and resets backoff to 250ms.
         const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
@@ -16658,12 +16706,13 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           });
           await expect.poll(() => setTimeoutSpy.mock.calls.some(([, ms]) => ms === 250)).toBe(true);
 
+          const promptCallsBeforeNewTurn = client.sessionPromptAsync.mock.calls.length;
           runtime.beginTurn();
           promptPromise = (runtime as unknown as {
             sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
           }).sendPromptWithMeta({ text: 'new turn', localId: 'local-reset-backoff-u1' });
           void promptPromise.catch(() => undefined);
-          await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+          await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(promptCallsBeforeNewTurn + 1);
 
           setTimeoutSpy.mockClear();
           client.permissionReply.mockRejectedValueOnce(new Error('new turn fail'));
@@ -16781,6 +16830,8 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         ]);
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(3);
         expect(client.permissionReply).toHaveBeenNthCalledWith(3, { requestId: 'perm_allow_auto', reply: 'reject' });
+        await expect.poll(() => agentState.completedRequests?.['perm_allow_auto']?.status).toBe('denied');
+        expect(agentState.completedRequests?.['perm_allow_auto']?.decision).toBe('denied');
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
         // 3a. An explicit user approval on a non-allowlisted tool (`edit`) whose first permissionReply
@@ -16818,8 +16869,9 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_explicit_keep');
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
-        // 3b. If the user tightens the session to `read-only` while an earlier explicit approval has not
-        //     yet reached OpenCode, recovery honors the stricter current mode and sends `reject`.
+        // 3b. If the user tightens the session to `read-only` while an earlier explicit `approved_for_session`
+        //     approval has not yet reached OpenCode, recovery honors the stricter current mode, sends `reject`,
+        //     records `denied` in completed history, and revokes the in-memory session allowlist & cached decision.
         let releaseExplicitTightenList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
         client.permissionReply
           .mockResolvedValueOnce(false)
@@ -16836,7 +16888,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         });
         await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_explicit_tighten');
         const handleToolCallCountBeforeTightenRetry = handleToolCallSpy.mock.calls.length;
-        await respondToPermission({ id: 'perm_explicit_tighten', approved: true, decision: 'approved' });
+        await respondToPermission({ id: 'perm_explicit_tighten', approved: true, decision: 'approved_for_session' });
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(6);
         await expect.poll(() => typeof releaseExplicitTightenList).toBe('function');
         expect(client.permissionReply).toHaveBeenNthCalledWith(6, { requestId: 'perm_explicit_tighten', reply: 'once' });
@@ -16849,11 +16901,14 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(7);
         expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_explicit_tighten', reply: 'reject' });
         expect(handleToolCallSpy.mock.calls.length).toBe(handleToolCallCountBeforeTightenRetry);
+        await expect.poll(() => agentState.completedRequests?.['perm_explicit_tighten']?.status).toBe('denied');
+        expect(agentState.completedRequests?.['perm_explicit_tighten']?.decision).toBe('denied');
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
-        // 4. A pending request auto-approved by switching mode to `yolo` must NOT bypass revalidation via
-        //    coordinator cachedDecisions if delivery fails and mode returns to `default` before retry:
-        //    retry must re-publish the prompt to the user in `default` mode instead of replaying `once`.
+        // 4. Switching back to `default` must NOT auto-approve a subsequent `edit` request via the revoked
+        //    `approved_for_session` allowlist; and a pending request auto-approved by switching mode to `yolo`
+        //    must NOT bypass revalidation via coordinator cachedDecisions if delivery fails and mode returns
+        //    to `default` before retry.
         currentPermissionMode = 'default';
         permissionHandler.setPermissionMode('default');
         let releaseModeSwitchList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
@@ -16867,7 +16922,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           directory: '/tmp',
           payload: {
             type: 'permission.asked',
-            properties: { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/b.txt'], always: [], metadata: {} },
+            properties: { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
           },
         });
         await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_mode_switch_reval');
@@ -16883,7 +16938,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         currentPermissionMode = 'default';
         permissionHandler.setPermissionMode('default');
         releaseModeSwitchList!([
-          { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/b.txt'], always: [], metadata: {} },
+          { id: 'perm_mode_switch_reval', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
         ]);
         await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_mode_switch_reval');
         expect(client.permissionReply.mock.calls.length).toBe(8);

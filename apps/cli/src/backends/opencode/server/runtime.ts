@@ -484,6 +484,7 @@ export function createOpenCodeServerRuntime(params: {
   const deferredPreSteerTerminalAssistantInfos = new Map<string, Record<string, unknown>>();
   let turnSteerAwaitingResponse = false;
   let turnSteerOutcomeUncertain = false;
+  let uncertainExternalSteerTurnToken: object | null = null;
   let latestSteerHadCallerMessageId = false;
   let steerSubmissionInFlightCount = 0;
   let steerSubmissionPendingSinceMs: number | null = null;
@@ -625,8 +626,19 @@ export function createOpenCodeServerRuntime(params: {
     requestReplyRecoveryTimer.unref?.();
   };
 
+  type ApprovedPermissionRequestMeta = Readonly<{
+    requestId: string;
+    toolName: string;
+    toolInput: unknown;
+  }>;
+  type PendingPermissionReply = Readonly<{
+    reply: 'once' | 'reject';
+    approvedRequestMeta?: ApprovedPermissionRequestMeta;
+    denialOverrideReason?: string;
+  }>;
   let pendingQuestionRepliesByKey: Map<string, PendingQuestionReply> | null = null;
-  let pendingPermissionRepliesByKey: Map<string, 'once' | 'reject'> | null = null;
+  let pendingPermissionRepliesByKey: Map<string, PendingPermissionReply> | null = null;
+  let approvedPermissionRequestMetaByKey: Map<string, ApprovedPermissionRequestMeta> | null = null;
   let userMessageIdLastTimestampMs = 0;
   let userMessageIdCounter = 0;
   const observedRemoteTextMessageIds = new Set<string>();
@@ -1510,6 +1522,7 @@ export function createOpenCodeServerRuntime(params: {
     && !compactionInProgress
     && !activeManualCompaction
     && !turnPendingSteeredPromptTexts.some((entry) => entry.state === 'uncertain')
+    && (uncertainExternalSteerTurnToken === null || uncertainExternalSteerTurnToken !== currentTurnInstanceToken)
     && turnAwaitingUserResponseCount === 0
     && (inFlightPermissionIds?.size ?? 0) === 0
     && (inFlightQuestionIds?.size ?? 0) === 0
@@ -1703,6 +1716,7 @@ export function createOpenCodeServerRuntime(params: {
     turnControlPlanePollEpoch += 1;
     if (!providerObservedBusy) {
       currentTurnInstanceToken = null;
+      uncertainExternalSteerTurnToken = null;
     }
     latestSteeredUserMessageId = null;
     turnAssistantMessageIds.clear();
@@ -1762,6 +1776,7 @@ export function createOpenCodeServerRuntime(params: {
     }
     pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey);
     pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey);
+    approvedPermissionRequestMetaByKey = retainActiveNativeChildEntries(approvedPermissionRequestMetaByKey);
     activeLifecycleMarkerId = null;
   };
 
@@ -2014,6 +2029,7 @@ export function createOpenCodeServerRuntime(params: {
           providerObservedBusy = false;
           if (!turnInFlight) {
             currentTurnInstanceToken = null;
+            uncertainExternalSteerTurnToken = null;
           }
           syncInFlightSteerState();
         }
@@ -2564,6 +2580,7 @@ export function createOpenCodeServerRuntime(params: {
     providerObservedBusy = false;
     if (!turnInFlight) {
       currentTurnInstanceToken = null;
+      uncertainExternalSteerTurnToken = null;
     }
     idleSignalSeen = true;
     idleSignalSeenViaControlPlane = true;
@@ -2840,6 +2857,7 @@ export function createOpenCodeServerRuntime(params: {
       }
     };
     pruneChildPrefix(pendingPermissionRepliesByKey);
+    pruneChildPrefix(approvedPermissionRequestMetaByKey);
     pruneChildPrefix(pendingQuestionRepliesByKey);
     pruneChildPrefix(inFlightChildPermissionReplyKeys);
     pruneChildPrefix(inFlightChildQuestionReplyKeys);
@@ -4518,13 +4536,15 @@ export function createOpenCodeServerRuntime(params: {
     const child = sidechainIdByRemoteSessionId.get(req.sessionID);
     const permissionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
     const replyKey = `${req.sessionID}\u0000${req.id}`;
-    const pendingRepliesForOwningTurn = pendingPermissionRepliesByKey ?? new Map<string, 'once' | 'reject'>();
+    const pendingRepliesForOwningTurn = pendingPermissionRepliesByKey ?? new Map<string, PendingPermissionReply>();
     pendingPermissionRepliesByKey = pendingRepliesForOwningTurn;
-    const setPendingPermissionReply = (reply: 'once' | 'reject'): void => {
-      pendingRepliesForOwningTurn.set(replyKey, reply);
+    const approvedMetaForOwningTurn = approvedPermissionRequestMetaByKey ?? new Map<string, ApprovedPermissionRequestMeta>();
+    approvedPermissionRequestMetaByKey = approvedMetaForOwningTurn;
+    const setPendingPermissionReply = (entry: PendingPermissionReply): void => {
+      pendingRepliesForOwningTurn.set(replyKey, entry);
       if (child && permissionIsStillCurrent()) {
-        pendingPermissionRepliesByKey ??= new Map<string, 'once' | 'reject'>();
-        pendingPermissionRepliesByKey.set(replyKey, reply);
+        pendingPermissionRepliesByKey ??= new Map<string, PendingPermissionReply>();
+        pendingPermissionRepliesByKey.set(replyKey, entry);
       }
     };
     const clearPendingPermissionReply = (): void => {
@@ -4533,17 +4553,42 @@ export function createOpenCodeServerRuntime(params: {
         pendingPermissionRepliesByKey?.delete(replyKey);
       }
     };
+    const setApprovedPermissionRequestMeta = (meta: ApprovedPermissionRequestMeta): void => {
+      approvedMetaForOwningTurn.set(replyKey, meta);
+      if (child && permissionIsStillCurrent()) {
+        approvedPermissionRequestMetaByKey ??= new Map<string, ApprovedPermissionRequestMeta>();
+        approvedPermissionRequestMetaByKey.set(replyKey, meta);
+      }
+    };
+    const clearApprovedPermissionRequestMeta = (): void => {
+      approvedMetaForOwningTurn.delete(replyKey);
+      if (child) {
+        approvedPermissionRequestMetaByKey?.delete(replyKey);
+      }
+    };
+    const getApprovedPermissionRequestMeta = (): ApprovedPermissionRequestMeta | undefined => (
+      approvedMetaForOwningTurn.get(replyKey) ?? (child ? approvedPermissionRequestMetaByKey?.get(replyKey) : undefined)
+    );
     const sendRecordedPermissionReply = async (
       clientToUse: OpenCodeServerRuntimeClient,
-      reply: 'once' | 'reject',
+      entry: PendingPermissionReply,
     ): Promise<void> => {
-      setPendingPermissionReply(reply);
+      setPendingPermissionReply(entry);
       assertProviderRequestReplyAcknowledged(
-        await clientToUse.permissionReply({ requestId: req.id, reply }),
+        await clientToUse.permissionReply({ requestId: req.id, reply: entry.reply }),
         'permissionReply',
         req.id,
       );
       clearPendingPermissionReply();
+      clearApprovedPermissionRequestMeta();
+      if (entry.reply === 'reject' && entry.approvedRequestMeta && entry.denialOverrideReason) {
+        params.permissionHandler.recordCompletedDenial?.(
+          entry.approvedRequestMeta.requestId,
+          entry.approvedRequestMeta.toolName,
+          entry.approvedRequestMeta.toolInput,
+          entry.denialOverrideReason,
+        );
+      }
     };
     const isParentRequest = req.sessionID === sessionId;
     const requestParentEpoch = parentRequestEpoch;
@@ -4561,10 +4606,16 @@ export function createOpenCodeServerRuntime(params: {
       const c = await ensureClient();
       if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
       const currentMode = params.getPermissionMode?.() ?? 'default';
-      const effectiveReply = existingReply === 'once' && (currentMode === 'read-only' || currentMode === 'plan')
-        ? 'reject'
+      const effectiveEntry: PendingPermissionReply = (
+        existingReply.reply === 'once' && (currentMode === 'read-only' || currentMode === 'plan')
+      )
+        ? {
+          reply: 'reject',
+          ...(existingReply.approvedRequestMeta ? { approvedRequestMeta: existingReply.approvedRequestMeta } : {}),
+          denialOverrideReason: `Rejected because permission mode switched to ${currentMode}`,
+        }
         : existingReply;
-      await sendRecordedPermissionReply(c, effectiveReply);
+      await sendRecordedPermissionReply(c, effectiveEntry);
       return;
     }
     if (isParentRequest) {
@@ -4578,7 +4629,14 @@ export function createOpenCodeServerRuntime(params: {
     const mode = params.getPermissionMode?.() ?? 'default';
     // Mirror Happier permission mode semantics for provider-native permission prompts.
     if (mode === 'read-only' || mode === 'plan') {
-      await sendRecordedPermissionReply(c, 'reject');
+      const priorApprovedMeta = getApprovedPermissionRequestMeta();
+      await sendRecordedPermissionReply(c, {
+        reply: 'reject',
+        ...(priorApprovedMeta ? {
+          approvedRequestMeta: priorApprovedMeta,
+          denialOverrideReason: `Rejected because permission mode switched to ${mode}`,
+        } : {}),
+      });
       return;
     }
     if (mode === 'yolo' || mode === 'acceptEdits' || mode === 'bypassPermissions') {
@@ -4590,15 +4648,20 @@ export function createOpenCodeServerRuntime(params: {
         'permissionReply',
         req.id,
       );
+      clearApprovedPermissionRequestMeta();
       return;
     }
 
     let decision: Awaited<ReturnType<typeof params.permissionHandler.handleToolCall>>;
-    let resolvedLocalRequestId: string | null = null;
+    let resolvedRequestMeta: ApprovedPermissionRequestMeta | null = null;
     try {
       const resolved = await resolvePermissionAskedToolBridge(req);
       if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
-      resolvedLocalRequestId = resolved.localRequestId;
+      resolvedRequestMeta = {
+        requestId: resolved.localRequestId,
+        toolName: resolved.toolName,
+        toolInput: resolved.toolInput,
+      };
       if (isParentRequest) {
         turnAwaitingUserResponseCount += 1;
         syncInFlightSteerState();
@@ -4617,7 +4680,7 @@ export function createOpenCodeServerRuntime(params: {
       }
     } catch (error) {
       if (!permissionIsStillCurrent()) return;
-      setPendingPermissionReply('reject');
+      setPendingPermissionReply({ reply: 'reject' });
       logger.debug('[OpenCodeServer] permission handler threw; rejecting permission request (fail-closed)', {
         requestId: req.id,
         permission: req.permission,
@@ -4634,6 +4697,7 @@ export function createOpenCodeServerRuntime(params: {
           req.id,
         );
         clearPendingPermissionReply();
+        clearApprovedPermissionRequestMeta();
       } catch (replyError) {
         logger.debug('[OpenCodeServer] failed to reject permission request after handler error (non-fatal)', {
           requestId: req.id,
@@ -4644,9 +4708,9 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
-    const decisionWasExplicit = resolvedLocalRequestId !== null
+    const decisionWasExplicit = resolvedRequestMeta !== null
       && typeof params.permissionHandler.consumeExplicitUserDecision === 'function'
-      ? params.permissionHandler.consumeExplicitUserDecision(resolvedLocalRequestId)
+      ? params.permissionHandler.consumeExplicitUserDecision(resolvedRequestMeta.requestId)
       : true;
     if (!permissionIsStillCurrent()) return;
 
@@ -4655,9 +4719,16 @@ export function createOpenCodeServerRuntime(params: {
       || decision.decision === 'approved'
       || decision.decision === 'approved_execpolicy_amendment'
     ) {
+      if (resolvedRequestMeta) {
+        setApprovedPermissionRequestMeta(resolvedRequestMeta);
+      }
       const currentMode = params.getPermissionMode?.() ?? 'default';
       if (currentMode === 'read-only' || currentMode === 'plan') {
-        await sendRecordedPermissionReply(c, 'reject');
+        await sendRecordedPermissionReply(c, {
+          reply: 'reject',
+          ...(resolvedRequestMeta ? { approvedRequestMeta: resolvedRequestMeta } : {}),
+          denialOverrideReason: `Rejected because permission mode switched to ${currentMode}`,
+        });
         return;
       }
       // Happier owns "always allow" persistence and scope. Always reply "once" to OpenCode so
@@ -4665,17 +4736,21 @@ export function createOpenCodeServerRuntime(params: {
       // Only cache explicit user approvals on this exact request; policy/allowlist/mode-derived
       // automatic approvals must revalidate against the current permission mode on retry.
       if (decisionWasExplicit) {
-        await sendRecordedPermissionReply(c, 'once');
+        await sendRecordedPermissionReply(c, {
+          reply: 'once',
+          ...(resolvedRequestMeta ? { approvedRequestMeta: resolvedRequestMeta } : {}),
+        });
       } else {
         assertProviderRequestReplyAcknowledged(
           await c.permissionReply({ requestId: req.id, reply: 'once' }),
           'permissionReply',
           req.id,
         );
+        clearApprovedPermissionRequestMeta();
       }
       return;
     }
-    await sendRecordedPermissionReply(c, 'reject');
+    await sendRecordedPermissionReply(c, { reply: 'reject' });
   };
 
   const ensureHandledPermissionIds = (): Set<string> => {
@@ -4942,10 +5017,24 @@ export function createOpenCodeServerRuntime(params: {
             handlePermissionAskedBestEffort(request, { fromInventoryRefresh: true });
           }
         }
+        const finalizeClearedPermissionRequest = (entryKey: string): void => {
+          const pendingEntry = pendingPermissionRepliesByKey?.get(entryKey);
+          if (pendingEntry?.reply === 'reject' && pendingEntry.approvedRequestMeta && pendingEntry.denialOverrideReason) {
+            params.permissionHandler.recordCompletedDenial?.(
+              pendingEntry.approvedRequestMeta.requestId,
+              pendingEntry.approvedRequestMeta.toolName,
+              pendingEntry.approvedRequestMeta.toolInput,
+              pendingEntry.denialOverrideReason,
+            );
+          }
+          pendingPermissionRepliesByKey?.delete(entryKey);
+          approvedPermissionRequestMetaByKey?.delete(entryKey);
+        };
         if (isSameParentTurn && unconfirmedPermissionBlockerIds && unconfirmedPermIdsBeforeRead.size > 0) {
           for (const id of unconfirmedPermIdsBeforeRead) {
             if (!activeParentPermissionIds.has(id)) {
               unconfirmedPermissionBlockerIds.delete(id);
+              finalizeClearedPermissionRequest(`${refreshSessionId}\u0000${id}`);
             }
           }
           syncInFlightSteerState();
@@ -4953,6 +5042,7 @@ export function createOpenCodeServerRuntime(params: {
         for (const key of unconfirmedChildPermKeysBeforeRead) {
           if (!activeChildPermissionKeys.has(key)) {
             unconfirmedChildPermissionReplyKeys.delete(key);
+            finalizeClearedPermissionRequest(key);
           }
         }
       } else {
@@ -5630,6 +5720,7 @@ export function createOpenCodeServerRuntime(params: {
         providerObservedBusy = false;
         if (!turnInFlight) {
           currentTurnInstanceToken = null;
+          uncertainExternalSteerTurnToken = null;
         }
         if (turnPromptActive) {
           idleSignalSeen = true;
@@ -5654,6 +5745,7 @@ export function createOpenCodeServerRuntime(params: {
       providerObservedBusy = false;
       if (!turnInFlight) {
         currentTurnInstanceToken = null;
+        uncertainExternalSteerTurnToken = null;
       }
       if (turnPromptActive) {
         idleSignalSeen = true;
@@ -6445,6 +6537,15 @@ export function createOpenCodeServerRuntime(params: {
         if (turnDeferred === activeTurn && turnPromptActive) {
           reconcileLiveObservedUserMessagesAgainstPendingSteers();
           syncInFlightSteerState();
+        } else if (
+          turnDeferred === activeTurn
+          && !turnPromptActive
+          && sessionId === promptSessionId
+          && steerPostState.steerTurnToken !== null
+          && currentTurnInstanceToken === steerPostState.steerTurnToken
+        ) {
+          uncertainExternalSteerTurnToken = steerPostState.steerTurnToken;
+          syncInFlightSteerState();
         }
         invalidatePublishedStateIfCurrentTurn();
         throw new ProviderPromptSubmissionUnconfirmedError(error);
@@ -6531,7 +6632,11 @@ export function createOpenCodeServerRuntime(params: {
       // Attach a handler immediately so Node does not treat the rejection as unhandled.
       void turnDeferred.promise.catch(() => undefined);
       const thisTurnDeferred = turnDeferred;
-      currentTurnInstanceToken ??= {};
+      if (!turnInFlight) {
+        currentTurnInstanceToken = {};
+      } else {
+        currentTurnInstanceToken ??= {};
+      }
       turnPromptActive = nativeCommand === null;
       promptDispatchedForActiveTurn = false;
       turnActivitySeen = false;
@@ -6556,6 +6661,7 @@ export function createOpenCodeServerRuntime(params: {
       deferredPreSteerTerminalAssistantInfos.clear();
       turnSteerAwaitingResponse = false;
       turnSteerOutcomeUncertain = false;
+      uncertainExternalSteerTurnToken = null;
       latestSteerHadCallerMessageId = false;
       latestSteeredUserMessageId = null;
       steerSubmissionInFlightCount = 0;
@@ -6582,7 +6688,8 @@ export function createOpenCodeServerRuntime(params: {
         authoritativeRequestInventoryRefreshInFlight = null;
         authoritativeRequestInventoryRefreshRerunRequested = false;
       }
-      pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey) ?? new Map<string, 'once' | 'reject'>();
+      pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey) ?? new Map<string, PendingPermissionReply>();
+      approvedPermissionRequestMetaByKey = retainActiveNativeChildEntries(approvedPermissionRequestMetaByKey) ?? new Map<string, ApprovedPermissionRequestMeta>();
       pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey) ?? new Map<string, PendingQuestionReply>();
       syncInFlightSteerState();
 
@@ -6958,6 +7065,7 @@ export function createOpenCodeServerRuntime(params: {
       promptDispatchedForActiveTurn = false;
       if (!providerObservedBusy) {
         currentTurnInstanceToken = null;
+        uncertainExternalSteerTurnToken = null;
       }
       syncInFlightSteerState();
       if (!providerObservedBusy) setThinking(false);
@@ -7159,6 +7267,7 @@ export function createOpenCodeServerRuntime(params: {
         handledChildQuestionReplyKeys.clear();
         clearRequestReplyRecoveryTimer();
         pendingPermissionRepliesByKey = null;
+        approvedPermissionRequestMetaByKey = null;
         pendingQuestionRepliesByKey = null;
         backgroundTaskByRemoteSessionId.clear();
         completedBackgroundTaskCallKeys.clear();
