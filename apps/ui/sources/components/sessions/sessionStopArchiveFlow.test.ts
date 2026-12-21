@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
@@ -41,6 +42,18 @@ describe('stopSessionAndMaybeArchive', () => {
         const failedStop = await run('stop_denied', false).catch(error => error);
         expect(failedStop).toMatchObject({ message: 'Failed to stop', code: 'stop_denied' });
         expect(readOpenSessionStopHoldFailure(failedStop)).toBeUndefined();
+    });
+    it('explains a Stop refused by an unavailable Machine and retains the original diagnostic', async () => {
+        const { stopSessionAndRunAction } = await import('./sessionStopArchiveFlow');
+        const failureCause = {
+            phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403,
+        };
+        await expect(stopSessionAndRunAction({
+            stopSession: async () => ({ success: false, code: RPC_ERROR_CODES.FORBIDDEN, message: 'Forbidden',
+                failureCause, effectAttempted: false }),
+            stopErrorMessage: 'Failed to stop',
+        })).rejects.toMatchObject({ message: 'errors.daemonUnavailableBody', code: RPC_ERROR_CODES.FORBIDDEN,
+            failureCause, effectAttempted: false });
     });
     it('asks the Home to archive when a preceding Stop already retired the captured active target', async () => {
         const archiveSession = vi.fn(async () => ({ success: true }));

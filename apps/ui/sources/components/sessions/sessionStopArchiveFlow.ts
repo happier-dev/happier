@@ -11,6 +11,7 @@ import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/res
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 type SessionMutationResult = Readonly<Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted' | 'requestId'> & {
     success: boolean;
@@ -73,7 +74,11 @@ export function resolveSessionStopFailureMessage(
         return t('sessionInfo.stopSessionControlUnavailable');
     }
     // A refusal that says only its code has no sentence of its own.
-    return result.message && result.message !== 'unknown_error' && result.message !== result.code ? result.message : fallbackMessage;
+    const message = result.message && result.message !== 'unknown_error' && result.message !== result.code
+        ? result.message : fallbackMessage;
+    return result.failureCause
+        ? resolveActionExecutionErrorMessage(result, message, { closedCodesOnly: true })
+        : message;
 }
 
 export function isSessionArchivePending(address: SessionAddress): boolean {
