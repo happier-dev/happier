@@ -107,6 +107,27 @@ test('exact checkout reconciles a batch of clean paths and preserves independent
   assert.ok(commands() < names.length, `Git process count must not grow with each regular file: ${commands()}`);
 });
 
+test('checkout flags missing landed lines in older drafts without attributing newer edits to the landing', async t => {
+  const f = await fixture(t);
+  const files = ['older.txt', 'newer.txt', 'present.txt'];
+  for (const file of files) await f.write(file, 'original\n');
+  f.commit();
+  for (const file of files) await f.write(file, 'published\n');
+  const commit = f.commit();
+  const landedAt = Number(f.git('show', '-s', '--format=%ct', commit));
+  for (const file of files) {
+    await f.write(file, file === 'present.txt' ? 'published\nlocal\n' : 'draft\n');
+    await fs.utimes(join(f.repo, file), landedAt, landedAt + (file === 'newer.txt' ? 10 : -10));
+  }
+  const warnings = t.mock.method(console, 'error');
+  await reconcileExactTreeCheckout({ repo: f.repo, commit });
+  const stale = warnings.mock.calls.map(({ arguments: [line] }) => line)
+    .filter(line => line.startsWith('WARNING HSTACK_STALE_SHARED_CHECKOUT '))
+    .map(line => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(stale, [{ commit, paths: ['older.txt'] }]);
+  assert.deepEqual(await Promise.all(files.map(f.read)), ['draft\n', 'draft\n', 'published\nlocal\n']);
+});
+
 test('exact checkout rechecks HEAD before advancing a batch', async t => {
   const f = await fixture(t);
   await f.write('changed', 'parent\n');

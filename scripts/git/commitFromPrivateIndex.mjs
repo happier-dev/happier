@@ -129,6 +129,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       for (const affected of affectedPaths) {
         if (exactTree && !genuineMissingAddition) review.add(affected);
         unresolved.push({ name: affected, reason, count: hunks.length,
+          missingLines: missingHunks.some(hunk => hunk.newCount > 0),
           genuineMissingAddition: genuineMissingAddition && additions.includes(affected), before });
         console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
       }
@@ -212,13 +213,10 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       const checkout = diff(commit, before, name);
       if (!checkout) continue;
       const landed = diff(parent, commit, name);
+      const stagedPath = exactTree && staged();
       if (exactTree) {
         dirty = diff(parent, before, name);
-        if (staged()) {
-          warn('unproven-preimage', 'Staged content belongs to another change', textHunks(landed));
-          continue;
-        }
-        if (!dirty) {
+        if (!stagedPath && !dirty) {
           if (/^new file mode /m.test(landed)) additions.push(name);
           applyProvenUpdate(patch(parent, commit, name), commit);
           continue;
@@ -229,6 +227,10 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
       missingHunks = landedHunks.filter(hunk => missingTextHunk(hunk, checkoutHunks));
+      if (stagedPath) {
+        warn('unproven-preimage', 'Staged content belongs to another change', landedHunks);
+        continue;
+      }
       if (/^new file mode /m.test(landed) || missingHunks.some(hunk => hunk.newCount > 0)) additions.push(name);
       const remainingDeletions = deletions.filter(hunk => checkoutHunks.some(edit => coversDeletion(edit, hunk)));
       // An exact parent can advance a mixed edit with a missing positive hunk.
@@ -295,6 +297,21 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
   reportCommitPublicationSegment('checkout-reconciliation', {
     commit, verdict: 'landed-with-checkout-holds', paths: unresolved.map(({ name, reason }) => ({ path: name, reason })),
   });
+  // Reuse the held text paths' hunk proof. Never scan unrelated drafts or
+  // use the timestamp to decide whether it is safe to overwrite a file.
+  try {
+    if (unresolved.some(item => item.missingLines)) {
+      const landedAt = Number(gitAt(cwd, env)('show', '-s', '--format=%ct', commit)) * 1000;
+      const paths = unresolved.filter(item => {
+        if (!item.missingLines) return false;
+        const stat = fs.lstatSync(path.join(cwd, item.name), { throwIfNoEntry: false });
+        return stat?.isFile() && stat.mtimeMs < landedAt;
+      }).map(item => item.name);
+      if (paths.length) console.error(`WARNING HSTACK_STALE_SHARED_CHECKOUT ${JSON.stringify({ commit, paths })}`);
+    }
+  } catch (error) {
+    console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
+  }
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
   const localOnly = unresolved.filter(item => !item.genuineMissingAddition && !review.has(item.name));
   try {
