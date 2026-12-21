@@ -322,8 +322,14 @@ export async function projectTeamCredentialUsageCountersInTx(tx: Tx, input: Read
     const missingSnapshots: CounterSnapshot[] = [];
     for (const snapshot of snapshots) {
         const value = values.get(teamCredentialUsageCounterKey(snapshot));
-        if (value) measurements.set(snapshot.limitId, value);
-        else missingSnapshots.push(snapshot);
+        if (value && (snapshot.limit.metric !== 'cost_usd' || value.recordedExactUsd !== undefined)) {
+            measurements.set(snapshot.limitId, {
+                recorded: value.recordedExactUsd ?? value.recorded,
+                measurementUnavailable: value.measurementUnavailable,
+            });
+        } else {
+            missingSnapshots.push(snapshot);
+        }
     }
     if (missingSnapshots.length > 0) {
         const evaluations = await evaluateResourcesFromDatabaseInTx(tx, {
@@ -341,9 +347,14 @@ export async function projectTeamCredentialUsageCountersInTx(tx: Tx, input: Read
             const result = evaluations.get(snapshot.limitId);
             if (!result) throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
             const measurementUnavailable = !result.ok && 'unavailable' in result;
-            const recorded = 'applied' in result ? result.applied[0]?.recorded : 0;
-            if (recorded === undefined) throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
-            measurements.set(snapshot.limitId, { recorded, measurementUnavailable });
+            const decision = 'applied' in result ? result.applied[0] : undefined;
+            if (!decision && !measurementUnavailable) {
+                throw new Error(`Team credential usage limit was not projected: ${snapshot.limitId}`);
+            }
+            measurements.set(snapshot.limitId, {
+                recorded: decision ? readUsageMoney(decision, 'recorded', decision.recorded) : 0,
+                measurementUnavailable,
+            });
         }
     }
     return evaluateTeamCredentialUsageLimits({

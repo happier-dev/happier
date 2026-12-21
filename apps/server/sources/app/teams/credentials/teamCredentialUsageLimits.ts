@@ -10,7 +10,7 @@ import {
     projectTeamCredentialUsageCountersInTx,
 } from './teamCredentialUsageCounters';
 export {
-    canonicalUsageLimitMaximum, evaluateTeamCredentialUsageLimits,
+    canonicalUsageLimitMaximum, evaluateTeamCredentialUsageLimits, projectTeamCredentialUsageLimitV1,
     type TeamCredentialUsageLimitDecision, type TeamCredentialUsageLimitEvaluation,
     type TeamCredentialUsageLimitEvent, type TeamCredentialUsageLimitRow,
 } from './teamCredentialUsageLimitEvaluation';

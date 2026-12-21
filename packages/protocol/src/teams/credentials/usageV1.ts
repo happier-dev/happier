@@ -42,16 +42,21 @@ export const TeamCredentialUsageCapabilitiesV1Schema = lazyZodSchema(() => z.str
 }));
 export type TeamCredentialUsageCapabilitiesV1 = z.infer<typeof TeamCredentialUsageCapabilitiesV1Schema>;
 
+export const TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1 = 8;
+const teamCredentialUsageLimitDecimalV1 = new RegExp(
+  `^(?:0|[1-9]\\d*)(?:\\.\\d{1,${TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1}})?$`, 'u',
+);
+
 /** Recipient-safe exhaustion facts. Limit identity, audience, maximum and
  * other members' recorded use stay manager-private. */
 export const TeamCredentialUsageLimitDenialV1Schema = lazyZodSchema(() => z.strictObject({
   metric: TeamCredentialUsageLimitMetricV1Schema,
-  remaining: z.string().check(z.regex(/^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/u, 'remaining must be a canonical decimal')),
+  remaining: z.string().check(z.regex(teamCredentialUsageLimitDecimalV1, 'remaining must be a canonical decimal')),
   resetsAtUtc: z.string().check(z.iso.datetime({ offset: true })),
 }));
 export type TeamCredentialUsageLimitDenialV1 = z.infer<typeof TeamCredentialUsageLimitDenialV1Schema>;
 
-const DecimalValueV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/u, 'value must be a canonical decimal')));
+const DecimalValueV1Schema = lazyZodSchema(() => z.string().check(z.regex(teamCredentialUsageLimitDecimalV1, 'value must be a canonical decimal')));
 const DecimalMaximumV1Schema = lazyZodSchema(() => DecimalValueV1Schema.check(z.refine((value) => Number(value) > 0, 'maximum must be positive')));
 
 export const TeamCredentialUsageLimitV1Schema = lazyZodSchema(() => z.strictObject({

@@ -24,7 +24,7 @@ import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } 
 import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { publishTeamChangedInTx } from '../teamChanges';
 import { recordTeamCredentialResourceActivityInTx } from './resourceActivity';
-import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
+import { canonicalUsageLimitMaximum, projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx, type TeamCredentialUsageLimitRow } from './teamCredentialUsageLimits';
 import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
 import { qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
@@ -213,14 +213,6 @@ function parseLimitRow(row: {
     };
 }
 
-function projectLimit(row: TeamCredentialUsageLimitRow, recorded: number, resetsAt: Date): TeamCredentialUsageLimitV1 {
-    return {
-        id: row.id, subjectKind: row.subjectKind, subjectId: row.subjectId, period: row.period,
-        metric: row.metric, maximum: row.maximum, enabled: row.enabled,
-        currentWindow: { recorded: String(recorded), resetsAtUtc: resetsAt.toISOString() },
-    };
-}
-
 export async function listTeamCredentialUsageLimitsInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; resourceId: string; cursor?: string; limit?: number; authentication: TeamOperationAuthenticationContext }>,
@@ -349,7 +341,7 @@ export async function listTeamCredentialUsageLimitsInTx(
     const limits = parsedRows.map((row) => {
         const decision = decisions.get(row.id);
         if (!decision) throw new Error(`Team credential usage limit was not projected: ${row.id}`);
-        return projectLimit(row, decision.recorded, decision.resetsAt);
+        return projectTeamCredentialUsageLimitV1(row, decision);
     });
     const last = page[page.length - 1];
     const nextCursor = rows.length > parsed.data.limit && last
@@ -361,7 +353,7 @@ export async function listTeamCredentialUsageLimitsInTx(
 export async function upsertTeamCredentialUsageLimitInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; body: unknown; authentication: TeamOperationAuthenticationContext }>,
-): Promise<Readonly<{ ok: true; resourceId: string; revision: number; limit: ReturnType<typeof projectLimit> } | { ok: false; error: LimitError }>> {
+): Promise<Readonly<{ ok: true; resourceId: string; revision: number; limit: TeamCredentialUsageLimitV1 } | { ok: false; error: LimitError }>> {
     const parsed = TeamCredentialUsageLimitUpsertInputV1Schema.safeParse(input.body);
     if (!parsed.success) return { ok: false, error: 'invalid_limit' };
     const body = parsed.data;
@@ -450,7 +442,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
         ok: true,
         resourceId: auth.resource.id,
         revision: body.expectedRevision,
-        limit: projectLimit(parsedRow, decision.recorded, decision.resetsAt),
+        limit: projectTeamCredentialUsageLimitV1(parsedRow, decision),
     };
 }
 

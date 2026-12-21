@@ -1,5 +1,7 @@
 import {
+    TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1,
     TeamCredentialUsageLimitMetricV1Schema,
+    type TeamCredentialUsageLimitV1,
     TeamCredentialUsageLimitPeriodV1Schema,
     TeamCredentialUsageLimitSubjectKindV1Schema,
     type TeamCredentialUsageLimitMetricV1,
@@ -83,6 +85,24 @@ export type TeamCredentialUsageLimitDecision = Readonly<{
     maximum: number;
     resetsAt: Date;
 }>;
+
+export function projectTeamCredentialUsageLimitV1(
+    row: TeamCredentialUsageLimitRow,
+    decision: TeamCredentialUsageLimitDecision,
+): TeamCredentialUsageLimitV1 {
+    const { units, scale } = readUsageMoney(decision, 'recorded', decision.recorded);
+    const digits = units.toString().padStart(scale + 1, '0');
+    const decimalAt = digits.length - scale;
+    // The public limit and maximum share an eight-place decimal. Truncation
+    // preserves which side of a representable maximum the observation is on.
+    const fraction = digits.slice(decimalAt, decimalAt + TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1).replace(/0+$/u, '');
+    const recorded = fraction ? `${digits.slice(0, decimalAt)}.${fraction}` : digits.slice(0, decimalAt);
+    return {
+        id: row.id, subjectKind: row.subjectKind, subjectId: row.subjectId, period: row.period,
+        metric: row.metric, maximum: row.maximum, enabled: row.enabled,
+        currentWindow: { recorded, resetsAtUtc: decision.resetsAt.toISOString() },
+    };
+}
 
 export type TeamCredentialUsageLimitEvaluation = Readonly<
     | { ok: true; applied: readonly TeamCredentialUsageLimitDecision[] }

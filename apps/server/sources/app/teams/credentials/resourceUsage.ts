@@ -28,7 +28,7 @@ import {
     toScopedUsageEventRowWithEvidence,
 } from '@/app/usage/query/scopedUsageEventRow';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
-import { projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
+import { projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
 import { parseUsageLimitRows, TEAM_CREDENTIAL_USAGE_LIMIT_SELECT } from './teamCredentialUsageLimitEvaluation';
 import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -494,11 +494,7 @@ export async function queryTeamCredentialUsage(
             return typedVisibleLimits.map((limit) => {
                 const decision = limitDecisions.get(limit.id);
                 if (!decision) throw new Error(`Team credential usage limit was not projected: ${limit.id}`);
-                return {
-                    id: limit.id, subjectKind: limit.subjectKind, subjectId: limit.subjectId, period: limit.period,
-                    metric: limit.metric, maximum: limit.maximum, enabled: limit.enabled,
-                    currentWindow: { recorded: String(decision.recorded), resetsAtUtc: decision.resetsAt.toISOString() },
-                };
+                return projectTeamCredentialUsageLimitV1(limit, decision);
             });
         })();
         if (!Array.isArray(serializedLimits)) return serializedLimits;
