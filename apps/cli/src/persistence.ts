@@ -166,6 +166,7 @@ export interface Settings {
     webappUrl: string
     createdAt: number
     updatedAt: number
+    deliberateSignOut?: true
     /** Exact protocol-owned descriptor observed from this authenticated Home. */
     homeConnectionDescriptor?: import('@happier-dev/protocol').HomeConnectionDescriptorV1
     /** Whether the descriptor is exact or advisory; written by the server profile owner. */

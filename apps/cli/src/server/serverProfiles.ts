@@ -87,6 +87,7 @@ export type ServerProfile = Readonly<{
   createdAt: number;
   updatedAt: number;
   lastUsedAt: number;
+  deliberateSignOut?: true;
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   homeConnectionDescriptorAuthority?: 'advisory' | 'exact';
   clientCertificate?: HomeClientCertificateFiles;
@@ -191,6 +192,7 @@ function coerceProfile(value: any): ServerProfile | null {
     updatedAt,
     lastUsedAt: 0,
     ...(clientCertificate ? { clientCertificate } : {}),
+    ...(value.deliberateSignOut === true ? { deliberateSignOut: true as const } : {}),
     ...(homeConnectionDescriptorResult.success
       ? {
           homeConnectionDescriptor: homeConnectionDescriptorResult.data,
@@ -489,6 +491,31 @@ export async function getActiveServerProfile(
   return withProfileUsage(active);
 }
 
+export function hasServerProfileDeliberateSignOut(profileId: string): boolean {
+  try {
+    return readSettingsSync().servers?.[profileId]?.deliberateSignOut === true;
+  } catch (error) {
+    // A Home that has never written settings cannot have a saved sign-out.
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+export async function setServerProfileDeliberateSignOut(profileId: string, signedOut: boolean): Promise<void> {
+  await updateSettings((current) => {
+    const profile = current.servers?.[profileId];
+    if (!profile || (profile.deliberateSignOut === true) === signedOut) return current;
+    const { deliberateSignOut: _previousSignOut, ...saved } = profile;
+    return {
+      ...current,
+      servers: {
+        ...current.servers,
+        [profileId]: { ...saved, ...(signedOut ? { deliberateSignOut: true as const } : {}) },
+      },
+    };
+  });
+}
+
 export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
   const identifier = asStringId(idRaw);
   const now = Date.now();
@@ -579,6 +606,7 @@ export async function addServerProfile(opts: Readonly<{
       createdAt,
       updatedAt: now,
       ...(clientCertificate ? { clientCertificate } : {}),
+      ...(existing?.deliberateSignOut === true ? { deliberateSignOut: true as const } : {}),
       ...(existing?.homeConnectionDescriptor
         ? { homeConnectionDescriptor: existing.homeConnectionDescriptor }
         : {}),

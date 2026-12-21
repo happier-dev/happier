@@ -3,6 +3,7 @@ import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { configuration } from '@/configuration';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { setServerProfileDeliberateSignOut } from '@/server/serverProfiles';
 import { clearServerScopedAuthState } from './clearServerScopedAuthState';
 
 /**
@@ -32,12 +33,14 @@ export async function signOutActiveHome(
   signal?: AbortSignal,
   onIncompleteAfterHomeSignOut?: () => void,
 ): Promise<Readonly<{ daemonStopped: boolean; homeSignOutConfirmed: boolean }>> {
+  const homeProfileId = configuration.activeServerId;
   clearActiveAccountSettingsSnapshot();
   const homeSignOutConfirmed = credentials && hasStoredSessionCredentialProvenance(credentials)
     ? await confirmAccountSignInLogout(credentials.token, signal)
     : false;
   try {
     const { daemonStopped } = await retireActiveHomeSignIn(signal);
+    await setServerProfileDeliberateSignOut(homeProfileId, true);
     return { daemonStopped, homeSignOutConfirmed };
   } catch (error) {
     if (homeSignOutConfirmed && isDaemonStopIncompleteError(error)) onIncompleteAfterHomeSignOut?.();

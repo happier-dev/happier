@@ -14,6 +14,30 @@ describe('server profiles', () => {
   const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL'] as const;
   let envScope = createEnvKeyScope(envKeys);
 
+  it('retains a deliberate sign-out only for that profile until sign-in or removal', async () => {
+    await withTempDir('happier-cli-home-sign-out-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const profiles = await import('./serverProfiles');
+      const firstUrl = 'https://first.example.test';
+      const secondUrl = 'https://second.example.test';
+      const first = await profiles.addServerProfile({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl });
+      const second = await profiles.addServerProfile({ name: 'second', serverUrl: secondUrl, webappUrl: secondUrl });
+      await profiles.setServerProfileDeliberateSignOut(first.id, true);
+      await profiles.useServerProfile(second.id);
+      reloadConfiguration();
+      expect(profiles.hasServerProfileDeliberateSignOut(first.id)).toBe(true);
+      expect((await profiles.getServerProfile(second.id)).deliberateSignOut).toBeUndefined();
+      await profiles.setServerProfileDeliberateSignOut(first.id, false);
+      expect((await profiles.getServerProfile(first.id)).deliberateSignOut).toBeUndefined();
+      await profiles.setServerProfileDeliberateSignOut(first.id, true);
+      await profiles.removeServerProfile(first.id);
+      await profiles.addServerProfile({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl });
+      expect((await profiles.getServerProfile(first.id)).deliberateSignOut).toBeUndefined();
+    });
+  });
+
   it('binds portable visual acknowledgements through an established Home and publishes portable transcript correspondence', async () => {
     await withTempDir('happier-cli-visual-home-', async homeDir => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,

@@ -1,5 +1,7 @@
 import os from 'node:os';
 
+import { configuration } from '@/configuration';
+import { hasServerProfileDeliberateSignOut, setServerProfileDeliberateSignOut } from '@/server/serverProfiles';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { clearCredentials, readStoredCredentials } from '@/persistence';
@@ -73,6 +75,11 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
 
   if (waitTimeoutSeconds !== null) {
     process.env.HAPPIER_AUTH_WAIT_TIMEOUT_MS = String(waitTimeoutSeconds * 1000);
+  }
+
+  const selectedHomeProfileId = configuration.activeServerId;
+  if (hasServerProfileDeliberateSignOut(selectedHomeProfileId)) {
+    await setServerProfileDeliberateSignOut(selectedHomeProfileId, false);
   }
 
   if (forceAuth) {
