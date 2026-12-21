@@ -115,6 +115,8 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
     expect(commands().some(row => row.description?.startsWith('review.start.step.0.reviewer.1.transcript'))).toBe(false);
     expect(await invoke('review.start.step.0.who.activate', { id: codexKey })).toMatchObject({ ok: true });
+    // The Who list is part of the sheet, which owns its own dismissal: the list offers no Close of its own.
+    expect(commands().some(row => row.description?.startsWith('review.start.step.0.who.close'))).toBe(false);
     expect(await invoke('review.start.then', { value: 'fix' })).toMatchObject({ ok: true });
     expect(screen.tree.findByType(SegmentedChoiceItem).props.value).toBe('fix');
     expect(await invoke('review.start.walkthrough', { value: true })).toMatchObject({ ok: true });

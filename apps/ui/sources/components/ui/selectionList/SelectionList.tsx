@@ -458,8 +458,10 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         stack.popStep();
     }, [commandScope, runUiCommand, stack.popStep]);
     const closeUiList = React.useCallback(() => {
-        if (commandScope) { runUiCommand('close', undefined, () => props.onRequestClose()); return; }
-        props.onRequestClose();
+        const close = props.onRequestClose;
+        if (!close) return;
+        if (commandScope) { runUiCommand('close', undefined, () => close()); return; }
+        close();
     }, [commandScope, props.onRequestClose, runUiCommand]);
 
     const currentStep = stack.currentStep;
@@ -898,7 +900,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             // Prop-level value-mode consumers (e.g. the path picker) keep their
             // own close semantics and are unaffected.
             stepCommitInputValue(inputValue);
-            props.onRequestClose();
+            props.onRequestClose?.();
             return;
         }
         props.onCommitInputValue?.(inputValue);
@@ -1136,7 +1138,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 } }] : []),
             ...(stack.canPop ? [{ key: 'back', title: currentStep.backLabel ?? props.rootStep.title ?? t('common.back'),
                 description: `${commandScope}.back`, invoke: stack.popStep }] : []),
-            { key: 'close', title: t('common.close'), description: `${commandScope}.close`, invoke: (_input, context) => { props.onRequestClose(context); } },
+            ...(props.onRequestClose ? [{ key: 'close', title: t('common.close'), description: `${commandScope}.close`,
+                invoke: (_input, context) => { props.onRequestClose?.(context); } } satisfies CurrentUiContextLocalCommand] : []),
         ];
     }, [commandScope, currentStep, handleActivate, props.currentUiContextPresentationOptionIds, props.listAccessibilityLabel, props.onRequestClose, props.rootStep.title, props.rootStep.inputPlaceholder, renderPlan, setInputValue, showSearchHeader, stack.canPop, stack.popStep]);
 

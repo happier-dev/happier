@@ -499,7 +499,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     inputAccessoryRow={whoFilters.length > 0
                         ? <SelectionListFilterChips filters={whoFilters} placement="row" edge="flush" testID="contextual-start-who-filters" /> : undefined}
                     selection={listSelection}
-                    onSelect={() => undefined} onRequestClose={() => undefined}
+                    onSelect={() => undefined}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
                     optionsHostInlineControls selectionMark={single ? 'none' : 'trailingCheckbox'} surface="none" disableTransitions
                     optionPresentation="tile" columns={SELECTION_LIST_TILE_COLUMNS} inputPlacement="field"

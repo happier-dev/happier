@@ -474,8 +474,11 @@ export type SelectionListProps = Readonly<{
      * Receives the current input string.
      */
     onCommitInputValue?: (input: string) => void;
-    /** Called when the user explicitly closes (Escape after stack drains). */
-    onRequestClose: (context?: ActionExecutorContext) => void;
+    /**
+     * Called when the user explicitly closes (Escape after stack drains). Omit it for a list embedded in a surface
+     * that owns its own dismissal: the list then offers no Close of its own, to people or agents.
+     */
+    onRequestClose?: (context?: ActionExecutorContext) => void;
     /** Render keyboard hints only with a detected hardware keyboard; false opts out even on desktop. */
     keyboardHintsEnabled?: boolean;
     /**
