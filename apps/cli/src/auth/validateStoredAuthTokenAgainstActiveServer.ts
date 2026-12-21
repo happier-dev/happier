@@ -6,7 +6,9 @@ import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnroll
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
@@ -151,11 +153,15 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     });
   }
 
-  const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target.descriptor,
-    target.preferredTransport,
-    signal,
-  );
+  let acquired: Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>;
+  try {
+    acquired = await acquireTerminalAuthEnrollmentRuntime(target.descriptor, target.preferredTransport, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!(error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError)) throw error;
+    // The protected transport could not reach the Home to validate this sign-in.
+    return { state: 'unknown', httpStatus: null, reasonCode: readRequestFailureReason(error) };
+  }
   if (!acquired.ok) {
     // The carrier's typed refusal (for example `identity_mismatch`) is the cause.
     return { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };
