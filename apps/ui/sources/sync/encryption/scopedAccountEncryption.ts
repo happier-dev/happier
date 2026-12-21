@@ -227,8 +227,13 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 const request = bindAccountEncryptionObservation(async (path: string, init?: RequestInit) =>
                     transport.read(path, init, { includeAuth: false, retry: 'none' }, bufferResponse), observation);
                 try {
-                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, readTransport: transport, usage: 'identity',
-                        ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}) });
+                    const identity = await fetchAccountEncryptionIdentity(credentials, {
+                        request,
+                        readTransport: transport,
+                        usage: 'identity',
+                        seedSocketBootWitness: true,
+                        ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}),
+                    });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
                 } catch (error) {

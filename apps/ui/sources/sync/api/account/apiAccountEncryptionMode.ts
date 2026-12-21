@@ -11,7 +11,7 @@ import { createServerFetchForActiveServer, serverFetch, type ServerFetch, type S
 import { sync } from '@/sync/sync';
 import { bufferResponse } from '@/sync/http/bufferResponse';
 import { readAccountEncryptionObservationBinding, recordAccountEncryptionCurrentnessRefusal, recordAccountEncryptionCurrentnessObservation, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
-import { hasCapturedRequestPreparation, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { admitReportedAccountMode, createAccountEncryptionCurrentnessObservation, isAccountModeDowngradeUnverifiedError, projectAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import {
@@ -34,6 +34,7 @@ import {
     deleteConditionalHttpCacheEntry,
     lendHttpConditionalTransportScope,
     readConditionalHttpCache,
+    readHttpConditionalTransportScope,
     resolveHttpConditionalScope,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
@@ -506,11 +507,13 @@ type AccountEncryptionIdentityReadOptions = AccountEncryptionCurrentnessReadOpti
     readTransport?: CapturedServerReadTransport;
     /** Internal canonical Home scope for socket observation reads sharing the same endpoint. */
     canonicalServerId?: string;
+    /** Internal opt-in for socket-boot admission handoff (resolveScopedAccountEncryption -> apiSocket.initialize). */
+    seedSocketBootWitness?: true;
 }>;
 
 async function readPendingAccountEncryptionCurrentness(
     credentials: AuthCredentials,
-    { request, readTransport, canonicalServerId, signal }: AccountEncryptionIdentityReadOptions,
+    { request, readTransport, canonicalServerId, seedSocketBootWitness, signal }: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionCurrentnessResponse> {
     const credScopeKey = resolveAuthCredentialsScopeKey(credentials);
     if (!readTransport && !request) {
@@ -551,11 +554,19 @@ async function readPendingAccountEncryptionCurrentness(
     const canonicalEndpoint = transportProfile
         ? canonicalizeServerUrl(transportProfile.canonicalServerUrl ?? transportProfile.serverUrl)
         : '';
+    const transportScope = readTransport ? readHttpConditionalTransportScope(readTransport) : null;
     const sharesCanonicalHomeRead = Boolean(
         transportHome
         && canonicalEndpoint
         && (
-            (readTransport && !hasCapturedRequestPreparation(readTransport) && transportKey?.includes(canonicalEndpoint))
+            (
+                readTransport
+                && readTransport.sharedReadKey !== undefined
+                && transportScope
+                && canonicalizeServerUrl(transportScope.endpointUrl ?? '') === canonicalEndpoint
+                && (!transportScope.runtimeOrigin || canonicalizeServerUrl(transportScope.runtimeOrigin) === canonicalEndpoint)
+                && (transportScope.homeCarrierEndpointId ?? null) === null
+            )
             || (!readTransport && resolvedCanonicalServerId)
         ),
     );
@@ -619,7 +630,7 @@ async function readPendingAccountEncryptionCurrentness(
             connectingCtrl.recordBootWitness(result);
         } else if (existingBinding) {
             resolveSocketBootWitnessController(existingBinding, credentials)?.recordBootWitness(result);
-        } else {
+        } else if (seedSocketBootWitness) {
             preSocketBootWitnesses.set(preSocketKey, { scope: homeScopeId, witness: result });
         }
     }
@@ -737,42 +748,8 @@ async function readAccountEncryptionCurrentness(
     options: AccountEncryptionCurrentnessReadOptions,
     usage: AccountEncryptionReadUsage,
 ): Promise<AccountEncryptionCurrentnessResponse> {
-    const realInvalidationAtStart = accountEncryptionRealInvalidationRevision;
     const currentness = await readReportedAccountEncryptionCurrentness(credentials, options, usage);
     admitReportedAccountMode({ reported: currentness.mode, custody: readAccountE2eeCustody(credentials) });
-    if (
-        usage === 'fresh-authority'
-        && options.request
-        && accountEncryptionRealInvalidationRevision === realInvalidationAtStart
-    ) {
-        const scope = resolveHttpConditionalScope({
-            namespace: ACCOUNT_ENCRYPTION_CURRENTNESS_CACHE_NAMESPACE,
-            credentials,
-            accountId: tryReadAccountIdFromToken(credentials.token),
-            request: options.request,
-        });
-        const canonicalEndpoint = scope.endpointUrl ? canonicalizeServerUrl(scope.endpointUrl) : '';
-        if (
-            canonicalEndpoint
-            && !scope.homeCarrierEndpointId
-            && (!scope.runtimeOrigin || canonicalizeServerUrl(scope.runtimeOrigin) === canonicalEndpoint)
-        ) {
-            const bootKey = JSON.stringify(['home-boot-v1', canonicalEndpoint, resolveAuthCredentialsScopeKey(credentials)]);
-            const home = scope.serverId ? readAccountEncryptionHomeBinding(scope.serverId) : null;
-            const homeScopeId = home?.portableIdentity ?? home?.profileId ?? scope.serverId;
-            const connectingCtrl = connectingSocketBootControllers.get(bootKey);
-            const existingBinding = scope.serverId
-                ? sync?.getAccountEncryptionObservationBinding(credentials, scope.serverId) ?? null
-                : null;
-            if (connectingCtrl) {
-                connectingCtrl.recordBootWitness(currentness);
-            } else if (existingBinding) {
-                resolveSocketBootWitnessController(existingBinding, credentials)?.recordBootWitness(currentness);
-            } else if (homeScopeId) {
-                preSocketBootWitnesses.set(bootKey, { scope: homeScopeId, witness: currentness });
-            }
-        }
-    }
     return currentness;
 }
 

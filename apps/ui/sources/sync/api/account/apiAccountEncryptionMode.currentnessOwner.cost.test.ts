@@ -108,6 +108,7 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
         const {
             createSocketAccountEncryptionObservation,
+            fetchAccountEncryptionIdentity,
             fetchOperationAccountEncryptionIdentity,
             invalidateAccountEncryptionModeCache,
         } = await import("./apiAccountEncryptionMode");
@@ -194,6 +195,7 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
         const {
             createSocketAccountEncryptionObservation,
+            fetchAccountEncryptionIdentity,
             fetchOperationAccountEncryptionIdentity,
             invalidateAccountEncryptionModeCache,
         } = await import("./apiAccountEncryptionMode");
@@ -223,8 +225,13 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             credentials,
             profile: { serverUrl: home.serverUrl },
         });
-        // 1. Pre-socket boot read (before socket observation is even installed) -> 1 GET.
-        const w1 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+        // 1. Pre-socket boot read (opted into socket boot handoff) -> 1 GET.
+        const w1 = await fetchAccountEncryptionIdentity(credentials, {
+            request: rawRequest,
+            readTransport: profile,
+            usage: "identity",
+            seedSocketBootWitness: true,
+        });
         expect(w1.mode).toBe("plain");
         expect(currentnessCalls).toBe(1);
 
@@ -318,8 +325,13 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
                 }) as any,
             },
         });
-        // 1. First pre-socket readTransport read -> 1 GET.
-        const w1 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+        // 1. First pre-socket boot read (opted into socket boot handoff) -> 1 GET.
+        const w1 = await fetchAccountEncryptionIdentity(credentials, {
+            request: rawRequest,
+            readTransport: profile,
+            usage: "identity",
+            seedSocketBootWitness: true,
+        });
         expect(w1.mode).toBe("plain");
         expect(currentnessCalls).toBe(1);
 
@@ -357,72 +369,6 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         }
     });
 
-    it("seeds the pre-socket boot witness from a fresh-authority currentness read so subsequent socket connect and readTransport boot reads share 1 GET", async () => {
-        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-fresh-boot-${crypto.randomUUID()}`);
-        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
-        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
-        const { bufferResponse } = await import("@/sync/http/bufferResponse");
-        const {
-            createSocketAccountEncryptionObservation,
-            fetchAccountEncryptionIdentity,
-            fetchOperationAccountEncryptionIdentity,
-            invalidateAccountEncryptionModeCache,
-        } = await import("./apiAccountEncryptionMode");
-
-        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-fresh-boot.example.test", name: "Curr Owner Fresh Boot" });
-        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LWZyZXNoLWJvb3QifQ.sig" };
-
-        let currentnessCalls = 0;
-        setRuntimeFetch(async (url) => {
-            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
-                currentnessCalls += 1;
-                return Response.json({
-                    mode: "plain",
-                    version: 1,
-                    settingsVersion: 1,
-                    signingKeyFingerprint: null,
-                    contentKeyFingerprint: null,
-                    updatedAt: 1,
-                });
-            }
-            return new Response("{}", { status: 200 });
-        });
-
-        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
-        const profile = createCapturedServerReadTransport({
-            serverId: home.id,
-            credentials,
-            profile: { serverUrl: home.serverUrl },
-        });
-        // 1. Pre-socket fresh-authority read via raw transport.read wrapper (exact Warm Reopen caller #1 pattern) -> 1 GET.
-        const w1 = await fetchAccountEncryptionIdentity(credentials, {
-            usage: "fresh-authority",
-            request: (path, init, options) => profile.read(path, init, options, bufferResponse),
-        });
-        expect(w1.mode).toBe("plain");
-        expect(currentnessCalls).toBe(1);
-
-        // 2. Socket observation initializes and adopts the witness from the fresh-authority read.
-        const observation = createSocketAccountEncryptionObservation({
-            credentials,
-            serverId: home.id,
-            endpointUrl: home.serverUrl,
-            runtimeOrigin: home.serverUrl,
-            homeCarrierEndpointId: null,
-            request: rawRequest,
-            isCurrent: () => true,
-        });
-        try {
-            // 3. Pre-connect readTransport caller (exact Warm Reopen caller #2 pattern) must reuse adopted boot witness -> still 1 GET.
-            const w2 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
-            expect(w2.mode).toBe("plain");
-            expect(currentnessCalls, "pre-connect readTransport after pre-socket fresh-authority read must share 1 GET").toBe(1);
-        } finally {
-            observation.dispose();
-            invalidateAccountEncryptionModeCache();
-        }
-    });
-
     it("shares 1 currentness GET across resolveScopedAccountEncryption, socket init, and pre-connect readTransport (Warm Reopen contract)", async () => {
         vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-warm-reopen-${crypto.randomUUID()}`);
         const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
@@ -430,6 +376,7 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         const { resolveScopedAccountEncryption } = await import("@/sync/encryption/scopedAccountEncryption");
         const {
             createSocketAccountEncryptionObservation,
+            fetchAccountEncryptionIdentity,
             fetchOperationAccountEncryptionIdentity,
             invalidateAccountEncryptionModeCache,
         } = await import("./apiAccountEncryptionMode");
@@ -768,6 +715,7 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
         const {
             createSocketAccountEncryptionObservation,
+            fetchAccountEncryptionIdentity,
             fetchOperationAccountEncryptionIdentity,
             invalidateAccountEncryptionModeCache,
         } = await import("./apiAccountEncryptionMode");
@@ -829,6 +777,172 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             expect(w2.updatedAt, "new same-Home connection after abandoned attempt must observe v2").toBe(2);
         } finally {
             fresh.dispose();
+            invalidateAccountEncryptionModeCache();
+        }
+    });
+
+    it("does not coalesce across URL-prefix endpoints or distinct carrier IDs", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-exact-scope-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const {
+            fetchAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://home.example.test", name: "Home Prefix" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LXByZWZpeCJ9.sig" };
+
+        const gate = createDeferred<void>();
+        const entered = createDeferred<void>();
+        let directCalls = 0;
+        let prefixCalls = 0;
+        let carrierCalls = 0;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                directCalls += 1;
+                entered.resolve();
+                await gate.promise;
+                return Response.json({
+                    mode: "plain",
+                    version: 1,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: 1,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const direct = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        const prefixTarget = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            prepared: {
+                endpointUrl: "https://home.example.test.evil",
+                generation: 1,
+                scope: {},
+                request: (async (_path: string, _init: RequestInit | undefined, _opts: unknown, consume?: (response: Response) => Promise<unknown>) => {
+                    prefixCalls += 1;
+                    await gate.promise;
+                    const res = Response.json({
+                        mode: "plain",
+                        version: 2,
+                        settingsVersion: 1,
+                        signingKeyFingerprint: null,
+                        contentKeyFingerprint: null,
+                        updatedAt: 2,
+                    });
+                    return consume ? await consume(res) : res;
+                }) as any,
+            },
+        });
+        const carrierTarget = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            prepared: {
+                endpointUrl: home.serverUrl,
+                homeCarrier: { endpointId: "carrier-1" } as any,
+                generation: 1,
+                scope: {},
+                request: (async (_path: string, _init: RequestInit | undefined, _opts: unknown, consume?: (response: Response) => Promise<unknown>) => {
+                    carrierCalls += 1;
+                    await gate.promise;
+                    const res = Response.json({
+                        mode: "plain",
+                        version: 3,
+                        settingsVersion: 1,
+                        signingKeyFingerprint: null,
+                        contentKeyFingerprint: null,
+                        updatedAt: 3,
+                    });
+                    return consume ? await consume(res) : res;
+                }) as any,
+            },
+        });
+        try {
+            const pDirect = fetchAccountEncryptionIdentity(credentials, { usage: "identity", request: rawRequest, readTransport: direct });
+            await entered.promise;
+            const pPrefix = fetchAccountEncryptionIdentity(credentials, { usage: "identity", request: rawRequest, readTransport: prefixTarget });
+            const pCarrier = fetchAccountEncryptionIdentity(credentials, { usage: "identity", request: rawRequest, readTransport: carrierTarget });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            gate.resolve();
+            const [rDirect, rPrefix, rCarrier] = await Promise.all([pDirect, pPrefix, pCarrier]);
+            expect(rDirect.updatedAt).toBe(1);
+            expect(rPrefix.updatedAt).toBe(2);
+            expect(rCarrier.updatedAt).toBe(3);
+            expect(directCalls).toBe(1);
+            expect(prefixCalls, "URL-prefix endpoint must not coalesce onto canonical Home").toBe(1);
+            expect(carrierCalls, "distinct carrier endpointId must not coalesce onto direct Home").toBe(1);
+        } finally {
+            invalidateAccountEncryptionModeCache();
+        }
+    });
+
+    it("never lets a finite v1 read outside any connection attempt mask v2 on a later first-ever socket connection", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-cold-finite-v2-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const {
+            createSocketAccountEncryptionObservation,
+            fetchAccountEncryptionIdentity,
+            fetchOperationAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-cold-finite-v2.example.test", name: "Curr Owner Cold Finite V2" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LWNvbGQtZmluaXRlLXYyIn0.sig" };
+
+        let version = 1;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                return Response.json({
+                    mode: "plain",
+                    version,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: version,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const profile = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        // 1. Cold finite read outside any connection attempt observes v1.
+        const w1 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+        expect(w1.updatedAt).toBe(1);
+
+        // 2. Server moves to v2 before any socket has ever been constructed.
+        version = 2;
+
+        // 3. First-ever socket connection starts and connects -> must observe v2, never stale v1.
+        const firstSocket = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+        });
+        try {
+            firstSocket.connected();
+            const w2 = await firstSocket.binding.read();
+            expect(w2.updatedAt, "first-ever socket connection must observe v2, not stale v1 from prior cold finite read").toBe(2);
+        } finally {
+            firstSocket.dispose();
             invalidateAccountEncryptionModeCache();
         }
     });
