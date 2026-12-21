@@ -1961,9 +1961,22 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       const previous = productFamilies?.previousDto;
       if (previous && protocolExports && !rendered.size) {
         const changed = git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', previous.tree, tree, '--',
-          ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS, 'scripts/workspaces',
+          ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS,
           ':(glob)**/.gitattributes', ':(glob)**/package.json']);
-        if (!changed.length) return previous.entries;
+        if (!changed.length) {
+          // Other workspace scripts share the capture, not the DTO writer's imports.
+          // Additions and deletions can change resolution even without an import edit.
+          const helpers = commitChangedPaths({ repo, base: previous.tree, tree })
+            .filter(({ path }) => path.startsWith('scripts/workspaces/'));
+          if (!helpers.length) return previous.entries;
+          if (helpers.every(({ status, path }) => status === 'M' && COMMIT_SOURCE_PATH.test(path))) {
+            const view = createRevisionViewReader(repo, { trackedOnly: true })(tree);
+            const paths = helpers.map(({ path }) => path);
+            const writer = view.read(ACTION_TYPE_MAP_ENTRY);
+            if (writer && !paths.some(path => generatorReadsPath(writer, path))
+              && !rootsDependingOnSources({ roots: [ACTION_TYPE_MAP_ENTRY], changed: paths, view }).length) return previous.entries;
+          }
+        }
       }
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
       const dtoOptions = { cwd: join(dir, graph.cwd), env: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) };

@@ -1562,13 +1562,14 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
   });
 }
 
-for (const change of ['host dependency only', 'host projection added', 'host projection withdrawn', 'SDK support added', 'SDK support removed']) {
+for (const change of ['host dependency only', 'unrelated compiler edit', 'host projection added', 'host projection withdrawn', 'SDK support added', 'SDK support removed']) {
   test('Action DTO replay after ' + change, async t => {
     allowFixtureCapture(t);
     const log = join(mkdtempSync(join(tmpdir(), 'happier-product-replay-')), 'runs');
     t.after(() => rmSync(dirname(log), { recursive: true, force: true }));
     const spec = 'packages/protocol/src/actions/specs/example.ts';
     const hostInput = 'packages/tests/src/testkit/example.ts';
+    const compiler = 'scripts/workspaces/commitPackageTypecheck.mjs';
     const hostOutput = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
     const support = 'packages/plugin-sdk/src/support.ts';
     const output = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
@@ -1577,6 +1578,7 @@ for (const change of ['host dependency only', 'host projection added', 'host pro
     const { repo, git, base, commit } = fixture(t, {
       [spec]: source(0),
       [hostInput]: source(change === 'host projection withdrawn' ? 1 : 0),
+      [compiler]: source(0),
       [hostOutput]: source(0),
       [output]: source(0),
       [obsolete]: source(0),
@@ -1617,6 +1619,7 @@ for (const change of ['host dependency only', 'host projection added', 'host pro
     const candidate = commit(spec, source(1));
     git('read-tree', base);
     if (change === 'SDK support added') commit(support, source(1));
+    if (change === 'unrelated compiler edit') commit(compiler, source(1));
     if (change === 'SDK support removed') git('update-index', '--force-remove', '--', support);
     const parent = commit(hostInput, source(change === 'host projection added' ? 1 : 2));
     let turns = 0;
@@ -1630,7 +1633,8 @@ for (const change of ['host dependency only', 'host projection added', 'host pro
     assert.equal(git('show', result.commit + ':' + hostOutput), source(changedHost ? 1 : 0));
     assert.equal(git('show', result.commit + ':' + output), source(changedHost ? 3 : change === 'SDK support added' ? 5 : 1));
     assert.equal(git('ls-tree', result.commit, '--', obsolete), '');
-    assert.equal(readFileSync(log, 'utf8'), change === 'host dependency only' ? 'host\ndto\nhost\n' : 'host\ndto\nhost\ndto\n');
+    const reuse = change === 'host dependency only' || change === 'unrelated compiler edit';
+    assert.equal(readFileSync(log, 'utf8'), reuse ? 'host\ndto\nhost\n' : 'host\ndto\nhost\ndto\n');
   });
 }
 
