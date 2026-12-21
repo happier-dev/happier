@@ -22,7 +22,7 @@ import { downloadComputerRecording } from '@/sync/domains/transfers/runtime/tran
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
+import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
 type Capture = Readonly<{
     kind: 'recording';
@@ -61,13 +61,13 @@ function RecordingPreview({ source }: Pick<Capture, 'source'>) {
 }
 
 export function MachineComputerRecordingReview(props: Readonly<{
-    attemptId: string;
+    feature: Extract<VoiceVisualFeatureRegistration, { available: true }> | null;
     accountLifetime: ServerAccountScopeLifetime;
     recording: ComputerRecordingSessionV1;
     execute: ComputerActionExecute;
     onDiscard: () => void;
 }>) {
-    const { accountLifetime, recording, execute, attemptId } = props;
+    const { accountLifetime, recording, execute, feature } = props;
     const { serverId, accountId } = accountLifetime.scope;
     const lifetime = React.useRef<AbortController | null>(null);
     React.useEffect(() => {
@@ -90,7 +90,6 @@ export function MachineComputerRecordingReview(props: Readonly<{
     }), [serverId]);
 
     async function openReview(signal: AbortSignal): Promise<Refusal | void> {
-        const feature = await getRegisteredVoiceVisualFeature(attemptId);
         if (!feature?.available || signal.aborted) return refuse('target_unavailable');
         const result = await execute(ids.attachToComposer,
             { machineId: recording.machineId, sourceId: recording.sourceId, recordingId: recording.recordingId, destination: { kind: 'draft' } },
@@ -121,7 +120,7 @@ export function MachineComputerRecordingReview(props: Readonly<{
                 // The destination composer displays and submits its whole draft.
                 return refuse('session_input_target_unavailable');
             },
-        });
+        }, signal);
         const review = handoff.offer({ kind: 'recording', source: transfer.source }, signal);
         if (!review) return refuse('tool_cancelled');
         setActive({ handoff, review });

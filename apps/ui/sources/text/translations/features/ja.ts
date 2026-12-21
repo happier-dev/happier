@@ -20577,6 +20577,7 @@ const voicePresenceTranslations = { ja: {
         captions: { thinkingInputUnavailable: "返信を待ってから次のメッセージを送信してください。", connecting: "音声チャネルを開いています", listening: "どうぞ", listeningSend: "話したら「送信」を押してください", transcribing: "テキストに変換しています", thinking: "回答を考えています", speaking: "いつでも割り込めます", interrupted: "どうぞ", muted: "音声は引き続き話せます", reconnecting: "接続が切れました · 再試行中", blocked: "話すにはマイクへのアクセスを許可してください", failed: "もう一度試すか、音声の設定を確認してください", needsYou: "あなたの判断を待っています" },
         recovery: { allow: "許可", setUp: "設定" },
         readAloud: { preparing: "読み上げを準備中", speaking: "読み上げ中", stop: "読み上げを停止" },
+        nativeGuidance: { point: "指し示す", viewerFallback: "画面上のガイドは利用できません。共有ビューアーを使ってください。", localMacOnly: "画面上のガイドには共有中の Mac 上の Happier が必要です。共有ビューアーを使ってください。" },
         runWatch: { start: "Voiceで実行を見守る", stop: "実行の見守りを停止", finished: "実行が終了しました。", unavailable: "この実行を見守れませんでした。" },
         browser: {
             chooseTab: "ブラウザーのタブを共有", noTabs: "共有するには管理対象ブラウザーのタブを開いてください。", shareUnavailable: "タブが変更されました。共有するには選び直してください。",

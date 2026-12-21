@@ -408,8 +408,8 @@ export function createVoiceToolHandlers(
   } satisfies NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
   const actionExecute = createFrontDoorActionExecute(undefined, actionExecuteOptions);
 
-  const browserTurns = new WeakMap<object, ReturnType<typeof captureBrowserTools>>();
-  async function captureBrowserTools(ctx: VoiceToolInvocationContext | undefined, invocationExecute: typeof actionExecute) {
+  const visualTurns = new WeakMap<object, ReturnType<typeof captureVisualTools>>();
+  async function captureVisualTools(ctx: VoiceToolInvocationContext | undefined, invocationExecute: typeof actionExecute) {
     const scope = deps.readVoiceAgentHandle?.()?.accountLifetime.scope ?? storage.getState().profileScope;
     const serverId = ctx?.serverId ?? deps.currentServerId;
     if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) return null;
@@ -417,7 +417,22 @@ export function createVoiceToolHandlers(
     const attempt = getGlobalVoiceVisualAttemptId(scope);
     if (!attempt) return null;
     const feature = await getRegisteredVoiceVisualFeature(attempt);
-    return feature?.available ? feature.bindMountedBrowserTools(feature.readVoiceVisualSelection(attempt), invocationExecute) : null;
+    if (!feature?.available) return null;
+    return {
+      feature, scope,
+      browser: feature.bindMountedBrowserTools(feature.readVoiceVisualSelection(attempt), invocationExecute),
+      computer: feature.readComputerShare(),
+    };
+  }
+
+  function readTurnVisualTools(ctx: VoiceToolInvocationContext | undefined, invocationExecute: typeof actionExecute) {
+    const turn = ctx?.browserTurn;
+    if (!turn) return captureVisualTools(ctx, invocationExecute);
+    const previous = visualTurns.get(turn);
+    if (previous) return previous;
+    const held = captureVisualTools(ctx, invocationExecute);
+    visualTurns.set(turn, held);
+    return held;
   }
 
   const execute = async (
@@ -430,12 +445,7 @@ export function createVoiceToolHandlers(
     const input = asPlainObject(parameters ?? {});
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
-      let held = ctx?.browserTurn ? browserTurns.get(ctx.browserTurn) : undefined;
-      if (!held) {
-        held = captureBrowserTools(ctx, invocationExecute);
-        if (ctx?.browserTurn) browserTurns.set(ctx.browserTurn, held);
-      }
-      const execute = await held;
+      const execute = (await readTurnVisualTools(ctx, invocationExecute))?.browser;
       const requestId = resolveVoiceActionRequestId(ctx);
       const result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
@@ -445,14 +455,12 @@ export function createVoiceToolHandlers(
     }
     const computer = isComputerVoiceShareActionId(actionId);
     if (computer || (ACTION_ID_FAMILIES_V1.media_annotation as readonly ActionId[]).includes(actionId)) {
-      const { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
-      const scope = deps.readVoiceAgentHandle?.()?.accountLifetime.scope ?? storage.getState().profileScope;
-      const attempt = getGlobalVoiceVisualAttemptId(scope ?? null);
-      const feature = attempt ? await getRegisteredVoiceVisualFeature(attempt) : null;
+      const held = await (computer ? readTurnVisualTools(ctx, invocationExecute) : captureVisualTools(ctx, invocationExecute));
       const format = (result: ActionExecuteResult) => serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
-      if (!attempt || !scope || !feature?.available || (ctx?.serverId && !areServerProfileIdentifiersEquivalent(ctx.serverId, scope.serverId))) {
+      if (!held) {
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }
+      const { feature, scope } = held;
       if (!computer) {
         return format(await executeSpokenAction(invocationExecute, actionId, { ...input, scope }, {
           surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
@@ -466,7 +474,7 @@ export function createVoiceToolHandlers(
             defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
             externalActionTarget: { kind: 'machine', machineId },
             actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal,
-          }, ctx?.turnOrigin, deps.playHostText), ctx?.signal));
+          }, ctx?.turnOrigin, deps.playHostText), ctx?.signal, held.computer));
     }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;

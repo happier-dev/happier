@@ -83,9 +83,9 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
                     recording={visualReady || recording?.recording ? recording : null} />
             </View>
             {voice.controls}
-            {visualReady && recording?.finishedCapture && recording.onDiscardCapture ? (
-                <MachineComputerRecordingReview key={`${attemptId}:${recording.finishedCapture.recordingId}`}
-                    attemptId={attemptId} accountLifetime={props.accountLifetime} recording={recording.finishedCapture}
+            {registration && recording?.finishedCapture && recording.onDiscardCapture ? (
+                <MachineComputerRecordingReview key={recording.finishedCapture.recordingId}
+                    feature={registration.feature} accountLifetime={props.accountLifetime} recording={recording.finishedCapture}
                     execute={mounted.execute} onDiscard={recording.onDiscardCapture} />
             ) : null}
         </>

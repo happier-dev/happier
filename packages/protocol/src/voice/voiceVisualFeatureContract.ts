@@ -416,12 +416,14 @@ export type VoiceVisualFeatureModule = Readonly<{
     readComputerShare(): VoiceVisualComputerBinding | null;
     subscribeComputerShare(listener: () => void): () => void;
     executeComputerAction(actionId: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>> | null,
-        scope: AccountScope, dispatch: ComputerVoiceActionDispatch, signal?: AbortSignal): Promise<ActionExecuteResult>;
+        scope: AccountScope, dispatch: ComputerVoiceActionDispatch, signal?: AbortSignal,
+        heldShare?: VoiceVisualComputerBinding | null): Promise<ActionExecuteResult>;
     executeComputerAnnotation(request: MediaAnnotationActionRequestV1):
         MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1;
     presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult;
     createVisualHandoff<Media extends VoiceVisualCapture, AttachRefusal extends HandoffRefusal, DeliverRefusal extends HandoffRefusal>(
         host: VoiceVisualHandoffHost<Media, AttachRefusal, DeliverRefusal>,
+        reviewSignal?: AbortSignal,
     ): VoiceVisualHandoff<Media, AttachRefusal, DeliverRefusal>;
     createMultimodalClient<Result>(host: VoiceVisualMediaHost<Result>): VoiceVisualMultimodalClient<Result> | null;
     prepareMountedTurn<Result>(input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>): Promise<VoiceVisualMediaResult<Result>>;

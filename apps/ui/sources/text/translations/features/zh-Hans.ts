@@ -20517,6 +20517,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         captions: { thinkingInputUnavailable: "请等待回复后再发送消息。", connecting: "正在打开音频通道", listening: "请说", listeningSend: "说完后按“发送”", transcribing: "正在转成文字", thinking: "正在思考回答", speaking: "你可以随时打断", interrupted: "请说", muted: "语音仍可说话", reconnecting: "连接中断 · 正在重试", blocked: "允许访问麦克风即可说话", failed: "请重试，或检查语音设置", needsYou: "等待你的决定" },
         recovery: { allow: "允许", setUp: "设置" },
         readAloud: { preparing: "正在准备朗读", speaking: "正在朗读", stop: "停止朗读" },
+        nativeGuidance: { point: "指示", viewerFallback: "屏幕引导不可用。请使用共享查看器。", localMacOnly: "屏幕引导需要在共享屏幕的 Mac 上运行 Happier。请使用共享查看器。" },
         runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", unavailable: "无法关注此运行。" },
         browser: {
             chooseTab: "共享浏览器标签页", noTabs: "打开受管浏览器标签页即可共享。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",

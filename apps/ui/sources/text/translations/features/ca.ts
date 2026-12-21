@@ -20655,6 +20655,7 @@ const voicePresenceTranslations = { ca: {
         captions: { thinkingInputUnavailable: "Espera la resposta abans d’enviar més missatges.", connecting: "Obrint el canal d'àudio", listening: "Endavant", listeningSend: "Parla i prem Envia", transcribing: "Passant-ho a text", thinking: "Pensant una resposta", speaking: "Pots interrompre quan vulguis", interrupted: "Endavant", muted: "La Veu encara pot parlar", reconnecting: "Connexió perduda · reintentant", blocked: "Permet l'accés al micròfon per parlar", failed: "Torna-ho a provar o revisa la configuració de la Veu", needsYou: "Esperant la teva decisió" },
         recovery: { allow: "Permet", setUp: "Configura" },
         readAloud: { preparing: "Preparant la lectura", speaking: "Llegint en veu alta", stop: "Atura la lectura" },
+        nativeGuidance: { point: "Assenyala", viewerFallback: "La guia en pantalla no està disponible. Fes servir el visor compartit.", localMacOnly: "La guia en pantalla necessita Happier al Mac compartit. Fes servir el visor compartit." },
         runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", unavailable: "No s’ha pogut seguir l’execució." },
         browser: {
             chooseTab: "Comparteix una pestanya", noTabs: "Obre una pestanya del navegador gestionat per compartir-la.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",

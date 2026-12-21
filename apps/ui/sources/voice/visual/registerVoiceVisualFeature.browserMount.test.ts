@@ -103,10 +103,10 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it('carries the Browser wait refusal and aborts pending waits when unmounted or ended', async () => {
+    it('retains the Browser Watch across Glance mounts and cancels on Watch Stop, source retirement or End', async () => {
         const { feature, selection, attempt, surface } = await mountedBrowser('see');
-        expect(feature.mountBrowserConditionWatch).toBeTypeOf('function');
-        const publish = vi.fn();
+        const watch = feature.browserWatch;
+        expect(watch).toBeDefined();
         const signalList: AbortSignal[] = [];
         const dispatch = vi.fn<Parameters<typeof feature.bindMountedBrowserTools>[1]>()
             .mockResolvedValueOnce(machineRefusal)
@@ -114,24 +114,32 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 signalList.push(context.signal);
                 return new Promise<ActionExecuteResult>(() => {});
             });
-        function start(signal: AbortSignal) {
-            const watch = feature.mountBrowserConditionWatch(publish, error => { throw error; }, signal);
-            watch.start(selection, { payload: { locator: '#ready' }, timeoutMs: 1000 }, 'watch', dispatch);
-        }
-        publish.mockImplementation(() => {});
-        const settled = new Promise<void>(resolve => publish.mockImplementation(state => {
-            if (state.status === 'unavailable') resolve();
-        }));
-        start(surface.signal);
-        await settled;
-        expect(publish).toHaveBeenLastCalledWith({
+        const start = () => watch.start(selection, { payload: { locator: '#ready' }, timeoutMs: 1000 }, 'watch', dispatch);
+
+        start();
+        await vi.waitFor(() => expect(watch.read(selection)).toEqual({
             kind: 'browser', status: 'unavailable', code: 'permission_denied', cause: machineRefusal,
-        });
-        start(surface.signal);
+        }));
+        const popover = vi.fn();
+        const unsubscribe = watch.subscribe(popover);
+        start();
+        unsubscribe();
         surface.abort();
+        expect(watch.read(selection)).toMatchObject({ status: 'watching' });
+        expect(signalList[0]?.aborted).toBe(false);
+        watch.stop(selection);
         expect(signalList[0]?.aborted).toBe(true);
-        start(new AbortController().signal);
-        attempt.abort();
+        expect(watch.read(selection)).toMatchObject({ status: 'stopped' });
+
+        start();
+        feature.clearVoiceVisualTarget(selection);
         expect(signalList[1]?.aborted).toBe(true);
+        expect(watch.read(selection)).toMatchObject({ status: 'unavailable', code: 'target_unavailable' });
+
+        const next = await mountedBrowser('see');
+        next.feature.browserWatch.start(next.selection, { payload: { locator: '#ready' }, timeoutMs: 1000 }, 'end', dispatch);
+        next.attempt.abort();
+        expect(signalList[2]?.aborted).toBe(true);
+        attempt.abort();
     });
 });

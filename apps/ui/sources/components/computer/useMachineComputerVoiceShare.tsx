@@ -3,7 +3,10 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveComputerAccess, type ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 
+import type { VoiceVisualGuidancePresentationResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { Modal } from '@/modal';
 import { subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
@@ -17,6 +20,18 @@ import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoic
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
 import type { ComputerScreenPicture } from './computerPicture';
+
+type NativeGuidance = Extract<VoiceVisualGuidancePresentationResult, { ok: true }>;
+type GuidancePresentation = Readonly<{
+    binding: VoiceVisualComputerBinding;
+    pictureId: string;
+    state: Readonly<{ handle: NativeGuidance } | { code: string }>;
+}>;
+
+function readGuidanceFailureCode(error: unknown): string {
+    return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : 'native_failure';
+}
 
 const noSubscription = () => () => {};
 const readNoComputerShare = () => null;
@@ -58,7 +73,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const readGuidance = () => active?.marks.read()?.voice ?? null;
     const picture = React.useSyncExternalStore(subscribe, readPicture, readPicture);
     const guidance = React.useSyncExternalStore(subscribe, readGuidance, readGuidance);
-    const nativeHere = active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
+    const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
     const nativePicture = React.useMemo(() => {
         let current: ComputerScreenPicture | null = null;
@@ -78,20 +93,56 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     }, [active]);
     const nativeReady = React.useSyncExternalStore(nativePicture.subscribe, nativePicture.available, nativePicture.available);
     const guidedPictureId = guidance?.marks.length ? picture?.id : null;
+    const [presentation, setPresentation] = React.useState<GuidancePresentation | null>(null);
+    const currentPresentation = nativeReady && nativeHere && presentation?.binding === active
+        && presentation?.pictureId === guidedPictureId ? presentation : null;
     React.useEffect(() => {
         if (!feature || !active || !nativeHere || !nativeReady || !guidedPictureId) return;
         const lifetime = new AbortController();
-        fireAndForget((async () => {
-            const { primaryMonitor } = await import('@tauri-apps/api/window');
-            const monitor = await primaryMonitor();
-            if (!monitor || lifetime.signal.aborted) return;
-            await feature.showComputerDesktopGuidance(active, {
-                read: nativePicture.read, subscribe: nativePicture.subscribe,
-                primaryDisplayHeight: monitor.size.height / monitor.scaleFactor,
-            }, lifetime.signal);
-        })(), { tag: 'computer.voice.nativeGuidance', logError: false });
+        const publish = (state: GuidancePresentation['state']) => {
+            if (!lifetime.signal.aborted && !active.signal.aborted) {
+                setPresentation({ binding: active, pictureId: guidedPictureId, state });
+            }
+        };
+        // Any handle or fallback from the previous geometry belongs to its retired presentation.
+        setPresentation(null);
+        void (async () => {
+            try {
+                const { primaryMonitor } = await import('@tauri-apps/api/window');
+                const monitor = await primaryMonitor();
+                if (lifetime.signal.aborted) return;
+                if (!monitor) { publish({ code: 'surface_unavailable' }); return; }
+                const shown = await feature.showComputerDesktopGuidance(active, {
+                    read: nativePicture.read, subscribe: nativePicture.subscribe,
+                    primaryDisplayHeight: monitor.size.height / monitor.scaleFactor,
+                }, lifetime.signal);
+                if (!shown.ok) { publish({ code: readGuidanceFailureCode(shown.error) }); return; }
+                publish({ handle: shown });
+                const terminal = await shown.done;
+                if (!lifetime.signal.aborted && !active.signal.aborted) {
+                    setPresentation(current => current && 'handle' in current.state && current.state.handle === shown
+                        ? { ...current, state: { code: terminal.code } } : current);
+                }
+            } catch (error) {
+                publish({ code: readGuidanceFailureCode(error) });
+            }
+        })();
         return () => lifetime.abort();
     }, [active, feature, guidedPictureId, nativeHere, nativePicture, nativeReady]);
+    const nativeState = currentPresentation?.state;
+    const nativeHandle = nativeState && 'handle' in nativeState ? nativeState.handle : null;
+    const nativeRefusal = nativeState && 'code' in nativeState ? nativeState.code : null;
+
+    async function setGuidanceMode(mode: 'point' | 'draw') {
+        if (!nativeHandle || !currentPresentation) return;
+        try {
+            await nativeHandle.annotate(mode);
+        } catch (error) {
+            setPresentation(held => held === currentPresentation ? { ...held, state: { code: readGuidanceFailureCode(error) } } : held);
+            fireAndForget(nativeHandle.close(), { tag: 'computer.voice.nativeGuidance.close' });
+        }
+    }
+
     const onPictureChange = nativeHere ? nativePicture.report : undefined;
     const target = selection?.selectedTarget;
     const provider = selection?.provider;
@@ -168,6 +219,16 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         heldAnnotation, stopVoiceSharing, onPictureChange,
         controls: <View style={styles.actions}>
             {active ? <>
+                {nativeHandle ? <>
+                    <RoundButton size="small" display="secondary" testID="computer-voice-guidance-point"
+                        title={t('voicePresence.nativeGuidance.point')} onPress={() => void setGuidanceMode('point')} />
+                    <RoundButton size="small" display="secondary" testID="computer-voice-guidance-draw"
+                        title={t('files.annotate.tools.freehand')} onPress={() => void setGuidanceMode('draw')} />
+                </> : null}
+                {guidedPictureId && (!nativeHere || !nativeReady || nativeRefusal) ? <SurfaceStateCard
+                    kind="unavailable" size="line" testID="computer-voice-guidance-fallback"
+                    title={t(nativeHere ? 'voicePresence.nativeGuidance.viewerFallback' : 'voicePresence.nativeGuidance.localMacOnly')}
+                    diagnosticCode={nativeRefusal} /> : null}
                 <RoundButton size="small" display="secondary" testID="computer-voice-mark" disabled={pending}
                     title={t(heldAnnotation ? 'common.done' : 'files.annotate.annotate')} onPress={() => {
                         if (heldAnnotation) {

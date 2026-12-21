@@ -21,7 +21,7 @@ import {
 } from '@/voice/session/voiceSessionStore';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
-import type { VoiceVisualWatchState } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 
 type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
 type Choice = Readonly<{ item: DropdownMenuItem; share(): Promise<void> }>;
@@ -147,7 +147,10 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
         }
     }, [attemptId, feature, openPicker]);
 
+    const runWatchState = React.useSyncExternalStore(feature.runWatch.subscribe, feature.runWatch.read, feature.runWatch.read);
+    const runWatchMessage = resolveVoiceRunWatchMessage(runWatchState);
     return <View style={styles.column}>
+        {runWatchMessage ? <Text variant="meta" testID="voice-run-watch-result">{runWatchMessage}</Text> : null}
         <View style={styles.row}>
             <DropdownMenu
                 testID="voice-browser-picker"
@@ -174,7 +177,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
         </Text>}
         {shareUnavailable && <Text variant="meta">{t('voicePresence.browser.shareUnavailable')}</Text>}
         {selection && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}
-            feature={feature} selection={selection} signal={signal} />}
+            feature={feature} selection={selection} />}
     </View>;
 }
 
@@ -182,15 +185,15 @@ function browserAccessLabel(access: VoiceVisualAccess): string {
     return t(access === 'see' ? 'computerUse.picker.accessSee' : 'computerUse.picker.accessValue');
 }
 
-function BrowserConditionWatch({ feature, selection, signal }: Readonly<{
-    feature: Feature; selection: VoiceVisualSelection; signal: AbortSignal;
+function BrowserConditionWatch({ feature, selection }: Readonly<{
+    feature: Feature; selection: VoiceVisualSelection;
 }>) {
     const [editing, setEditing] = React.useState(false);
     const [locator, setLocator] = React.useState('');
     const [seconds, setSeconds] = React.useState('');
-    const [state, setState] = React.useState<VoiceVisualWatchState | null>(null);
-    const watch = React.useMemo(() => feature.mountBrowserConditionWatch(setState,
-        error => fireAndForget(Promise.reject(error), { tag: 'VoiceBrowser.watch.cleanup' }), signal), [feature, signal]);
+    const watch = feature.browserWatch;
+    const read = () => watch.read(selection);
+    const state = React.useSyncExternalStore(watch.subscribe, read, read);
     const timeoutMs = Number(seconds) * 1000;
     const locatorValue = locator.trim();
     const message = state?.status === 'matched' ? t('voicePresence.browser.matched')
@@ -199,7 +202,7 @@ function BrowserConditionWatch({ feature, selection, signal }: Readonly<{
         ) ?? t('voicePresence.browser.watchUnavailable') : '';
     return <View style={styles.column}>
         {state?.status === 'watching' ? <RoundButton size="small" display="secondary"
-            title={t('voicePresence.browser.stopWatch')} onPress={watch.stop} />
+            title={t('voicePresence.browser.stopWatch')} onPress={() => watch.stop(selection)} />
             : editing ? <>
                 <FieldTextInput value={locator} onChangeText={setLocator} autoCapitalize="none" monospace
                     accessibilityLabel={t('voicePresence.browser.selector')} placeholder={t('voicePresence.browser.selector')} />

@@ -75,6 +75,33 @@ it('registers the optional visual feature during Voice preparation', async () =>
     }
 });
 
+it.runIf(packagePresent)('refuses late Computer calls on a retired turn share and dispatches a new turn to the new source', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const lifetime = new AbortController();
+    try {
+        const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: lifetime.signal, readAccountScope: () => scope });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const share = (sourceId: string) => feature.reviewComputerShare({
+            source: { machineId: 'machine', target: { kind: 'display', displayId: sourceId }, provider: 'cua' },
+            access: 'see', processingDestination: 'Voice',
+        }, { sourceId, signal: lifetime.signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
+        await share('first');
+        const held = feature.readComputerShare();
+        const dispatch = vi.fn(async () => ({ ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden' }));
+        await expect(feature.executeComputerAction('computer.query', {}, scope, dispatch, undefined, held))
+            .resolves.toMatchObject({ errorCode: 'action_forbidden' });
+        expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId: 'first' }), expect.anything());
+
+        await share('second');
+        dispatch.mockClear();
+        await expect(feature.executeComputerAction('computer.query', {}, scope, dispatch, undefined, held))
+            .resolves.toMatchObject({ errorCode: 'tool_cancelled' });
+        expect(dispatch).not.toHaveBeenCalled();
+        await feature.executeComputerAction('computer.query', {}, scope, dispatch);
+        expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceId: 'second' }), expect.anything());
+    } finally { lifetime.abort(); }
+});
+
 it.runIf(packagePresent)('returns an inert fallback when the optional import rejects', async () => {
     const invoke = vi.fn();
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke });

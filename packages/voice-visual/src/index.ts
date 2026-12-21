@@ -132,8 +132,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             computerShareListeners.add(listener);
             return () => { computerShareListeners.delete(listener); };
         },
-        async executeComputerAction(actionId, operands, scope, dispatch, signal) {
-            const share = selected?.kind === 'computer' ? selected.binding : null;
+        async executeComputerAction(actionId, operands, scope, dispatch, signal, share = readComputerShare()) {
             if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
             if (actionId === 'computer.input' && share.access !== 'use') return refuse('access_denied');
             const lifetime = host.mergeSignals([share.signal, signal]);
@@ -142,7 +141,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const held = share.marks.read();
                 if (actionId === 'computer.capture' && held?.picture.geometry && (held.person.marks.length || held.voice.marks.length)) {
                     const receipt = computerCaptureReceipt(held.picture.id, held.picture.geometry);
-                    const annotation = feature.executeComputerAnnotation({ actionId: 'media.annotation.read', input: {
+                    const annotation = executeComputerAnnotation(share.marks, { actionId: 'media.annotation.read', input: {
                         scope, target: receipt.target,
                     } });
                     if ('image' in annotation) return { ok: true, result: receipt };
@@ -167,7 +166,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 ? binding.marks : undefined, request);
         },
         presentComputerCapture,
-        createVisualHandoff: ports => createVisualHandoff(host.signal, ports),
+        createVisualHandoff: (ports, reviewSignal = host.signal) => createVisualHandoff(reviewSignal, ports),
         createMultimodalClient(ports) {
             const scope = host.readAccountScope();
             if (!scope || host.signal.aborted) return null;

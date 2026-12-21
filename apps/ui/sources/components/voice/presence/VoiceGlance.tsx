@@ -501,7 +501,7 @@ const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
   const balance = useHappierVoiceMinutes(true);
   return (
     <View testID={`${props.testID}-quota-low`} style={props.sheet ? stylesheet.quotaLowSheet : stylesheet.quotaLow}>
-      <Text accessibilityLiveRegion="polite" style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
+      <Text style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
         {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
       </Text>
       <VoiceQuotaActions

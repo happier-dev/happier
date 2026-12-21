@@ -20627,6 +20627,7 @@ const voicePresenceTranslations = { pt: {
         captions: { thinkingInputUnavailable: "Aguarde a resposta antes de enviar mais mensagens.", connecting: "Abrindo o canal de áudio", listening: "Pode falar", listeningSend: "Fale e toque em Enviar", transcribing: "Transformando em texto", thinking: "Preparando uma resposta", speaking: "Você pode interromper a qualquer momento", interrupted: "Pode falar", muted: "A Voz ainda pode falar", reconnecting: "Sem conexão · tentando de novo", blocked: "Permita o acesso ao microfone para falar", failed: "Tente de novo ou confira os ajustes da Voz", needsYou: "Aguardando sua decisão" },
         recovery: { allow: "Permitir", setUp: "Configurar" },
         readAloud: { preparing: "Preparando a leitura", speaking: "Lendo em voz alta", stop: "Parar a leitura" },
+        nativeGuidance: { point: "Apontar", viewerFallback: "A orientação no ecrã não está disponível. Usa o visualizador partilhado.", localMacOnly: "A orientação no ecrã requer o Happier no Mac partilhado. Usa o visualizador partilhado." },
         runWatch: { start: "Acompanhar a execução com Voice", stop: "Parar de acompanhar a execução", finished: "A execução terminou.", unavailable: "Não foi possível acompanhar essa execução." },
         browser: {
             chooseTab: "Compartilhar aba do navegador", noTabs: "Abra uma aba do navegador gerenciado para compartilhá-la.", shareUnavailable: "A aba mudou. Selecione-a novamente para compartilhar.",

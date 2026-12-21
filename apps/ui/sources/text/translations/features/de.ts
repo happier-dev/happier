@@ -20321,6 +20321,7 @@ const voicePresenceTranslations = { de: {
         captions: { thinkingInputUnavailable: "Warte auf die Antwort, bevor du weitere Nachrichten sendest.", connecting: "Audiokanal wird geöffnet", listening: "Leg los", listeningSend: "Sprich, dann tippe auf Senden", transcribing: "Wird in Text umgewandelt", thinking: "Antwort wird erarbeitet", speaking: "Du kannst jederzeit unterbrechen", interrupted: "Leg los", muted: "Voice kann weiter sprechen", reconnecting: "Keine Verbindung · neuer Versuch", blocked: "Erlaube den Mikrofonzugriff, um zu sprechen", failed: "Versuch es erneut oder prüfe die Voice-Einstellungen", needsYou: "Wartet auf deine Entscheidung" },
         recovery: { allow: "Erlauben", setUp: "Einrichten" },
         readAloud: { preparing: "Vorlesen wird vorbereitet", speaking: "Liest vor", stop: "Vorlesen beenden" },
+        nativeGuidance: { point: "Zeigen", viewerFallback: "Die Bildschirmführung ist nicht verfügbar. Verwende die geteilte Ansicht.", localMacOnly: "Für die Bildschirmführung muss Happier auf dem geteilten Mac laufen. Verwende die geteilte Ansicht." },
         runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", unavailable: "Dieser Run konnte nicht beobachtet werden." },
         browser: {
             chooseTab: "Browser-Tab teilen", noTabs: "Öffne zum Teilen einen verwalteten Browser-Tab.", shareUnavailable: "Der Tab hat sich geändert. Wähle ihn zum Teilen erneut aus.",

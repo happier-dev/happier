@@ -20717,6 +20717,7 @@ const voicePresenceTranslations = { fr: {
         captions: { thinkingInputUnavailable: "Attendez la réponse avant d’envoyer un autre message.", connecting: "Ouverture du canal audio", listening: "Vas-y", listeningSend: "Parle, puis appuie sur Envoyer", transcribing: "Transcription en cours", thinking: "Préparation d’une réponse", speaking: "Tu peux interrompre à tout moment", interrupted: "Vas-y", muted: "Voix peut encore parler", reconnecting: "Connexion perdue · nouvel essai", blocked: "Autorise l’accès au micro pour parler", failed: "Réessaie ou vérifie les réglages de Voix", needsYou: "En attente de ta décision" },
         recovery: { allow: "Autoriser", setUp: "Configurer" },
         readAloud: { preparing: "Préparation de la lecture", speaking: "Lecture à voix haute", stop: "Arrêter la lecture" },
+        nativeGuidance: { point: "Pointer", viewerFallback: "Le guidage à l’écran est indisponible. Utilise la vue partagée.", localMacOnly: "Le guidage à l’écran nécessite Happier sur le Mac partagé. Utilise la vue partagée." },
         runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", unavailable: "Impossible de suivre ce Run." },
         browser: {
             chooseTab: "Partager un onglet", noTabs: "Ouvre un onglet du navigateur géré pour le partager.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",

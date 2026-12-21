@@ -49,6 +49,7 @@ export type VoicePresenceTranslation = Readonly<{
     recovery: Readonly<{ allow: string; setUp: string }>;
     /** Read-aloud (Say) outside a conversation: its status word and Stop. */
     readAloud: Readonly<{ preparing: string; speaking: string; stop: string }>;
+    nativeGuidance: Readonly<{ point: string; viewerFallback: string; localMacOnly: string }>;
     runWatch: Readonly<{ start: string; stop: string; finished: string; unavailable: string }>;
     browser: Readonly<{
         chooseTab: string; noTabs: string; shareUnavailable: string;
@@ -102,6 +103,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         captions: { thinkingInputUnavailable: "Wait for the reply before sending more.", connecting: "Opening the audio channel", listening: "Go ahead", listeningSend: "Talk, then press Send", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
         recovery: { allow: "Allow", setUp: "Set up" },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
+        nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', unavailable: 'Could not watch this Run.' },
         browser: {
             chooseTab: 'Share Browser tab', noTabs: 'Open a managed Browser tab to share.', shareUnavailable: 'This tab changed. Choose it again to share it.',

@@ -4,12 +4,20 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerVoiceVisualFeature } from '@/voice/visual/registerVoiceVisualFeature';
+import { withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
 import { ComputerPictureReporter, type ComputerScreenPicture } from '@/components/computer/computerPicture';
 
-installPopoverCommonModuleMocks({ reactNative: async () => await vi.importActual('react-native-web') });
+vi.mock('@tauri-apps/api/window', () => ({
+    primaryMonitor: async () => ({ size: { height: 900 }, scaleFactor: 1 }),
+}));
+vi.mock('@/sync/domains/machines/peer/mediation/rpc/productionRoute', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/machines/peer/mediation/rpc/productionRoute')>(),
+    readProductionMachineRpcLocalMachineId: () => 'machine',
+}));
+
+vi.mock('react-native', async () => await vi.importActual('react-native-web'));
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 // Only the native host's IPC is replaced: the bridge, overlay, annotator and marks are real.
@@ -36,17 +44,20 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => (await import('@
             }
             return undefined as never;
         },
-        listenDesktopHostEvent: async (event: string, handler: (payload: unknown) => void) => {
+        listenDesktopHostEvent: async <T,>(event: string, handler: (payload: T) => void) => {
             const key = `${host.label}:${event}`;
             const listeners = host.listeners.get(key) ?? new Set();
             host.listeners.set(key, listeners);
-            listeners.add(handler);
-            return () => { listeners.delete(handler); };
+            const receive = (payload: unknown) => handler(payload as T);
+            listeners.add(receive);
+            return () => { listeners.delete(receive); };
         },
     },
 }));
 
 const { default: VoiceGuidanceScreen } = await import('@/app/(app)/desktop/voice-guidance');
+const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+const { Modal } = await import('@/modal');
 
 const doc = (marks: ImageMarksDocumentV1['marks']): ImageMarksDocumentV1 => ({ v: 1, image: { width: 1000, height: 500, scale: 1 }, marks });
 const assistantDocument = doc([{ id: 'a1', kind: 'arrow', color: 'blue', size: 'm', from: { x: 100, y: 100 }, to: { x: 300, y: 200 } }]);
@@ -92,10 +103,61 @@ afterEach(async () => {
 });
 
 describe('Desktop Voice guidance overlay', () => {
+    it('sends Point and Draw from the mounted Computer share to the native presenter', async () => {
+        const scope = { serverId: 'home', accountId: 'person' };
+        const target = { kind: 'window', displayId: 'display', pid: 1, windowId: 'window' } as const;
+        const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => scope });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const selection = {
+            consentGranted: true, sourceId: 'source', selectedTarget: target, provider: 'cua', access: 'see',
+            approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false, access: 'see' },
+        } as const;
+        const execute = async () => ({ ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden' });
+        function ComputerShare() {
+            const voice = useMachineComputerVoiceShare({
+                feature: feature.available ? feature : null, accountLifetime, selection, execute,
+                scope: { serverId: scope.serverId, machineId: 'machine', source: { kind: 'machine-person', personId: scope.accountId } },
+            });
+            return <>{voice.controls}{voice.onPictureChange && <ComputerPictureReporter
+                up width={1000} height={500} onChange={voice.onPictureChange}
+                frameUrl="data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAKWhnRU8BwILAAAAAAABAUYAAAAAAAEB/QAAAAAAAQG9AAAAAAABAAAAAAAAAAGutI60AAAALSURBVHjaY/z/HwADAwIA76KnWwAAAABJRU5ErkJggg==" />}</>;
+        }
+        try {
+            await act(async () => root.render(<ComputerShare />));
+            async function press(id: string) {
+                const button = node.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+                expect(button).not.toBeNull();
+                await act(async () => button!.click());
+            }
+            await press('computer-voice-share');
+            const binding = feature.readComputerShare();
+            expect(binding?.sourceId).toBe('source');
+            await act(async () => {
+                const captured = {
+                    id: 'guided-picture', image: assistantDocument.image, uri: 'data:image/png;base64,AA==',
+                    geometry: { captureWidth: 1000, captureHeight: 500, nativeWidth: 500, nativeHeight: 250,
+                        originX: -600, originY: 70, scaleX: 0.5, scaleY: 0.5, crop: { x: 0, y: 0, width: 500, height: 250 } },
+                };
+                binding!.marks.present(captured);
+                binding!.marks.update(captured, 'voice', assistantDocument.marks);
+            });
+            await vi.waitFor(() => expect(node.querySelector('[data-testid="computer-voice-guidance-point"]')).not.toBeNull());
+            await press('computer-voice-guidance-point');
+            await press('computer-voice-guidance-draw');
+            expect(calls('desktop_native_overlay_set_input')).toEqual([{ input: 'pointer' }, { input: 'keyboard' }]);
+        } finally { confirm.mockRestore(); }
+    });
+
     it('places guidance from the held Computer picture and updates it when native bounds move', async () => {
-        const held = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAKWhnRU8BwILAAAAAAABAUYAAAAAAAEB/QAAAAAAAQG9AAAAAAABAAAAAAAAAAGutI60AAAALSURBVHjaY/z/HwADAwIA76KnWwAAAABJRU5ErkJggg==';
-        const moved = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAKWhnRU8BQFaAAAAAAABAXgAAAAAAAEB/QAAAAAAAQG9AAAAAAAA/+AAAAAAAAAweYNsAAAALSURBVHjaY/z/HwADAwIA76KnWwAAAABJRU5ErkJggg==';
         const legacy = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+        const bounds = { x: -600, y: 70, width: 500, height: 250 };
+        const frameAt = (x: number, y: number) => Buffer.from(withComputerPngNativeGeometry(
+            Buffer.from(legacy, 'base64'), { kind: 'window', bounds: { ...bounds, x, y }, scaleFactor: 2 },
+        )).toString('base64');
+        const held = frameAt(bounds.x, bounds.y);
+        const moved = frameAt(90, 120);
         const reporter = createRoot(document.createElement('div'));
         const onChange = vi.fn<(picture: ComputerScreenPicture) => void>();
         const report = async (png: string) => {
@@ -146,7 +208,7 @@ describe('Desktop Voice guidance overlay', () => {
             await act(async () => { root.render(<VoiceGuidanceScreen />); });
             expect(node.querySelector('[data-testid="voice-guidance-assistant"] [data-mark-id="a1"]')).not.toBeNull();
             expect(node.querySelector('[data-testid="voice-guidance-person"] [data-mark-id="p1"]')).not.toBeNull();
-            await report(moved);
+            expect((await report(moved)).nativeGeometry?.scaleFactor).toBe(2);
             await vi.waitFor(() => expect(calls('desktop_native_overlay_set_bounds')).toEqual([{ bounds: [90, 530, 500, 250] }]));
             await report(legacy);
             await expect(shown.done).resolves.toMatchObject({ code: 'picture_retired' });

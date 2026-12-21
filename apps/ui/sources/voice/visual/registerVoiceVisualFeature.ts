@@ -57,15 +57,15 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     ): Promise<Result[]>;
     bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>):
         (id: string, input: unknown, requestId: string, signal?: AbortSignal) => Promise<ActionExecuteResult>;
-    mountBrowserConditionWatch(
-        publish: (state: VoiceVisualWatchState) => void, reportCleanupError: (error: unknown) => void, signal: AbortSignal,
-    ): Readonly<{
+    browserWatch: Readonly<{
+        read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
+        subscribe(listener: () => void): () => void;
         start(selection: VoiceVisualSelection, input: VoiceBrowserAutomationOperandsV1, requestId: string,
             execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>): void;
-        stop(): void;
+        stop(selection: VoiceVisualSelection): void;
     }>;
     runWatch: Readonly<{
-        read(runKey: string): VoiceVisualWatchState | null;
+        read(runKey?: string): VoiceVisualWatchState | null;
         subscribe(listener: () => void): () => void;
         start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
         stop(runKey: string): void;
@@ -264,6 +264,13 @@ export async function registerVoiceVisualFeature(
         runWatchState = state;
         for (const listener of runWatchListeners) listener();
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
+    const browserWatchListeners = new Set<() => void>();
+    let watchedBrowser: VoiceVisualSelection | null = null;
+    let browserWatchState: VoiceVisualWatchState | null = null;
+    const browserWatch = registered.createVoiceWatch(state => {
+        browserWatchState = state;
+        for (const listener of browserWatchListeners) listener();
+    }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceBrowser.watch.cleanup' }));
     const showDesktopGuidance: RegisteredVoiceVisualFeature['showDesktopGuidance'] = async (source, presentation) => {
         try {
             const port = await createDesktopNativeOverlayPort(presentation.route);
@@ -313,7 +320,7 @@ export async function registerVoiceVisualFeature(
             };
         },
         runWatch: {
-            read: key => key === watchedRun ? runWatchState : null,
+            read: key => key === undefined || key === watchedRun ? runWatchState : null,
             subscribe(listener) {
                 runWatchListeners.add(listener);
                 return () => { runWatchListeners.delete(listener); };
@@ -325,20 +332,24 @@ export async function registerVoiceVisualFeature(
             },
             stop(key) { if (key === watchedRun) runWatch.stop(); },
         },
-        mountBrowserConditionWatch(publish, reportCleanupError, signal) {
-            const watch = registered.createVoiceWatch(publish, reportCleanupError, signal);
-            return {
-                start(selection, input, requestId, execute) {
-                    watch.start(registered.createBrowserWatchSource(selection, async (held, signal) => {
-                        const result = await bindMountedBrowserTools(held, execute)('browser.automation.waitFor', input, requestId, signal);
-                        if (!result.ok) return { status: 'unavailable', code: result.errorCode, cause: result };
-                        const wait = BrowserAutomationActionResultV1Schema.safeParse(result.result);
-                        if (wait.success && wait.data.status === 'succeeded') return { status: 'matched' };
-                        return { status: 'unavailable', code: 'browser_condition_unavailable', cause: result };
-                    }));
-                },
-                stop: watch.stop,
-            };
+        browserWatch: {
+            read: selection => selection === watchedBrowser ? browserWatchState : null,
+            subscribe(listener) {
+                browserWatchListeners.add(listener);
+                return () => { browserWatchListeners.delete(listener); };
+            },
+            start(selection, input, requestId, execute) {
+                if (attempt.signal.aborted) return;
+                watchedBrowser = selection;
+                browserWatch.start(registered.createBrowserWatchSource(selection, async (held, signal) => {
+                    const result = await bindMountedBrowserTools(held, execute)('browser.automation.waitFor', input, requestId, signal);
+                    if (!result.ok) return { status: 'unavailable', code: result.errorCode, cause: result };
+                    const wait = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+                    if (wait.success && wait.data.status === 'succeeded') return { status: 'matched' };
+                    return { status: 'unavailable', code: 'browser_condition_unavailable', cause: result };
+                }));
+            },
+            stop(selection) { if (selection === watchedBrowser) browserWatch.stop(); },
         },
         showDesktopGuidance,
         async showComputerDesktopGuidance(binding, picture, signal) {

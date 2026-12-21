@@ -30,6 +30,7 @@ import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress 
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useStorage, useActiveServerAccountScope, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
 import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { Settings } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { getSessionStatus, useSessionStatus, type SessionStatus } from '@/utils/sessions/sessionUtils';
@@ -338,6 +339,12 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
  * (§2.5): shell containers, composer, glance, shortcut and announcer. Placement never controls
  * lifecycle. Explicit composer/Home intents stay exact; default starts use the shared idle policy.
  */
+/** Visual preferences are consumed by the mounted visual surfaces, outside attempt control. */
+const selectVoiceAttemptSettings = ({ voice }: Pick<Settings, 'voice'>) => {
+    const { visual: _visual, ...attempt } = voice;
+    return attempt;
+};
+
 export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): VoiceAttemptControlProjection {
     const ownsVoiceRuntime = resolveDesktopWindowContext().role === 'primary';
     const router = useRouter();
@@ -349,12 +356,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const snap = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
     const { expectedAttempt } = snap;
     const inputSourceActive = useVoiceInputSourceActive();
-    const voice = useSetting('voice');
-    /*
-     * Memoized on the setting's identity: the parse is the most expensive work in this hook, and
-     * an unmemoized result is a fresh object every render that would defeat every downstream memo
-     * — including the recovery target and, through it, the surface model's `React.memo` seam.
-     */
+    const voice = useSettingsSelector(selectVoiceAttemptSettings, ['voice']);
     const canonicalVoice = React.useMemo(() => voiceSettingsParse(voice), [voice]);
     const providerRegistryRevision = useVoiceProviderRegistryRevision(voiceProviderRegistry);
     const providerId = resolveVoicePresentedProviderId(snap, canonicalVoice, voiceProviderRegistry) ?? 'off';
