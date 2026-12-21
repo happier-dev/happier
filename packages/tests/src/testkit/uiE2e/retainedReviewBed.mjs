@@ -180,6 +180,11 @@ export async function replayReviewJourney(journey, run, options = {}) {
     return profile.json();
   }
 
+  function isSignedHomeProfile(response) {
+    const url = new URL(response.url());
+    return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
+  }
+
   async function managedBrowser(label, fn, auth) {
     step = label;
     console.log(JSON.stringify({ journey, step, homeId }));
@@ -211,8 +216,10 @@ export async function replayReviewJourney(journey, run, options = {}) {
                 console.error(JSON.stringify({ journey, step, host: url.host,
                   kind: request.resourceType(), failure: request.failure()?.errorText }));
               });
+              let signedProfile;
               page.on('response', response => {
                 const url = new URL(response.url());
+                if (auth && isSignedHomeProfile(response)) signedProfile ??= response;
                 if (url.origin === home && (/^\/v1\/(?:auth(?:\/(?:entry|challenge))?|account\/profile)$/).test(url.pathname)) {
                   console.log(JSON.stringify({ journey, step, homeEndpoint: url.pathname,
                     method: response.request().method(), status: response.status() }));
@@ -226,18 +233,16 @@ export async function replayReviewJourney(journey, run, options = {}) {
                 console.log(JSON.stringify({ journey, step, appBundle: url.pathname,
                   revision: headers['x-metro-delta-id'] ?? headers.etag ?? null }));
               });
-              const profile = auth && page.waitForResponse(response => {
-                const url = new URL(response.url());
-                return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
-              }).then(async response => {
-                const authorization = await response.request().headerValue('authorization');
-                assert.equal((await readSignedProfile(authorization)).id, auth.accountId,
-                  'Cold browser must open the paired Account');
-              });
-              void profile?.catch(() => {});
               try {
                 const result = await fn(page);
-                await profile;
+                if (auth) {
+                  // The mounted step owns readiness. Verify its first signed Profile
+                  // even when a cold App bundle takes longer than one UI assertion.
+                  assert.ok(signedProfile, 'Cold browser must request the signed Home Profile');
+                  const authorization = await signedProfile.request().headerValue('authorization');
+                  assert.equal((await readSignedProfile(authorization)).id, auth.accountId,
+                    'Cold browser must open the paired Account');
+                }
                 return result;
               }
               catch (error) {
@@ -346,10 +351,6 @@ export async function replayReviewJourney(journey, run, options = {}) {
       console.log(JSON.stringify({ journey, erasedDisposableAccount: true }));
     };
     await managedBrowser(`ordinary sign-up and Terminal Connect (${label})`, async page => {
-      const isSignedProfile = response => {
-        const url = new URL(response.url());
-        return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
-      };
       let profile;
       const bindProfile = signedProfile => {
         profile ??= (async () => {
@@ -363,7 +364,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
         return profile;
       };
       const observeProfile = response => {
-        if (!isSignedProfile(response)) return;
+        if (!isSignedHomeProfile(response)) return;
         page.off('response', observeProfile);
         void bindProfile(response);
       };
@@ -394,7 +395,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
           requireMachineControlReady: true,
           beforeTerminalConnect: async () => {
             // Let sign-up reach the signed Home before starting any wait for its Profile.
-            await (profile ?? bindProfile(await page.waitForResponse(isSignedProfile)));
+            await (profile ?? bindProfile(await page.waitForResponse(isSignedHomeProfile)));
             assert.ok(!requiresHomeConfirmation || observedHomeChallenge, 'Sign-up must prove the selected Home');
             await prepareAccount?.(page, open);
           } }).then(daemon => { record.daemon = daemon; }),
