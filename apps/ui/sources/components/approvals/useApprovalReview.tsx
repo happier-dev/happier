@@ -36,7 +36,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
-import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestCancellation, readApprovalRequesterSurface, resolveApprovalHomeName } from './approvalRequesterLabels';
+import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, useApprovalSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
@@ -764,7 +764,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   // Why Approve is off, in the words its hint uses; a host that shows no button says the same thing.
   const approveWithheldReason = approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable')
     : approvalWithheld ? cannotRun ?? t('approvals.approveUnavailableHint') : null;
-  // Cancel request settles it as canceled (persisted, no answer); Deny records a rejection. Neither runs the Action.
+  // Cancel request withdraws it. Decline records a rejection. Neither runs the Action.
   // While before checks hold the Action, the same bar answers them as the transcript card does: a shared check's
   // consent (Allow · Skip, Allow only where this Account may author it), Cancel for a running check, and
   // Approve anyway · Deny after a failed one.
@@ -772,10 +772,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const consent = checksDecision?.kind === 'consent';
   const checking = checksDecision?.kind === 'checking';
   const override = checksDecision?.kind === 'override';
-  const requesterAccountId = 'executionOriginV1' in parsed.request ? parsed.request.executionOriginV1?.accountId ?? null : null;
+  const requesterAccountId = readDirectApprovalRequesterAccountId(parsed.request, requesterSurface);
   const viewerScope = approvalAccountLifetime?.isCurrent() ? approvalAccountLifetime.scope : null;
-  const cancellation = readApprovalRequestCancellation({ surface: requesterSurface, agentId: parsed.request.createdBy.agentId,
-    requesterAccountId, viewerAccountId: viewerScope?.accountId });
+  const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
+  const cancellation = viewerDecision.decision === 'cancel' ? viewerDecision : null;
   const withdrawal = !consent && !override && !projectCommand ? cancellation : null;
   const decisionBar = parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
     && (!requesterConfirmation || requesterMayDecide) ? (
@@ -799,14 +799,16 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       } : undefined}
       dismiss={checking || withdrawal ? { testID: 'approvals.cancel',
         disabled: checking ? checks.cancelDisabled : isDeciding,
-        ...(checking ? { label: t('workflows.triggers.checks.cancel') } : withdrawal),
+        ...(checking ? { label: t('workflows.triggers.checks.cancel') }
+          : { label: withdrawal?.label, accessibilityHint: withdrawal?.accessibilityHint }),
         onPress: () => { void (checking ? checks.cancelChecks() : decide('cancel')); } } : undefined}
       reject={checking || withdrawal ? undefined : consent ? { testID: 'approvals.reject', label: t('workflows.triggers.checks.skip'),
         disabled: isDeciding || approvalRouteUnavailable,
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
         onPress: () => { void checks.answerConsent('skip'); } } : { testID: 'approvals.reject',
         label: override ? t('workflows.triggers.checks.deny')
-          : projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject,
+          : projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject
+            ?? (viewerDecision.decision === 'reject' ? viewerDecision.label : undefined),
         disabled: isDeciding || approvalRouteUnavailable,
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
         onPress: () => decide('reject') }} />

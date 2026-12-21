@@ -98,20 +98,38 @@ export function describeUnnamedApprovalRequester(
 }
 
 /**
- * Whether the person reading a request is the one who asked it: their own press in the app or on the command
- * line, under their Account, with no Agent asking for them. They withdraw it (Cancel request); anyone who did not
- * ask answers it (Deny). One way to say no, decided here for every surface that offers one (R19-D6).
+ * Only a direct request made by a person has a requester who can withdraw it. An Agent
+ * requesting under that same Account still asks the person to decide.
  */
-export function readApprovalRequestCancellation(input: Readonly<{
-  surface: string;
-  agentId?: string | null;
-  requesterAccountId?: string | null;
-  viewerAccountId?: string | null;
-}>) {
-  const surface = input.surface.trim();
-  if ((surface !== 'ui' && surface !== 'cli') || input.agentId?.trim()
-    || !input.requesterAccountId || input.requesterAccountId !== input.viewerAccountId) return null;
-  return { label: t('approvals.cancelRequest'), accessibilityHint: t('approvals.dismissHint') };
+export function readDirectApprovalRequesterAccountId(
+  request: Readonly<{
+    createdBy: Readonly<{ agentId?: string | null }>;
+    executionOriginV1?: Readonly<{ accountId?: string | null }>;
+  }> | null,
+  surface: string,
+): string | null {
+  if ((surface !== 'ui' && surface !== 'cli') || request?.createdBy.agentId?.trim()) return null;
+  return request?.executionOriginV1?.accountId || null;
+}
+
+/** The same viewer-relative answer and pending status for the Inbox and the approval page. */
+export function readApprovalRequestViewerDecision(
+  requesterAccountId: string | null,
+  viewerAccountId: string | null | undefined,
+) {
+  if (requesterAccountId && requesterAccountId === viewerAccountId) {
+    return {
+      decision: 'cancel',
+      label: t('approvals.cancelRequest'),
+      accessibilityHint: t('approvals.dismissHint'),
+      statusLabel: t('toolView.outcome.waiting'),
+    } as const;
+  }
+  return {
+    decision: 'reject',
+    label: t('common.decline'),
+    statusLabel: t('inbox.work.rows.approvalNeeded'),
+  } as const;
 }
 
 /** A Workflow Run is the requester even when its host carries an Agent identity. */

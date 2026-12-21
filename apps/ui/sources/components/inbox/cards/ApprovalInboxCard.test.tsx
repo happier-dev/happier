@@ -486,7 +486,10 @@ describe('ApprovalInboxCard', () => {
     const plain = await renderScreen(<ApprovalInboxCard artifact={ordinary} inlineActionLabel="Review" onPress={() => {}} />);
     expect(plain.getTextContent()).not.toContain(t('projects.scripts.setup.agentAsksRememberedRow'));
   });
-  it('uses the detail decision verbs for the requester and another person on a phone', async () => {
+  it.each([
+    { requester: 'viewer', status: 'Waiting for approval', label: 'Cancel request', offered: 'cancel', absent: 'deny' },
+    { requester: 'another', status: 'Needs your approval', label: 'Decline', offered: 'deny', absent: 'cancel' },
+  ])('shows the request status and answer together for $requester on a phone', async ({ requester, status, label, offered, absent }) => {
     const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
       await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const previousApplied = getAppliedActiveServerSnapshot();
@@ -499,24 +502,24 @@ describe('ApprovalInboxCard', () => {
         token: createAccountTokenForTests('viewer', { currentAccount: true }),
       });
       const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
-      for (const [requester, expected, absent] of [
-        ['viewer', t('approvals.cancelRequest'), t('approvals.reject')],
-        ['another', t('approvals.reject'), t('approvals.cancelRequest')],
-      ]) {
-        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
-          createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },
-          summary: 'Change name', executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli',
-            caller: { kind: 'host' }, serverId: serverIdB, accountId: requester, actionId: 'account.name.set', requestId: 'request-a' } });
-        const artifact = { ...createApprovalArtifact(), header: { ...buildApprovalRequestArtifactHeaderV1(request), sessionId: 'session-1' },
-          body: JSON.stringify(request) } satisfies DecryptedArtifact;
-        const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow narrow onPress={() => {}} />);
-        await waitForHomeGovernance(() => {
-          expect(screen.getTextContent()).toContain(t('approvals.approve'));
-          expect(screen.getTextContent()).toContain(expected);
-        });
-        expect(screen.getTextContent()).not.toContain(absent);
-        await screen.unmount();
-      }
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'cli', sessionId: 'session-1' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+        summary: 'Change name', executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli',
+          caller: { kind: 'host' }, serverId: serverIdB, accountId: requester, actionId: 'account.name.set', requestId: 'request-a' } });
+      const artifact = { ...createApprovalArtifact(), header: { ...buildApprovalRequestArtifactHeaderV1(request), sessionId: 'session-1' },
+        body: JSON.stringify(request) } satisfies DecryptedArtifact;
+      const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow narrow onPress={() => {}} />);
+      const rowId = `inbox.approval.${artifact.id}`;
+      await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(`${rowId}.${offered}`)).not.toBeNull();
+      });
+      const rowLabel = String(screen.findByTestId(rowId)?.props.accessibilityLabel);
+      expect(rowLabel).toContain(status);
+      if (requester === 'viewer') expect(rowLabel).not.toContain('Needs your approval');
+      expect(screen.getTextContent()).toContain(t('approvals.approve'));
+      expect(screen.getTextContent()).toContain(label);
+      expect(screen.findHostByTestId(`${rowId}.${absent}`)).toBeNull();
+      await screen.unmount();
     } finally {
       await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: serverIdB });
       publishAppliedActiveServerSnapshot(previousApplied, previousAvailable);

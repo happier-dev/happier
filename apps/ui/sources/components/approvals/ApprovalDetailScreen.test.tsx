@@ -3587,7 +3587,7 @@ describe('ApprovalDetailScreen', () => {
     ).toBe(t('approvals.approve'));
     expect(
       screen.findByTestId('approvals.reject')?.props.accessibilityLabel,
-    ).toBe(t('approvals.reject'));
+    ).toBe(t('common.decline'));
   });
 
   it('shows both target replacement and exact-mirror deletion in one handoff approval that names both endpoints', async () => {

@@ -16,7 +16,8 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import {
   describeUnnamedApprovalRequester,
   isHappierGuardApproval,
-  readApprovalRequestCancellation,
+  readApprovalRequestViewerDecision,
+  readDirectApprovalRequesterAccountId,
   readApprovalRequesterSurface,
   resolveApprovalHomeName,
   resolveApprovalHomeSentenceName,
@@ -38,7 +39,7 @@ import {
 } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
+import { isApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
@@ -57,7 +58,7 @@ function ApprovalInboxDecision(
   props: Readonly<{
     artifact: DecryptedArtifact;
     approval: ApprovalRequest;
-    requesterSurface: string;
+    viewerDecision: ReturnType<typeof readApprovalRequestViewerDecision>;
     /** The verb and irreversibility the approval page and the transcript card read from the same owner. */
     review: Pick<ActionApprovalReview, 'approveVerb' | 'irreversible'>;
     sessionId: string;
@@ -70,11 +71,7 @@ function ApprovalInboxDecision(
     props.sessionId,
     props.serverId,
   );
-  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-  const viewerScope = binding?.isCurrent() ? binding.scope : null;
-  const cancellation = readApprovalRequestCancellation({ surface: props.requesterSurface,
-    agentId: props.approval.createdBy.agentId, requesterAccountId: props.approval.v === 2 ? props.approval.executionOriginV1.accountId : null,
-    viewerAccountId: viewerScope?.accountId });
+  const { viewerDecision } = props;
   const [deciding, setDeciding] = React.useState<'approve' | 'reject' | 'cancel' | null>(null);
   const [recorded, setRecorded] = React.useState(false);
   const { approveVerb, irreversible } = props.review;
@@ -92,15 +89,20 @@ function ApprovalInboxDecision(
     );
   };
   if (recorded) return null;
+  const dismiss = {
+    label: viewerDecision.label,
+    testID: `inbox.approval.${props.artifact.id}.${viewerDecision.decision === 'cancel' ? 'cancel' : 'deny'}`,
+    busy: deciding === viewerDecision.decision,
+    onPress: () => run(viewerDecision.decision),
+  };
   return (
     <ApprovalDecisionBar size="small" quiet hitReach={ROW_BUTTON_REACH} disabled={deciding !== null} irreversible={irreversible} hideIrreversibleNote
       approve={{ testID: `inbox.approval.${props.artifact.id}.allow_once`,
         label: approveVerb ?? undefined, busy: deciding === 'approve',
         onPress: () => run('approve') }}
-      dismiss={cancellation ? { ...cancellation, testID: `inbox.approval.${props.artifact.id}.cancel`,
-        busy: deciding === 'cancel', onPress: () => run('cancel') } : undefined}
-      reject={cancellation ? undefined : { testID: `inbox.approval.${props.artifact.id}.deny`,
-        busy: deciding === 'reject', onPress: () => run('reject') }} />
+      dismiss={viewerDecision.decision === 'cancel'
+        ? { ...dismiss, accessibilityHint: viewerDecision.accessibilityHint } : undefined}
+      reject={viewerDecision.decision === 'reject' ? dismiss : undefined} />
   );
 }
 
@@ -183,7 +185,15 @@ export const ApprovalInboxCard = React.memo(
       : parsedApproval?.family === 'built_in' && parsedApproval.request.v === 2
         ? parsedApproval.request.requesterConfirmation
         : undefined;
-    const requesterMayDecide = useApprovalRequesterViewer(requesterConfirmation, serverId || null);
+    const builtIn = parsedApproval?.family === 'built_in';
+    const requesterSurface = readApprovalRequesterSurface(parsedApproval?.request ?? null, builtIn);
+    const requesterAccountId = readDirectApprovalRequesterAccountId(parsedApproval?.request ?? null, requesterSurface);
+    const { binding } = useServerCredentialAccountScopeBinding(
+      requesterConfirmation || requesterAccountId ? serverId : null,
+    );
+    const viewerScope = binding?.isCurrent() ? binding.scope : null;
+    const requesterMayDecide = isApprovalRequesterViewer(requesterConfirmation, viewerScope);
+    const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
     // The card names the Machine; it subscribes to that name, not to the record its presence heartbeats replace.
     const originMachineLabel = useServerScopedMachineLabel(
       serverId || null,
@@ -202,15 +212,12 @@ export const ApprovalInboxCard = React.memo(
     // What tells this request from its siblings, on one line like every other Inbox row: where it comes
     // from, the Action's name when the title does not already say it, the session that asked (by name,
     // or by where it lives when this device does not have it; never its id, its Home's address or its folder path),
-    // the Home only when the Inbox spans several, and when it was asked. Every row here needs an
-    // approval, so those words are the line only when nothing else is known; a screen reader always
-    // hears them.
+    // the Home only when the Inbox spans several, and when it was asked. The viewer's approval
+    // status is the fallback line and is always part of the accessible name.
     const isFact = (value: string | null | undefined): value is string =>
       typeof value === 'string' && value.trim().length > 0;
     const homeName = resolveApprovalHomeName(serverId);
     // While the Home's list is still being read, no claim is made about where the session lives.
-    const builtIn = parsedApproval?.family === 'built_in';
-    const requesterSurface = readApprovalRequesterSurface(parsedApproval?.request ?? null, builtIn);
     const askingSession = isHappierGuardApproval(parsedApproval?.request ?? null, builtIn)
       ? t('detailPages.approval.requesterGuard')
       : sessionTitle ??
@@ -265,22 +272,22 @@ export const ApprovalInboxCard = React.memo(
         <ApprovalInboxDecision
           artifact={props.artifact}
           approval={quickApproval}
-          requesterSurface={requesterSurface}
+          viewerDecision={viewerDecision}
           review={review}
           sessionId={sessionId}
           serverId={serverId}
         />
       ) : null;
-    const needsApproval = t('inbox.work.rows.approvalNeeded');
+    const { statusLabel } = viewerDecision;
     const accessibilityLabel = joinHappierFacts(
-      ...[title, needsApproval, ...distinguishingFacts].filter(isFact),
+      ...[title, statusLabel, ...distinguishingFacts].filter(isFact),
     );
 
     return (
       <InboxWorkRow
         testID={`inbox.approval.${props.artifact.id}`}
         title={title}
-        facts={distinguishingFacts.length > 0 ? distinguishingFacts : [needsApproval]}
+        facts={distinguishingFacts.length > 0 ? distinguishingFacts : [statusLabel]}
         time={
           props.artifact.createdAt > 0 ? (
             <InboxRelativeTime
