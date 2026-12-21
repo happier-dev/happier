@@ -106,6 +106,24 @@ describe('approval Project and Workspace label demand', () => {
         expect(hook.getCurrent()).toMatchObject({ text: id, named: false });
     });
 
+    it('names a Project without its own label by its checkout folder, as the Project list does', async () => {
+        const home = await homes.addHome({ name: 'Projects Home', serverUrl: 'https://project-reference.test',
+            accountId: 'alice', serverIdentityId: 'srv_projects' });
+        await homes.selectHomes([home]);
+        const scope = { serverId: 'srv_projects', accountId: 'alice' };
+        const refs: WorkspaceRefV1[] = [{ id: 'checkout-tidepool', serverId: scope.serverId, machineId: 'machine',
+            projectKey: 'project-tidepool', rootPath: '/home/happier/design-d1/tidepool', createdAtMs: 1 }];
+        storage.setState({ profileScope: scope, settingsScope: scope,
+            projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: refs, organizations: [] }) });
+        const reference = { kind: 'project' as const, id: 'project-tidepool' };
+        const hook = await renderHook(() => useApprovalReferenceReading(reference, reference.id, home));
+        expect(hook.getCurrent()).toMatchObject({ text: 'tidepool', named: true });
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            expect(await readApprovalReferenceForConfirmation(reference, account)).toEqual(hook.getCurrent());
+        } finally { account.dispose(); }
+    });
+
     it('names the workspace a confirmation acts on, as the approval page does', async () => {
         const { home } = await arrange();
         const reference = { kind: 'workspace' as const, id: 'checkout-0' };

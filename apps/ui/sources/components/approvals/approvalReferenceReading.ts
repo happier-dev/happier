@@ -57,6 +57,8 @@ import { readSavedSecretCatalogName } from '@/sync/store/settings/savedSecretCat
 import { useSavedSecretCatalogName } from '@/components/secrets/useSavedSecretCatalog';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readCurrentProjectAccountRows, useProjectAccountWorkspaceRef, type ProjectAccountRowsSnapshot, type ProjectOrganizationRow } from '@/sync/domains/workspaces/projectAccountRows';
+import { projectBaselineTitle, readProjectBaselineRef } from '@/sync/domains/workspaces/projectGroupDisplay';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { useApprovalSessionReading } from './useApprovalSessionReading';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useWorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
@@ -113,11 +115,23 @@ function readApprovalArtifactReference(reference: Extract<ApprovalReference, { k
     return { text: title || (unavailableWithoutName ? t('common.unavailable') : id), named: Boolean(title) };
 }
 
+function isApprovalProjectInScope(reference: ApprovalReference | undefined, rows: ProjectAccountRowsSnapshot | null,
+    viewer: ApprovalReferenceSources['viewer'], approvalServerId: string | null): rows is ProjectAccountRowsSnapshot {
+    return reference?.kind === 'project' && rows !== null && viewer !== null && viewer !== undefined && rows.scope.accountId === viewer.accountId
+        && areServerProfileIdentifiersEquivalent(viewer.serverId, approvalServerId) && areServerProfileIdentifiersEquivalent(rows.scope.serverId, approvalServerId);
+}
+
 function readApprovalProject(reference: ApprovalReference | undefined, rows: ProjectAccountRowsSnapshot | null,
     viewer: ApprovalReferenceSources['viewer'], approvalServerId: string | null): ProjectOrganizationRow | null {
-    return reference?.kind === 'project' && rows && viewer && rows.scope.accountId === viewer.accountId
-        && areServerProfileIdentifiersEquivalent(viewer.serverId, approvalServerId) && areServerProfileIdentifiersEquivalent(rows.scope.serverId, approvalServerId)
-        ? rows.organizations.find(row => row.key.projectKey === reference.id) ?? null : null;
+    return isApprovalProjectInScope(reference, rows, viewer, approvalServerId)
+        ? rows.organizations.find(row => row.key.projectKey === reference!.id) ?? null : null;
+}
+
+/** A Project without its own label reads by its baseline checkout, as the Project list names it. */
+function readApprovalProjectBaseline(reference: ApprovalReference | undefined, rows: ProjectAccountRowsSnapshot | null,
+    viewer: ApprovalReferenceSources['viewer'], approvalServerId: string | null): WorkspaceRefV1 | null {
+    if (!isApprovalProjectInScope(reference, rows, viewer, approvalServerId) || !rows.scope.serverId) return null;
+    return readProjectBaselineRef(rows.workspaceRefs, { serverId: rows.scope.serverId, projectKey: reference!.id });
 }
 
 function readApprovalProviderModelName(scope: ServerAccountScope | null | undefined, reference: ApprovalReference | undefined): string | null {
@@ -152,6 +166,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
             ? resolveServerScopedMachine(state, account.serverId, reference.id) : null,
         registries: getPromptLibraryCatalogValue(scope, 'registry-sources'),
         project: readApprovalProject(reference, projects, scope, account.serverId),
+        projectBaseline: readApprovalProjectBaseline(reference, projects, scope, account.serverId),
         projectCensusComplete: projects?.status === 'ready' && projects.coverage === 'complete',
         providerConnection: readProviderCatalogConnection(scope, reference.kind === 'providerConnection' ? reference.id
             : reference.kind === 'providerModel' ? reference.connectionId
@@ -519,6 +534,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const registries = usePromptLibraryCatalogValue('registry-sources', reference?.kind === 'registrySource' && ownHome ? viewer : null);
     const project = useProjectAccountRows(rows => readApprovalProject(reference, rows, viewer, approvalServerId),
         reference?.kind === 'project' && ownHome);
+    const projectBaseline = useProjectAccountRows(rows => readApprovalProjectBaseline(reference, rows, viewer, approvalServerId),
+        reference?.kind === 'project' && ownHome);
     const projectCensusComplete = useProjectAccountRows(rows => rows?.status === 'ready' && rows.coverage === 'complete',
         reference?.kind === 'workspaceSyncRelationship');
     const agentIds = React.useMemo(
@@ -618,7 +635,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
-        managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectCensusComplete, agents,
+        managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,
         providerConnection, providerModelName, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
         principalName: principal.name, principalResolving: principal.resolving,
@@ -822,6 +839,7 @@ type ApprovalReferenceSources = {
     mcp?: ReturnType<typeof useMcpServerCatalogForServer>;
     registries?: Pick<ReturnType<typeof usePromptLibraryCatalogValue<'registry-sources'>>, 'value'>;
     project?: ProjectOrganizationRow | null;
+    projectBaseline?: WorkspaceRefV1 | null;
     projectCensusComplete?: boolean;
     agents?: ReturnType<typeof useAgentCatalogIdentities>;
     providerConnection?: ReturnType<typeof readProviderCatalogConnection>;
@@ -948,7 +966,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return { text: source?.title ?? reference.id, named: Boolean(source) };
     }
     if (reference?.kind === 'project') {
-        const title = sources.project?.value.label;
+        const title = sources.project?.value.label ?? (sources.projectBaseline ? projectBaselineTitle(sources.projectBaseline) : null);
         return { text: title ?? reference.id, named: Boolean(title) };
     }
     if (reference?.kind === 'workflow' || reference?.kind === 'workflowRun') {
