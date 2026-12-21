@@ -241,7 +241,7 @@ async function restorePageAccount(serverId = 'server-1') {
         settingsScope: pluginSurfaceAccountLifetime.value.scope, endpointStatus: 'online', isDataReady: true,
         machines: { 'machine-1': machine }, machineListByServerId: { [serverId]: [machine] },
         machineListStatusByServerId: { [serverId]: 'idle' },
-        settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({}, pluginSurfaceAccountLifetime)} });
+        settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({}, pluginSurfaceAccountLifetime.value.scope)} });
     replacePluginAccountAvailabilityProjection({ scope: pluginSurfaceAccountLifetime.value.scope,
         snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
 }

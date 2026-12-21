@@ -346,6 +346,27 @@ describe('PluginMachineExecutionOriginSelector', () => {
         });
     });
 
+    it('lists no Machine the settled inventory no longer has, while one it has not read yet stays', async () => {
+        const online = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+        const gone = { ...candidate({ machineId: 'machine-gone', materializationId: 'mat-gone', version: '0.0.0' }),
+            validation: { kind: 'rejected' as const, reason: 'missing' as const } };
+        const unread = { ...candidate({ machineId: 'machine-unread', materializationId: 'mat-unread', version: '1.0.0' }),
+            validation: { kind: 'rejected' as const, reason: 'unknown' as const } };
+        const fixture = selection({
+            candidates: [online, gone, unread],
+            state: { kind: 'selected', origin: { serverIdentityId: 'srv_one', materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } }, candidate: online, selectionSource: 'auto' },
+        });
+        capturedPickerProps.length = 0;
+        capturedItemProps.length = 0;
+        await renderScreen(React.createElement(PluginMachineExecutionOriginSelectorView, {
+            selection: fixture.value,
+            testIDPrefix: 'plugin.origin',
+        }));
+        await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
+        const listed = capturedPickerProps[0]!.groups.flatMap((group) => group.machines).map((machine) => machine.id);
+        expect(listed).toEqual(['machine-a', 'machine-unread']);
+    });
+
     it('keeps a typed selection conflict visible instead of silently dropping it', async () => {
         const machineA = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
         const fixture = selection({

@@ -465,7 +465,8 @@ export function readPluginMachineScopedContributors(pluginId: string, materializ
 }
 
 // Machine activity is one list per inventory publication, shared by every demand.
-type MachineActivityTarget = MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>;
+/** `name` is the Machine's own name ({@link readMachineName}); same-named Machines on one Home are one Machine seen twice. */
+type MachineActivityTarget = MachineAdministrationTargetV1 & Readonly<{ activeAt: number; name?: string | null }>;
 const machineActivityIndexes = new WeakMap<readonly MachineActivityTarget[], ReadonlyMap<string, MachineActivityTarget>>();
 
 function readMachineActivityIndex(activity: readonly MachineActivityTarget[]) {
@@ -553,7 +554,24 @@ function rankPluginMachineExecutionOriginCandidates(
         return activityIndex?.get(target)?.activeAt ?? 0;
     };
     const isDefault = (candidate: PluginExecutionOriginCandidateV1) => params.declaredDefaultOrigins?.some(origin => candidateMatchesOrigin(candidate, origin)) === true;
-    const [candidate] = [...alternatives].sort((left, right) =>
+    // A reinstalled or re-registered Machine leaves a same-named record behind. The most recently seen one
+    // stands for that name. A running Auto choice already returned above, so the choice never flips between them.
+    const nameKey = (candidate: PluginExecutionOriginCandidateV1) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        const name = activityIndex?.get(machineTargetKey({ serverIdentityId: origin.serverIdentityId,
+            machineId: getPluginMachineExecutionOriginRef(origin).machineId }))?.name;
+        return name ? `${origin.serverIdentityId}\u0000${name}` : null;
+    };
+    const standing = new Map<string, PluginExecutionOriginCandidateV1>();
+    for (const candidate of [...alternatives].sort((left, right) => activity(right) - activity(left) || compareCandidates(left, right))) {
+        const key = nameKey(candidate);
+        if (key && !standing.has(key)) standing.set(key, candidate);
+    }
+    const named = alternatives.filter(candidate => {
+        const key = nameKey(candidate);
+        return !key || standing.get(key) === candidate;
+    });
+    const [candidate] = named.sort((left, right) =>
         compareCoverage(left, right)
         || Number(matchesTarget(right, params.lastUsedTarget)) - Number(matchesTarget(left, params.lastUsedTarget))
         || Number(matchesTarget(right, params.localMachineTarget)) - Number(matchesTarget(left, params.localMachineTarget))
@@ -583,7 +601,7 @@ export function resolvePluginMachineExecutionOriginState(params: Readonly<{
     renderedVersion?: string;
     lastUsedTarget?: MachineAdministrationTargetV1 | null;
     localMachineTarget?: MachineAdministrationTargetV1 | null;
-    machineActivity?: readonly (MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>)[];
+    machineActivity?: readonly MachineActivityTarget[];
     /** Existing installation declarations; coverage is a preference, never admission. */
     sourceMaterializations?: readonly PluginMachineMaterializationV1[];
     /** Canonical installation declarations, including thin census rows resolved by Availability. */

@@ -203,6 +203,9 @@ function buildOriginGroups(
 ): readonly ServerScopedMachineGroup<PresentedPluginOrigin>[] {
     const groups = new Map<string, PresentedPluginOrigin[]>();
     for (const [index, candidate] of candidates.entries()) {
+        // An installation record whose Machine the settled inventory no longer has is not a Machine to offer.
+        // A saved choice of one still reads through the chip's own unavailable state.
+        if (candidate.validation.kind === 'rejected' && candidate.validation.reason === 'missing') continue;
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
         const ref = getPluginMachineExecutionOriginRef(origin);
         const labels = resolveMachineAdministrationTargetLabel({ target: { serverIdentityId: origin.serverIdentityId, machineId: ref.machineId }, candidates: machineCandidates })!;
