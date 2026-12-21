@@ -1,0 +1,24 @@
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+
+/**
+ * An Account-placed Action that starts a Workflow, as Design's Panel Approaches does:
+ * the handler runs in the CLI's Account runtime and asks the host for `workflow.run.start`.
+ */
+const plugin = definePlugin({
+    id: 'acme.account-workflow-start', version: '1.0.0',
+    actions: {
+        start: { title: 'Start a review Workflow', surfaces: ['plugin', 'cli'], dangerLevel: 'writesRemote',
+            confirmation: { title: 'Start this review Workflow?', inputFields: [{ path: 'runId', title: 'Run' }] },
+            inputSchema: defineProtocolObject({ runId: defineProtocolString() }, { policy: 'closed' }),
+            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            run: async ({ runId }, context) => context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+                runId, source: { kind: 'inline', definition: { version: 1, defaults: {},
+                    blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+            }, { signal: context.signal }) },
+    },
+});
+
+export const manifest = plugin.manifest;
+export const activateAccount = plugin.activateAccount;

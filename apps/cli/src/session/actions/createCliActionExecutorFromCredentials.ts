@@ -1385,6 +1385,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const { tryAcquireAuthoritativePluginRuntimeRegistryLease } = await import('@/plugins/runtime/reload/runtimeLease');
           const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
           if (lease) { await lease.release(); return null; }
+          // Without a daemon-applied registry this process has no Machine runtime
+          // (a standalone CLI's Account plugin runtime). A plugin's Machine-placed
+          // child, such as Panel Approaches' Workflow Start, goes to its Machine
+          // through Home like a Machine-hosted SDK caller's.
+          const machineTarget = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : null;
+          if (machineTarget && await isPluginMachineChildAdmittedAtHome(actionId, input, context, false)) {
+            return await prepareHomeAdmittedPluginChild(actionId, input, context, credentials, machineTarget).invocation.run();
+          }
         }
         if (!isOriginalCliActionContext(context)) {
           // A receiving RPC already owns its host-stamped route. Keep its
@@ -1485,20 +1493,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         managedMachineCreationEnabled: provider.getAccountSettings?.()?.managedMachineCreationEnabled,
       });
     };
-    const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,
-      context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
-      // A Machine-hosted SDK caller defaults to its own host. Retain the plugin
-      // invocation in Home admission, just as an explicitly placed CLI root does.
-      // Signed children already belong to their receiving execution owner.
-      if (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
-        && !context.externalActionExecutionAuthorization && params.machineId
-        && (params.pluginActionExecutionOwner !== 'current_process'
-          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
-        && !isPluginActionExecutionDispatchId(actionId)
-        && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine') {
+    // A Machine-hosted SDK caller defaults to its own host. Retain the plugin
+    // invocation in Home admission, just as an explicitly placed CLI root does.
+    // Signed children already belong to their receiving execution owner.
+    const prepareHomeAdmittedPluginChild = (actionId: string, input: unknown, context: ActionExecutorContext,
+      credentials: StoredCredentials, originalTarget: NonNullable<ActionExecutorContext['externalActionTarget']>) => {
         const invocation = readExternalActionRequesterInvocation(context);
         const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
-        const originalTarget = context.externalActionTarget ?? { kind: 'machine' as const, machineId: params.machineId };
         return { context, invocation: createOneShotPatInvocation(async () => {
           if (!invocation || !serverIdentityId) return actionFailure('admission_unavailable');
           const serverHttpBaseUrl = resolveActionServerApiUrl();
@@ -1569,6 +1570,20 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             authority: invocation.authority, invocation,
             ...(context.signal ? { signal: context.signal } : {}) });
         }) };
+    };
+    const isPluginMachineChildAdmittedAtHome = async (actionId: string, input: unknown, context: ActionExecutorContext,
+      ownsMachineRuntime = params.pluginActionExecutionOwner === 'current_process') =>
+      context.surface === 'plugin' && context.actionCaller?.kind === 'plugin'
+        && !context.externalActionExecutionAuthorization
+        && (!ownsMachineRuntime
+          || isDeploymentReceiptObservationActionIdV1(actionId) && !hasRetainedPlatformDeploymentObservationForInput(input, context.actionCaller))
+        && !isPluginActionExecutionDispatchId(actionId)
+        && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine';
+    const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,
+      context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
+      if (params.machineId && await isPluginMachineChildAdmittedAtHome(actionId, input, context)) {
+        return prepareHomeAdmittedPluginChild(actionId, input, context, credentials,
+          context.externalActionTarget ?? { kind: 'machine' as const, machineId: params.machineId });
       }
       // Use the approval credential owner before issuing a person-start root.
       // Private Session custody authenticates the Account, never a present person.
