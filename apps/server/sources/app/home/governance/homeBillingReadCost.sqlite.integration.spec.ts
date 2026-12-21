@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 } from '@happier-dev/protocol/home/governance';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { encodeKeysetCursorV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -105,6 +106,78 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
         expect(selectedNear.result.items.map(item => item.accountId)).toEqual([rows[120]!.id]);
         expect(selectedNear.result.nextCursor).toBeNull();
     } finally { await client.$disconnect(); }
+});
+
+it('censuses billing evidence once across multiple earlier entitlement pages', async () => {
+    const now = new Date('2026-12-10T12:00:00.000Z');
+    const env = { ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) };
+    const prefix = `billing-lookahead-${randomUUID()}`;
+    const owner = await db.account.create({ data: { publicKey: `pk-${prefix}-owner`, homeRole: 'owner' } });
+    const entitlementRows = Array.from({ length: 2 * HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 + 1 }, (_, index) => {
+        const id = `${prefix}-entitlement-${String(index).padStart(3, '0')}`;
+        return { id, publicKey: `pk-${id}`, plan: 'plus', planSource: index === 0 ? 'polar' : 'manual' };
+    });
+    const pastDueId = `${prefix}-payer`;
+    const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+    let evidenceReads = 0;
+    onDbClientQuery(client, ({ query }) => { if (/^\s*WITH candidates AS\s*\(/i.test(query)) evidenceReads++; });
+    await client.$connect();
+    const list = async (includeCounts: boolean) => {
+        const outcome = await client.$transaction(tx => listHomeBillingQueueInTx(tx, {
+            actorAccountId: owner.id, env, now, issuesOnly: true, limit: 1, includeCounts,
+        }));
+        if (outcome.status !== 'ok') throw new Error(outcome.code);
+        return outcome.result;
+    };
+    try {
+        const baseline = (await list(true)).counts!;
+        await db.account.createMany({ data: entitlementRows });
+        await db.hostedUsageBucket.createMany({ data: entitlementRows.map(({ id }) => ({
+            ownerKind: 'account', ownerId: id, period: formatUtcUsagePeriod(now),
+            metric: 'hosted_ingress_events', reserved: 4_200, settled: 0,
+        })) });
+        await db.account.create({ data: { id: pastDueId, publicKey: `pk-${pastDueId}`, plan: 'plus', planSource: 'polar' } });
+        await inTx(tx => writeProviderPlanCandidatesInTx(tx, pastDueId, [{
+            planId: 'plus', source: 'polar', endsAt: null, renews: true, voiceBillingBlocked: false,
+        }], true, { polar: {
+            lastVerifiedAt: now.toISOString(), statuses: ['past_due'], livePlanSubscriptionCount: 1,
+            pastDue: true, cancelling: false, cancelAt: null,
+        }, revenueCat: null }));
+
+        const firstPage = await list(false);
+        evidenceReads = 0;
+        const counted = await list(true);
+        expect(counted).toEqual({ ...firstPage, counts: {
+            all: baseline.all + entitlementRows.length + 1,
+            resyncable: baseline.resyncable + 2,
+            byIssue: {
+                ...baseline.byIssue,
+                near_limit: baseline.byIssue.near_limit + entitlementRows.length,
+                provider_recovery: baseline.byIssue.provider_recovery + 1,
+                past_due: baseline.byIssue.past_due + 1,
+            },
+        } });
+        expect(evidenceReads).toBe(1);
+
+        const morePayers = Array.from({ length: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 + 1 }, (_, index) => {
+            const id = `${prefix}-recovery-${String(index).padStart(3, '0')}`;
+            return { id, publicKey: `pk-${id}`, plan: 'plus', planSource: 'polar' };
+        });
+        await db.account.createMany({ data: morePayers });
+        const filled = await list(true);
+        const sparse = counted.counts!;
+        expect(filled).toEqual({ ...firstPage, counts: {
+            all: sparse.all + morePayers.length,
+            resyncable: sparse.resyncable + morePayers.length,
+            byIssue: { ...sparse.byIssue, provider_recovery: sparse.byIssue.provider_recovery + morePayers.length },
+        } });
+    } finally {
+        await client.$disconnect();
+        await db.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: { startsWith: prefix } } });
+        await db.simpleCache.deleteMany({ where: { key: `billing.provider-plan-candidates.v1:${pastDueId}` } });
+        await db.account.deleteMany({ where: { id: { startsWith: prefix } } });
+        await db.account.delete({ where: { id: owner.id } });
+    }
 });
 
 it('fuses page 1 into the single countHomeBillingQueueInTx pass on includeCounts: true with byte-identical results', async () => {

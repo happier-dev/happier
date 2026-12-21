@@ -189,17 +189,19 @@ type HomeBillingQueueSelection = Readonly<{
     issue?: HomeBillingQueueIssueV1;
 }>;
 
+type HomeBillingQueueIssueFacts = Awaited<ReturnType<typeof readBillingQueueIssueFactsInTx>>;
+
 async function readHomeBillingQueuePageInTx(tx: Tx, input: HomeBillingQueueSelection & Readonly<{
     limit: number;
     afterAccountId?: string;
-}>) {
+}>, prefetchedIssueFacts?: readonly HomeBillingQueueIssueFacts[number][]) {
     const { issue } = input;
     const pageInput = { env: input.env, now: input.now, take: input.limit + 1,
         ...(input.afterAccountId ? { afterAccountId: input.afterAccountId } : {}) };
     const evidenceIssue = issue && isHomeBillingEvidenceIssue(issue) ? issue : undefined;
     const entitlementIssue = issue && !isHomeBillingEvidenceIssue(issue) ? issue : undefined;
-    const issueFacts = evidenceIssue || (input.issuesOnly && !issue)
-        ? await readBillingQueueIssueFactsInTx(tx, { ...pageInput, selection: evidenceIssue }) : undefined;
+    const issueFacts = prefetchedIssueFacts ?? (evidenceIssue || (input.issuesOnly && !issue)
+        ? await readBillingQueueIssueFactsInTx(tx, { ...pageInput, selection: evidenceIssue }) : undefined);
     const issueAccountIds = issueFacts?.map(fact => fact.accountId) ?? [];
     const page = await readAccountEntitlementPageInTx(tx, {
         ...pageInput, includeNearLimit: true,
@@ -245,10 +247,24 @@ async function countHomeBillingQueueInTx(tx: Tx, input: Pick<HomeBillingQueueSel
     let resyncable = 0;
     let afterAccountId: string | undefined;
     let firstPage: HomeBillingQueuePage | undefined;
+    const limit = HOME_ACCOUNT_PAGE_LIMIT_MAX_V1;
+    let pendingEvidence: HomeBillingQueueIssueFacts = [];
+    let evidenceExhausted = false;
     do {
+        // Entitlement issues can fill a page before the next billing evidence row.
+        // Keep the unconsumed evidence in this snapshot instead of scanning it again.
+        const missingEvidence = limit + 1 - pendingEvidence.length;
+        if (missingEvidence > 0 && !evidenceExhausted) {
+            const evidence = await readBillingQueueIssueFactsInTx(tx, {
+                take: missingEvidence,
+                afterAccountId: pendingEvidence.at(-1)?.accountId,
+            });
+            pendingEvidence.push(...evidence);
+            evidenceExhausted = evidence.length < missingEvidence;
+        }
         const page = await readHomeBillingQueuePageInTx(tx, {
-            env: input.env, now: input.now, issuesOnly: true, limit: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, afterAccountId,
-        });
+            env: input.env, now: input.now, issuesOnly: true, limit, afterAccountId,
+        }, pendingEvidence);
         if (firstPage === undefined && input.firstPageLimit !== undefined) {
             const items = page.items.slice(0, input.firstPageLimit);
             const hasMore = page.items.length > input.firstPageLimit || page.nextAfterId !== undefined;
@@ -259,6 +275,10 @@ async function countHomeBillingQueueInTx(tx: Tx, input: Pick<HomeBillingQueueSel
             for (const issue of item.issueReasons) byIssue[issue]++;
             if (item.issueReasons.some(homeBillingIssueResyncs)) resyncable++;
         }
+        // A full evidence lookahead has one more row than the merged page can consume.
+        // Its last row is therefore still available as the cursor until evidence is exhausted.
+        const consumedAccountIds = new Set(page.items.map(item => item.accountId));
+        pendingEvidence = pendingEvidence.filter(fact => !consumedAccountIds.has(fact.accountId));
         afterAccountId = page.nextAfterId;
     } while (afterAccountId !== undefined);
     return { counts: { all, byIssue, resyncable }, ...(firstPage ? { firstPage } : {}) };
