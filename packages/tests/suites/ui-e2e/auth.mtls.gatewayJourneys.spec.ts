@@ -21,7 +21,7 @@ import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
 import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHomeGateway';
 import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
 import { buildAuthBootstrapStorageSnapshot, buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
-import { gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
+import { gotoCommittedWithRetries, gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
 import { installAuthBootstrapStorageSnapshot, readLegacyAuthSecretFromLocalStorage } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
@@ -107,7 +107,7 @@ function isHomeRequest(request: Request, path: string, method?: string) {
 }
 
 async function open(page: Page, path = '/') {
-  await page.goto(`${origin}${path}`, { waitUntil: 'commit' });
+  await gotoCommittedWithRetries(page, `${origin}${path}`, undefined, { exactOrigin: true });
 }
 
 async function expectSignedIn(page: Page) {

@@ -12,15 +12,20 @@ export {
 } from './createAccountAndReachConnectMachineState';
 
 type GotoPage = Pick<Page, 'goto' | 'url' | 'waitForTimeout'>;
+type NavigationOptions = Readonly<{ exactOrigin?: boolean }>;
 
 const AUTHENTICATED_ROUTE_REVISIT_INTERVAL_MS = 1_000;
 
-export async function gotoDomContentLoadedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<void> {
-  await gotoWithRetries(page, url, timeoutMs, 'domcontentloaded');
+export async function gotoDomContentLoadedWithRetries(
+  page: GotoPage, url: string, timeoutMs = 90_000, options: NavigationOptions = {},
+): Promise<void> {
+  await gotoWithRetries(page, url, timeoutMs, 'domcontentloaded', options);
 }
 
-export async function gotoCommittedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<Response | null> {
-  return gotoWithRetries(page, url, timeoutMs, 'commit');
+export async function gotoCommittedWithRetries(
+  page: GotoPage, url: string, timeoutMs = 90_000, options: NavigationOptions = {},
+): Promise<Response | null> {
+  return gotoWithRetries(page, url, timeoutMs, 'commit', options);
 }
 
 const WORKBENCH_APP_BUNDLE_PATH = '/apps/ui/index.ts.bundle';
@@ -63,9 +68,12 @@ export async function openOwnedAppRoute({ page, url, ready, emit = console.log }
   if (await mount() === 'interrupted') throw new Error('The same App bundle request was interrupted twice');
 }
 
-async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded'): Promise<Response | null> {
+async function gotoWithRetries(
+  page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded', options: NavigationOptions,
+): Promise<Response | null> {
   const normalizeUrl = (value: string): string => value.replace(/\/+$/, '');
-  const normalizeLoopbackUrl = (value: string): string => normalizeUrl(normalizeLoopbackBaseUrl(value));
+  const normalizeCandidate = (value: string): string =>
+    normalizeUrl(options.exactOrigin ? value : normalizeLoopbackBaseUrl(value));
   const isChromeWebDataErrorNavigation = (error: unknown): boolean => {
     const message = error instanceof Error ? error.message : String(error);
     return message.includes('chrome-error://chromewebdata/');
@@ -104,12 +112,12 @@ async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, w
     if (waitUntil !== 'commit') return false;
     const message = error instanceof Error ? error.message : String(error);
     if (!message.toLowerCase().includes('timeout')) return false;
-    return normalizeLoopbackUrl(page.url()) === normalizeLoopbackUrl(candidateUrl);
+    return normalizeCandidate(page.url()) === normalizeCandidate(candidateUrl);
   };
 
   const start = Date.now();
   let attempt = 0;
-  const candidateUrls = expandLoopbackBaseUrlCandidates(url);
+  const candidateUrls = options.exactOrigin ? [url] : expandLoopbackBaseUrlCandidates(url);
   // Metro can briefly restart or drop connections during bundling; retry a few times for stability.
   let lastRetryableError: unknown = null;
   while (Date.now() - start < timeoutMs) {

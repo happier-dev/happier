@@ -258,6 +258,21 @@ describe('gotoDomContentLoadedWithRetries', () => {
 });
 
 describe('gotoCommittedWithRetries', () => {
+  it('retries a certificate-bound URL on its configured origin', async () => {
+    const target = 'https://localhost:3000/home/restore/manual';
+    const accepted = { status: () => 200 };
+    const denied = { status: () => 400 };
+    const page = {
+      goto: vi.fn().mockImplementation(async (url: string) => url === target ? accepted : denied)
+        .mockRejectedValueOnce(new Error('net::ERR_NETWORK_CHANGED')),
+      waitForTimeout: vi.fn(async () => {}),
+      url: () => 'about:blank',
+    };
+
+    await expect(gotoCommittedWithRetries(page, target, undefined, { exactOrigin: true })).resolves.toBe(accepted);
+    expect(page.goto.mock.calls.map(([url]) => url)).toEqual([target, target]);
+  });
+
   it('returns the original response after a transient navigation failure', async () => {
     const response = { ok: () => true, status: () => 200 } satisfies Pick<Response, 'ok' | 'status'>;
     const page = {
