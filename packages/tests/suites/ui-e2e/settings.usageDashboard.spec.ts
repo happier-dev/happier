@@ -17,8 +17,8 @@ import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { z } from 'zod';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -1058,13 +1058,46 @@ test.describe('ui e2e: usage dashboard', () => {
       const session = z.object({ session: z.object({ id: z.string().min(1) }) }).parse(created.data).session.id;
       const target = { kind: 'machine', machineId } as const;
       async function mintToken(allowEncryption: boolean) {
-        const result = await runCliJson({
+        const approvalNotice = Promise.withResolvers<string>();
+        const envelope = z.object({ data: ActionApprovalRequestCreatedResultSchema });
+        const command = runCliJson({
           ...cliContext, label: allowEncryption ? 'usage-parity-content-token' : 'usage-parity-action-token',
           args: ['auth', 'api-tokens', 'create', '--label', 'Usage source parity', '--yes', '--json',
             ...(allowEncryption ? ['--encryption'] : [])],
+          echoStderrLine(line) {
+            try {
+              const notice = envelope.safeParse(JSON.parse(line));
+              if (notice.success && notice.data.data.actionId === ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1) {
+                approvalNotice.resolve(notice.data.data.artifactId);
+              }
+            } catch {
+              // Other CLI diagnostics are not approval notices.
+            }
+            return false;
+          },
         });
-        if (!result.ok) throw new Error(`API token creation refused (${CLIErrorCode.safeParse(result.error).data?.code ?? 'unknown'})`);
-        return z.object({ token: z.string().min(1) }).parse(result.data).token;
+        try {
+          // The CLI holds the effect and returns the credential only after the person decides in the Inbox.
+          const artifactId = await Promise.race([
+            approvalNotice.promise,
+            command.then(result => {
+              const code = result.ok ? 'approval_missing' : CLIErrorCode.safeParse(result.error).data?.code ?? 'unknown';
+              throw new Error(`API token creation settled before its App approval (${code})`);
+            }),
+          ]);
+          const path = `/inbox/approvals/${encodeURIComponent(artifactId)}`;
+          const review = new URL(path, webUrl);
+          review.searchParams.set('happier_hmr', '0');
+          await gotoDomContentLoadedWithRetries(page, review.href);
+          await waitForAuthenticatedRouteUi({ page, expectedPathname: path, targetUrl: review.href,
+            requiredTestIds: ['approvals.approve'] });
+          await page.getByTestId('approvals.approve').click();
+          const result = await command;
+          if (!result.ok) throw new Error(`API token creation refused (${CLIErrorCode.safeParse(result.error).data?.code ?? 'unknown'})`);
+          return z.object({ token: z.string().min(1) }).parse(result.data).token;
+        } finally {
+          await command.catch(() => undefined);
+        }
       }
       const token = await mintToken(mode === 'e2ee');
       const { connect } = await import('../../../sdk/src/index.public');
