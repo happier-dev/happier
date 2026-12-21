@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -26,14 +26,20 @@ test('retiring independent exact turns leaves only shared tooling advertised for
       git('add', 'value');
       return git('write-tree');
     };
+    const launcher = join(repo, 'scripts/testing/runExactTree.mjs');
+    await mkdir(join(repo, 'scripts/testing'), { recursive: true });
+    await writeFile(launcher, 'const policy = await resolvePackageCommandPolicy(argv, { repoRoot: source, cwd });');
+    git('add', 'scripts/testing/runExactTree.mjs');
     const queuedTooling = await tree('launcher with a dependency self-wait');
+    await writeFile(launcher, 'const policy = await resolveExactCheckoutPolicy({ source, cwd, argv });');
+    git('add', 'scripts/testing/runExactTree.mjs');
     const toolingTree = await tree('fixed launcher');
     git('-c', 'user.name=Worker Transfer Test', '-c', 'user.email=transfer@example.invalid',
       'commit', '--quiet', '-m', 'repair the worker while validation waits');
     const remote = join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git');
     const advertised = () => new Set(git('--git-dir', remote, 'log', '--all', '--format=%T').split('\n').filter(Boolean));
-    const stage = (green, red) => stageExactTreePhase({ repo, selection: { repo: remote }, toolingRoot: repo, toolingTree: queuedTooling,
-      id: green, request: { green, red, resourceClass: 'focused-validation' } },
+    const stage = (green, red, runner = queuedTooling) => stageExactTreePhase({ repo, selection: { repo: remote }, toolingRoot: repo, toolingTree: runner,
+      id: green, request: { green, red, tests: ['value.test.ts'], component: 'apps/ui', preparationComponent: 'apps/ui', resourceClass: 'focused-validation-ui' } },
       { phase: 'GREEN', worker: 'linux1', connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: repo },
         signal: t.signal, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') } });
     const first = await tree('candidate one');
@@ -46,8 +52,13 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     assert.deepEqual(advertised(), new Set([second, toolingTree]));
     await b.cleanup({ status: 1 });
     assert.deepEqual(advertised(), new Set([toolingTree]));
-    const pair = await stage(second, first);
-    assert.ok(pair.launch.includes(queuedTooling), 'the paired GREEN must use the same runner as RED');
+    await assert.rejects(stage(second, first), { code: 'stale-launcher' });
+    assert.deepEqual(advertised(), new Set([toolingTree]), 'no candidate transferred before refusing a stale launcher');
+    await tree('a later launcher');
+    git('-c', 'user.name=Worker Transfer Test', '-c', 'user.email=transfer@example.invalid',
+      'commit', '--quiet', '-m', 'advance after RED');
+    const pair = await stage(second, first, toolingTree);
+    assert.ok(pair.launch.includes(toolingTree), 'the paired GREEN must use the same runner as RED');
     await pair.cleanup({ status: 1 });
   });
 
