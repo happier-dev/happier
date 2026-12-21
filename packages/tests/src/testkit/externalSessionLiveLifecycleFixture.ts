@@ -1,7 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { daemonControlPostJson } from './daemon/controlServerClient';
 import { createTestAuth, type TestAuth } from './auth';
 import { seedCliAuthForTestAccount } from './cliAuth';
 import { upsertEncryptedAccountSettingsV2 } from './accountSettings';
@@ -111,7 +110,6 @@ type DaemonPluginPostJson = (params: Readonly<{
   port: number;
   path: string;
   body: Readonly<Record<string, unknown>>;
-  timeoutMs: number;
   controlToken?: string | null;
 }>) => Promise<Readonly<{ status: number; data: unknown }>>;
 
@@ -526,6 +524,22 @@ function requireCommittedPluginChange(
   return data;
 }
 
+const postDaemonPluginFixtureJson: DaemonPluginPostJson = async (request) => {
+  const { buildDaemonControlHttpHeaders, readDaemonControlHttpResponse } = await import(
+    '../../../../apps/cli/src/daemon/controlHttp'
+  );
+  // Plugin preparation and adoption follow the daemon request lifetime. Use
+  // the same transport as the CLI so the fixture can observe their result.
+  const response = await readDaemonControlHttpResponse({
+    httpPort: request.port,
+    path: request.path,
+    body: request.body,
+    headers: buildDaemonControlHttpHeaders(request.controlToken),
+  });
+  const data: unknown = response.body ? JSON.parse(response.body) : null;
+  return { status: response.status, data };
+};
+
 export async function applyTrustedLocalPluginFixture(params: Readonly<{
   daemonPort: number;
   controlToken?: string | null;
@@ -534,14 +548,13 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
   interactionId: string;
   postJson?: DaemonPluginPostJson;
 }>): Promise<Readonly<Record<string, unknown>>> {
-  const postJson = params.postJson ?? daemonControlPostJson;
+  const postJson = params.postJson ?? postDaemonPluginFixtureJson;
   // Match `plugins dev`: registration can adopt the source itself. Only a
   // review-required result rejoins the retained candidate's install decision.
   const registered = await postJson({
     port: params.daemonPort,
     path: '/plugins/development/control',
     controlToken: params.controlToken,
-    timeoutMs: 300_000,
     body: { kind: 'registerExplicit', rootPath: params.pluginRoot },
   });
   const registration = PluginDevelopmentControlResultV1Schema.safeParse(registered.data);
@@ -565,7 +578,6 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
     port: params.daemonPort,
     path: '/plugins/change/request',
     controlToken: params.controlToken,
-    timeoutMs: 300_000,
     body: {
       kind: 'development',
       pluginId: params.pluginId,
@@ -594,7 +606,6 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
       port: params.daemonPort,
       path: '/plugins/change/decide',
       controlToken: params.controlToken,
-      timeoutMs: 300_000,
       body: {
         pendingChangeId: requestData.pendingChangeId,
         decision: 'installAndTrust',
@@ -613,7 +624,7 @@ export async function reloadTrustedLocalPluginFixture(params: Readonly<{
   changedPaths?: readonly string[];
   postJson?: DaemonPluginPostJson;
 }>): Promise<Readonly<Record<string, unknown>>> {
-  const postJson = params.postJson ?? daemonControlPostJson;
+  const postJson = params.postJson ?? postDaemonPluginFixtureJson;
   // Source-in-place adoption has no immutable generation. The registry's
   // committed result already proves that runtime adoption succeeded.
   return requireCommittedPluginChange(
@@ -621,7 +632,6 @@ export async function reloadTrustedLocalPluginFixture(params: Readonly<{
       port: params.daemonPort,
       path: '/plugins/change/request',
       controlToken: params.controlToken,
-      timeoutMs: 300_000,
       body: {
         kind: 'development',
         pluginId: params.pluginId,
@@ -640,13 +650,12 @@ export async function uninstallTrustedLocalPluginFixture(params: Readonly<{
   pluginId: string;
   postJson?: DaemonPluginPostJson;
 }>): Promise<Readonly<Record<string, unknown>>> {
-  const postJson = params.postJson ?? daemonControlPostJson;
+  const postJson = params.postJson ?? postDaemonPluginFixtureJson;
   const committed = requireCommittedPluginChange(
     await postJson({
       port: params.daemonPort,
       path: '/plugins/change/request',
       controlToken: params.controlToken,
-      timeoutMs: 300_000,
       body: {
         kind: 'uninstall',
         pluginId: params.pluginId,

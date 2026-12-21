@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import {
+  DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_ROWS_EXPORT_ACTION_ID_V1,
+  DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseSelectedRowsExportInputV1,
+} from '@happier-dev/database-protocol';
 import { DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
   ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
@@ -503,6 +506,70 @@ it('issues a Plain token with only the requested Neon Action and Machine', async
     expect(self.grant).toEqual(grant);
   } finally {
     try { await home?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
+  }
+}, 0);
+
+it('refuses Database Access Set through a read-only PAT and preserves the grant', async () => {
+  const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-access-'));
+  let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
+  try {
+    const home = await startDatabaseWorkbenchInsightsFixture({
+      testDir,
+      accountEncryptionMode: 'plain',
+      daemonAuthentication: 'existing-terminal',
+      serverEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+      },
+    });
+    fixture = home;
+    const { owner, machine, targets, actionServerApiUrl: endpoint } = home;
+    const { machineId } = machine.target;
+    const target = targets.selected;
+    const route = { target: { kind: 'machine', machineId } } as const;
+    const grant = {
+      ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: [DATABASE_ROWS_EXPORT_ACTION_ID_V1] },
+      targets: { machines: [machineId], sessions: [] },
+      approve: false,
+    };
+    const accountId = readAccountIdFromToken(owner.auth.token);
+    if (!accountId) throw new Error('Missing fixture Account ID');
+    const tokenId = randomUUID();
+    const label = await prepareCliPrivateLabel({
+      endpoint, token: owner.auth.token, accountId, accountMode: 'plain',
+      recipientCensusPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+      binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Database access caller fixture',
+    });
+    const issued = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+      endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, grant },
+    ));
+    const sdk = connect({ endpoint, token: issued.token });
+    try {
+      const selection: DatabaseSelectedRowsExportInputV1 = {
+        format: 'csv',
+        result: {
+          columns: [{ name: 'id', nativeType: 'bigint', semanticType: 'integer' }],
+          rows: [{ cells: [{ type: 'integer', value: '7' }] }],
+          completeness: { complete: true },
+        },
+      };
+      await expect(sdk.actions.invoke(DATABASE_ROWS_EXPORT_ACTION_ID_V1, selection, route))
+        .resolves.toMatchObject({ format: 'csv', rowCount: 1, content: 'id\r\n7' });
+
+      const before = await home.executeDatabaseAsPerson(DATABASE_ACCESS_READ_ACTION_ID_V1, { target });
+      expect(before).toMatchObject({ ok: true, result: { setBy: 'machine', agentAccess: 'readWriteAsk' } });
+      if (!before.ok) throw new Error(`Fixture owner Access Read refused (${before.errorCode})`);
+      await expect(sdk.actions.invoke(DATABASE_ACCESS_SET_ACTION_ID_V1, { target, agentAccess: 'none' }, route))
+        .rejects.toMatchObject({ code: 'credential_scope_denied' });
+      const after = await home.executeDatabaseAsPerson(DATABASE_ACCESS_READ_ACTION_ID_V1, { target });
+      expect(after).toMatchObject({ ok: true, result: before.result });
+    } finally {
+      await sdk.close();
+    }
+  } finally {
+    try { await fixture?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
   }
 }, 0);
 
