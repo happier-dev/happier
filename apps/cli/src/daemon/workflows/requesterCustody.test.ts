@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +81,66 @@ it.each([
     publishedTriggerIds = existingTriggerIds;
     await requesterCustody.reconcileWorkflowRequesterCredentialScope(binding);
     expect(await acquireWorkflowRequesterCredentials(binding)).toBeNull();
+  } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+it('reconciles an assigned Domain watcher without an execution assignment and retires it when the installation changes', async () => {
+  const app = fastify();
+  registerFullMachineAccess(app);
+  const origin = 'http://workflow-requester-domain-watcher.test';
+  const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-domain-watcher-'));
+  const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+  const automationId = 'c65c9f16-0872-4c7f-8db7-2edd44be5ba2';
+  const scopeId = '0070658d-cf79-403e-9107-ce41de3cc20e';
+  const binding = { ...attribution, happyHomeDir: directory, scopeId, serverHttpBaseUrl: origin };
+  let watcherInstallationId = attribution.installationId;
+  app.get('/v1/account/profile', async () => ({ id: attribution.accountId }));
+  app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, updatedAt: 1,
+    signingKeyFingerprint: null, contentKeyFingerprint: null }));
+  app.get('/v3/automations/' + automationId, async (request, reply) => {
+    if (request.headers.authorization !== 'Bearer guest-domain-token') return reply.code(404).send({ error: 'not_found' });
+    return AutomationDefinitionDetailSchema.parse({
+      id: automationId, name: 'Domain check', description: null, enabled: true, workflowDefinitionId: null,
+      scopeSessionId: null, targetType: null, existingSessionId: null, templateVersion: 1,
+      lastRunAt: null, createdAt: 1, updatedAt: 1,
+      observationOnly: { kind: 'observationOnly', templateVersion: 1,
+        deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' } },
+      assignments: [],
+      triggers: [{ id: scopeId, revision: 0, enabled: true, createdAt: 1, updatedAt: 1,
+        kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceSelectorId: 'domain-source',
+        sourceContractVersion: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion,
+        sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: 'opaque Domain definition',
+        observation: { kind: 'checkpointedPull', watcher: { machineId: attribution.machineId,
+          machineInstallationId: watcherInstallationId, pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId,
+          materializationId: 'health-materialization' } } }],
+    });
+  });
+  app.post<{ Body: { operation: string; request: { automationId?: string; machineId: string; projection: string } } }>(
+    WORKFLOW_RUN_STORAGE_HTTP_PATH, async (request, reply) => {
+      if (request.headers.authorization !== 'Bearer guest-domain-token'
+        || request.body.operation !== 'list' || request.body.request.automationId !== automationId
+        || request.body.request.machineId !== attribution.machineId || request.body.request.projection !== 'membership') {
+        return reply.code(404).send({ error: 'not_found' });
+      }
+      return { runs: [] };
+    },
+  );
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin });
+  try {
+    await retainWorkflowRequesterCredentials({ ...binding, automationId, attribution,
+      credentials: { token: 'guest-domain-token', encryption: null } });
+    await requesterCustody.reconcileWorkflowRequesterCredentialScope(binding);
+    const current = await acquireWorkflowRequesterCredentials(binding, automationId);
+    expect(current?.attribution).toEqual(attribution);
+    await current?.release();
+
+    watcherInstallationId = 'new-installation';
+    await requesterCustody.reconcileWorkflowRequesterCredentialScope(binding);
+    await expect(acquireWorkflowRequesterCredentials(binding, automationId)).resolves.toBeNull();
+    await expect(requesterCustody.listWorkflowRequesterCredentialScopes(binding)).resolves.toMatchObject({
+      status: 'ready', bindings: [],
+    });
   } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

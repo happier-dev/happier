@@ -604,14 +604,15 @@ export type WorkflowAccountRunActionDeps = Readonly<{
     NonNullable<WorkflowAcceptedSnapshotV1['origin']>['authenticatedStarterV1']> | undefined>;
   /** Private host custody, settled before admission; never part of Action input or stored Run content. */
   workflowRequesterCustody?: Readonly<{
-    retain: (input: Readonly<{ scopeId: string; machineId: string; automationId?: string }>,
+    retain: (input: Readonly<{ scopeId: string; machineId: string; automationId?: string; machineInstallationId?: string }>,
       options?: Readonly<{ signal?: AbortSignal }>) => Promise<void | (() => Promise<void>)>;
     /** Session birth supplies the already minted trigger identities before their rows are committed. */
     retainInitialTriggers?: (admissions: readonly SessionInitialTriggerAdmissionV1[]) => Promise<Readonly<{
       cleanupOnFailure: () => Promise<void>;
     }>>;
     /** The host defers retirement until already admitted Runs release this scope. */
-    retire: (input: Readonly<{ scopeId: string; machineId: string }>, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
+    retire: (input: Readonly<{ scopeId: string; machineId: string; machineInstallationId?: string }>,
+      options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
   }>;
   acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];
   resolveAccountId: (signal?: AbortSignal) => Promise<string>;

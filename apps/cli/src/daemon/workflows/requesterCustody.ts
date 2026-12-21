@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { projectWorkflowRequesterScopeTargets } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -125,17 +126,22 @@ export async function retainWorkflowRequesterCredentials(input: Readonly<{
 /** Action owners know only their admitted requester and the execution target. */
 export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof retainWorkflowRequesterCredentials>[0], 'scopeId'>
   & Readonly<{ serverHttpBaseUrl: string }>) {
+  type Custody = NonNullable<import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody']>;
+  const isReceiver = ({ machineId, machineInstallationId }: Parameters<Custody['retain']>[0]) =>
+    machineId === input.attribution.machineId && (machineInstallationId === undefined
+      || machineInstallationId === input.attribution.installationId);
   return {
     retainInitialTriggers: async (initialTriggers: readonly SessionInitialTriggerAdmissionV1[]) =>
       await retainWorkflowInitialTriggerCredentials({ ...input, initialTriggers }),
-    retain: async ({ scopeId, machineId, automationId }: Readonly<{ scopeId: string; machineId: string; automationId?: string }>) => {
-      if (machineId === input.attribution.machineId) await retainWorkflowRequesterCredentials({ ...input, scopeId, automationId });
+    retain: async scope => {
+      if (isReceiver(scope)) await retainWorkflowRequesterCredentials({ ...input,
+        scopeId: scope.scopeId, automationId: scope.automationId });
     },
-    retire: async ({ scopeId, machineId }: Readonly<{ scopeId: string; machineId: string }>, options?: Readonly<{ signal?: AbortSignal }>) => {
-      if (machineId === input.attribution.machineId) await retireWorkflowRequesterCredentials({ ...input,
-        ...input.attribution, scopeId, signal: options?.signal });
+    retire: async (scope, options) => {
+      if (isReceiver(scope)) await retireWorkflowRequesterCredentials({ ...input,
+        ...input.attribution, scopeId: scope.scopeId, signal: options?.signal });
     },
-  };
+  } satisfies Custody;
 }
 
 type InitialTrigger = SessionInitialTriggerAdmissionV1['triggers'][number];
@@ -244,9 +250,12 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
     const automation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => getAutomationDefinition({
       token: credentials.token, automationId, signal: input.signal,
     }));
-    const published = !!automation?.enabled
-      && automation.assignments.some(assignment => assignment.machineId === input.machineId && assignment.enabled)
-      && automation.triggers.some(trigger => trigger.id === input.scopeId && trigger.enabled);
+    const trigger = automation?.triggers.find(row => row.id === input.scopeId);
+    const published = automation !== null && automation !== undefined && trigger !== undefined
+      && projectWorkflowRequesterScopeTargets({ ...automation,
+        triggers: [{ id: trigger.id, enabled: trigger.enabled, definition: trigger }],
+      }).some(scope => scope.machineId === input.machineId
+        && (scope.machineInstallationId === undefined || scope.machineInstallationId === input.installationId));
     // Until Home has published this exact binding, absence could mean either
     // an in-flight Save or an unresolved write. The author rolls back refusals.
     const pending = stored.stored.automationScopePending === true;

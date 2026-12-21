@@ -167,6 +167,41 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   newId: () => string;
 }> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
+type RequesterScopeTrigger = Readonly<{
+  id: string;
+  enabled: boolean;
+  definition: AutomationTriggerDefinitionInput | AutomationDefinitionDetail['triggers'][number];
+}>;
+
+type WorkflowRequesterScopeTarget = Readonly<{
+  scopeId: string;
+  machineId: string;
+  automationId: string;
+  machineInstallationId?: string;
+}>;
+
+/** A deployment health observer uses its saved watcher, while Workflows use their execution assignments. */
+export function projectWorkflowRequesterScopeTargets(row: Pick<AutomationDefinitionDetail, 'id' | 'enabled' | 'observationOnly'> & Readonly<{
+  assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
+  triggers: readonly RequesterScopeTrigger[];
+}>): WorkflowRequesterScopeTarget[] {
+  if (!row.enabled) return [];
+  const enabled = row.triggers.filter(trigger => trigger.enabled);
+  if (!row.observationOnly?.deploymentEnvironment) return (row.assignments ?? []).filter(assignment => assignment.enabled !== false)
+    .flatMap(assignment => enabled.map(trigger => ({ scopeId: trigger.id, machineId: assignment.machineId, automationId: row.id })));
+  return enabled.flatMap(({ id, definition }) => {
+    if (definition.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(definition)) return [];
+    if ('observationTransport' in definition) {
+      const transport = definition.observationTransport;
+      return transport.kind === 'checkpointedPull'
+        ? [{ scopeId: id, machineId: transport.watcherMaterializationRef.machineId, automationId: row.id }] : [];
+    }
+    const watcher = definition.observation.kind === 'checkpointedPull' ? definition.observation.watcher : null;
+    return watcher ? [{ scopeId: id, machineId: watcher.machineId, machineInstallationId: watcher.machineInstallationId,
+      automationId: row.id }] : [];
+  });
+}
+
 type WorkflowCodecParams = Pick<WorkflowTriggerAccountHostParams, 'resolveEncryption' | 'randomBytes' | 'deploymentAction'>;
 
 function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountEncryptionV1,
@@ -977,15 +1012,9 @@ if (trigger.kind === 'sessionLifecycle') {
     return pluginJsonValuesEqual((await storedEvent(row, retained.id, current)).definition,
       createAutomationPluginEventTriggerDefinitionV1(requested));
   };
-  const requesterScopes = (row: Readonly<{
-    id: string;
-    enabled: boolean;
-    assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
-    triggers: readonly Readonly<{ id: string; enabled: boolean }>[];
-  }>) => row.enabled ? (row.assignments ?? []).filter(item => item.enabled !== false).flatMap(assignment =>
-    row.triggers.filter(trigger => trigger.enabled).map(trigger => ({
-      scopeId: trigger.id, machineId: assignment.machineId, automationId: row.id,
-    }))) : [];
+  const requesterScopes = (row: AutomationDefinitionDetail) => projectWorkflowRequesterScopeTargets({ ...row,
+    triggers: row.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })),
+  });
   const requesterScopeKey = ({ scopeId, machineId }: ReturnType<typeof requesterScopes>[number]) =>
     JSON.stringify([scopeId, machineId]);
   const retireRequesterScopes = async (previous: ReturnType<typeof requesterScopes>, next: ReturnType<typeof requesterScopes>,
@@ -1071,7 +1100,11 @@ if (trigger.kind === 'sessionLifecycle') {
             message: 'This saved Folder Watch is off. Edit the saved trigger to turn it on.',
           }] });
         }
-        if (existing && (existing.enabled || requested?.enabled === false)) return existing;
+        if (existing && (existing.enabled || requested?.enabled === false)) {
+          if (!existing.enabled || !savedHealthCheck || !environment) return existing;
+          const scopes = requesterScopes(existing);
+          return commitRequesterScopes(scopes, scopes, async () => existing, undefined, signal);
+        }
         if (existing) {
           const nextScopes = requesterScopes({ ...existing, enabled: true });
           return commitRequesterScopes(requesterScopes(existing), nextScopes, async () => materializePrivateDetail(
@@ -1082,8 +1115,8 @@ if (trigger.kind === 'sessionLifecycle') {
               })),
             }, existing), existing)), beforeWrite, signal);
         }
-        const nextScopes = requesterScopes({ ...input, id: input.automationId,
-          triggers: input.triggers.map(item => ({ id: item.triggerId, enabled: item.trigger.enabled })) });
+        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: input.automationId,
+          triggers: triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger })) });
         const privateTriggers = await Promise.all(triggers.map(async item => current ? { ...item,
           trigger: await preparePrivateTrigger(input.automationId, item.triggerId, 0, item.trigger, current, undefined,
             input.workflowDefinitionId) } : item));
@@ -1238,9 +1271,15 @@ if (trigger.kind === 'sessionLifecycle') {
               randomBytes: params.randomBytes, binding: { ...previous.binding, triggerRevision: item.expectedRevision + 1 },
               definition: previous.definition })) };
         }));
-        const nextScopes = requesterScopes({ ...input, id: automationId,
-          triggers: input.triggers.map(item => ({ id: item.triggerId,
-            enabled: item.kind === 'new' ? item.trigger.enabled : item.enabled ?? row.triggers.find(trigger => trigger.id === item.triggerId)!.enabled })) });
+        const nextScopes = projectWorkflowRequesterScopeTargets({ ...input, id: automationId,
+          observationOnly: row.observationOnly,
+          triggers: input.triggers.map(item => {
+            if (item.kind === 'new') return { id: item.triggerId, enabled: item.trigger.enabled, definition: item.trigger };
+            const previous = row.triggers.find(trigger => trigger.id === item.triggerId);
+            if (!previous) return unavailable('currentness_conflict');
+            const enabled = item.enabled ?? previous.enabled;
+            return { id: item.triggerId, enabled, definition: item.trigger === undefined ? previous : { ...item.trigger, enabled } };
+          }) });
         const reconciled: AutomationDefinitionReconcileRequest = { ...input, triggers };
         return commitRequesterScopes(requesterScopes(row), nextScopes, async () => materializePrivateDetail(
           await params.automations.reconcile(automationId,

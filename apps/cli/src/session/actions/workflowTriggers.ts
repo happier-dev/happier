@@ -44,7 +44,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     code: 'requester_custody_unavailable',
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
-    retain: async ({ scopeId, machineId, automationId }, { signal } = {}) => {
+    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal } = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
@@ -56,7 +56,8 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       if (custodyAccess === 'local') return;
       if (custodyAccess === 'unavailable') return unavailable('admission_unavailable');
       const { installationId, installationPublicKey } = observed?.row ?? {};
-      if (!accountId || !custodian || !installationId || !installationPublicKey || observed?.row.id !== machineId) {
+      if (!accountId || !custodian || !installationId || !installationPublicKey || observed?.row.id !== machineId
+        || (machineInstallationId !== undefined && machineInstallationId !== installationId)) {
         return unavailable('admission_unavailable');
       }
       if (!hasStoredSessionCredentialProvenance(credentials)) return refuse('requester_account_material_unavailable');
