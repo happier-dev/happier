@@ -48,7 +48,7 @@ await replayReviewJourney('P03-F1', async fixture => {
     const body = await readReviewArtifact(action, reviewId);
     assert.ok(body.rounds[0].runs.some(run => run.runId === runId));
     const { run } = await action('execution.run.get', { sessionId: agent.sessionId, runId }, { machine: true });
-    assert.equal(run.requestedConfiguration?.modelSelection?.providerConnectionId, selected.providerConnectionId);
+    assert.deepEqual(run.resolvedSelection?.modelSelection, selected.ref);
     ids.push(reviewId);
   }
   await review([{ kind: 'engine', engineId: selected.engineId, roleId, modelSelection: selected.ref }], roleId);
