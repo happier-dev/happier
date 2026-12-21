@@ -179,7 +179,8 @@ test('observes Connect bearer, profile save, retry, rename and no-op on disposab
             expect(renamed.counts.tokenWrites).toBe(0);
             const renamedPublication = await pub();
             expect(renamedPublication.cursor).toBe(after.cursor + 1);
-            const unchanged = await capture('F4 unchanged replay', () => edit(renamedContent, renamed.value.profile!.revision));
+            const renamedRevision = renamed.value.profile.revision;
+            const unchanged = await capture('F4 unchanged replay', () => edit(renamedContent, renamedRevision));
             expect(unchanged.counts.artifactWrites).toBe(0);
             expect(unchanged.counts.tokenWrites).toBe(0);
             expect(await pub()).toEqual(renamedPublication);
