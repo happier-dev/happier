@@ -45525,11 +45525,6 @@ export type ActionDtoShape_bfbe4177c022f1ce = [
         resourceRevision?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_bfd30d3d9dc07332 = [
-    ActionDtoShape_719bfde573222784 & {
-        clientId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_bfd795396b7a367a = [
     {
         status: 'settings-conflict';
