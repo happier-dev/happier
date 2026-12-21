@@ -7,6 +7,7 @@
  *   --bed-url=https://APP --home-url=https://HOME --home-id=srv_ID --app-sha=OBSERVED_SHA
  *
  * Pass --frames=DIR to save the four parked-pointer width and theme variants.
+ * Pass --catalog-coverage to verify the separate Coolify and Dokploy source licences.
  */
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -23,7 +24,6 @@ import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
-import { seedCliAuthForTestAccount } from '../cliAuth';
 import { runCliJson } from '../uiE2e/cliJson';
 
 const selection = {
@@ -36,11 +36,17 @@ const selection = {
 const profilePath = '/v1/account/profile';
 const catalogLicence = 'Apache-2.0';
 const projectLicence = 'MIT';
+const catalogCoverage = [
+    { sourceId: 'builtin:compose-catalog', itemId: 'dozzle', title: 'Dozzle', licence: 'Apache-2.0',
+        version: selection.version },
+    { sourceId: 'builtin:dokploy-templates', itemId: 'adminer', title: 'Adminer', licence: 'MIT' },
+] as const;
 
 function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
         'app-sha': { type: 'string' }, frames: { type: 'string' }, 'check-config': { type: 'boolean' },
+        'catalog-coverage': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -53,7 +59,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        frames: values.frames, checkOnly: values['check-config'] === true };
+        frames: values.frames, checkOnly: values['check-config'] === true, catalogCoverage: values['catalog-coverage'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -70,12 +76,14 @@ async function replay(config: ReturnType<typeof configuration>) {
         auth = recovered;
         const recovery = formatRecoveryKey(recovered.accountSigningSeed);
         await writeFile(join(testDir, 'recovery'), recovery, { mode: 0o600 });
-        const account = 'accountMachineKey' in recovered && recovered.accountMachineKey instanceof Uint8Array
-            ? { mode: 'dataKey' as const, auth: { ...recovered, accountMachineKey: recovered.accountMachineKey } }
-            : { mode: 'tokenOnly' as const, auth: recovered };
-        await seedCliAuthForTestAccount({
-            ...account, cliHome, serverUrl: config.home, expectedHomeServerIdentityId: config.homeId,
+        const cli = (args: string[], label: string, stdin?: string) => runCliJson({
+            testDir, cliHomeDir: cliHome, serverUrl: config.home, webappUrl: config.app, env: process.env,
+            label, args, stdin, timeoutMs: null, launchOptions: { preferSourceEntrypoint: true },
         });
+        step = 'sign in the source CLI through Account recovery';
+        const login = await cli(['auth', 'login', '--secrets-json-stdin', '--json'], 'registry-signin',
+            JSON.stringify({ v: 1, secrets: { recoveryKey: recovery } }));
+        assert(login.ok);
         const ownProfile = await fetch(new URL(profilePath, config.home), {
             headers: { Authorization: `Bearer ${recovered.token}` }, redirect: 'error',
         });
@@ -83,18 +91,20 @@ async function replay(config: ReturnType<typeof configuration>) {
         const { id: accountId } = await ownProfile.json();
         assert(typeof accountId === 'string' && accountId);
 
-        step = 'read the pinned Registry item in the signed CLI';
-        const result = await runCliJson({
-            testDir, cliHomeDir: cliHome, serverUrl: config.home, webappUrl: config.app, env: process.env,
-            label: 'uptime-kuma', args: ['registries', 'items', 'read', '--kind', selection.kind, '--source-id',
-                selection.sourceId, '--item-id', selection.itemId, '--version', selection.version, '--json'],
-            timeoutMs: null, launchOptions: { preferSourceEntrypoint: true },
-        });
-        assert(result.ok);
-        const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result.data);
-        assert.equal(item.summary.appMetadata?.catalogTemplateLicense, catalogLicence);
-        assert.equal(item.summary.license, projectLicence);
-        console.log(JSON.stringify({ transition: 'signed-catalog-pin', selection, catalogLicence, projectLicence }));
+        const targets = config.catalogCoverage ? catalogCoverage : [
+            { ...selection, title: 'Uptime Kuma', licence: catalogLicence, projectLicence },
+        ];
+        for (const target of targets) {
+            step = `read the exact ${target.title} Registry item in the signed CLI`;
+            const result = await cli(['registries', 'items', 'read', '--kind', 'app', '--source-id', target.sourceId,
+                '--item-id', target.itemId, ...('version' in target ? ['--version', target.version] : []), '--json'], target.itemId);
+            assert(result.ok);
+            const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(result.data);
+            assert.equal(item.summary.appMetadata?.catalogTemplateLicense, target.licence);
+            if ('projectLicence' in target) assert.equal(item.summary.license, target.projectLicence);
+            console.log(JSON.stringify({ transition: 'signed-catalog-pin', sourceId: target.sourceId, itemId: target.itemId,
+                catalogLicence: target.licence, projectLicence: item.summary.license }));
+        }
 
         step = 'mount the recovery door in the shared App';
         browser = await chromium.launch();
@@ -130,6 +140,23 @@ async function replay(config: ReturnType<typeof configuration>) {
         step = 'read and capture both licence lines in the selected listing';
         if (config.frames) await mkdir(config.frames, { recursive: true });
         const source = visible('store.app.listing.source');
+        if (config.catalogCoverage) {
+            for (const target of catalogCoverage) {
+                step = `verify the exact ${target.title} listing renders its signed catalog licence`;
+                const { sourceId, itemId, title, licence } = target;
+                await open('/plugins/listing?' + new URLSearchParams({ selection: JSON.stringify({
+                    type: 'registryItem', kind: 'app', sourceId, itemId, ...('version' in target ? { version: target.version } : {}),
+                }) }));
+                await visible('store.app.listing.header').getByText(title, { exact: true }).waitFor();
+                await source.getByText(`${licence} · The catalog it comes from`, { exact: true }).scrollIntoViewIfNeeded();
+                if (config.frames) {
+                    await page.mouse.move(0, 0);
+                    await page.screenshot({ path: join(config.frames, `${itemId}-source-licence-1440.png`), animations: 'disabled' });
+                }
+                console.log(JSON.stringify({ journey: 'store-catalog-licence', appSha: config.appSha, sourceId, itemId, catalogLicence: licence }));
+            }
+            return;
+        }
         for (const [width, height] of [[1440, 900], [390, 844]]) {
             await page.setViewportSize({ width, height });
             await open('/plugins/listing?' + new URLSearchParams({ selection: JSON.stringify(selection) }));
