@@ -295,6 +295,7 @@ export type AutomationsDomain = {
         | Readonly<{ kind: 'available'; unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>
         | Readonly<{ kind: 'unavailable'; reason: Readonly<{ code: string; status?: number; failureCause?: HappyError['failureCause'] }> }> }> | null;
     setAutomationDefinitionRead: (read: AutomationsDomain['automationDefinitionRead']) => void;
+    hasCompleteEmptyAutomationCatalog: (lifetime: ServerAccountScopeLifetime) => boolean;
     /** Opened trigger content lives once; surfaces retain only query membership and drafts. */
     workflowTriggerSetsById: Readonly<Record<string, WorkflowTriggerSetV1>>;
     workflowTriggerSetIdsByQuery: Readonly<Record<string, readonly string[]>>;
@@ -615,6 +616,13 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 && retainDeep(previous.result, automationDefinitionRead.result) === previous.result) return state;
             return { ...state, automationDefinitionRead };
         }),
+        hasCompleteEmptyAutomationCatalog: lifetime => {
+            const state = get();
+            const read = state.automationDefinitionRead;
+            return read?.lifetime === lifetime && lifetime.isCurrent() && read.result.kind === 'available'
+                && !read.result.unavailableAutomations?.length && state.automationDefinitionNextCursor === null
+                && Object.keys(state.automations).length === 0;
+        },
         workflowTriggerSetsById: {},
         workflowTriggerSetIdsByQuery: {},
         focusedAccountTriggerCensus: null,

@@ -10469,10 +10469,10 @@ class Sync {
                 }
             }
             signal?.throwIfAborted();
-            const state = storage.getState();
-            if (lifetime.isCurrent() && this.credentials === credentials && this.automationsReadForCredentials === credentials
-                && !this.automationsSync.hasPendingWork() && state.automationDefinitionNextCursor === null
-                && Object.keys(state.automations).length === 0) return { runs: [], nextCursor: null };
+            if (this.credentials === credentials && this.automationsReadForCredentials === credentials
+                && !this.automationsSync.hasPendingWork() && storage.getState().hasCompleteEmptyAutomationCatalog(lifetime)) {
+                return { runs: [], nextCursor: null };
+            }
         }
         const [{ captureLazyActionAccountContext }, { listAutomationDefinitionRuns }] = await Promise.all([
             import('@/sync/ops/actions/actionAccountContext'),

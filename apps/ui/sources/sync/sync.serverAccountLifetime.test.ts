@@ -354,6 +354,21 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         expect(attempts).toBe(1);
     });
 
+    it('reads Home Latest Runs when every Automation on the complete catalog page is unreadable', async () => {
+        await connection!.dispose();
+        await restoreAccount('fresh-home', { warmAutomationCatalog: false });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const unreadable = { ...automationSummary(), revision: 'invalid-stored-revision' };
+        answer('/v3/automations', { automations: [unreadable], nextCursor: null });
+        const page = { runs: [runSummary], nextCursor: 'next-created-run' };
+        answer('/v3/automations/runs', page);
+
+        await expect(sync.readLatestAutomationRuns(lifetime, 4)).resolves.toEqual(page);
+        expect(storage.getState().automationDefinitionRead?.result).toEqual({
+            kind: 'available', unavailableAutomations: [{ id: unreadable.id, reason: 'contentInvalid' }],
+        });
+    });
+
     it('reopens Home Latest Runs with zero reads when clean and refreshes once after hidden Account changes', async () => {
         const { AutomationsLatestRunsSection } = await import('@/components/automations/home/AutomationsLatestRunsSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
