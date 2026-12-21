@@ -48,31 +48,32 @@ function plugReply(accountInput: 'account' | 'contributedAccount') {
 
 const evergreenTitle = 'Review and republish an evergreen draft';
 const evergreenAction = { kind: 'action' as const, name: evergreenTitle, actionId: socialActionId(SOCIAL_ACTIONS.evergreen) };
-const evergreenWorkflow = {
-    title: evergreenTitle,
-    definition: {
-        version: 1,
-        defaults: {},
-        inputs: [
-            { name: 'scheduledPostId', valueType: 'string', required: false },
-            { name: 'scheduledPostIds', valueType: 'json', required: false },
-        ],
-        blocks: [{
-            kind: 'if', id: 'choose-posts', name: evergreenTitle,
-            when: { kind: 'exists', value: input('scheduledPostIds') },
-            then: [{ ...evergreenAction, id: 'run', input: { scheduledPostIds: input('scheduledPostIds') } }],
-            otherwise: [{ ...evergreenAction, id: 'run-saved-post', input: { scheduledPostId: input('scheduledPostId') } }],
-        }],
-    },
-} satisfies Omit<PluginWorkflowContributionV1, 'id'>;
-
 export const SOCIAL_WEEKLY_LEARNING = 'social-weekly-learning';
 
-export const creatorWorkflows = {
+export const creatorWorkflows: Record<
+    'social-timed-auto-plug' | 'social-evergreen' | typeof SOCIAL_WEEKLY_LEARNING,
+    Omit<PluginWorkflowContributionV1, 'id'>
+> = {
     'social-timed-auto-plug': actionWorkflow('Schedule a timed follow-up reply', SOCIAL_ACTIONS.autoPlug, [
         required('scheduledPostId', 'string'), required('part', 'json'), required('project', 'json'),
     ]),
-    'social-evergreen': evergreenWorkflow,
+    'social-evergreen': {
+        title: evergreenTitle,
+        definition: {
+            version: 1,
+            defaults: {},
+            inputs: [
+                { name: 'scheduledPostId', valueType: 'string', required: false },
+                { name: 'scheduledPostIds', valueType: 'json', required: false },
+            ],
+            blocks: [{
+                kind: 'if', id: 'choose-posts', name: evergreenTitle,
+                when: { kind: 'exists', value: input('scheduledPostIds') },
+                then: [{ ...evergreenAction, id: 'run', input: { scheduledPostIds: input('scheduledPostIds') } }],
+                otherwise: [{ ...evergreenAction, id: 'run-saved-post', input: { scheduledPostId: input('scheduledPostId') } }],
+            }],
+        },
+    },
     [SOCIAL_WEEKLY_LEARNING]: actionWorkflow('Write weekly Social takeaways', SOCIAL_ACTIONS.weeklyLearning, [], true),
 };
 
