@@ -4,6 +4,7 @@ import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } fro
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, extname, dirname, relative as relativePath, resolve as resolvePath } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { applyExpoExportMaxWorkersArgs } from '../../../../../apps/stack/scripts/utils/expo/exportWorkers.mjs';
 import { repoRootDir } from '../paths';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { runLoggedCommand } from './spawnProcess';
@@ -811,8 +812,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
             // Avoid `yarn expo ...` resolution: some installs omit workspace `.bin` shims, causing
             // "Command \"expo\" not found" even though the Expo package is installed.
             command: process.execPath,
-            args: [
-              expoCliEntrypoint,
+            args: [expoCliEntrypoint, ...applyExpoExportMaxWorkersArgs([
               'export',
               '--non-interactive',
               '--platform',
@@ -826,7 +826,7 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
                 return mode ? ['--source-maps', mode] : [];
               })(),
               ...((clearCache || forceClear) ? ['--clear'] : []),
-            ],
+            ], pinnedExportEnv)],
             cwd: workspaceRootDir,
             env: pinnedExportEnv,
             stdoutPath,

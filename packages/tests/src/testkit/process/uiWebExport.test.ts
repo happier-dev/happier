@@ -211,11 +211,13 @@ describe('uiWebExport (cache clearing)', () => {
     ])).rejects.toThrow(/classification=startup_stalled_before_metro_startup/);
   });
 
-  it('builds apps/ui workspace packages before starting expo export', async () => {
+  it('builds apps/ui workspace packages before starting expo export with the admitted worker budget', async () => {
     const testDir = mkdtempSync(join(tmpdir(), 'happier-uiwebexport-test-'));
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       EXPO_PUBLIC_DEBUG: '1',
+      GOMAXPROCS: '3',
+      HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '',
       HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `workspace-preflight-${Date.now()}`,
     };
 
@@ -230,6 +232,7 @@ describe('uiWebExport (cache clearing)', () => {
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(isWorkspacePrebuildInvocation(calls[0]?.[0])).toBe(true);
     expect(isWorkspacePrebuildInvocation(calls[1]?.[0])).toBe(false);
+    expect(calls[1]?.[0]?.args?.slice(-2)).toEqual(['--max-workers', '3']);
     expect(calls[1]?.[0]?.env?.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY)
       .toBe(resolve(testRepository.rootDir, 'export-inventory.js'));
   });
