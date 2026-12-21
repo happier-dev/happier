@@ -154,6 +154,20 @@ export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', ove
   return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }), overlay: digests };
 }
 
+/** Attest a committed live checkout only while the producer's captured inputs
+ * match it and its clean revision stays stable across that observation. */
+export async function resolveCommittedCheckoutCapture({ repoDir, env, matchesCheckout }) {
+  if (!canResolveSourceRevisions({ repoDir, env })) return null;
+  const readCleanRevision = async () => {
+    const { revision } = await resolveSourceRevisionIdentity({ repoDir });
+    const status = await git(repoDir, ['--no-optional-locks', 'status', '--porcelain=v1']);
+    return status.length ? null : revision;
+  };
+  const revision = await readCleanRevision();
+  if (!revision || !matchesCheckout() || revision !== await readCleanRevision()) return null;
+  return { revision, overlayDigest: null };
+}
+
 /** One selection key per revision and overlay, for every product built from it. */
 export function sourceRevisionKey({ revision, overlayDigest }) {
   return overlayDigest ? `${revision}-${overlayDigest.slice(0, 16)}` : revision;

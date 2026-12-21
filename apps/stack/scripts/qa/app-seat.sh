@@ -233,7 +233,7 @@ if [[ $current_source == true ]]; then
   fi
   if [[ $mode != app ]]; then printf 'HOME %s\n' "$home_url"; fi
   if [[ $mode != home ]]; then printf 'APP %s\n' "$app_url"; fi
-  printf 'TARGET %s\nSOURCE %s\n' "$target" "$revision"
+  printf 'TARGET %s\nSOURCE %s overlay=none\n' "$target" "$revision"
   exit
 fi
 app_url=${seat_result[0]}
@@ -241,7 +241,7 @@ metro_port=${seat_result[1]}
 warning=${seat_result[2]}
 if [[ $mode == home ]]; then
   curl -fsS "$app_url/health" >/dev/null
-  printf 'OWNED_HOME %s\nHOME_PORT %s\nHOME_REVISION %s\nTARGET %s\n' "$app_url" "$metro_port" "$revision" "$target"
+  printf 'OWNED_HOME %s\nHOME_PORT %s\nHOME_REVISION %s overlay=none\nTARGET %s\n' "$app_url" "$metro_port" "$revision" "$target"
   exit
 fi
 # Check the HTTPS route from the controller, including the actual web bundle.
@@ -253,5 +253,5 @@ metrics=$(curl -fsS "$app_url$bundle_route" -o "$scratch/app.js" -w 'HTTP %{http
 grep -aFq -- "$home_origin" "$scratch/app.js" || fail "Served bundle lacks configured Home: $home_origin"
 witness=${HAPPIER_QA_APP_WITNESS:-__d(}
 grep -aFq -- "$witness" "$scratch/app.js" || fail "Served bundle lacks witness: $witness"
-printf 'READY %s\nTarget %s\nMetro port %s\nCommit %s\nHome %s\nBundle %s\nWitness %s\nInstall warning %s\n' \
+printf 'READY %s\nTarget %s\nMetro port %s\nCommit %s overlay=none\nHome %s\nBundle %s\nWitness %s\nInstall warning %s\n' \
   "$app_url" "$target" "$metro_port" "$revision" "$home_origin" "$metrics" "$witness" "$warning"

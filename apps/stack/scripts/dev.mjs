@@ -121,6 +121,7 @@ import {
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
 import { prepareCommittedStackWorktree, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
+import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
 
  /**
@@ -892,7 +893,9 @@ async function main() {
   if (!startServer) {
     console.log(`${green('✓')} server: external ${cyan(internalServerUrl)}`);
   } else if (startupDecision.startServer && serverProc) {
-    console.log(`${green('✓')} server: ready at ${cyan(internalServerUrl)}`);
+    const sourceIdentity = serverSourceRuntimeLaunchSpec
+      ? ` ${formatSourceCaptureIdentity(serverSourceRuntimeLaunchSpec.sourceCapture)}` : '';
+    console.log(`${green('✓')} server: ready at ${cyan(internalServerUrl)}${sourceIdentity}`);
   } else if (!startupDecision.startServer) {
     console.log(`${green('✓')} server: already running at ${cyan(internalServerUrl)}`);
   }

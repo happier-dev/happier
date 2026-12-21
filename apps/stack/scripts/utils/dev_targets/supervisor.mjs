@@ -178,6 +178,9 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
             .catch(error => { phaseError = error; });
           else if (stream === 'stdout' && line === 'HSTACK_SOURCE_RELOAD_PREPARED') prepared();
           else {
+            // Worker receipts are kept on the worker. The controller prints
+            // one combined PREPARED line from the typed capture transport.
+            if (stream === 'stdout' && /^\[reload\] PREPARED[ ;]/.test(line)) return;
             const key = stream === 'stderr' ? 'err' : 'out';
             diagnostic[key] = appendBoundedTail(diagnostic[key], `${line}\n`);
             const message = `[reload:${plan.target.name}] ${redactFailureDiagnostic(line, env)}`;

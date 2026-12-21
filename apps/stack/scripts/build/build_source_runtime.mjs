@@ -43,6 +43,7 @@ import { readSourceRuntimeDependencyIdentity } from './source_author_inputs.mjs'
 import { buildSourceGuestPayload, readSourceGuestPayloadArchiveImports, readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment } from './source_guest_payload.mjs';
 import { readSourceRunnerPublicKey, resolveSourceRunnerServerDefine } from '../../../../scripts/pipeline/release/lib/source-runner-trust-root.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
+import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { assertSourceReloadBundledPluginFailures } from '../runtime/launch/sourceReloadPluginFailures.mjs';
 import { rememberSourceCaptureFailure, withSourceCaptureRetry } from './source_capture_retry.mjs';
@@ -55,7 +56,7 @@ import { newestPublishedRevisionDir, sweepSourceRevisionBases } from './source_r
 import { assertControllerDiskFloor, COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
-import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveCommittedCheckoutCapture, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 import { SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS, assertSourceRuntimeCode, dropRedundantSourceRuntimeChunkImports, stripUnusedSourceRuntimeBanners, sourceExport, readWorkspacePackages, resolveWorkspaceSource, packageNameOfSpecifier, readCliSourceEntries, createCliSourceProjectionResolver, createWorkspaceSourceResolver, bundleCliSourceSidecars, runtimePackageExports } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 export { setBundleReadOnly };
@@ -412,6 +413,32 @@ export async function publishSourceBundleCandidate({ bundleRoot, candidateKey, o
   await writeJsonAtomic(candidatePath, candidate);
 }
 
+function sourceRuntimeInputsMatch(sourceInputDigests, resolveInput) {
+  return Object.entries(sourceInputDigests).every(([path, digest]) => {
+    // Installed dependency bytes retain their dependency-publication owner.
+    const absolute = resolveInput(path);
+    return digest && existsSync(absolute)
+      && readCachedFileDigestSync(absolute, statSync(absolute, { bigint: true })) === digest;
+  });
+}
+
+/** Committed dev still uses the live producer. Identify the selected bytes
+ * without letting a new Git revision influence reuse, migrations or cutover. */
+export async function readCommittedServerSourceCapture({ repoDir, built, env }) {
+  const capture = built.sourceCapture;
+  if (!isCommittedSourceMode(env) || !capture || capture.revision) return capture;
+  try {
+    const record = await readSourceRuntimeBundleRecord(built.entrypoint);
+    if (record?.identity !== built.identity || !Object.keys(record.sourceInputDigests ?? {}).length) return capture;
+    const selected = await resolveCommittedCheckoutCapture({ repoDir, env,
+      matchesCheckout: () => sourceRuntimeInputsMatch(record.sourceInputDigests, path => resolve(repoDir, path)) });
+    return selected ? { ...capture, ...selected } : capture;
+  } catch {
+    // Checkout movement or unavailable provenance leaves the generation usable.
+    return capture;
+  }
+}
+
 async function readReusableSourceBundle({ outputDir, record, repoDir, component, serverComponent, dbProvider, sharedSourceInputs, env, newestCompleted = false, sourceCapturedAfter }) {
   if (!record.sourceInputDigests) return null;
   // Opting in requests archives from the producer, including when a consumer
@@ -448,14 +475,8 @@ async function readReusableSourceBundle({ outputDir, record, repoDir, component,
   // A consumed file can change and be undone during preparation. The wide
   // membership fingerprint is only a cache hint; captured load bytes decide
   // whether this emitted graph is reusable for the current source.
-  const current = Object.entries(record.sourceInputDigests).every(([path, digest]) => {
-    // Installed dependency bytes are outside the authored capture and retain
-    // their existing dependency-publication owner and physical location.
-    const absolute = resolve(sharedFiles?.has(path) ? sharedSourceInputs.repoDir : repoDir, path);
-    return digest && existsSync(absolute)
-      && readCachedFileDigestSync(absolute, statSync(absolute, {bigint:true})) === digest;
-  });
-  if (!current) return null;
+  if (!sourceRuntimeInputsMatch(record.sourceInputDigests,
+    path => resolve(sharedFiles?.has(path) ? sharedSourceInputs.repoDir : repoDir, path))) return null;
   // A freshness boundary only requires a new capture when the authored inputs
   // changed. An older capture with the same current input identity already
   // contains the exact bytes the new capture would read, so rebuilding it
@@ -1157,6 +1178,10 @@ async function assertSourceRuntimeInputCoherence({ stackBaseDir, replacements })
   );
 }
 
+function sourceRuntimeSelection(built) {
+  return { entrypoint: built.entrypoint, ...(built.sourceCapture?.revision ? { sourceCapture: built.sourceCapture } : {}) };
+}
+
 async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, built, signal, reuseSelected, pendingRequestId, allowSuperseded }) {
   const outputDir = resolve(built.runtimeDir, '../..');
   const completed = await readOptionalJson(join(outputDir, 'source-bundle.json'));
@@ -1176,7 +1201,7 @@ async function selectCompletedSourceRuntimeBundle({ stackBaseDir, component, bui
   const selectedBundle = reuseSelected === 'if-available'
     ? await readSelectedSourceRuntimeBundle({ stackBaseDir, component, required: false }) : null;
   if (!selectedBundle) {
-    await writeJsonAtomic(join(stackBaseDir, 'source-runtime', `selected-${component}.json`), {entrypoint:built.entrypoint});
+    await writeJsonAtomic(join(stackBaseDir, 'source-runtime', `selected-${component}.json`), sourceRuntimeSelection(built));
   }
   return selectedBundle ?? built;
 }
@@ -1859,7 +1884,7 @@ export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, com
         }
       }
       const selections = { ...Object.fromEntries(Object.entries(components).map(([component, built]) => [component,
-        { entrypoint: built.entrypoint, ...(stackControl ? { stackControl } : {}) }])),
+        { ...sourceRuntimeSelection(built), ...(stackControl ? { stackControl } : {}) }])),
         ...(ui === undefined ? {} : { ui }) };
       for (const [component, selection] of Object.entries(selections)) {
         const path = join(sourceRoot, `selected-${component}.json`);

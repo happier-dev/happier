@@ -667,14 +667,14 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.equal(start.status, 0, start.stderr || start.stdout);
   assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
-  assert.match(start.stdout, new RegExp(revision));
+  assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(revision)), [`SOURCE ${revision} overlay=none`]);
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
   const viewer = flow('start', '--only=home', '--home-env=HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004', 'viewer');
   assert.equal(viewer.status, 0, viewer.stderr || viewer.stdout);
   assert.match(viewer.stdout, /HOME https:\/\/nl1\.test:9480/);
   const named = flow('start', '--only=app', '--home=https://nl1.test:9480', '--home-stack=home-x', 'named');
   assert.equal(named.status, 0, named.stderr || named.stdout);
-  assert.match(named.stdout, new RegExp(`SOURCE ${nextRevision}`));
+  assert.deepEqual(named.stdout.split('\n').filter(line => line.includes(nextRevision)), [`SOURCE ${nextRevision} overlay=none`]);
   const list = flow('list');
   assert.equal(list.status, 0, list.stderr);
   assert.match(list.stdout, /nl1\s+demo\s+both\s+active\s+7s\s+https:\/\/nl1\.test:9480\s+https:\/\/nl1\.test:9481/);

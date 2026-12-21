@@ -61,7 +61,13 @@ export function resolveServerRuntimeLaunchSpec({ serverComponent, dbProvider, sn
     runtimeArgs.push('--cpu-prof', `--cpu-prof-dir=${profileDir}`, '--cpu-prof-interval=10000', '--disable-sigusr1');
   }
   if (sourceRuntimeLaunch) {
+    const { revision, overlayDigest } = sourceRuntimeLaunch.sourceCapture ?? {};
+    const releaseSourceSha = typeof revision === 'string' && /^[a-f0-9]{40}$/.test(revision) && overlayDigest == null
+      ? revision : undefined;
     return { ...sourceRuntimeLaunch, command: process.execPath,
+      // Preserve the override during env merges. Node omits undefined keys
+      // when spawning, including a stale value inherited from the supervisor.
+      env: { ...sourceRuntimeLaunch.env, HAPPIER_RELEASE_SOURCE_SHA: releaseSourceSha },
       args: [...runtimeArgs, sourceRuntimeLaunch.entrypoint, ...(sourceRuntimeLaunch.args ?? [])],
       migration: migrationsEnabled && !sourceRuntimeLaunch.lastGreen
         ? sourceRuntimeLaunch.migration ?? { mode: 'in-process' } : { mode: 'disabled' } };

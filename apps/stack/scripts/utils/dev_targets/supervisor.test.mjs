@@ -2237,7 +2237,12 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
       return spawnProc(input.label, process.execPath, ['-e',
         `console.error('[source-bundle] phase=esbuild component=${component} elapsedMs=12');
         console.error('[source-author] phase=package package=fixture-author elapsedMs=4');
-        for (const line of ${JSON.stringify(lines)}) console.log(line); process.stdin.on('data', () => process.exit(0));`], input.env,
+        for (const line of ${JSON.stringify(lines)}) console.log(line);
+        process.stdin.on('data', () => {
+          console.log('[reload] PREPARED sourceTime server=2026-10-29T12:01:00Z rev server=${'a'.repeat(40)} overlay server=none');
+          process.exitCode = 0;
+          process.stdin.destroy();
+        });`], input.env,
         { onLine: input.onLine, stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true, silent: true });
     },
   } });
@@ -2249,6 +2254,8 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
       assert.ok(diagnostics.includes(`[reload:${target.name}] [source-author] phase=package package=fixture-author elapsedMs=4`));
     }
     await prepared.activate();
+    assert.deepEqual(diagnostics.filter(line => line.includes('[reload] PREPARED')), [],
+      'only the controller renders the combined PREPARED receipt');
   } finally { await prepared.close(); }
   for (const upload of uploads) await assert.rejects(stat(upload.remotePath), { code: 'ENOENT' });
 });

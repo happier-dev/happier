@@ -46,7 +46,7 @@ import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_serve
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
-import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
+import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
 import { assertSharedDatabaseMigrationsApplied } from '../server/shared_database_migration_gate.mjs';
 import {
   readDevReloadWatchChangeSignature as readDevServerWatchChangeSignature,
@@ -682,7 +682,7 @@ function applyDevServerLightDatabaseEnv({ serverComponentName, baseDir, serverDi
 
 async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false,
   currentServerDir, preparedIdentity, preparedMigrations }) {
-  const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
+  const { buildSourceRuntimeBundle, readCommittedServerSourceCapture } = await import('../../build/build_source_runtime.mjs');
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   const logger = sourceRuntimeOptions.logger ?? console;
   if (!preparedIdentity) logger.log(`[local] server: preparing ${reuseSelected ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
@@ -697,7 +697,8 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
       { code: 'source_bundle_unavailable' });
   }
   logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} selected`);
-  const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
+  const sourceCapture = await readCommittedServerSourceCapture({ repoDir: sourceRuntimeOptions.repoDir, built, env: serverEnv });
+  const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: { ...built, sourceCapture },
     migrationsEnabled: !preparedMigrations && resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
     stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
   if (preparedMigrations) return launchSpec;
@@ -2387,7 +2388,7 @@ export function createDevServerReloadExecutor({
           restartFailureTracker.reset();
           if (preparedSourceRuntimeLaunchSpec) {
             priorRuntimeServerLaunchSpec = preparedSourceRuntimeLaunchSpec;
-            logger.log(`[local] server: source generation ${preparedSourceRuntimeLaunchSpec.identity} activated (pid=${serverProcRef.current.pid})`);
+            logger.log(`[local] server: source generation ${preparedSourceRuntimeLaunchSpec.identity} activated (pid=${serverProcRef.current.pid}) ${formatSourceCaptureIdentity(preparedSourceRuntimeLaunchSpec.sourceCapture)}`);
             if (sourceRuntimeOptions) {
               const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
               await retainAfterSourcePublication(sourceRuntimeOptions);

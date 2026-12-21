@@ -58,7 +58,10 @@ export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component,
       { code: 'source_bundle_unavailable' },
     );
   }
-  return record;
+  const capture = normalizeSourceCapture(selected.sourceCapture);
+  return capture?.revision && capture.inputIdentity === record.sourceCapture?.inputIdentity
+    ? { ...record, sourceCapture: capture }
+    : record;
 }
 
 function normalizeSourceCapture(value) {
@@ -73,10 +76,8 @@ function normalizeSourceCapture(value) {
     ...(revision ? { revision, overlayDigest } : {}), ...(base ? { base } : {}) };
 }
 
-/** `rev=<sha>` or `rev=<sha>+overlay:<digest prefix>`; captures of a dirty checkout have no revision. */
-function formatSourceRevision(capture) {
-  if (!capture?.revision) return 'checkout';
-  return `${capture.revision.slice(0, 12)}${capture.overlayDigest ? `+overlay:${capture.overlayDigest.slice(0, 12)}` : ''}`;
+export function formatSourceCaptureIdentity(capture) {
+  return `rev=${capture?.revision ?? 'checkout'} overlay=${capture?.revision ? capture.overlayDigest ?? 'none' : 'unknown'}`;
 }
 
 /** Capture metadata belongs to the exact immutable product, never its file mtime. */
@@ -106,9 +107,10 @@ export function formatSourceRuntimeSourceTimes(sourceTimes, sourceCaptures = {})
   if (!entries.length) return '';
   const captures = Object.entries(sourceCaptures).map(([component, capture]) => [component, normalizeSourceCapture(capture)]);
   const identities = captures.map(([component, capture]) => `${component}=${capture?.inputIdentity ?? 'unknown'}`);
-  const revisions = captures.map(([component, capture]) => `${component}=${capture ? formatSourceRevision(capture) : 'unknown'}`);
+  const revisions = captures.map(([component, capture]) => `${component}=${capture?.revision ?? (capture ? 'checkout' : 'unknown')}`);
+  const overlays = captures.map(([component, capture]) => `${component}=${capture?.revision ? capture.overlayDigest ?? 'none' : 'unknown'}`);
   return `sourceTime ${entries.map(([component, time]) => `${component}=${time ?? 'unknown'}`).join(' ')}`
-    + (revisions.length ? ` rev ${revisions.join(' ')}` : '')
+    + (revisions.length ? ` rev ${revisions.join(' ')} overlay ${overlays.join(' ')}` : '')
     + (identities.length ? ` inputIdentity ${identities.join(' ')}` : '');
 }
 
