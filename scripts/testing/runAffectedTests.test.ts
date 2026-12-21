@@ -158,7 +158,7 @@ test('Deployment and device journeys include owners loaded by their child proces
   }
 });
 
-test('journeys share one environment graph and a broken sibling cannot hide affected tests', async () => {
+test('journeys share one environment graph and a broken sibling cannot hide affected tests', async t => {
   const root = await mkdtemp(join(tmpdir(), 'affected-journeys-'));
   const dir = join(root, 'packages/tests');
   const suite = join(dir, 'suites/contracts');
@@ -189,11 +189,16 @@ test('journeys share one environment graph and a broken sibling cannot hide affe
     const expected = ['packages/tests/suites/contracts/a.test.ts', 'packages/tests/suites/contracts/b.test.ts'];
     assert.deepEqual(await select(), expected);
     assert.equal(await readFile(join(dir, 'walks'), 'utf8'), 'x');
-    await writeFile(join(suite, 'broken.test.ts'), 'export const bad = ;');
+    await writeFile(join(suite, 'broken.test.ts'), "import '../../probe';");
+    await writeFile(join(dir, 'probe.ts'), "import { join } from 'node:path'; import { join } from 'node:path'; export { join };");
     await writeFile(join(suite, 'unreadable.test.ts'), 'export {};');
+    const stderr = t.mock.method(process.stderr, 'write');
     // Vitest selects failed transforms to surface them. A thrown resolver error
     // isolates only the failing file and leaves that selection intact.
     assert.deepEqual(await select(), [...expected, 'packages/tests/suites/contracts/broken.test.ts']);
+    const warnings = stderr.mock.calls.map(call => String(call.arguments[0])).filter(line => line.includes('TRANSFORM_FAILED'));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /packages\/tests\/probe\.ts/u);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

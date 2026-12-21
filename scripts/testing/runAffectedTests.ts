@@ -97,6 +97,21 @@ async function selectRelated(params: Readonly<{
     ...(params.include ? { include: [...params.include] } : {}),
   });
   try {
+    // Vitest treats a failed transform as a change and swallows the error.
+    // Observe the existing Vite request before that happens, without re-running it.
+    const failedTransforms = new Set<string>();
+    for (const environment of new Set(vitest.projects.flatMap(project => Object.values(project.vite.environments)))) {
+      const transform = environment.transformRequest.bind(environment);
+      environment.transformRequest = async url => {
+        try {
+          return await transform(url);
+        } catch (error) {
+          const file = environment.moduleGraph.urlToModuleMap.get(url)?.file;
+          failedTransforms.add(file ? relative(params.rootDir, file).split(sep).join('/') : url);
+          throw error;
+        }
+      };
+    }
     // Let Vitest share the graph across the suite. Split only failed walks so one file
     // mid-edit cannot hide healthy tests. Nightly still covers unreadable importers.
     const candidates = await vitest.globTestSpecifications([...(params.filters ?? [])]);
@@ -120,6 +135,9 @@ async function selectRelated(params: Readonly<{
       }
     }
     if (candidates.length) await walk(candidates.map(spec => spec.moduleId), [...(params.filters ?? [])]);
+    for (const file of [...failedTransforms].sort()) {
+      process.stderr.write(`[affected] warning TRANSFORM_FAILED ${file} — Vitest may select extra tests\n`);
+    }
     for (const [broken, count] of unreadable) {
       process.stderr.write(`[affected] not selected: ${count} test file(s) failed dependency selection: ${broken}\n`);
     }
