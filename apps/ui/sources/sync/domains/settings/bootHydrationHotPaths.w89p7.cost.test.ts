@@ -52,7 +52,7 @@ describe('W89-P7 boot & hydration hot-path cost contracts', () => {
             featureToggles: {},
         };
 
-        const out = applyAccountSettingsCompatibilityMigrations({
+        const { settings: out } = applyAccountSettingsCompatibilityMigrations({
             input,
             settings: modernSettings,
             inputSchemaVersion: 8,
