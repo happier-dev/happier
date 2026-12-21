@@ -144,28 +144,46 @@ test('three consumers share the dirty producer probe behind star and named re-ex
     const tsPath = require.resolve('typescript');
     const ts = require(tsPath);
     let eagerParentWalks = 0;
+    let unchangedLeafParses = 0;
     // The closed member programs parse absolute paths in their compiler host.
     // Observe redundant parser walks while keeping the real binder and checker.
     require.cache[tsPath].exports = Object.create(ts, { createSourceFile: { value(...args) {
       if (isAbsolute(args[0]) && args[3]) eagerParentWalks++;
+      if (isAbsolute(args[0]) && args[0].endsWith('leaf22.ts')) unchangedLeafParses++;
       return ts.createSourceFile(...args);
     } } });
     const { commitLocalImportClosure } = await import(${JSON.stringify(moduleUrl.href)});
     ts.performance.enable();
     const started = performance.now();
     const { findings } = commitLocalImportClosure({ repo: process.cwd(), base: process.argv[1], tree: process.argv[2] });
-    console.log(JSON.stringify({ findings, eagerParentWalks, programs: ts.performance.getCount('beforeProgram'),
+    console.log(JSON.stringify({ findings, eagerParentWalks, unchangedLeafParses, programs: ts.performance.getCount('beforeProgram'),
       programMs: ts.performance.getDuration('Program'), totalMs: performance.now() - started }));
   `, base, tree], { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  const { findings, eagerParentWalks, programs, programMs, totalMs } = JSON.parse(result.stdout);
+  const { findings, eagerParentWalks, unchangedLeafParses, programs, programMs, totalMs } = JSON.parse(result.stdout);
   assert.deepEqual(findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from apps/ui/sources/leaf23.ts`));
   t.diagnostic(`three changed consumers: ${programs} compiler programs, ${Math.round(programMs)} ms construction, ${Math.round(totalMs)} ms total`);
   assert.equal(programs, 2, 'both revision probes share one program across consumers');
+  assert.equal(unchangedLeafParses, 1, 'unchanged producers are parsed once across committed and checkout probes');
   assert.equal(eagerParentWalks, 0, 'the compiler binder owns parent links for these source files');
   const calls = await readFile(trace, 'utf8');
   assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
     'read the barrel and its leaves in batches before probing members');
+});
+
+test('shared producer syntax keeps each consumer’s closed type resolution separate', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, "import type { Value } from './usageReadFailure'; export declare const item: Value;");
+  await write(failure, 'export type Value = { old: string };');
+  const base = commit('apps/ui');
+  const read = "import { item } from './machinePresetsResource'; export const used = item.added;";
+  await write(hook, read);
+  await write(query, "import type { Value } from './usageReadFailure'; " + read);
+  const tree = commit(hook, query);
+  await write(failure, 'export type Value = { old: string; added: string };');
+  await write(presets, "import type { Value } from './usageReadFailure'; export declare const item: Value; export const addedCount = 1;");
+  assert.deepEqual(commitLocalImportClosure({ repo, base, tree }).findings,
+    [`uncommitted producer member: ${query} uses added from ${failure}`]);
 });
 
 test('a moving parent rechecks only affected dirty member probes and still catches checkout-only fields', async t => {

@@ -628,12 +628,16 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     return { file: source.fileName, files, dirty, probes, found, options: optionsFor(source.fileName) };
   };
 
+  // Retain syntax only from the preceding probe within one options group.
+  // Each program still resolves its own closed imports and types.
+  const memberSources = new Map();
   const compileMemberProbes = (plans, overlay, share) => {
     const options = { ...plans[0].options, noResolve: true, noLib: true, types: [], strict: true };
     const roots = new Map();
     for (const plan of plans) for (const file of plan.files) {
       roots.set(resolve(repo, file), { file, text: overlay?.get(file) ?? read(file) });
     }
+    for (const name of memberSources.keys()) if (!roots.has(name)) memberSources.delete(name);
     const consumers = new Map(plans.map(plan => [plan.file, plan]));
     let sharedScopeChanged = false;
     const containsAmbientModule = node => (ts.isModuleDeclaration(node)
@@ -641,11 +645,15 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
       || ts.forEachChild(node, containsAmbientModule);
     const host = ts.createCompilerHost(options);
     host.getCurrentDirectory = () => repo;
-    host.getSourceFile = name => {
+    host.getSourceFile = (name, _languageVersion, _onError, fresh) => {
       const entry = roots.get(name);
       if (!entry) return undefined;
       // The compiler binder sets parent links before the checker visits members.
-      const source = sourceFile(name, entry.text);
+      let source = memberSources.get(name);
+      if (fresh || !source || source.text !== entry.text) {
+        source = sourceFile(name, entry.text);
+        memberSources.set(name, source);
+      }
       // Script globals, ambient modules, and explicit references require the
       // original per-consumer scope. Invalidate the combined program before use.
       if (share && (!ts.isExternalModule(source) || source.referencedFiles.length
@@ -756,21 +764,24 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(plan);
     }
-    for (const groups of byOptions.values()) for (const batch of groups.values()) {
-      if (batch.length > 1 && batch.every(({ file, dirty }) => !dirty.has(file))) {
-        try {
-          if (findStrandedMembers(batch, true)) continue;
-        } catch (error) {
-          console.warn(`[commit-producer-closure] retrying compiler member checks individually: ${error.message}`);
+    for (const groups of byOptions.values()) {
+      for (const batch of groups.values()) {
+        if (batch.length > 1 && batch.every(({ file, dirty }) => !dirty.has(file))) {
+          try {
+            if (findStrandedMembers(batch, true)) continue;
+          } catch (error) {
+            console.warn(`[commit-producer-closure] retrying compiler member checks individually: ${error.message}`);
+          }
+        }
+        for (const plan of batch) {
+          try {
+            checkIndividual(plan);
+          } catch (error) {
+            onFailure(plan, error);
+          }
         }
       }
-      for (const plan of batch) {
-        try {
-          checkIndividual(plan);
-        } catch (error) {
-          onFailure(plan, error);
-        }
-      }
+      memberSources.clear();
     }
   };
 
