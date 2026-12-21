@@ -6,15 +6,18 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionRequestEnvelope,
+  type ExternalActionTargetV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, wrapApiTokenEncryptionAccessV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { executeExternalAction } from './executeExternalAction';
 import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
+import { projectInstalledCredentialsForCall } from '../sessionEncryption/requesterAccountActionProjection';
 
-describe('PAT custody for machines.services.* and projects.services.pin', () => {
+describe('External Action PAT custody', () => {
   const serverIdentityId = 'srv_services_pat';
   const serverHttpBaseUrl = 'https://home.services.test';
   const machineId = 'machine-services-1';
@@ -65,14 +68,15 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
     },
   );
 
-  const makeAuthorization = (actionId: string, envelope: ExternalActionRequestEnvelope, mode: 'plain' | 'e2ee') => {
+  const makeAuthorization = (actionId: string, envelope: ExternalActionRequestEnvelope, mode: 'plain' | 'e2ee',
+    authorizedTarget: ExternalActionTargetV1 = target, custodianAccountId = principal.accountId) => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1,
       token: `root-${actionId}-${mode}`,
       binding: {
         accountId: principal.accountId,
         principalId: principal.principalId,
-        custodianAccountId: principal.accountId,
+        custodianAccountId,
         credentialId,
         grant: API_TOKEN_FULL_GRANT_V1,
         serverIdentityId,
@@ -82,7 +86,7 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
         actionId,
         requestId: envelope.requestId,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-        target,
+        target: authorizedTarget,
       },
     });
     Object.defineProperty(authorization, 'requesterHttpProjection', {
@@ -99,6 +103,82 @@ describe('PAT custody for machines.services.* and projects.services.pin', () => 
     });
     return Object.freeze(authorization);
   };
+
+  it('withholds PAT Account content when the attached Review’s Session custodian is another Account', async () => {
+    const actionId = REVIEW_START_ACTION_ID_V1;
+    const sessionId = 'c123456789012345678901234';
+    const sessionTarget = { kind: 'session', sessionId } as const;
+    const input = {
+      sessionId, cwd: '/repo', scope: 'repository', instructions: 'Review this.',
+      reviewers: [{ kind: 'model', launch: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+        executionTarget: { serverId: serverIdentityId, machineId }, directory: { kind: 'path', path: '/repo' },
+      } }],
+    };
+    const contentReads: string[] = [];
+    const home = vi.spyOn(axios, 'request').mockImplementation(async request => {
+      if (request.url?.endsWith('/v1/auth/api-tokens/encryption-access')) {
+        contentReads.push(String(request.headers?.['x-test-root']));
+        // The Home is allowed to throttle a valid credential read. The typed
+        // result also stops this fixture before any Review can be written.
+        return { status: 429, data: { error: 'rate_limited' } };
+      }
+      throw new Error(`Unexpected Home request: ${request.url}`);
+    });
+
+    const invoke = async (custodianAccountId: string) => {
+      const requestId = `attached-review-${custodianAccountId}`;
+      const binding = { serverIdentityId, accountId: principal.accountId, credentialId, actionId, requestId, target: sessionTarget };
+      const envelope = sealExternalActionRequestV2({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        binding, input, material,
+        apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
+        randomBytes: tweetnacl.randomBytes,
+      });
+      const actionExecutor = createActionExecutor({});
+      let installedContentRefusal: string | undefined;
+      const response = await executeExternalAction({
+        actionId, envelope, principal,
+        currentServerId: serverIdentityId, currentMachineId: machineId, currentSessionId: sessionId,
+        currentAccountId: custodianAccountId, currentInstallationId: 'machine-installation-1',
+        executionAuthorization: makeAuthorization(actionId, envelope, 'e2ee', sessionTarget, custodianAccountId),
+        verifyExecutionAuthorization: async () => true,
+        externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+        resolveEncryption: async () => ({ serverIdentityId, material }),
+        resolveTarget: async () => sessionTarget,
+        executor: { ...actionExecutor, async execute(id, data, context) {
+          const credentials = projectInstalledCredentialsForCall(
+            { token: 'fixture-installed', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
+            context?.externalActionExecutionAuthorization,
+          );
+          if (credentials.encryption === null) installedContentRefusal = credentials.encryptionUnavailable?.errorCode;
+          return await actionExecutor.execute(id, data, context);
+        } },
+      });
+      if (response.kind !== 'response') throw new Error(`Unexpected Review dispatch result: ${response.kind}`);
+      return {
+        outcome: openExternalActionResponseV2({ envelope: response.prepared.response, request: envelope, binding, material }),
+        installedContentRefusal,
+      };
+    };
+
+    try {
+      const foreign = await invoke('another-account');
+      expect(foreign).toMatchObject({
+        installedContentRefusal: 'client_required',
+        outcome: { ok: false },
+      });
+      expect(contentReads).toEqual([]);
+      const sameAccount = await invoke(principal.accountId);
+      expect({ sameAccount, contentReads }).toMatchObject({
+        sameAccount: { outcome: { ok: false, errorCode: 'rate_limited' } },
+        contentReads: ['signed'],
+      });
+    } finally {
+      home.mockRestore();
+    }
+  });
 
   it.each(cases.flatMap(([actionId, input]) => (['plain', 'e2ee'] as const).map(mode => [actionId, input, mode] as const)))(
     'opens requesterAccountProjection and passes projectAccountAdmission for %s (%s)',
