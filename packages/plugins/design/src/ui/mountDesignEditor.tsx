@@ -15,7 +15,7 @@ import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happie
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
@@ -3042,11 +3042,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   ): Promise<readonly string[] | undefined> {
     const inserted: string[] = [];
     const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
-    for (const { prepared, originalFile } of items) {
+    let offset = 0;
+    while (offset < items.length) {
+      const { prepared, originalFile } = items[offset++]!;
+      const additionalLayers: DesignLayerTreeV1[] = [];
+      if (!target.replace && !prepared.asset) {
+        // Editable SVGs only need scene edits. Preserve the selection order around file uploads.
+        while (additionalLayers.length + 1 < DESIGN_LAYER_EDIT_BATCH_LIMIT_V1) {
+          const next = items[offset]?.prepared;
+          if (!next || next.asset) break;
+          additionalLayers.push(next.layerTree);
+          offset++;
+        }
+      }
       const file = canStageFile && prepared.asset
         ? originalFile ?? new File([new Uint8Array(prepared.asset.bytes)], 'imported-image', { type: prepared.asset.mime })
         : undefined;
-      const ids = await insertPreparedMedia(prepared, target, { pickedFile: file });
+      const ids = await insertPreparedMedia(prepared, target, { pickedFile: file, additionalLayers });
       if (!ids?.length) throw new Error(inserted.length
         ? `${inserted.length} layers were imported before the next asset could be placed.`
         : 'The assets could not be placed in this Work.');
@@ -3058,7 +3070,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertPreparedMedia(
     { asset, layerTree }: ReturnType<typeof createDesignMediaLayers>,
     target?: DesignLayerInsertTarget,
-    { pickedFile, workAssetId }: { pickedFile?: File | undefined; workAssetId?: string | undefined } = {},
+    { pickedFile, workAssetId, additionalLayers = [] }: {
+      pickedFile?: File | undefined; workAssetId?: string | undefined; additionalLayers?: readonly DesignLayerTreeV1[];
+    } = {},
   ): Promise<readonly string[] | undefined> {
     if (!editable()) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
@@ -3068,10 +3082,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     let inserted: readonly string[] | undefined;
     const replace = target?.replace;
-    const operation: DesignLayerEditV1 = replace && asset
-      ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
-      : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
-    const operations: DesignLayerEditV1[] = [operation];
+    const layers = [layerTree, ...additionalLayers];
+    const operations: DesignLayerEditV1[] = replace && asset
+      ? [{ op: 'set_asset', nodeId: replace, assetId: asset.assetId }]
+      : layers.map(layerTree => ({ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }));
     await enqueue(async (snapshot, refuse) => {
       if (!editable()) return;
       const frame = snapshot.frames[frameId];
@@ -3092,7 +3106,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
         ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
       })) {
-        inserted = replace ? [replace] : layerTree.roots;
+        inserted = replace ? [replace] : layers.flatMap(tree => tree.roots);
       }
     });
     return inserted;
