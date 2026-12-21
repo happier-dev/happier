@@ -16,6 +16,7 @@ const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, 'app-revision': { type: 'string' },
     'background-cdp-url': { type: 'string' }, 'partial-observation': { type: 'boolean' },
     'selected-stop-resume': { type: 'boolean' }, 'workflow-stop-resume': { type: 'boolean' },
+    'passive-ask': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -69,6 +70,20 @@ async function checkBackground(page, resources, rowId, calls, cleanupFailures) {
             if (result.status === 'rejected') cleanupFailures.push(result.reason);
         }
     }
+}
+
+async function checkPassiveAsk({ page, machineId, calls }) {
+    const settings = new URL(`/machines/${machineId}`, app);
+    settings.search = new URLSearchParams({ serverId, tab: 'settings', happier_hmr: '0' }).toString();
+    const document = await page.goto(settings.href, { waitUntil: 'commit', timeout: 180_000 });
+    assert.ok(document?.ok(), 'The current App served Machine Settings');
+    await expect(page.getByTestId('machine-resources-ask')).toBeVisible({ timeout: 180_000 });
+    // Cover the same observation window as the hidden Resources demand check.
+    await sleep(26_000);
+    const demands = calls.filter(method => method === RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1
+        || method === RPC_METHODS.DAEMON_PROCESSES_WATCH || method === RPC_METHODS.DAEMON_VITALS_WATCH);
+    assert.deepEqual(demands, [], 'Passive Ask started no scoped, broad, or Vitals watch');
+    console.info('Passive Ask used no Resources or Vitals Home socket demand');
 }
 
 async function settleWorkflowStop({ action, approve, input, cli, machineId, testDir, assertPending }) {
@@ -174,7 +189,9 @@ const partial = values['partial-observation'];
 const workflowStop = values['workflow-stop-resume'];
 assert(!(workflowStop && values['selected-stop-resume']), 'Choose a single selected Stop carrier');
 const selectedStop = values['selected-stop-resume'] || workflowStop;
+const passiveAsk = values['passive-ask'];
 assert(!(selectedStop && (partial || values['background-cdp-url'])), 'Choose one Resources replay mode');
+assert(!(passiveAsk && (selectedStop || partial || values['background-cdp-url'])), 'Choose one Resources replay mode');
 if (partial) {
     assert.equal(process.platform, 'linux', 'The partial observation fixture controls Linux procfs');
     assert(!values['background-cdp-url'], 'Use a fresh Chromium context for the partial observation');
@@ -229,7 +246,7 @@ try {
     } else {
         browser = await chromium.launch();
     }
-    for (const phone of backgroundCdpUrl || partial || selectedStop ? [false] : [false, true]) {
+    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk ? [false] : [false, true]) {
         const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
         const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
         const page = backgroundCdpUrl ? context.pages()[0] : await context.newPage();
@@ -241,6 +258,7 @@ try {
         await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({ serverUrl: home.origin,
             serverIdentityId: serverId, mode: 'dataKey', auth, storageScope: '' }));
         const calls = observeBrowserMachineRpcCalls(page);
+        if (passiveAsk) await checkPassiveAsk({ page, machineId, calls });
         const about = new URL(phone ? `/session/${sessionId}/info` : `/session/${sessionId}`, app);
         about.searchParams.set('serverId', serverId);
         about.searchParams.set('happier_hmr', '0');
@@ -269,6 +287,10 @@ try {
         }
         await expect(row).toBeVisible({ timeout: 90_000 });
         await expect.poll(() => calls.includes(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1)).toBe(true);
+        if (passiveAsk) {
+            assert(!calls.includes(RPC_METHODS.DAEMON_PROCESSES_WATCH), 'The Resources positive control stayed scoped');
+            console.info('Opening Resources showed the live runner and started an exact scoped Home socket watch');
+        }
         const rowId = await row.getAttribute('data-testid');
         assert.ok(rowId, 'The process had a rendered row');
         if (backgroundCdpUrl) {
