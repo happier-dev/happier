@@ -390,7 +390,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         list.replaceChildren(...(!loaded ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
             : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
             : all.map(({ root, number, replies }) => {
-                const item = element('div', { role: 'listitem', 'data-comment-thread': '', tabindex: '0' });
+                const item = element('div', { role: 'listitem', 'data-comment-thread': root.id, tabindex: '0' });
                 if (root.id === selected) item.setAttribute('aria-current', 'true');
                 const marker = element('span', { 'data-comment-number': '', 'aria-hidden': 'true' }, String(number));
                 const body = line(root, true, now);
@@ -422,8 +422,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     item.append(area, row);
                     queueMicrotask(() => { if (area.isConnected && document.activeElement !== area) area.focus(); });
                 }
-                onList(item, 'click', () => select(root));
-                onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root); });
+                onList(item, 'click', () => select(root, item));
+                onList(item, 'keydown', event => { if (event.key === 'Enter' && event.target === item) select(root, item); });
                 return item;
             })));
         if (nextBeforeSeq !== null) list.append(listButton('Load earlier comments', () => { void load(nextBeforeSeq!); }, { 'data-comments-more': '' }));
@@ -440,10 +440,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         updatePost();
         publishPins(all);
     }
-    function select(comment: PublicShareGuestComment) {
-        selected = comment.id;
+    function select(comment: PublicShareGuestComment, thread: Element | undefined) {
         if (comment.opened?.pin) anchors?.reveal(comment.opened.pin);
-        render();
+        if (selected === comment.id) return;
+        list.querySelector('[data-comment-thread][aria-current=true]')?.removeAttribute('aria-current');
+        selected = comment.id;
+        thread?.setAttribute('aria-current', 'true');
+        publishPins();
     }
     async function load(beforeSeq?: number) {
         const reviewAtRequest = review;
@@ -481,8 +484,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const comment = comments.find(entry => entry.id === id);
             if (!comment) return;
             panel.removeAttribute('data-collapsed');
-            select(comment);
-            list.querySelector('[data-comment-thread][aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+            const thread = Array.from(list.children).find(item => item.getAttribute('data-comment-thread') === id);
+            select(comment, thread);
+            thread?.scrollIntoView({ block: 'nearest' });
         },
         ...(input.review.commentMode === 'open' && client.readable ? { pick } : {}),
     };

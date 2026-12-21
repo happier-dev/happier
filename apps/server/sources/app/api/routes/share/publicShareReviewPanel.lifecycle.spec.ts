@@ -474,17 +474,46 @@ describe("S1: publicShareReviewPanel lifecycle listener & detached DOM cleanup",
     // Allow initial async load() to finish and render the 15 comments.
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
 
+    const anchors = { describe: () => null, reveal: vi.fn() };
+    layer.connect(anchors);
+    function checkSelection() {
+      const threads = Array.from(panel.querySelectorAll<HTMLElement>('[data-comment-thread]'));
+      const firstThread = threads[0]!;
+      const selectedPins: string[][] = [];
+      const stopObserving = layer.observePins(pins => selectedPins.push(pins.filter(pin => pin.selected).map(pin => pin.id)));
+      firstThread.focus();
+      firstThread.click();
+      layer.selectPin('comment-0');
+      expect(threads.filter(thread => !thread.isConnected)).toHaveLength(0);
+      expect(firstThread.getAttribute('aria-current')).toBe('true');
+      expect(document.activeElement).toBe(firstThread);
+      expect(anchors.reveal).toHaveBeenCalledTimes(2);
+      expect(selectedPins).toEqual([[], ['comment-0']]);
+      const secondThread = threads[1]!;
+      secondThread.focus();
+      secondThread.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(threads.filter(thread => !thread.isConnected)).toHaveLength(0);
+      expect(firstThread.hasAttribute('aria-current')).toBe(false);
+      expect(secondThread.getAttribute('aria-current')).toBe('true');
+      expect(document.activeElement).toBe(secondThread);
+      expect(selectedPins).toEqual([[], ['comment-0'], ['comment-1']]);
+      stopObserving();
+    }
+    checkSelection();
+
     const listenersAfterInitialLoad = activeAbortListeners;
     const detachedNodeRefs: WeakRef<Element>[] = [];
     const RENDERS = 40;
 
-    const captureAndSelect = (r: number) => {
+    const captureAndRerender = () => {
       const currentItem = panel.querySelector("[data-comment-thread]");
       if (currentItem) detachedNodeRefs.push(new WeakRef(currentItem));
-      layer.selectPin(`comment-${r % comments.length}`);
+      const buttons = [...panel.querySelectorAll('button')];
+      buttons.find(button => button.textContent === 'Reply')!.click();
+      [...panel.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!.click();
     };
     for (let r = 0; r < RENDERS; r += 1) {
-      captureAndSelect(r);
+      captureAndRerender();
     }
 
     await forceGcAndSettle();
