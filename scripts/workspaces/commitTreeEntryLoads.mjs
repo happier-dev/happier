@@ -710,10 +710,11 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
       },
     }).length) return new Set(bundled.keys());
 
-    // Test helpers are not standalone plugin entries. Keep following them
-    // transitively if a production entry imports one.
+    // Fixture directories and *.testSupport files also host SDK testkits.
+    // Exclude only standalone roots. A production import still follows them.
     const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
       .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path)
+        && !/(?:\/src\/(?:.*\/)?fixtures\/|\.testSupport\.tsx?$)/u.test(path)
         && !isPluginTestSupportPath(path.replace(/^packages\/plugins\/[^/]+\//u, '')));
     const affected = rootsDependingOnSources({
       roots: candidates, changed: runtimePaths, view, runtimeOnly: true, follow: followBundledCommandImport,
