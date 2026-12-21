@@ -1,5 +1,6 @@
 import { vi, type Mock } from 'vitest';
 import { EventEmitter } from 'node:events';
+import type { ManagerOptions } from 'socket.io-client';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SessionRuntimeActivityProjectionSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -23,8 +24,9 @@ import {
 type SocketEventHandler = (...args: unknown[]) => void;
 type SocketAnyEventHandler = (event: string, ...args: unknown[]) => void;
 
-/** Socket.IO Manager boundary: its public timeout setter is chainable and accepts false. */
+/** Socket.IO Manager boundary for connection options and timeout. */
 class SocketIoManagerStub extends EventEmitter {
+    readonly opts: Partial<ManagerOptions> = {};
     private connectionTimeoutMs: number | false = 20_000;
 
     timeout(): number | false;
