@@ -10,7 +10,9 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
     tags: [{ name: 'decisive' }],
     include: [`suites/core-e2e/**/*${CORE_E2E_SLOW_TEST_SUFFIX}`],
     globalSetup: ['src/testkit/vitest/globalSetup.coreSlow.ts'],
-    testTimeout: 180_000,
+    // The longest of 24 timed passes across eight slow suites took 1,768,408 ms
+    // (shared process privacy). Round up to the next whole minute.
+    testTimeout: 1_800_000,
     hookTimeout: 180_000,
     globals: false,
     exclude: [...resolveVitestFeatureTestExcludeGlobs()],
