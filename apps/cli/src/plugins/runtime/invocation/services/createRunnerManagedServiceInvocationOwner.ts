@@ -166,18 +166,19 @@ function requireBeforeEffect<T>(
         const value = read(response.result);
         if (value !== null) return value;
     }
-    if (!response.ok && response.error.code === 'agent_isolation_unavailable') {
-        throw new PluginError({ code: response.error.code, retryable: false,
-            message: 'Requester execution protection is unavailable',
-            ...(response.error.cause ? { details: { cause: response.error.cause } } : {}) });
-    }
     // The daemon service client already settled this refusal: a typed daemon code, or its own
     // classification of an untyped reply with the route status. Carry it, never a new reason.
     if (!response.ok) {
-        throw new PluginError({ code: response.error.code, message: response.error.message,
-            ...(response.error.retryable !== undefined ? { retryable: response.error.retryable } : {}),
-            ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
-            ...(response.error.cause ? { details: { cause: response.error.cause } } : {}) });
+        const { error } = response;
+        throw new PluginError({
+            code: error.code,
+            message: error.code === 'agent_isolation_unavailable'
+                ? 'Requester execution protection is unavailable'
+                : error.message,
+            ...(error.retryable !== undefined ? { retryable: error.retryable } : {}),
+            ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+            ...(error.cause ? { details: { cause: error.cause } } : {}),
+        });
     }
     return fail(
         'plugin_managed_server_authorization_unavailable',

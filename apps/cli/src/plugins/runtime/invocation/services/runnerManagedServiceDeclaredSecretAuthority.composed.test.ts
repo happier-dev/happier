@@ -679,7 +679,7 @@ describe('runner managed-service declared-secret authority', () => {
 
 describe('runner managed-service Agent supervision authority', () => {
     /** Supervise an Agent launch whose daemon authorization answer is chosen by the case. */
-    async function superviseAgentLaunch(answer: 'admit' | 'untyped' | 'typed') {
+    async function superviseAgentLaunch(answer: 'admit' | 'untyped' | 'typed' | 'isolationNotReady') {
         const fixture = await prepareRetainedAgentFixture();
         const unavailable = createUnavailablePluginServices();
         const host = createRunnerDaemonPluginServicesHost({
@@ -689,8 +689,9 @@ describe('runner managed-service Agent supervision authority', () => {
                     resourceDescriptors: {},
                     subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [],
                         resourceWatches: [], notificationPreferencesWatch: false },
-                    // Isolation custody without a Machine policy port: no snapshot.
-                    agentIsolation: { read: () => undefined, requesterIdentity: { kind: 'owner_person', requester: {
+                    agentIsolation: { read: () => answer === 'isolationNotReady' ? {
+                        enabled: true, status: { kind: 'applying', phase: 'runtime_replacement' }, workspaceRoots: [],
+                    } : undefined, requesterIdentity: { kind: 'owner_person', requester: {
                         serverId: 'srv_home', accountId: 'owner', machineId: 'machine', installationId: 'installation',
                     } } },
                     dispose() {},
@@ -705,7 +706,7 @@ describe('runner managed-service Agent supervision authority', () => {
         const supervision = new AbortController();
         cleanups.push(async () => { supervision.abort(); });
         const authorizedInvocations: string[] = [];
-        const daemonRefusals: string[] = [];
+        const daemonRefusals: ReturnType<typeof projectRunnerDaemonPluginServicesFailure>[] = [];
         const capability = 'S'.repeat(43);
         const daemon = createStubDaemon({
             paths: fixture.paths,
@@ -724,7 +725,7 @@ describe('runner managed-service Agent supervision authority', () => {
                     });
                 } catch (error) {
                     const refusal = projectRunnerDaemonPluginServicesFailure(error, 'dispatch');
-                    daemonRefusals.push(refusal.code);
+                    daemonRefusals.push(refusal);
                     return { ok: false, error: refusal };
                 }
                 authorizedInvocations.push(operation.operationClaimId ?? '');
@@ -803,8 +804,9 @@ describe('runner managed-service Agent supervision authority', () => {
     it('carries an untyped daemon failure with its status instead of an invented authorization refusal', async () => {
         const { outcome } = await superviseAgentLaunch('untyped');
         expect(outcome).toBeInstanceOf(PluginError);
-        const cause = (outcome as PluginError).cause;
-        expect(cause).toMatchObject({ code: 'native_agent_privileged_effect_outcome_unknown' });
+        expect((outcome as PluginError).details).toMatchObject({
+            cause: { code: 'native_agent_privileged_effect_outcome_unknown' },
+        });
         expect((outcome as PluginError).data.failureCause).toMatchObject({
             phase: 'agent_runtime.daemon_response',
             errorCode: 'native_agent_privileged_effect_outcome_unknown',
@@ -816,7 +818,20 @@ describe('runner managed-service Agent supervision authority', () => {
         const { outcome, daemonRefusals, authorizedInvocations } = await superviseAgentLaunch('typed');
         expect(authorizedInvocations).toEqual([]);
         expect(daemonRefusals).toHaveLength(1);
-        expect((outcome as PluginError).cause).toMatchObject({ code: daemonRefusals[0] });
-        expect((outcome as PluginError).data.failureCause).toMatchObject({ errorCode: daemonRefusals[0] });
+        expect((outcome as PluginError).details).toMatchObject({ cause: { code: daemonRefusals[0]?.code } });
+        expect((outcome as PluginError).data.failureCause).toMatchObject({ errorCode: daemonRefusals[0]?.code });
+    });
+
+    it('preserves the settled managed supervision isolation failure cause', async () => {
+        const { outcome, daemonRefusals, authorizedInvocations } = await superviseAgentLaunch('isolationNotReady');
+        expect(authorizedInvocations).toEqual([]);
+        expect(daemonRefusals).toHaveLength(1);
+        const [refusal] = daemonRefusals;
+        expect(refusal).toMatchObject({ code: 'agent_isolation_unavailable', retryable: false,
+            cause: { code: 'agent_isolation_unavailable', stage: 'dispatch' },
+            failureCause: { errorCode: 'agent_isolation_unavailable' } });
+        expect(outcome).toBeInstanceOf(PluginError);
+        expect((outcome as PluginError).details).toMatchObject({ cause: refusal?.cause });
+        expect((outcome as PluginError).data.failureCause).toEqual(refusal?.failureCause);
     });
 });
