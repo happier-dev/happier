@@ -59,7 +59,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -871,8 +871,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // Account route is selected here for other qualified Workflow calls.
       const workflowAction = params.pluginActionExecutionOwner === 'current_process' && params.accountPluginActions
         && resolvedContext.actionCaller?.kind === 'workflowRun' ? readPluginActionExecutionReference(actionId, input) : null;
-      if (isPluginActionExecutionDispatchId(actionId) && usesPluginPlacement(actionId, input, resolvedContext)
-        && !(workflowAction && hasBoundMachineAction(workflowAction))) {
+      const localWorkflowAction = workflowAction !== null && hasBoundMachineAction(workflowAction);
+      if (isPluginActionExecutionDispatchId(actionId) && usesPluginPlacement(actionId, input, resolvedContext) && !localWorkflowAction) {
         // Preparation must not bypass the placement owner or run an effect.
         // The same admitted invocation settles once when its caller runs it.
         let result: Promise<ActionExecuteResult> | undefined;
@@ -880,6 +880,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
           result ??= awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal) } };
       }
       const prepared = await base.prepare(actionId, input, resolvedContext, options);
+      // The committed Action owner handles Stop for the Workflow and can return an accepted effect after cancellation.
+      if (localWorkflowAction && actionId === ACTION_INVOKE_ACTION_ID_V1) return prepared;
       if (prepared.kind !== 'ready') return prepared;
       return { ...prepared, invocation: { ...prepared.invocation,
         run: () => awaitCliActionResult(() => prepared.invocation.run(), context?.signal),
