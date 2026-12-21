@@ -1433,13 +1433,19 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             const group = scopes.get(key) ?? [];
             group.push(item); scopes.set(key, group);
         }
+        const provider = getDbProviderFromEnv(process.env, "postgres");
         const revisions = new Map<string, number>();
         for (const group of scopes.values()) {
-            const ids = [...new Set(group.flatMap(item => [item.comment.id, ...(item.parentCurrentness ? [item.parentCurrentness.commentId] : [])]))];
+            const ids = [...new Set(group.flatMap(item => [item.comment.id, ...(item.parentCurrentness ? [item.parentCurrentness.commentId] : [])]))].sort();
+            // Review writes hold the Artifact lock; personal writes lock selected rows in id order.
+            const lockClause = !group[0]!.reviewAccess && provider !== "sqlite"
+                ? Prisma.sql`ORDER BY id ASC FOR UPDATE`
+                : Prisma.empty;
             for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
                 const rows = await tx.$queryRaw<Array<{ id: string; server_revision: number | bigint }>>(Prisma.sql`
                     SELECT id, server_revision FROM review_comments
-                    WHERE ${commentAccessPredicate(group[0]!)} AND id IN (${Prisma.join(chunk)})`);
+                    WHERE ${commentAccessPredicate(group[0]!)} AND id IN (${Prisma.join(chunk)})
+                    ${lockClause}`);
                 for (const row of rows) revisions.set(row.id, toNumber(row.server_revision));
             }
         }
@@ -1539,37 +1545,37 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
 
     async function persistCreateBatchInTx(tx: Tx, params: readonly ReviewCommentCanonicalCreateParams[], publisher: typeof publishReviewCommentChangeInTx) {
         const results = new Map<ReviewCommentCanonicalCreateParams, ReviewCommentCanonicalBatchResult<ReviewCommentCanonicalCreateResult>>();
-        const reviewItems = params.filter(item => item.comment.reviewId);
-        const existingRows = await readCreateBatchRowsInTx(tx, reviewItems);
+        const existingRows = await readCreateBatchRowsInTx(tx, params);
         const mutationKey = (accountId: string, mutationId: string) => JSON.stringify([accountId, mutationId]);
+        const findingMapKey = (comment: Pick<ReviewCommentStructuralV1, "accountId" | "reviewId">, key: string) =>
+            comment.reviewId ? JSON.stringify(["review", comment.reviewId, key]) : JSON.stringify(["account", comment.accountId, key]);
         const mutations = new Map<string, Readonly<{ fingerprint: string | null; comment: ReviewCommentStoredSourceV1 }>>();
         const findings = new Map<string, ReviewCommentStoredSourceV1>();
         for (const row of existingRows) {
             const comment = rowToSource(row);
             if (row.create_client_mutation_id !== null) mutations.set(mutationKey(row.account_id, row.create_client_mutation_id), { fingerprint: row.create_request_fingerprint, comment });
             const key = findingScopeKey(comment.structural);
-            if (key) findings.set(key, comment);
+            if (key) findings.set(findingMapKey(comment.structural, key), comment);
         }
         const writes: Array<{ item: ReviewCommentCanonicalCreateParams; prepared: ReturnType<typeof prepareCanonicalCreate> }> = [];
         const appearances: Array<{ appearance: ReviewCommentAppearanceV1; publish: boolean }> = [];
         for (const item of params) {
             try {
-                // Personal comments retain the existing unique-race path without a Review parent lock.
-                if (!item.comment.reviewId) { results.set(item, await persistCreateInTx(tx, item, publisher)); continue; }
                 const prepared = prepareCanonicalCreate(item);
                 const id = mutationKey(item.reviewAccess?.ownerAccountId ?? item.accountId, item.createClientMutationId);
                 const replay = mutations.get(id);
                 if (replay && replay.fingerprint !== item.createRequestFingerprint) {
                     throw new ReviewCommentOperationError("review_comment_idempotency_conflict", "Review comment create mutation was already used for a different request");
                 }
-                const found = replay?.comment ?? (prepared.key ? findings.get(prepared.key) : undefined);
+                const scopedFindingKey = prepared.key ? findingMapKey({ accountId: item.accountId, reviewId: item.comment.reviewId }, prepared.key) : null;
+                const found = replay?.comment ?? (scopedFindingKey ? findings.get(scopedFindingKey) : undefined);
                 const comment = found ?? canonicalSource(item);
                 results.set(item, { comment, replayed: found !== undefined });
                 if (item.appearance && comment.structural.reviewId) appearances.push({ appearance: { ...item.appearance, reviewId: comment.structural.reviewId, commentId: comment.structural.id }, publish: found !== undefined });
                 if (found) continue;
                 writes.push({ item, prepared });
                 mutations.set(id, { fingerprint: item.createRequestFingerprint, comment });
-                if (prepared.key) findings.set(prepared.key, comment);
+                if (scopedFindingKey) findings.set(scopedFindingKey, comment);
             } catch (error) {
                 if (!(error instanceof ReviewCommentOperationError)) throw error;
                 results.set(item, { error });
@@ -1579,13 +1585,15 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             const inserted = await tx.reviewComment.createMany({ data: chunk.map(write => write.prepared.data),
                 ...(getDbProviderFromEnv(process.env, "postgres") === "sqlite" ? {} : { skipDuplicates: true }) });
             if (inserted.count !== chunk.length) {
-                // Mutation ids are Account-wide even though the held parent locks are Review-scoped.
+                // Mutation ids and personal finding scope keys are Account-wide; Review locks do not serialize them.
                 // Roll back this attempt only when a canonical winner explains every skipped insert.
                 const winners = await readCreateBatchRowsInTx(tx, chunk.map(write => write.item));
                 for (const { item, prepared } of chunk) {
                     const winner = winners.find(row => row.account_id === (item.reviewAccess?.ownerAccountId ?? item.accountId)
                         && row.create_client_mutation_id === item.createClientMutationId
-                        || prepared.key !== null && row.review_id === item.comment.reviewId && row.finding_identity === item.comment.findingIdentity && row.parent_comment_id === null);
+                        || prepared.key !== null && (item.comment.reviewId
+                            ? row.review_id === item.comment.reviewId && row.finding_identity === item.comment.findingIdentity && row.parent_comment_id === null
+                            : row.account_id === item.accountId && row.finding_scope_key === prepared.key));
                     if (!winner) {
                         // An unrelated unique violation retains Prisma's original failure and rolls back all rows.
                         await tx.reviewComment.create({ data: prepared.data });
@@ -1609,11 +1617,6 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         const changedIds = new Set<string>();
         for (const item of params) {
             try {
-                if (!item.comment.reviewId) {
-                    await persistCommitInTx(tx, item, revisions, publisher);
-                    results.set(item, { comment: canonicalSource(item) });
-                    continue;
-                }
                 const prepared = prepareCanonicalWrite(item);
                 const existing = assertCanonicalCommitRevision(item, revisions);
                 if (changedIds.has(item.comment.id)) throw new ReviewCommentOperationError("review_comment_conflict", "Review comment serverRevision changed before persistence");
@@ -1640,9 +1643,9 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 const matches = chunk.map(({ prepared }) => Prisma.sql`(id = ${prepared.comment.id} AND server_revision = ${prepared.comment.serverRevision - 1})`);
                 const updated = await tx.$executeRaw(Prisma.sql`UPDATE review_comments SET ${Prisma.join(assignments)}
                     WHERE ${predicate} AND (${Prisma.join(matches, ' OR ')})`);
-                // Every Review writer holds the same Artifact lock. A mismatch is an invariant failure;
-                // rolling back prevents an event for an update that did not happen.
-                if (updated !== chunk.length) throw new Error("Review comment revisions changed while holding the Artifact publication lock");
+                // Review writers hold the Artifact lock and personal writers lock their target rows FOR UPDATE
+                // (or serialize on SQLite). A mismatch rolls back to prevent an event for an unapplied update.
+                if (updated !== chunk.length) throw new Error("Review comment revisions changed while holding the commit lock");
             }
         }
         for (const chunk of portableQueryChunks({ values: inserts, bindingsPerValue: write => Object.keys(canonicalCommentCreateData(write.prepared)).length })) {

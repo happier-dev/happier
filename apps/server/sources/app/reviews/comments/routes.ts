@@ -23,9 +23,8 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encry
 import { db } from "@/storage/db";
 import { ReviewCommentOperationError } from "./errors";
 import type { ReviewAccessCapability, ReviewCommentPrincipal } from "./permissions";
-import { createSqlReviewCommentStore, readReviewCommentReviewIds } from "./store";
+import { createSqlReviewCommentStore } from "./store";
 import { createReviewCommentPrincipalReads, type ReviewCommentPrincipalReads } from "./principalReads";
-import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readSessionManagedSubtreeSessionIdsInTx } from "@/app/session/follow/sessionManagerSubtree";
 import { resolveEffectiveSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
@@ -374,14 +373,10 @@ async function resolveDefaultPrincipal(
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const capability = request.method === "GET" ? "readTranscript" : "submitAgentInput";
         const [access, ...workflowAccess] = await Promise.all([
-            scopeSessionId ? resolveSessionAccessForOperation(db, {
-                accountId: request.userId,
-                sessionId: scopeSessionId,
-                authentication, capability,
-            }) : null,
-            ...(workflowScope?.sessions ?? []).map(address => resolveSessionAccessForOperation(db, {
-                accountId: request.userId, sessionId: address.sessionId, authentication, capability,
-            })),
+            scopeSessionId ? reads.sessionAccess(request.userId, scopeSessionId, capability, authentication) : null,
+            ...(workflowScope?.sessions ?? []).map(address => reads.sessionAccess(
+                request.userId, address.sessionId, capability, authentication,
+            )),
         ]);
         if (access && access.status !== "allowed") {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Session review access is unavailable");
@@ -446,7 +441,7 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
         && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
         : Array.isArray(fields.commentIds) ? fields.commentIds.filter((id): id is string => typeof id === "string")
         : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
-    const memberships = await readReviewCommentReviewIds(commentIds);
+    const memberships = await reads.commentReviewIds(commentIds);
     const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
     const bound = [...memberships.values()].filter((id): id is string => id !== null);
     const reviewId = explicit ?? bound[0];
