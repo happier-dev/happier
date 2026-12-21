@@ -559,9 +559,11 @@ async function readPendingAccountEncryptionCurrentness(
                 admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
                 return bootWitness;
             }
-            if (existingBinding.peek()) {
-                return await existingBinding.readWitness(signal);
-            }
+            const settledWitness = await existingBinding.readWitness(signal).catch(() => {
+                throwIfAborted(signal);
+                return null;
+            });
+            if (settledWitness) return settledWitness;
         }
     }
     const result = await accountEncryptionIdentityReads.run(
