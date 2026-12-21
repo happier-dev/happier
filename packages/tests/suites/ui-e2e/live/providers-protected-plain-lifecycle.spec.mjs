@@ -5,23 +5,13 @@ import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
-// The fixture supplies a disposable Plain Account, a narrow PAT with only
-// session.open and session.fork, an independently authenticated outsider, and
-// two fresh managed Sessions. It owns token revocation and Account cleanup.
-export async function runProtectedPlainLifecycle({
-  endpoint, token, surface, sessionId, machineId, signedAction, outsiderAction,
-  retainChildForCleanup, connectSdk, parseExternalResponse, externalActionPath, record,
+function createProtectedActionTransport({
+  endpoint, token, surface, sessionId, connectSdk, parseExternalResponse, externalActionPath, record,
 }) {
-  const marker = `QAPROTECTED${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
-  const status = () => signedAction('session.status.get', { sessionId, live: true });
-  const history = id => signedAction('session.transcript.get', { sessionId: id, roles: ['assistant'] });
-  const retained = (items, reply, expected) =>
-    items.some(item => item.id === reply && item.text?.trim() === expected);
   const sdk = surface === 'SDK' ? connectSdk({ endpoint, token }) : undefined;
   assert.ok(sdk || surface === 'HTTP/PAT');
 
-  async function invoke(actionId, input) {
-    const target = { kind: 'session', sessionId };
+  async function invoke(actionId, input, target = { kind: 'session', sessionId }) {
     const requestId = randomUUID();
     if (sdk) {
       const data = await sdk.actions.execute(actionId, input, { target, requestId });
@@ -40,6 +30,28 @@ export async function runProtectedPlainLifecycle({
     assert.equal(envelope.execution.ok, true, actionId);
     return { data: envelope.execution.result, requestId };
   }
+  async function close() {
+    try {
+      await sdk?.close();
+    } catch (error) {
+      record('protected-lifecycle-sdk-close-failed', { surface, sessionId, name: error.name });
+    }
+  }
+  return { invoke, close };
+}
+
+const containsReply = (items, reply, expected) =>
+  items.some(item => item.id === reply && item.text?.trim() === expected);
+
+// The fixture supplies a disposable Plain Account, a narrow PAT with only
+// session.open and session.fork, an independently authenticated outsider, and
+// two fresh managed Sessions. It owns token revocation and Account cleanup.
+export async function runProtectedPlainLifecycle(input) {
+  const { surface, sessionId, machineId, signedAction, outsiderAction, retainChildForCleanup, record } = input;
+  const { invoke, close } = createProtectedActionTransport(input);
+  const marker = `QAPROTECTED${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+  const status = () => signedAction('session.status.get', { sessionId, live: true });
+  const history = id => signedAction('session.transcript.get', { sessionId: id, roles: ['assistant'] });
 
   async function exactSend(id, message, expected) {
     const send = await signedAction('session.message.send', {
@@ -47,7 +59,7 @@ export async function runProtectedPlainLifecycle({
     });
     const readback = await history(id);
     const replyId = send.data.outcome?.messageRef?.messageId;
-    assert.ok(replyId && retained(readback.data.items, replyId, expected), 'Join the exact new reply to signed history');
+    assert.ok(replyId && containsReply(readback.data.items, replyId, expected), 'Join the exact new reply to signed history');
     return { replyId, sendRequest: send.requestId, historyRequest: readback.requestId };
   }
 
@@ -68,7 +80,7 @@ export async function runProtectedPlainLifecycle({
     assert.equal(live.data.session.active, true);
     assert.equal(live.data.session.machineId, machineId);
     const next = await exactSend(sessionId, 'Append _NEXT to your first answer and reply with just that result.', marker + '_NEXT');
-    assert.ok(retained((await history(sessionId)).data.items, seed.replyId, marker));
+    assert.ok(containsReply((await history(sessionId)).data.items, seed.replyId, marker));
     record('protected-lifecycle-resume', { surface, sessionId, seed, next,
       stopRequest: stopped.requestId, resumeRequest: opened.requestId, statusRequest: live.requestId });
 
@@ -82,14 +94,53 @@ export async function runProtectedPlainLifecycle({
       marker + '_CHILD');
     assert.ok(!before.data.items.some(item => item.id === reply.replyId));
     const parent = await history(sessionId);
-    assert.ok(retained(parent.data.items, seed.replyId, marker));
+    assert.ok(containsReply(parent.data.items, seed.replyId, marker));
     record('protected-lifecycle-replay', { surface, sessionId, child, seed, reply,
       forkRequest: forked.requestId, beforeRequest: before.requestId, parentRequest: parent.requestId });
   } finally {
-    await sdk?.close();
+    await close();
   }
 }
 
+// The token for this journey permits only session.message.send and session.transcript.get.
+export async function runProtectedPlainFirstAndRetained(input) {
+  const { surface, sessionId, machineId, signedAction, outsiderAction, record } = input;
+  const { invoke, close } = createProtectedActionTransport(input);
+  const marker = `QAFIRST${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+  const historyInput = { sessionId, roles: ['assistant'] };
+
+  try {
+    const binding = await signedAction('providers.binding.status', { sessionId, machineId });
+    assert.equal(binding.data.status, 'current');
+    const before = await signedAction('session.transcript.get', historyInput);
+    assert.deepEqual(before.data.items, []);
+    const refused = await outsiderAction('session.transcript.get', historyInput);
+    assert.equal(refused.ok, false);
+    assert.ok(!refused.data?.items && ['session_not_found', 'access_denied', 'target_unavailable'].includes(refused.failure));
+    record('protected-first-retained-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
+
+    const sent = await invoke('session.message.send', {
+      sessionId, localId: randomUUID(), message: `Reply only ${marker}. Use no tools.`, reply: 'wait', timeoutSeconds: 90,
+    });
+    const replyId = sent.data.outcome?.messageRef?.messageId;
+    const saved = await signedAction('session.transcript.get', historyInput);
+    assert.ok(replyId && containsReply(saved.data.items, replyId, marker));
+    record('protected-first-reply', { surface, sessionId, replyId, beforeRequest: before.requestId,
+      sendRequest: sent.requestId, signedRequest: saved.requestId });
+
+    const stopped = await signedAction('session.stop', { sessionId, stopIntent: 'lifecycle_control' });
+    const status = await signedAction('session.status.get', { sessionId, live: true });
+    assert.equal(status.data.session.active, false);
+    const read = await invoke('session.transcript.get', historyInput, { kind: 'machine', machineId });
+    const signed = await signedAction('session.transcript.get', historyInput);
+    assert.ok(containsReply(read.data.items, replyId, marker));
+    assert.ok(containsReply(signed.data.items, replyId, marker));
+    record('protected-retained-reply', { surface, sessionId, replyId, stopRequest: stopped.requestId,
+      statusRequest: status.requestId, machineReadRequest: read.requestId, signedRequest: signed.requestId });
+  } finally {
+    await close();
+  }
+}
 
 // From the repository root, pass the limited disposable PAT on stdin. The two
 // Session IDs must already be freshly opened on the signed requester's Machine.
@@ -98,13 +149,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     home: { type: 'string' }, 'cli-entry': { type: 'string' }, 'cli-home': { type: 'string' },
     'outsider-cli-home': { type: 'string' }, machine: { type: 'string' },
     'sdk-session': { type: 'string' }, 'pat-session': { type: 'string' }, 'token-id': { type: 'string' },
-    'check-config': { type: 'boolean' },
+    'check-config': { type: 'boolean' }, journey: { type: 'string', default: 'lifecycle' },
   } });
   if (values['check-config']) console.log('providers-protected-plain-lifecycle');
   else await runFromCli(values);
 }
 
 async function runFromCli(values) {
+  assert.ok(['lifecycle', 'first-retained'].includes(values.journey));
+  const runJourney = values.journey === 'first-retained' ? runProtectedPlainFirstAndRetained : runProtectedPlainLifecycle;
   const endpoint = new URL(values.home);
   assert.equal(endpoint.protocol, 'https:');
   assert.ok(isAbsolute(values['cli-entry']));
@@ -154,7 +207,7 @@ async function runFromCli(values) {
   let primaryFailure;
   try {
     for (const [surface, sessionId] of [['SDK', values['sdk-session']], ['HTTP/PAT', values['pat-session']]]) {
-      await runProtectedPlainLifecycle({ endpoint: endpoint.origin, token, surface, sessionId, machineId,
+      await runJourney({ endpoint: endpoint.origin, token, surface, sessionId, machineId,
         signedAction: (id, input) => signed(values['cli-home'], id, input),
         outsiderAction: (id, input) => signed(values['outsider-cli-home'], id, input, true),
         retainChildForCleanup: child => owned.add(child), connectSdk: connect,
