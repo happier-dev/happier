@@ -194,6 +194,19 @@ describe('Action before checks on the approval card', () => {
     expect(screen.findByTestId('source-check:reason')?.props.children).toBe('workflows.problem.sourceUnavailable');
   });
 
+  it('names the agent on the override card only when an agent asked', async () => {
+    const run = { ...ref, runId: 'run-person' };
+    const failed = checks({ phase: 'override', runs: [run], results: [{ ...run, outcome: 'failed' }] });
+    const render = (requestedByAgent: boolean) => renderScreen(<ApprovalAutomaticChecks checks={failed}
+      actionTitle="Install" serverId={null} requestedByAgent={requestedByAgent} onOpenRoute={() => undefined} />);
+    const person = await render(false);
+    expect(person.getTextContent()).not.toContain('workflows.triggers.checks.overrideNote');
+    await person.unmount();
+    const agent = await render(true);
+    expect(agent.getTextContent()).toContain('workflows.triggers.checks.overrideNote');
+    await agent.unmount();
+  });
+
   it('names the failed check and explains its command failure on a declined Team Deploy approval', async () => {
     const run = { ...ref, runId: 'run-team-deploy' };
     const declined = readApprovalAutomaticChecksForRequest({

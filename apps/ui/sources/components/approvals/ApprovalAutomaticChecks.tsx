@@ -413,7 +413,7 @@ export const ApprovalAutomaticChecks = React.memo(
             <Text variant="body" style={styles.primary} testID={props.testID ? `${props.testID}:reason` : undefined}>{failureReason}</Text>
           ) : null}
           <View style={styles.line}>
-            <Text variant="meta" style={styles.secondary}>{t('workflows.triggers.checks.overrideNote')}</Text>
+            {props.requestedByAgent ? <Text variant="meta" style={styles.secondary}>{t('workflows.triggers.checks.overrideNote')}</Text> : null}
             {openRun(failed.runId)}
           </View>
         </View>
