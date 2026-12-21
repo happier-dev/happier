@@ -14,7 +14,8 @@ import { buildMachineProcessesView, selectMachineProcessesTotals } from '@/compo
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
 import { MachineProcessesWidgetRows } from '@/components/machines/widgets/machineProcessesWidgetParts';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { CoreCollectionScope } from './CoreCollectionScope';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
@@ -149,3 +150,48 @@ it.each((['flat', 'sheet'] as const).flatMap((surface) => [true, false].map((con
     }
   },
 );
+
+function PaneCollection() {
+  const model = useHappierCollection({ items: entries, keyOf, openKey: null, onOpenChange: () => {},
+    groups: { groupOf: () => 'linked', axis: [{ key: 'linked', title: 'Linked processes',
+      description: 'Shown separately', heading: 'section' }] } });
+  const anatomy: CollectionAnatomy<Entry> = { ...anatomyFor(true),
+    glyph: (item) => <View testID={`mark-${item.key}`} style={{ width: 14, height: 14 }} /> };
+  return (
+    <CoreCollectionScope>
+      <Collection testID="pane-collection" model={model} anatomy={anatomy} accessibilityLabel="Processes"
+        presentation="table" detail="none" scroll="page" preferredListRatio={1} minListWidth={520} minDetailWidth={520} />
+    </CoreCollectionScope>
+  );
+}
+
+it('seats a resting Collection on the side pane text edge', async () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(
+    <View style={{ width: 380 }}>
+      <SidePaneBodyProvider>
+        <SidePaneInspectorSections>
+          <ItemGroup surface="none" header="none">
+            <Text testID="pane-text">Memory</Text>
+            <PaneCollection />
+          </ItemGroup>
+        </SidePaneInspectorSections>
+      </SidePaneBodyProvider>
+    </View>,
+  ));
+  try {
+    const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 900 },
+      texts: ['Linked processes', 'Shown separately', 'Happier', 'Workspace sync'], settle: (replay) => act(replay) });
+    const edge = layout.rect('pane-text').left;
+    expect.soft(layout.textRects('Linked processes')[0]!.left, 'linked heading').toBeCloseTo(edge, 0);
+    expect.soft(layout.textRects('Shown separately')[0]!.left, 'linked caption').toBeCloseTo(edge, 0);
+    expect.soft(layout.rect('mark-a').left, 'first row glyph').toBeCloseTo(edge, 0);
+    expect.soft(layout.rect('mark-b').left, 'second row glyph').toBeCloseTo(edge, 0);
+    expect(layout.textRects('Workspace sync')[0]!.left).toBeCloseTo(layout.textRects('Happier')[0]!.left, 0);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

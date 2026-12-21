@@ -5,7 +5,8 @@ import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext, useHappierPageSection }
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { BareRowBleedContext, SectionRowBleedContext, useBareRowBleedPx } from '@/components/ui/lists/bareRowBleed';
-import { useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
+import { useListPresentation, usePageListInsets, useSidePaneTextEdge } from '@/components/ui/lists/listPresentation';
+import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { useInPageContentColumn } from '@/components/ui/lists/PageContentColumn';
 
 /**
@@ -30,6 +31,7 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
     // A page content column (`PageContentColumn`) draws no edge, so a Collection in it insets from its own edge.
     const inContentColumn = useInPageContentColumn();
     const onPageColumn = useListPresentation() === 'page' && usePageListInsets() === 'standard' && !inSheet && !inContentColumn;
+    const sidePaneTextEdge = useSidePaneTextEdge();
     const inner = (
         <CorePluginUiPresentationScope renderPageScroller={props.renderPageScroller}
             renderCollectionRowPresentation={props.renderCollectionRowPresentation}>
@@ -37,7 +39,9 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
         </CorePluginUiPresentationScope>
     );
     const scope = onPageColumn
-        ? <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>{inner}</HappierColumnEdgeContext.Provider>
+        ? <HappierColumnEdgeContext.Provider value={sidePaneTextEdge ? PANE_TEXT_INSET_PX : HAPPIER_PAGE_METRICS.sheetInsetPx}>
+            {inner}
+        </HappierColumnEdgeContext.Provider>
         : inner;
     // A Collection owns its edge on the page (its sheet inset, its resting list on the page's edges). A bare
     // section's row bleed is for that section's own rows, so the Collection's rows start unbled; in a menu section

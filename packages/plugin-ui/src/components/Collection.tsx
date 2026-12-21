@@ -1571,9 +1571,19 @@ const isEmptySlot = (value: ReactNode): boolean => value === null || value === u
  * inset. A row with an accessory cell after it keeps that cell's. The mark takes the page row's leading column and
  * gap, so a flat list's titles share a sheet row's mark-to-title step.
  */
-function restingListContentStyles(textInsetPx: number): Readonly<{ content: HappierPortableStyle; trailing: HappierPortableStyle }> {
+function restingListContentStyles(textInsetPx: number): Readonly<{
+  content: HappierPortableStyle;
+  trailing: HappierPortableStyle;
+  glyph: HappierPortableStyle | null;
+}> {
+  // The press edge reserves a pixel for focus. When the host has already drawn the text edge, the content
+  // reaches that edge and its glyph uses the column's own leading slot.
+  if (textInsetPx === 0) {
+    const content = { paddingLeft: 0, marginLeft: -1, gap: TABLE.gap };
+    return { content, trailing: { ...content, paddingRight: 0, marginRight: -1 }, glyph: null };
+  }
   const content = { paddingLeft: textInsetPx - 1, gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx };
-  return { content, trailing: { ...content, paddingRight: textInsetPx - 1 } };
+  return { content, trailing: { ...content, paddingRight: textInsetPx - 1 }, glyph: pageRowGlyphStyle };
 }
 
 /**
@@ -1582,8 +1592,8 @@ function restingListContentStyles(textInsetPx: number): Readonly<{ content: Happ
  * on the page text edge; a host that draws no column edge (a widget body, an edgeless phone page) insets it itself.
  */
 function resolveRestingTextInsetPx(columnEdgePx: number): number {
-  return HAPPIER_PAGE_METRICS.headingOpticalInsetPx
-    + (columnEdgePx > 0 ? Math.max(0, HAPPIER_PAGE_METRICS.sheetInsetPx - columnEdgePx) : 0);
+  return columnEdgePx === 0 ? HAPPIER_PAGE_METRICS.headingOpticalInsetPx
+    : Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx);
 }
 /**
  * A page section's row: the page row's inset, rhythm and leading column (`HAPPIER_PAGE_METRICS`). The row's
@@ -2058,6 +2068,7 @@ function ListCells<Item>(props: Readonly<{
   const pageRowInsetPx = useHappierPageSection()?.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
   // The resting list on the page's canvas (rows parted by air): its marks take the page row's leading column.
   const restingFlat = props.wrapTitle && !page && props.ruledInsetPx === null;
+  const leadingGlyphStyle = page ? pageRowGlyphStyle : restingFlat ? props.restingStyles.glyph : null;
   const secondLine = page ? { ...resolveHappierPageTextStyle('rowDescription', typography), flexShrink: 1 } : undefined;
   const where = bylineLead === null || bylineLead === false ? byline
     : <LeadingByline lead={bylineLead} line={byline} textStyle={secondLine ?? cellTextStyle} controls={anatomy.bylineHasControls} />;
@@ -2130,7 +2141,7 @@ function ListCells<Item>(props: Readonly<{
           style={[treeLeadingStyle, { width: props.leading.width }]}>{props.leading.content}</View>
       )}
       {leadingControl === null ? null : (
-        <View pointerEvents={layer?.control} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
+        <View pointerEvents={layer?.control} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle]}>
           {/* A control in the glyph's place wears the glyph's badge; a second leading column would push the title off its edge. */}
           {badge === null ? leadingControl : (
             <View style={glyphWithBadgeStyle}>
@@ -2141,7 +2152,7 @@ function ListCells<Item>(props: Readonly<{
         </View>
       )}
       {leadingControl !== null || (glyph === null && badge === null) ? null : (
-        <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
+        <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle]}>
           {badge === null ? catalog || page || restingFlat ? glyph : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{glyph}</MarkSlotGlyphPx> : (
             <View style={glyphWithBadgeStyle}>
               {glyph}
