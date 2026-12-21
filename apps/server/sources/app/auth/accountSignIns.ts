@@ -134,6 +134,8 @@ type SignedAccountSignInRawRow = Readonly<{
     machineAccessClass: unknown;
     accountMachineDriveReach: unknown;
     tokenEpoch: number | bigint;
+    encryptionMode: string;
+    settingsVersion: number | bigint;
     status: string;
 }>;
 
@@ -142,7 +144,7 @@ const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
     + 'm."revokedAt" AS "machineRevokedAt", m."replacedByMachineId" AS "machineReplacedByMachineId", '
     + 'm."driveReach" AS "machineDriveReach", CAST(m."accessClass" AS TEXT) AS "machineAccessClass", '
     + 'a."machineDriveReach" AS "accountMachineDriveReach", '
-    + 'a."tokenEpoch", CAST(a.status AS TEXT) AS status '
+    + 'a."tokenEpoch", CAST(a."encryptionMode" AS TEXT) AS "encryptionMode", a."settingsVersion", CAST(a.status AS TEXT) AS status '
     + 'FROM "AccountSignIn" s '
     + 'INNER JOIN "Account" a ON a.id = s."accountId" '
     + 'LEFT JOIN "Machine" m ON m."signInId" = s.id AND m."accountId" = s."accountId" '
@@ -166,7 +168,8 @@ export async function readSignedAccountSignIn(
                 m.${identifier("driveReach")} AS ${identifier("machineDriveReach")},
                 CAST(m.${identifier("accessClass")} AS ${raw(mysql ? "CHAR" : "TEXT")}) AS ${identifier("machineAccessClass")},
                 a.${identifier("machineDriveReach")} AS ${identifier("accountMachineDriveReach")},
-                a.${identifier("tokenEpoch")},
+                a.${identifier("tokenEpoch")}, a.${identifier("settingsVersion")},
+                CAST(a.${identifier("encryptionMode")} AS ${raw(mysql ? "CHAR" : "TEXT")}) AS ${identifier("encryptionMode")},
                 CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
             FROM ${identifier("AccountSignIn")} s
             INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
@@ -188,7 +191,8 @@ export async function readSignedAccountSignIn(
                     ? row.lastSeenAt
                     : new Date(accountSignInTimestampMs(row.lastSeenAt)),
         },
-        account: { tokenEpoch: Number(row.tokenEpoch), status: row.status },
+        account: { tokenEpoch: Number(row.tokenEpoch), status: row.status,
+            encryptionMode: row.encryptionMode, settingsVersion: Number(row.settingsVersion) },
     };
 }
 

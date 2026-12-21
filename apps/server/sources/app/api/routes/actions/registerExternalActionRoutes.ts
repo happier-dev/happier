@@ -1116,12 +1116,13 @@ export function registerExternalActionRoutes(
             }
             // Review starts, including Session requests, carry only their Review key to the installation.
             const isScopedStartAction = actionId.data === 'session.spawn_new' || actionId.data === 'review.start';
-            const directSessionStart = isScopedStartAction && body.data.envelope.v === 2
+            const freshPersonStart = isScopedStartAction
                 && target.kind === 'machine' && target.machineId === receivingMachineId
                 && 'authentication' in principal && principal.authentication.kind === 'account'
                 && (actionId.data === 'review.start' || !body.data.sessionActionOrigin)
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
+            const directSessionStart = freshPersonStart && body.data.envelope.v === 2;
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
                 : !requesterOperationRead && continuation?.admission ? continuation.admission.machineAdmission
@@ -1315,6 +1316,10 @@ export function registerExternalActionRoutes(
                         accessClass: selectedInstallation ? admission.selectedInstallationAccessClass : machine?.accessClass,
                         effectiveAccessClass,
                         admittedSource,
+                        // Only the fresh credential verified by this HTTP ingress can bind the worker to a sign-in.
+                        ...(freshPersonStart && !body.data.sessionActionOrigin && requestPrincipal === principal
+                            && !requesterOperationRead && !workflowAdmission && !admission.sessionPresetAcquisition
+                            && request.authSignInId ? { requesterSignInId: request.authSignInId } : {}),
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
                     verifiedPresentAccountCredential: readVerifiedPresentAccountCredential(

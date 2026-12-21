@@ -5,6 +5,7 @@ export type SignedCredentialAccountRecord = Readonly<{
   tokenEpoch: number;
   status: string;
   legacySignInsRevoked?: boolean;
+  encryptionMode?: string;
 }>;
 
 export type SignedCredentialRecordIdentity = Readonly<{
@@ -35,13 +36,12 @@ export function isSignedCredentialAccountCurrent(
 export function isSignedCredentialRecordCurrent(
   {
     tokenEpoch,
-    signInId,
     expectedAccountMode,
     legacySignIn,
   }: SignedCredentialRecordIdentity,
   account: SignedCredentialAccountRecord | null,
 ): boolean {
-  if (signInId !== undefined && expectedAccountMode !== undefined) return false;
+  if (expectedAccountMode !== undefined && account?.encryptionMode !== expectedAccountMode) return false;
   if (!isSignedCredentialAccountCurrent(account, tokenEpoch)) return false;
   return !(legacySignIn && account?.legacySignInsRevoked === true);
 }

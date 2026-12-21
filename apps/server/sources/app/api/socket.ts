@@ -1024,6 +1024,10 @@ export function startSocket(app: Fastify, options: Readonly<{
             if (socket.data.signInId) {
                 revocationRooms.push(getSignInRevocationSocketRoom(credentialAccountId, socket.data.signInId));
             }
+            if (handshakeEphemeralRunnerAdmission?.kind === "restricted-session" && handshakeEphemeralRunnerAdmission.requesterSignInId) {
+                revocationRooms.push(getSignInRevocationSocketRoom(handshakeEphemeralRunnerAdmission.binding.accountId,
+                    handshakeEphemeralRunnerAdmission.requesterSignInId));
+            }
             if (socket.data.signedCredential?.legacySignIn) {
                 revocationRooms.push(getLegacySignInRevocationSocketRoom(userId));
             }

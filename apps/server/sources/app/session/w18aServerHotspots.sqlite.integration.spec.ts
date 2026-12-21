@@ -192,8 +192,8 @@ describe('W18-A server hotspot contracts (unit + SQLite integration)', () => {
         try {
             const read1 = await readSignedAccountSignIn(db, account.id, signInId);
             expect(read1).toEqual({
-                signIn: { id: signInId, label: null, lastSeenAt: null },
-                account: { tokenEpoch: 0, status: 'active' },
+                signIn: { id: signInId, label: null, lastSeenAt: null, machineId: null },
+                account: { tokenEpoch: 0, status: 'active', encryptionMode: 'plain', settingsVersion: 0 },
             });
 
             // Token epoch increment must be observed immediately.

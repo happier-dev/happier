@@ -648,7 +648,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee';
+        installationId: string; accountMode?: 'plain' | 'e2ee'; requesterSignInId?: string;
         admittedSource?: AdmittedHttpSessionSource;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
@@ -981,6 +981,8 @@ class AuthModule {
         // A Session start sealed to the installation never carries the requester's Account credentials.
         const restrictedTarget = input.restrictedSessionSpawnCodec ?? input.restrictedReviewStartCodec
             ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        const requesterSignInId = restrictedTarget && input.accountId !== machine.accountId
+            ? selection?.requesterSignInId : undefined;
         // The same decision, kept for a sealed start: only Full on both sides takes the person's picked credentials.
         const sessionCredentialGrants = input.restrictedSessionSpawnCodec
             && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
@@ -1409,7 +1411,7 @@ class AuthModule {
                 throw refuse('terminal_action');
             }
             if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
-                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode })) {
+                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode, signInId: requesterSignInId })) {
                 throw refuse('signed_credential_epoch', 'invalid_token');
             }
             if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw refuse('original_session_target', 'target_unavailable');
@@ -1473,7 +1475,8 @@ class AuthModule {
                     accountId: supplied.accountId, actionId: supplied.actionId, selection,
                 }))) throw refuse('restricted_before_action_currentness', 'source_changed');
             }
-            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission }, bindingAdmission.deploymentReadArtifactIds);
+            return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
+                bindingAdmission.deploymentReadArtifactIds, requesterSignInId);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1537,13 +1540,15 @@ class AuthModule {
     private async issueExternalActionExecutionAuthorization(
         binding: ExternalActionExecutionAuthorizationBindingV1,
         deploymentReadArtifactIds?: readonly string[],
+        requesterSignInId?: string,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
             user: binding.accountId,
             // Only Home uses the admitted content scope. Older clients still parse the same public binding.
             extras: { externalActionExecutionAuthorizationV1: binding,
-                ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}) },
+                ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
+                ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
     }
@@ -1663,6 +1668,7 @@ class AuthModule {
     async verifyExternalActionExecutionAuthorizationClaims(token: string): Promise<Readonly<{
         binding: ExternalActionExecutionAuthorizationBindingV1;
         deploymentReadArtifactIds?: readonly string[];
+        requesterSignInId?: string;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
@@ -1680,7 +1686,10 @@ class AuthModule {
             const artifactIds = extras?.deploymentReadArtifactIds;
             if (artifactIds !== undefined && (!Array.isArray(artifactIds)
                 || !artifactIds.every((id: unknown): id is string => typeof id === 'string'))) return null;
-            return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}) };
+            const sid = extras?.sid;
+            if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
+            return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
+                ...(sid ? { requesterSignInId: sid } : {}) };
         } catch {
             return null;
         }
@@ -2585,18 +2594,18 @@ class AuthModule {
         };
     }
 
-    /** One currentness owner for signed bearers and admitted epoch-only work. */
+    /** One currentness owner for signed bearers and admitted work. */
     async isSignedCredentialCurrent(
         reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
         { accountId, tokenEpoch, signInId, terminal, predecessorMachine, expectedAccountMode,
             legacySignIn, includeAccountSettingsVersion }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
-        if (tokenEpoch === undefined || (signInId !== undefined && expectedAccountMode !== undefined)) return null;
+        if (tokenEpoch === undefined) return null;
         const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
         if (signInId !== undefined && !joined) return null;
         const account = joined ? joined.account : await reader.account.findUnique({
-            where: { id: accountId, ...(expectedAccountMode ? { encryptionMode: expectedAccountMode } : {}) },
-            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true,
+            where: { id: accountId },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true, encryptionMode: true,
                 ...(includeAccountSettingsVersion ? { settingsVersion: true } : {}) },
         });
         if (!isSignedCredentialRecordCurrent({ tokenEpoch, signInId, expectedAccountMode, legacySignIn }, account)) return null;
@@ -2615,9 +2624,10 @@ class AuthModule {
             const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
             return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}), ...legacyScope };
         }
-        if (signIn) return { signIn };
-        return includeAccountSettingsVersion && account && 'settingsVersion' in account && typeof account.settingsVersion === 'number'
-            ? { ...legacyScope, settingsVersion: account.settingsVersion } : legacyScope;
+        const settingsVersion = includeAccountSettingsVersion && account && 'settingsVersion' in account
+            ? account.settingsVersion : undefined;
+        return { ...legacyScope, ...(signIn ? { signIn } : {}),
+            ...(typeof settingsVersion === 'number' ? { settingsVersion } : {}) };
     }
 
     /** Consumes the same Account projection when a caller joins its job read. */

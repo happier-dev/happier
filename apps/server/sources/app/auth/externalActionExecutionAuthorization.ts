@@ -1476,13 +1476,18 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
             authority: readExternalActionBindingAuthority(binding), ...evidence };
 }
 
+type SignedExecutionCurrentness = Readonly<{
+    requesterSignInId?: string;
+    onSettingsVersion?: (version: number) => void;
+}>;
+
 async function readCurrentExternalActionPrincipal(
     binding: ExternalActionExecutionAuthorizationBindingV1,
     reader: Tx,
     purpose?: ExternalActionVerificationPurpose,
     deploymentContinuation?: DeploymentReceiptContinuation,
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
-    onSettingsVersion?: (version: number) => void,
+    currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     // Fresh reviewer roots obey the replay owner's provenance policy at mint
     // and principal projection; local host approval waivers do not grant replay custody.
@@ -1538,10 +1543,11 @@ async function readCurrentExternalActionPrincipal(
             accountId: binding.accountId,
             tokenEpoch: binding.authentication.tokenEpoch,
             expectedAccountMode: binding.accountEncryptionMode,
-            ...(onSettingsVersion ? { includeAccountSettingsVersion: true } : {}),
+            signInId: currentness?.requesterSignInId,
+            ...(currentness?.onSettingsVersion ? { includeAccountSettingsVersion: true } : {}),
         });
         if (!current) return null;
-        if (current.settingsVersion !== undefined) onSettingsVersion?.(current.settingsVersion);
+        if (current.settingsVersion !== undefined) currentness?.onSettingsVersion?.(current.settingsVersion);
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -1585,13 +1591,13 @@ async function verifyCurrentExternalActionPrincipalForPurpose(
     purpose?: ExternalActionVerificationPurpose,
     deploymentContinuation?: DeploymentReceiptContinuation,
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
-    onSettingsVersion?: (version: number) => void,
+    currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf) {
         return readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
     }
     const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation,
-        retainedCreationAdmission, onSettingsVersion);
+        retainedCreationAdmission, currentness);
     if (!principal) return null;
     const eligibility = await enforceLoginEligibility({ accountId: principal.accountId, readEnv: readHomeLoginEligibilityEnv });
     if (!eligibility.ok && eligibility.statusCode === 503) {
@@ -1615,8 +1621,9 @@ export async function verifyCurrentExternalActionPrincipal(
 export async function verifyCurrentExternalActionPrincipalInTx(
     tx: Tx,
     alreadyVerifiedInvocation: ExternalActionExecutionAuthorizationBindingV1,
+    requesterSignInId?: string,
 ): Promise<VerifiedExternalActionPrincipal | null> {
-    return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx);
+    return readCurrentExternalActionPrincipal(alreadyVerifiedInvocation, tx, undefined, undefined, undefined, { requesterSignInId });
 }
 
 export type WorkspaceSyncSeedAdmission = Readonly<{
@@ -1628,6 +1635,8 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 }>;
 
 export type VerifiedExternalActionExecutionRequest = Readonly<{
+    /** Home-private revocation selector verified with the scoped worker proof. */
+    requesterSignInId?: string;
     /** This exact installed seed was admitted at Home ingress. */
     workspaceSyncSeedAdmission?: WorkspaceSyncSeedAdmission;
     /** Cached target-bootstrap writer/target admission for reuse within the same socket RPC invocation. */
@@ -2630,7 +2639,7 @@ async function verifyCommon(
 
     const claims = await auth.verifyExternalActionExecutionAuthorizationClaims(proof.authorizationToken);
     if (!claims) return refuseExternalActionExecutionRequest('authorization_token', proof);
-    const { binding, deploymentReadArtifactIds } = claims;
+    const { binding, deploymentReadArtifactIds, requesterSignInId } = claims;
     const refuse =(phase: ExternalActionAuthorizationRefusalPhase, reason?: DeploymentChildHttpRefusalReason) => refuseExternalActionExecutionRequest(phase, proof, undefined,
         { rootActionId: binding.actionId, effectActionId: effectActionId.data }, reason);
     let requesterOperationRead: VerifiedSignedChildRequest['signedChildPurpose']['requesterOperationRead'];
@@ -3090,7 +3099,8 @@ async function verifyCommon(
     // at the next request; the holder stops already-admitted work on its local signal.
     let providerDescribeSettingsVersion: number | undefined;
     const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
-        readsProviderDescribeSettingsVersion ? (version) => { providerDescribeSettingsVersion = version; } : undefined);
+        { requesterSignInId, ...(readsProviderDescribeSettingsVersion
+            ? { onSettingsVersion: (version) => { providerDescribeSettingsVersion = version; } } : {}) });
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const machineNpmProfileAdmission = machineNpmProfilePurpose
@@ -3103,6 +3113,7 @@ async function verifyCommon(
     // A transition without accepted custody skipped the Session source check above.
     if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, proof.resolveCurrentSessionMachine, retainedCreationAdmission)) return refuse('source_after_principal');
     return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal, effectiveAuthority: principal.authority,
+        ...(requesterSignInId ? { requesterSignInId } : {}),
         ...(providerDescribeSettingsVersion === undefined ? {} : { currentnessResponse: { providerDescribeSettingsVersion } }),
         ...(machineNpmProfileAdmission ? { machineNpmProfileAdmission } : {}),
         ...reviewedAdmission,

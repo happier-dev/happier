@@ -117,6 +117,13 @@ retain their existing admission. No stored credentials or encryption formats
 change. Matching 0.3 readers recognize the new bounded refusal code; earlier
 strict readers still fail closed but cannot present its specific recovery copy.
 
+New scoped Session proofs carry the verified requester sign-in as an optional
+claim that only Home reads. Current-device sign-out withdraws those proofs on the
+next Home request and disconnects their open runtime sockets. Proofs minted
+earlier, or verified by an earlier Home that ignores the claim, stay subject to
+Account-wide sign-out and the existing Machine withdrawal rules. The public
+binding and stored formats are unchanged.
+
 ## New Sessions after recovery rotation (unreleased 0.3)
 
 Once an encrypted Account's recovery key has been rotated, Home refuses a new
