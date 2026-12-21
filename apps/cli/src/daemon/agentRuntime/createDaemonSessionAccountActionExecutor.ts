@@ -2,7 +2,7 @@ import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionSpawnNewAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { AgentStartSessionCallerV1Schema, readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionId, ExternalActionExecutionAuthorizationV1, ExternalActionTargetV1 } from '@happier-dev/protocol';
@@ -336,7 +336,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // Agent authoring retains inherited choices until the canonical
     // start owner resolves them. Malformed known fields still fail before Home proof.
     if (operation.actionId === 'session.spawn_new') {
-      const parsedInput = SessionSpawnNewAgentAuthoringInputV2Schema.safeParse(operation.input ?? {});
+      const parsedInput = SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(operation.input ?? {});
       if (!parsedInput.success) return actionInputValidationFailure(parsedInput.error);
     } else {
       const callerInput = await bindCallerInput(getActionSpec(operation.actionId), operation.input, { surface: operationSurface });

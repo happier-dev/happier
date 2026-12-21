@@ -774,7 +774,8 @@ describe('daemon Session Account authority', () => {
     });
     const creation = { creationKey: 'inherited-child', directory: { kind: 'path', path: '/tmp' } };
     const input = actionId === 'session.spawn_new'
-      ? { ...creation, initialInput: { text: 'Reply READY, then idle.' } }
+      ? { ...creation, organizationPlacement: { sectionId: 'selected-child', tagIds: [] },
+        initialInput: { text: 'Reply READY, then idle.' } }
       : { source: { kind: 'artifact', serverId: 'inherited-home', artifactId: '84a6bc9c-0418-44f6-a593-8a751bde13e0' },
         expectedVersion: '1.0.0', creation };
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(token), serverId: 'inherited-home',
