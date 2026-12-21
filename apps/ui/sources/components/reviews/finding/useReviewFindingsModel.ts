@@ -30,7 +30,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { beginClipboardWriteFromUi } from '@/utils/ui/clipboard';
-import { projectReviewFindingRoots } from './reviewFindingRoots';
+import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
 import { reviewRosterOf, reviewRoundReviewerName } from '../reviewRoundReviewers';
 export { projectReviewFindingRoots } from './reviewFindingRoots';
 import type { ReviewFindingBulkDecisionResult } from '@/sync/domains/reviews/comments/reviewRunComments';
@@ -533,16 +533,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     const createTask = React.useCallback(async (rowIds: readonly string[]): Promise<boolean> => {
         if (!canActRef.current) return false;
-        const selected = new Set(rowIds);
-        const origins = baseRowViews.filter(row => selected.has(row.rowId)).map(row => row.taskOrigin);
-        const reviewId = origins[0]?.reviewId;
-        if (!reviewId || origins.length !== selected.size || origins.some(origin => !origin || origin.reviewId !== reviewId)) return false;
-        const findingIds = [...new Set(origins.flatMap(origin => origin?.findingIds ?? []))];
+        const draft = buildReviewFindingTaskDraft(baseRowViews, rowIds);
+        if (!draft) return false;
         setError(null);
         try {
             const result = await followUpExecution.execute('action.invoke', {
                 action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'tasks/open-create-v1' },
-                input: { originReview: { reviewId, findingIds } },
+                input: draft,
             }, { retainEffectResult: true });
             if (result.ok && result.result && typeof result.result === 'object' && 'status' in result.result
                 && result.result.status === 'applied') return true;
