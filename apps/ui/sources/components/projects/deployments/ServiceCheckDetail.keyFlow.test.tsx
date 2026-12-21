@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ContextType } from 'react';
-import { TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1,
+import { databaseActionLocalIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
+  TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1,
   type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -16,6 +17,7 @@ import { PluginUiJsonValueV1Schema, type PluginUiSurfaceContextV1 } from '@happi
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
@@ -299,18 +301,39 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
   const environmentId = 'production';
   const issueId = 'issue-17';
   const custodianAccountId = 'issue-owner';
+  const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId,
+    telemetryMachineId: machineId, owner: { kind: 'team', teamId: 'services-team' } });
   const instance = { v: 1 as const,
     instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1, sourceInstanceId: '0b0e57a0-3c7e-4c7a-9f39-6a4f1f0a1b2c' },
     binding: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.binding, localInstanceKey: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.localInstanceKey,
     configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration };
   const signal = new AbortController().signal;
-  const getSharedIssue = async () => ({ rowId: issueId, ownerAccountId: custodianAccountId, value: {
-    id: issueId, environmentId, fingerprint: 'checkout-fingerprint', title: 'Checkout write failed', serviceName: 'billing-api', type: 'TypeError',
+  const issueRecord = {
+    id: issueId, environmentId, title: 'Checkout write failed', serviceName: 'billing-api', type: 'TypeError',
     status: 'open', count: 1, firstSeenAtMs: NOW, lastSeenAtMs: NOW, asOfMs: NOW, createdAtMs: NOW, updatedAtMs: NOW,
+  };
+  const getSharedIssue = async () => ({ rowId: issueId, ownerAccountId: custodianAccountId, value: {
+    ...issueRecord, fingerprint: 'checkout-fingerprint',
   } });
-  // The account collection is the producer's persistence boundary. Its exact source read builds the real Triage launch data.
+  // Open the legacy Issue address while this requester still has Environment access. The live control below
+  // then reads occurrences under the test's current access, which may have changed since that detail was opened.
+  const readIssueAction = { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+    localId: databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1) };
   const issue = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1(issueId, custodianAccountId) },
-    { signal, services: { storage: { account: { collection: () => ({ sharing: { get: getSharedIssue } }) } } } } as never);
+    { signal, accountScope: { serverId: serverIdentityId, accountId }, invokedAtMs: NOW, services: {
+      storage: { account: { collection: () => ({ sharing: { get: getSharedIssue } }) } },
+      actions: { async execute(ref: unknown, input: unknown, options: unknown) {
+        const address = { serverId: serverIdentityId, environmentId };
+        if (ref === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+          expect(input).toEqual(address);
+          return { ok: true, environment };
+        }
+        expect(ref).toEqual(readIssueAction);
+        expect(input).toEqual({ ...address, selection: 'exact', issueId });
+        expect(options).toMatchObject({ machineId, signal });
+        return { kind: 'present', item: issueRecord };
+      } },
+    } } as never);
   if (issue.kind !== 'present') throw new Error('Expected the Team-shared Issue fixture');
   const launchInput = PluginUiJsonValueV1Schema.parse(TriageDetailSurfaceInputV1Schema.parse({
     v: 1, instance, detailData: issue.detailData, panel: 'occurrences', linkedSessions: [],
@@ -325,8 +348,6 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
       expect(opened).not.toHaveProperty('fingerprint');
       return result;
     } });
-  const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId,
-    telemetryMachineId: machineId, owner: { kind: 'team', teamId: 'services-team' } });
   const headers = '/v1/deployments/environments';
   const headerRequestId = 'collector-placement-header';
   const headerFailureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 } as const;

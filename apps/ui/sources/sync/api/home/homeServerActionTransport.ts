@@ -87,6 +87,7 @@ function failure<TCode extends string = HomeDomainErrorCode>(
     code: TCode | null = null,
     details?: unknown,
     httpStatus?: number,
+    metadata?: Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'>,
 ): HomeDomainResult<never, TCode> {
     return Object.freeze({
         ok: false as const,
@@ -96,6 +97,9 @@ function failure<TCode extends string = HomeDomainErrorCode>(
             code,
             ...(details === undefined ? {} : { details }),
             ...(httpStatus === undefined ? {} : { httpStatus }),
+            ...(metadata?.requestId === undefined ? {} : { requestId: metadata.requestId }),
+            ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
+            ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
         }),
     });
 }
@@ -142,7 +146,7 @@ function classifyAnswer<TCode extends string>(
     schema?: StrictDomainSchema<TCode>,
 ): HomeDomainResult<never, TCode | HomeDomainErrorCode> {
     const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, body);
-    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status);
+    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, scopeDenial);
     const confirmedRollback = readHomeDomainConfirmedRollbackV1(status, body);
     if (confirmedRollback) {
         return failure(
