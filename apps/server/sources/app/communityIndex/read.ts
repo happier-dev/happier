@@ -19,8 +19,11 @@ import { readPublicProfileForAccount } from '@/app/account/profile/publicProfile
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
 
+const versionSummaryFields = {
+    version: true, assetPackMetadata: true,
+} satisfies Prisma.CommunityIndexVersionSelect;
 const versionFields = {
-    id: true, version: true, changelog: true, createdAt: true, assetPackMetadata: true,
+    ...versionSummaryFields, id: true, changelog: true, createdAt: true,
 } satisfies Prisma.CommunityIndexVersionSelect;
 export const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
 const listingFields = {
@@ -43,7 +46,7 @@ function availability(listing: { status: string; restrictionReason: string | nul
 
 function summaryForVersion(
     listing: Prisma.CommunityIndexListingGetPayload<{ select: typeof listingFields }>,
-    version: Prisma.CommunityIndexVersionGetPayload<{ select: typeof versionFields }>,
+    version: Prisma.CommunityIndexVersionGetPayload<{ select: typeof versionSummaryFields }>,
 ): RegistryItemSummaryV1 {
     return {
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
@@ -86,7 +89,7 @@ async function readLiveListingSummaries(tx: Tx, filter?: Prisma.CommunityIndexLi
     const listings = await tx.communityIndexListing.findMany({
         where: { ...filter, ...liveListing },
         orderBy: { slug: 'asc' },
-        select: { ...listingFields, versions: { select: versionFields, take: 1, orderBy: versionOrder } },
+        select: { ...listingFields, versions: { select: versionSummaryFields, take: 1, orderBy: versionOrder } },
     });
     return listings.flatMap(listing => listing.versions.map(version => summaryForVersion(listing, version)));
 }
