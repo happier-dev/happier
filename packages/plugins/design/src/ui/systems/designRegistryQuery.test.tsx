@@ -178,12 +178,13 @@ describe('Design registry demand', () => {
             expect(lists.map(call => call.input)).toEqual([
                 { kind: 'designSystem' }, { kind: 'designSystem', sourceIds: ['second'], cursor: 'second-more' },
             ]);
-            expect(view.button('Import Second initial')).toBeDefined();
-            expect(view.button('Import Second next')).toBeDefined();
+            const previousRows = [view.button('Import Second initial'), view.button('Import Second next')];
+            expect(previousRows.filter(row => row?.isConnected)).toHaveLength(2);
             expect(view.button('Load more')).toBeUndefined();
             await view.fillSearch('first draft');
             expect(lists).toHaveLength(3);
             expect(lists.at(-1)?.input).toEqual({ kind: 'designSystem', query: 'first draft', sourceIds: ['second'] });
+            expect(previousRows.filter(row => row?.isConnected)).toHaveLength(2);
             // A trailing space is the same search: nothing is asked again.
             await view.fillSearch('first draft ');
             expect(lists).toHaveLength(3);
@@ -192,8 +193,10 @@ describe('Design registry demand', () => {
             expect(lists.at(-2)?.signal.aborted).toBe(true);
             expect(view.container.querySelector('[role=status]')?.textContent).toContain('Loading');
             expect(view.container.textContent).not.toContain('No design systems match.');
+            expect(previousRows.filter(row => row?.isConnected)).toHaveLength(2);
             await act(async () => fresh.resolve({ pages: [page('second', ['Current match'], null)] }));
             await act(async () => stale.resolve({ pages: [page('second', ['Superseded match'], null)] }));
+            expect(previousRows.filter(row => row?.isConnected)).toHaveLength(0);
             expect(view.button('Import Current match')).toBeDefined();
             expect(view.button('Import Superseded match')).toBeUndefined();
             expect(view.button('Import Second next')).toBeUndefined();
