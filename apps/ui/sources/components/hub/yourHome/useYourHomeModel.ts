@@ -5,10 +5,12 @@ import { createActivitySourceAddressTable } from '@/activity/source/activitySour
 import {
   forEachActivitySummaryCandidate,
   isActivityCandidateAwaitingPerson,
+  readActivitySummaryCandidateNextBoundaryMs,
   type ActivitySummaryCandidate,
 } from '@/activity/source/buildActivityOverviewFromSource';
 import {
   useSharedActivitySourceProjection,
+  type ActivitySourceProjectionInput,
   type ActivitySourceProjector,
   type ActivitySourceProjectorFactory,
 } from '@/activity/source/sharedActivitySourceProjection';
@@ -16,9 +18,10 @@ import { useThisComputerMachineId } from '@/components/machines/add/useMachineAd
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readSessionPersonalAttentionExpirationsForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import {
+  areSessionMachineTargetInputsEqual,
   resolveDisplayMachineIdForSessionFromState,
+  resolveSessionMachinesForServerId,
   type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -54,25 +57,6 @@ function classifyYourHomeSession(
     metadata: readSessionOwnerMetadataView(entry.session),
   });
   return machineId ? { machineId, state: sessionState } : null;
-}
-
-function readYourHomeSessionBoundaryMs(
-  visited: ActivitySummaryCandidate,
-  nowMs: number,
-): number | null {
-  let nextAttentionBoundaryMs: number | null = null;
-  for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(
-    visited.entry.session,
-    nowMs,
-    visited.messages,
-    visited.entry.presentationSource,
-  )) {
-    if (expiresAtMs <= nowMs) continue;
-    if (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs) {
-      nextAttentionBoundaryMs = expiresAtMs;
-    }
-  }
-  return nextAttentionBoundaryMs;
 }
 
 /**
@@ -144,8 +128,9 @@ function createYourHomeActivityProjector(
   let boundary: { ms: number | null; holders: number } = { ms: null, holders: 0 };
   let boundaryStale = false;
   let nowMs = Date.now();
-  let currentState: SessionMachineTargetState = {};
-  const table = createActivitySourceAddressTable<YourHomeSessionFact>({
+  let state: ActivitySourceProjectionInput['state'];
+  let machines: ReturnType<typeof resolveSessionMachinesForServerId>;
+  const createTable = () => createActivitySourceAddressTable<YourHomeSessionFact>({
     includeWarmSourceWhenNotReady: true,
     classify: (source, addresses) => {
       const serverAddresses = addresses.filter((address) => address.serverId === serverId);
@@ -154,12 +139,12 @@ function createYourHomeActivityProjector(
       forEachActivitySummaryCandidate(
         { source, nowMs, includeWarmSourceWhenNotReady: true, addresses: serverAddresses },
         (visited) => {
-          const classified = classifyYourHomeSession(visited, serverId, currentState);
+          const classified = classifyYourHomeSession(visited, serverId, state);
           if (!classified) return;
           facts.set(sessionAddressKey(visited.entry.address), {
             machineId: classified.machineId,
             state: classified.state,
-            nextAttentionBoundaryMs: readYourHomeSessionBoundaryMs(visited, nowMs),
+            nextAttentionBoundaryMs: readActivitySummaryCandidateNextBoundaryMs(visited, nowMs),
           });
         },
       );
@@ -203,12 +188,24 @@ function createYourHomeActivityProjector(
       }
     },
   });
+  let table = createTable();
   let published: YourHomeActivity | undefined;
   return {
-    project: ({ source, nowMs: projectedAtMs, state }) => {
-      nowMs = projectedAtMs;
-      currentState = state as SessionMachineTargetState;
-      const changed = table.update(source, state);
+    project: next => {
+      const nextMachines = resolveSessionMachinesForServerId(next.state, serverId);
+      if (published && (state.projectAccountRows !== next.state.projectAccountRows
+        || !areSessionMachineTargetInputsEqual(machines, nextMachines))) {
+        table = createTable();
+        byMachine.clear();
+        dirtyMachines.clear();
+        boundary = { ms: null, holders: 0 };
+        boundaryStale = false;
+        published = undefined;
+      }
+      state = next.state;
+      machines = nextMachines;
+      nowMs = next.nowMs;
+      const changed = table.update(next.source, state);
       if (boundaryStale) {
         boundaryStale = false;
         boundary = { ms: null, holders: 0 };

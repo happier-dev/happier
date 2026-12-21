@@ -49,7 +49,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { useAppLocalServicesGlance } from './useAppLocalServicesGlance';
-import type { DaemonLocalServiceInventoryWatchResponseV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { DaemonLocalServiceInventoryWatchResponseV1, LocalServiceInventoryEntryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import type { LocalServiceInventoryRow } from '@/sync/domains/local/services/inventory/store';
 import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY, SessionAgentActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
@@ -145,10 +145,16 @@ const serviceTarget = {
     sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'web' },
     browserTarget: { kind: 'externalUrl', targetId: 'web', url: 'http://127.0.0.1:8081/', display: { title: 'web', addressLabel: 'localhost:8081' } },
 };
-function successfulRead(method: string, targets: readonly unknown[] = [], sessionId = 'session-a') {
+function webListener(machineId: string, at: number): LocalServiceInventoryEntryV1 {
+    return { id: 'web', machineId, address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' }, port: 8081,
+        protocol: 'tcp', detectedAt: at, lastSeenAt: at, state: 'listening', source: 'detected',
+        classification: { kind: 'web', signals: [] }, labels: [], confidence: 'high', processOwnershipConfidence: 'high',
+        workspaceAssociationConfidence: 'low', diagnostics: [] };
+}
+function successfulRead(method: string, targets: readonly unknown[] = [], sessionId = 'session-a', entries: readonly LocalServiceInventoryRow[] = []) {
     return { protocolVersion: 1, snapshot: method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
         ? { v: 1, machineId: 'machine-1', sessionId, updatedAt: 1234, targets }
-        : { v: 1, machineId: 'machine-1', generatedAt: 1234, refreshState: 'idle', entries: [], diagnostics: [] } };
+        : { v: 1, machineId: 'machine-1', generatedAt: 1234, refreshState: 'idle', entries, diagnostics: [] } };
 }
 async function renderServices() {
     expect(resolveMachineTargetForSessionFromState(storage.getState(), { sessionId: session.id, serverId: runtime.serverId })).toMatchObject({ machineId: 'machine-1' });
@@ -306,7 +312,7 @@ describe('Companion glance consumed owners', () => {
                     v: 1, machineId, updatedAt: generation,
                     targets: [{ ...serviceTarget, machineId, sessionId: undefined, title: machineId === 'machine-1' ? title : 'other' }],
                 }) }
-                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: generation, refreshState: 'idle', entries: [], diagnostics: [] } });
+                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: generation, refreshState: 'idle', entries: [webListener(machineId, generation)], diagnostics: [] } });
         });
         const homeCounter = createRenderCommitCounter();
         const otherCounter = createRenderCommitCounter();
@@ -330,7 +336,7 @@ describe('Companion glance consumed owners', () => {
             await act(async () => {
                 reply.resolve(changed ? { protocolVersion: 1, changed: true,
                     snapshot: { v: 1, machineId: 'machine-1', generatedAt: ++generation,
-                        refreshState: 'idle', diagnostics: [], entries: [{
+                        refreshState: 'idle', diagnostics: [], entries: [webListener('machine-1', generation), {
                             id: `unrelated-${generation}`, machineId: 'machine-1',
                             address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' }, port: generation,
                             protocol: 'tcp', detectedAt: generation, lastSeenAt: generation, state: 'listening',
@@ -363,7 +369,10 @@ describe('Companion glance consumed owners', () => {
     });
 
     it.each([1, 2])('Home Services reads each of %i online Machines once, independent of checkouts, and reports offline Machines', async onlineCount => {
-        const online = Array.from({ length: onlineCount }, (_, index) => plainMachine({ id: `machine-${index + 1}`, activeAt: Date.now() }));
+        const online = Array.from({ length: onlineCount }, (_, index) => plainMachine({
+            id: `machine-${index + 1}`, activeAt: Date.now(),
+            metadata: { ...plainMachine().metadata!, displayName: `Desk ${index + 1}` },
+        }));
         const offline = plainMachine({ id: 'machine-offline', active: false, activeAt: 1,
             metadata: { ...plainMachine().metadata!, displayName: 'Studio' } });
         await publishMachineInventoryForTest(runtime.accountScope!, [...online, offline]);
@@ -390,20 +399,24 @@ describe('Companion glance consumed owners', () => {
             }
             return Promise.resolve(method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
                 ? { protocolVersion: 1, snapshot: declaration(machineId) }
-                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt, refreshState: 'idle', entries: [], diagnostics: [] } });
+                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt, refreshState: 'idle', entries: [webListener(machineId, generatedAt)], diagnostics: [] } });
         });
         const screen = await renderScreen(homeServicesFixture());
         await flushHookEffects({ cycles: 8 });
         const views = screen.findAllByType(LocalServicesGlanceView);
         expect(views).toHaveLength(1);
         expect(views[0]!.props.state).toMatchObject({ kind: 'ready', scope: 'app', runningCount: onlineCount,
-            rows: online.flatMap(machine => [{ title: 'web', machineId: machine.id }, { title: 'Declared web', machineId: machine.id }]),
-            degraded: [{ kind: 'offline', machineId: offline.id, machineName: 'Studio' }] });
+            rows: online.flatMap(machine => [
+                { title: 'web', machineId: machine.id, machineName: machine.metadata!.displayName },
+                { title: 'Declared web', machineId: machine.id, machineName: machine.metadata!.displayName },
+            ]),
+            degraded: [{ kind: 'machineOutage', machineId: offline.id, outage: { kind: 'offline' } }] });
         expect(new Set(views[0]!.props.state.rows.map((row: { id: string }) => row.id)).size).toBe(onlineCount * 2);
         expect(screen.getTextContent()).toContain('Declared web');
         const launcherReads = () => boundary.rpc.mock.calls.map(([request]) => request)
             .filter(request => request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT);
         expect(launcherReads()).toHaveLength(onlineCount);
+        expect(launcherWatches.size).toBe(onlineCount);
         expect(launcherReads()[0]).toMatchObject({ machineId: 'machine-1', payload: { machineId: 'machine-1', scope: 'machine' } });
         expect(launcherReads()[0].payload).not.toHaveProperty('sessionId');
         expect(launcherReads()[0].payload).not.toHaveProperty('workspaceRoot');
@@ -428,19 +441,40 @@ describe('Companion glance consumed owners', () => {
         expect(launcherReads()).toHaveLength(onlineCount * 2);
     });
 
+    it.each([1, 4])('Home Services opens only two inventory RPCs per empty online Machine (%i)', async onlineCount => {
+        const online = Array.from({ length: onlineCount }, (_, index) => plainMachine({ id: `machine-${index + 1}`, activeAt: Date.now() }));
+        await publishMachineInventoryForTest(runtime.accountScope!, online);
+        boundary.rpc.mockImplementation(({ method, machineId }: { method: string; machineId: string }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
+            return Promise.resolve(method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
+                ? { protocolVersion: 1, snapshot: { v: 1, machineId, updatedAt: 1234, targets: [] } }
+                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1234, refreshState: 'idle', entries: [], diagnostics: [] } });
+        });
+        const screen = await renderScreen(homeServicesFixture());
+        await vi.waitFor(() => expect(screen.findByType(LocalServicesGlanceView).props.state).toMatchObject({
+            kind: 'ready', listedMachineCount: onlineCount, rows: [], runningCount: 0,
+        }));
+        const methods = new Set<string>([RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
+            RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH, RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT]);
+        for (const machine of online) {
+            expect(boundary.rpc.mock.calls.map(([request]) => request)
+                .filter(request => request.machineId === machine.id && methods.has(request.method) && request.payload?.observationOnly !== true)
+                .map(request => request.method)).toEqual([
+                RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
+                RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
+            ]);
+        }
+        await screen.unmount();
+    });
+
     it.each(['idle', 'error'] as const)('Home Services distinguishes a pending scan from settled %s and preserves its typed reason', async refreshState => {
         observeMachinePresenceForTest({ serverId: runtime.serverId, accountId: 'account-a' }, ['machine-1']);
         const read = createDeferred<void>();
         boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
             await read.promise;
-            return method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
-                ? { protocolVersion: 1, snapshot: LocalServiceLauncherSnapshotV1Schema.parse({ v: 1, machineId: 'machine-1', updatedAt: 1234,
-                    targets: refreshState === 'error' ? [{ id: 'declared', machineId: 'machine-1', source: 'managed_service', title: 'Declared web',
-                        declaration: { workspaceRefId: 'checkout-1', selection: { kind: 'manifest', name: 'web' } },
-                        confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] }] : [] }) }
-                : { protocolVersion: 1, snapshot: { v: 1, machineId: 'machine-1', generatedAt: 1234, refreshState, entries: [],
-                    diagnostics: refreshState === 'error' ? [{ code: 'local_services_inventory_scan_failed', severity: 'error' }] : [] } };
+            return { protocolVersion: 1, snapshot: { v: 1, machineId: 'machine-1', generatedAt: 1234, refreshState, entries: [],
+                diagnostics: refreshState === 'error' ? [{ code: 'local_services_inventory_scan_failed', severity: 'error' }] : [] } };
         });
         const screen = await renderScreen(homeServicesFixture());
         await flushHookEffects({ cycles: 4 });
@@ -449,7 +483,7 @@ describe('Companion glance consumed owners', () => {
         await act(async () => { read.resolve(); });
         await flushHookEffects({ cycles: 6 });
         expect(state()).toMatchObject({ kind: 'ready', scope: 'app', runningCount: 0,
-            rows: refreshState === 'error' ? [{ title: 'Declared web' }] : [],
+            rows: [],
             degraded: refreshState === 'error' ? [{ kind: 'unavailable', machineId: 'machine-1', reasonCode: 'local_services_inventory_scan_failed' }] : [] });
     });
 
@@ -472,7 +506,7 @@ describe('Companion glance consumed owners', () => {
         const alias = [profile.id, profile.serverIdentityId].find((id): id is string => Boolean(id) && id !== canonical);
         expect(alias).toBeDefined();
         boundary.rpc.mockImplementation(({ method }: { method: string }) => method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH
-            ? new Promise(() => {}) : Promise.resolve(successfulRead(method, [serviceTarget])));
+            ? new Promise(() => {}) : Promise.resolve(successfulRead(method, [serviceTarget], 'session-a', [webListener('machine-1', 1234)])));
         const existing = await renderHook(() => useLocalServiceLiveFeeds({ machineId: 'machine-1', serverId: canonical, scope: 'machine' }),
             { wrapper: runtime.Wrapper });
         await flushHookEffects({ cycles: 8 });

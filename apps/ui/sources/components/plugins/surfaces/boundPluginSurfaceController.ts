@@ -93,6 +93,7 @@ import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { PluginMachineExecutionOriginStateV1, PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRefusal, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import type { HomeMachineAvailability, HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -241,10 +242,9 @@ export type BoundPluginSurfaceFacts = Readonly<{
     machineId?: string | null;
     /** Presentation-only label from the existing machine display projection. */
     machineDisplayName?: string | null;
-    /** Whether this Home has any machine at all, so "none can run it" is not worded as "add a machine". */
-    homeHasMachines?: boolean;
-    /** False when this Home's machines are all known offline, so that is the cause named, not a missing install. */
-    homeHasOnlineMachine?: boolean;
+    /** Machine/Your Home reachability owner, for presentation only. */
+    homeMachineAvailability?: HomeMachineAvailability;
+    homeMachineOutage?: HomeMachineOutage | null;
     /** The plugin's display name, for sentences that name it. */
     pluginDisplayName?: string | null;
     /** Presentation consumes Administration's decision; absence of a pin is not a decision. */
@@ -1724,6 +1724,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (input.facts.daemonConnectionFailure) {
             return { sentence: resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: input.facts.daemonConnectionFailure.reasonCode }).body };
         }
+        const { daemonReachable, homeMachineAvailability, homeMachineOutage } = readActionInputFacts();
         // The plugin is installed somewhere but Administration refused it: say why, never "install it".
         const refusal = input.facts.executionOriginRefusal;
         const refusedPlugin = input.facts.pluginDisplayName?.trim();
@@ -1731,24 +1732,26 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             const machine = refusal.machineDisplayName === undefined ? undefined
                 : refusal.machineDisplayName?.trim() || input.facts.machineDisplayName?.trim() || t('machine.thisMachineInSentence');
             const explained = describePluginExecutionOriginRefusal({ reasons: refusal.reasons, plugin: refusedPlugin, machine,
-                machineShared: refusal.machineShared });
+                machineShared: refusal.machineShared, machineUnavailableSentence: homeMachineOutage?.sentence });
             if (explained) return explained.manage
                 ? { sentence: explained.sentence, managePluginId: input.facts.pluginId }
                 : { sentence: explained.sentence };
         }
         // A reachable daemon can still refuse declaration admission. Its
         // transport is not the cause of that refusal.
-        if (readActionInputFacts().daemonReachable === true) return undefined;
+        if (daemonReachable === true) return undefined;
+        if (homeMachineOutage) return { sentence: homeMachineOutage.sentence };
         const machineId = machineBindingFacts.machineId?.trim();
         if (!machineId) {
             const kind = input.facts.executionOriginSelectionKind;
             if (kind === 'selectionRequired' || kind === 'conflict') return { sentence: t('settingsPlugins.targetSelection.selectionRequired') };
             // Machines exist but none runs this plugin: name that and lead to the plugin, not to adding a machine.
             const plugin = input.facts.pluginDisplayName?.trim();
-            if (kind === 'unavailable' && input.facts.homeHasMachines === true && plugin) {
-                if (input.facts.homeHasOnlineMachine === false) return { sentence: t('settingsPlugins.surfaces.noMachineOnline', { plugin }) };
+            if (kind === 'unavailable' && homeMachineAvailability?.kind === 'present' && plugin) {
                 return { sentence: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin }), managePluginId: input.facts.pluginId };
             }
+            if (homeMachineAvailability?.kind === 'loading') return undefined;
+            if (homeMachineAvailability?.kind === 'unavailable') return { sentence: t('common.unavailable') };
             // No Machine can run it at all: say what to do, and lead to doing it, not "this machine" cannot.
             if (kind === 'unavailable') return { sentence: t('settingsPlugins.targetSelection.noMachine'), addMachine: true };
         }
@@ -2286,8 +2289,8 @@ export function useBoundPluginSurfaceController(input: Readonly<{
     const currentAccountLifetime = facts.accountLifetime;
     // No Machine can run this mount and it is not connecting: nothing it asks will answer, so a glance that asks
     // nothing still has its frame say what to do (add a machine, or open the plugin), as a refused call would.
-    const machineSettledUnavailable = facts.executionOriginSelectionKind === 'unavailable' && !connectionPending
-        && !facts.daemonInteractionEnabled;
+    const machineSettledUnavailable = (facts.executionOriginSelectionKind === 'unavailable' || Boolean(facts.homeMachineOutage))
+        && !connectionPending && !facts.daemonInteractionEnabled;
     // It leaves when that stops holding (connecting again, or the mount can interact): the frame re-reads the wording
     // only on store changes, never on this mount's own facts.
     React.useEffect(() => {
@@ -2295,7 +2298,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         if (!machineSettledUnavailable || !describe) return;
         lendMachineNoticeRef.current?.(describe);
         return () => lendMachineNoticeRef.current?.(null);
-    }, [controller, machineSettledUnavailable]);
+    }, [controller, facts.homeMachineAvailability, facts.homeMachineOutage, machineSettledUnavailable]);
     React.useLayoutEffect(() => {
         let compositionUnsubscribe: (() => void) | null = null;
         const syncCompositionObserver = (

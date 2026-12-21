@@ -10416,7 +10416,7 @@ type HomeWidgetTranslation = Shared_homeWidgetTranslations.HomeWidgetTranslation
 const homeWidgetTranslations = { fr: {
         open: ({ destination }) => `Ouvrir ${destination}`,
         refreshFailed: 'Actualisation impossible',
-        latestRunsTitle: 'Dernières exécutions',
+        latestRunsTitle: 'Workflows',
         latestRunsLoading: 'Chargement des dernières exécutions',
         latestRunsEmptyTitle: 'Aucune exécution pour l’instant',
         latestRunsEmptyReason: 'Chaque exécution d’un workflow s’affiche ici, avec son résultat.',
@@ -10429,6 +10429,10 @@ const homeWidgetTranslations = { fr: {
         yourHomeWorking: ({ count }) => `${count} en cours`,
         yourHomeWorkingOn: ({ machines }) => `en cours sur ${machines} ${machines === 1 ? 'machine' : 'machines'}`,
         yourHomeOnlineOf: ({ total }) => `sur ${total} en ligne`,
+        latestRunsSummaryOf: ({ succeeded, total }) => `${succeeded} sur ${total}`,
+        latestRunsWentWell: ({ period, total }) => (period === 'today' ? (total === 1 ? 'exécution réussie aujourd’hui' : 'exécutions réussies aujourd’hui') : (total === 1 ? 'exécution récente réussie' : 'exécutions récentes réussies')),
+        latestRunsLongest: ({ duration }) => `La plus longue a pris ${duration}.`,
+        latestRunsNow: 'Maintenant',
         yourHomeOffline: ({ lastSeen }) => `Hors ligne · vue ${lastSeen}`,
         yourHomeEmptyTitle: 'Pas encore de machines',
         yourHomeEmptyBody: 'Les machines tournent autour de ton Home dès qu’elles la rejoignent.',
@@ -22040,6 +22044,9 @@ const widgetGlanceTranslations = { fr: {
         moreFiles: ({ count }) => (count === 1 ? '1 autre fichier' : `${count} autres fichiers`),
         runningCount: ({ count }) => `${count} en cours`,
         openInBrowser: ({ name }) => `Ouvrir ${name} dans le navigateur`,
+        runningOn: ({ machine }) => `en cours sur ${machine}`,
+        runningOnMachines: ({ count }) => `en cours sur ${count} machines`,
+        pressOneToOpen: 'Appuyez sur l’un d’eux pour l’ouvrir.',
         paneLinkA11y: ({ pane }) => `${pane}. S’ouvre à côté de la conversation`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "fr">;
 

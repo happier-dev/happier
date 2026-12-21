@@ -27,6 +27,8 @@ import { InboxSummaryProvider, useSharedInboxSummary } from '@/hooks/inbox/useIn
 import { useInboxFriendRequests } from '@/hooks/inbox/useInboxFriendRequests';
 import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { useMachineFleetModel } from '@/components/machines/widgets/MachineFleetWidget';
+import { useYourHomeModel } from '@/components/hub/yourHome/useYourHomeModel';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -205,6 +207,24 @@ describe('launch Account inventories', () => {
     it('reads the Machines roster alone at boot for a destination that draws it', async () => {
         const launch = await coldLaunch(<MachineFleet />);
         await launch.onlyRead('machines');
+    });
+
+    it('opens the stopped Machine on a cold Home that has no other roster reader', async () => {
+        function YourHome() {
+            const { machines } = useYourHomeModel();
+            return <div data-testid="your-home-machines">
+                {machines.map(machine => <span key={machine.id}>{machine.name}{machine.online === false ? ' · offline' : ''}</span>)}
+            </div>;
+        }
+        const machine = createMachineFixture({ id: 'studio', active: false, presenceProtocolVersion: 1,
+            metadata: createMachineMetadataFixture({ displayName: 'Studio Mac' }) });
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+        const launch = await coldLaunch(<YourHome />, async url => new URL(url).pathname === '/v1/machines'
+            ? Response.json([row]) : undefined);
+        await launch.bootReachedInventories();
+        expect(readInventoryReads(launch.counts).machines).toBe(1);
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="your-home-machines"]')?.textContent)
+            .toBe('Studio Mac · offline'));
     });
 
     it('reads the rail Inbox badge sources at once for a surface that presents the Inbox summary', async () => {

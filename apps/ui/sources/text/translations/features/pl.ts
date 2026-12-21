@@ -10410,7 +10410,7 @@ type HomeWidgetTranslation = Shared_homeWidgetTranslations.HomeWidgetTranslation
 const homeWidgetTranslations = { pl: {
         open: ({ destination }) => `Otwórz: ${destination}`,
         refreshFailed: 'Nie udało się odświeżyć',
-        latestRunsTitle: 'Ostatnie uruchomienia',
+        latestRunsTitle: 'Workflow',
         latestRunsLoading: 'Wczytywanie ostatnich uruchomień',
         latestRunsEmptyTitle: 'Brak uruchomień',
         latestRunsEmptyReason: 'Każde uruchomienie workflow pojawi się tutaj, z jego wynikiem.',
@@ -10423,6 +10423,10 @@ const homeWidgetTranslations = { pl: {
         yourHomeWorking: ({ count }) => `${count} w toku`,
         yourHomeWorkingOn: ({ machines }) => `w toku na ${machines} ${machines === 1 ? 'maszynie' : 'maszynach'}`,
         yourHomeOnlineOf: ({ total }) => `z ${total} online`,
+        latestRunsSummaryOf: ({ succeeded, total }) => `${succeeded} z ${total}`,
+        latestRunsWentWell: ({ period }) => (period === 'today' ? 'uruchomień udało się dziś' : 'ostatnich uruchomień udało się'),
+        latestRunsLongest: ({ duration }) => `Najdłuższe trwało ${duration}.`,
+        latestRunsNow: 'Teraz',
         yourHomeOffline: ({ lastSeen }) => `Offline · ostatnio widziana ${lastSeen}`,
         yourHomeEmptyTitle: 'Brak maszyn',
         yourHomeEmptyBody: 'Maszyny krążą wokół Twojego Home, gdy dołączą.',
@@ -21992,6 +21996,9 @@ const widgetGlanceTranslations = { pl: {
         moreFiles: ({ count }) => `jeszcze ${count} plików`,
         runningCount: ({ count }) => `działa: ${count}`,
         openInBrowser: ({ name }) => `Otwórz ${name} w przeglądarce`,
+        runningOn: ({ machine }) => `działa na ${machine}`,
+        runningOnMachines: ({ count }) => `działa na ${count} maszynach`,
+        pressOneToOpen: 'Naciśnij jedną, aby ją otworzyć.',
         paneLinkA11y: ({ pane }) => `${pane}. Otwiera się obok czatu`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "pl">;
 

@@ -10277,7 +10277,7 @@ type HomeWidgetTranslation = Shared_homeWidgetTranslations.HomeWidgetTranslation
 const homeWidgetTranslations = { 'zh-Hans': {
         open: ({ destination }) => `打开${destination}`,
         refreshFailed: '无法刷新',
-        latestRunsTitle: '最近运行',
+        latestRunsTitle: '工作流',
         latestRunsLoading: '正在加载最近运行',
         latestRunsEmptyTitle: '还没有运行记录',
         latestRunsEmptyReason: '每次工作流运行及其结果都会显示在这里。',
@@ -10290,6 +10290,10 @@ const homeWidgetTranslations = { 'zh-Hans': {
         yourHomeWorking: ({ count }) => `${count} 个进行中`,
         yourHomeWorkingOn: ({ machines }) => `个进行中，分布在 ${machines} 台机器`,
         yourHomeOnlineOf: ({ total }) => `台在线（共 ${total} 台）`,
+        latestRunsSummaryOf: ({ succeeded, total }) => `${succeeded}/${total}`,
+        latestRunsWentWell: ({ period }) => (period === 'today' ? '今天运行成功' : '最近运行成功'),
+        latestRunsLongest: ({ duration }) => `最长用时 ${duration}。`,
+        latestRunsNow: '现在',
         yourHomeOffline: ({ lastSeen }) => `离线 · 最后在线 ${lastSeen}`,
         yourHomeEmptyTitle: '还没有机器',
         yourHomeEmptyBody: '机器加入后会环绕你的 Home。',
@@ -21840,6 +21844,9 @@ const widgetGlanceTranslations = { 'zh-Hans': {
         moreFiles: ({ count }) => `还有 ${count} 个文件`,
         runningCount: ({ count }) => `${count} 个运行中`,
         openInBrowser: ({ name }) => `在浏览器中打开 ${name}`,
+        runningOn: ({ machine }) => `个正在 ${machine} 上运行`,
+        runningOnMachines: ({ count }) => `个正在 ${count} 台机器上运行`,
+        pressOneToOpen: '点按一个即可打开。',
         paneLinkA11y: ({ pane }) => `${pane}。在聊天旁打开`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "zh-Hans">;
 

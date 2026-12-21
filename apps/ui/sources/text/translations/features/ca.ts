@@ -10381,7 +10381,7 @@ type HomeWidgetTranslation = Shared_homeWidgetTranslations.HomeWidgetTranslation
 const homeWidgetTranslations = { ca: {
         open: ({ destination }) => `Obre ${destination}`,
         refreshFailed: 'No s’ha pogut actualitzar',
-        latestRunsTitle: 'Darreres execucions',
+        latestRunsTitle: 'Fluxos',
         latestRunsLoading: 'S’estan carregant les darreres execucions',
         latestRunsEmptyTitle: 'Encara no hi ha execucions',
         latestRunsEmptyReason: 'Cada execució d’un workflow apareix aquí, amb com ha anat.',
@@ -10394,6 +10394,10 @@ const homeWidgetTranslations = { ca: {
         yourHomeWorking: ({ count }) => `${count} treballant`,
         yourHomeWorkingOn: ({ machines }) => `treballant en ${machines} ${machines === 1 ? 'màquina' : 'màquines'}`,
         yourHomeOnlineOf: ({ total }) => `de ${total} en línia`,
+        latestRunsSummaryOf: ({ succeeded, total }) => `${succeeded} de ${total}`,
+        latestRunsWentWell: ({ period, total }) => (period === 'today' ? (total === 1 ? 'execució ha anat bé avui' : 'execucions han anat bé avui') : (total === 1 ? 'execució recent ha anat bé' : 'execucions recents han anat bé')),
+        latestRunsLongest: ({ duration }) => `La més llarga ha durat ${duration}.`,
+        latestRunsNow: 'Ara',
         yourHomeOffline: ({ lastSeen }) => `Fora de línia · vista ${lastSeen}`,
         yourHomeEmptyTitle: 'Encara no hi ha màquines',
         yourHomeEmptyBody: 'Les màquines orbiten la teva Home quan s’hi uneixen.',
@@ -21978,6 +21982,9 @@ const widgetGlanceTranslations = { ca: {
         moreFiles: ({ count }) => (count === 1 ? '1 fitxer més' : `${count} fitxers més`),
         runningCount: ({ count }) => `${count} en execució`,
         openInBrowser: ({ name }) => `Obre ${name} al navegador`,
+        runningOn: ({ machine }) => `en marxa a ${machine}`,
+        runningOnMachines: ({ count }) => `en marxa a ${count} màquines`,
+        pressOneToOpen: 'Prem-ne un per obrir-lo.',
         paneLinkA11y: ({ pane }) => `${pane}. S’obre al costat del xat`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "ca">;
 

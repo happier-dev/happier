@@ -709,12 +709,10 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     machine: string | undefined;
     /** Someone else's Machine: only its owner can confirm an encryption change there. */
     machineShared?: boolean;
+    machineUnavailableSentence?: string;
 }>): Readonly<{ sentence: string; manage: boolean }> | null {
     const reasons = params.reasons.filter((reason): reason is PluginMachineOriginRejectionReasonV1 => reason !== 'no_materialization' && reason !== 'missing');
     if (reasons.length === 0) return null;
-    if (params.machine === undefined) {
-        return { sentence: t('settingsPlugins.surfaces.pluginNotReadyAnywhere', { plugin: params.plugin }), manage: true };
-    }
     const groupOf = (reason: PluginMachineOriginRejectionReasonV1) => {
         switch (reason) {
             case 'activation_refused':
@@ -730,6 +728,12 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     };
     // Mixed causes have no single next step: lead to the plugin's page, where each Machine's state is shown.
     const groups = new Set(reasons.map(groupOf));
+    if (groups.size === 1 && groups.has('unreachable') && params.machineUnavailableSentence) {
+        return { sentence: params.machineUnavailableSentence, manage: false };
+    }
+    if (params.machine === undefined) {
+        return { sentence: t('settingsPlugins.surfaces.pluginNotReadyAnywhere', { plugin: params.plugin }), manage: true };
+    }
     const values = { plugin: params.plugin, machine: params.machine };
     if (groups.size === 1 && groups.has('encryption')) {
         return { sentence: params.machineShared ? t('machineDetailPage.recovery.enrollmentMember')

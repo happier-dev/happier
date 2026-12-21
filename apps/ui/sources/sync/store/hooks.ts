@@ -253,8 +253,7 @@ import { areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
 import { readManagedControllerCandidateIds } from './domains/machines/machineInventory';
 import { machineInventoryPresentation, type MachineInventoryPresentationPurpose } from './machineInventoryPresentation';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { isMachineVisibleForSelection, isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { SessionsDomainSlice, StorageState } from './types';
 import { retainDeep } from '../domains/state/structuralSharing';
 import { createFriendRequestCountSelector } from './friendRequestCount';
@@ -3246,26 +3245,6 @@ export function useAllMachines(select?: (machines: Machine[]) => unknown) {
     [store],
   );
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-/** Whether this Home has any machine at all, online or offline; a boolean, so presence churn stays quiet. */
-export function useHomeHasMachines(): boolean {
-  const scope = useActiveServerAccountScope();
-  return useStorage(
-    (state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
-      .some(isMachineVisibleForLaunchSelection),
-    MACHINE_INVENTORY_SCOPE,
-  );
-}
-
-/** Whether a visible machine of this Home may be online; an unanswered presence is not offline. */
-export function useHomeHasOnlineMachine(): boolean {
-  const scope = useActiveServerAccountScope();
-  return useStorage(
-    (state) => resolveVisibleMachinesForActiveServerFromState(state, { serverId: scope?.serverId })
-      .some((machine) => isMachineVisibleForLaunchSelection(machine) && isMachineOnline(machine) !== false),
-    MACHINE_INVENTORY_SCOPE,
-  );
 }
 
 /** Park presentation-only inventory while retaining the draft's selection.

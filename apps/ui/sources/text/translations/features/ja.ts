@@ -10337,7 +10337,7 @@ type HomeWidgetTranslation = Shared_homeWidgetTranslations.HomeWidgetTranslation
 const homeWidgetTranslations = { ja: {
         open: ({ destination }) => `${destination}を開く`,
         refreshFailed: '更新できませんでした',
-        latestRunsTitle: '最近の実行',
+        latestRunsTitle: 'ワークフロー',
         latestRunsLoading: '最近の実行を読み込んでいます',
         latestRunsEmptyTitle: 'まだ実行はありません',
         latestRunsEmptyReason: 'ワークフローを実行するたびに、その結果がここに表示されます。',
@@ -10350,6 +10350,10 @@ const homeWidgetTranslations = { ja: {
         yourHomeWorking: ({ count }) => `${count} 件作業中`,
         yourHomeWorkingOn: ({ machines }) => `件作業中（${machines} 台）`,
         yourHomeOnlineOf: ({ total }) => `台オンライン（全 ${total} 台）`,
+        latestRunsSummaryOf: ({ succeeded, total }) => `${total} 件中 ${succeeded} 件`,
+        latestRunsWentWell: ({ period }) => (period === 'today' ? '今日成功' : '最近の実行が成功'),
+        latestRunsLongest: ({ duration }) => `最長は ${duration}。`,
+        latestRunsNow: '現在',
         yourHomeOffline: ({ lastSeen }) => `オフライン · 最終確認 ${lastSeen}`,
         yourHomeEmptyTitle: 'マシンはまだありません',
         yourHomeEmptyBody: 'マシンが参加すると Home の周りを回ります。',
@@ -21900,6 +21904,9 @@ const widgetGlanceTranslations = { ja: {
         moreFiles: ({ count }) => `ほか ${count} ファイル`,
         runningCount: ({ count }) => `${count} 件実行中`,
         openInBrowser: ({ name }) => `${name} をブラウザーで開く`,
+        runningOn: ({ machine }) => `件が ${machine} で実行中`,
+        runningOnMachines: ({ count }) => `件が ${count} 台のマシンで実行中`,
+        pressOneToOpen: '押すと開きます。',
         paneLinkA11y: ({ pane }) => `${pane}。チャットの横に開きます`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "ja">;
 

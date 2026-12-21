@@ -165,6 +165,53 @@ function inventoryRow(id: string, port: number): LocalServiceInventoryRow {
 }
 
 describe('Sized local services', () => {
+    it('fits a Home preview and opens the first omitted machine’s Services list', async () => {
+        const onOpenList = vi.fn();
+        const rows = Array.from({ length: 40 }, (_, index) => ({ id: `row-${index}`, title: `Service ${index}`,
+            machineId: `machine-${index}`, machineName: `Machine ${index}`, status: 'running' as const,
+            detail: '', running: true, openTarget: null }));
+        const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'tall', bodyAllowance: 220,
+            footprint: { columns: 2, columnSpan: 1, rowSpan: 4, width: 'half', height: 'tall' } }}>
+            <LocalServicesGlanceView testID="fit-services" frameStyle="plain" presentation="body" machineName={null}
+                state={{ kind: 'ready', scope: 'app', rows, degraded: [], runningCount: rows.length, listedMachineCount: rows.length }}
+                onOpenList={onOpenList} />
+        </WidgetPresentationProvider>);
+        expect(screen.findByTestId('fit-services.row.row-3')).not.toBeNull();
+        expect(screen.findByTestId('fit-services.row.row-4')).toBeNull();
+        await screen.pressByTestIdAsync('fit-services.more');
+        expect(onOpenList).toHaveBeenCalledWith('machine-4');
+        await screen.unmount();
+    });
+
+    it('leads a Home card with how many services run and on which machine, over one mast per running service that opens it', async () => {
+        const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+        const open = vi.fn();
+        const target = launchTarget({});
+        const on = { machineId: 'studio', machineName: 'Studio Mac' };
+        const rows = [
+            { id: 'shop', title: 'Storefront', detail: ':5173', running: true, openTarget: target, status: 'running' as const, ...on },
+            { id: 'billing', title: 'Billing API', detail: ':8080', running: true, openTarget: null, status: 'running' as const, ...on },
+            { id: 'docs', title: 'docs', detail: 'storybook', running: false, openTarget: null, status: 'stopped' as const, ...on },
+        ];
+        const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'small', bodyAllowance: 96,
+            geometry: { width: 470, height: 144 }, footprint: { columns: 2, columnSpan: 1, rowSpan: 1, width: 'half', height: 'compact' } }}>
+            <LocalServicesGlanceView testID="home-services" frameStyle="plain" presentation="body" machineName={null}
+                state={{ kind: 'ready', scope: 'app', rows, degraded: [], runningCount: 2, listedMachineCount: 1 }} onOpen={open} />
+        </WidgetPresentationProvider>);
+        expect(screen.findAllByType(WidgetSummary)[0]?.props).toMatchObject({ figure: '2', unit: 'widgetGlances.runningOn(machine=Studio Mac)',
+            sentence: 'widgetGlances.pressOneToOpen' });
+        // The masts measure their own width; what each stands for and opens is the composition's.
+        const { ListeningMasts } = await import('@happier-dev/plugin-ui/presentation');
+        const masts = screen.findAllByType(ListeningMasts)[0]?.props.masts ?? [];
+        expect(masts.map((mast: { key: string; detail?: string | null }) => [mast.key, mast.detail]))
+            .toEqual([['shop', ':5173'], ['billing', ':8080']]);
+        expect(screen.findByTestId('home-services.row.shop')).toBeNull();
+        masts[0]?.onPress?.();
+        expect(open).toHaveBeenCalledWith(target);
+        expect(masts[1]?.onPress).toBeUndefined();
+        await screen.unmount();
+    });
+
     it('compacts status into a spoken service row and restores richer status lines without losing facts or Open', async () => {
         const open = vi.fn();
         const target = launchTarget({});
@@ -310,21 +357,23 @@ describe('Local services glance', () => {
         expect(empty.findByTestId('services.empty')).toBeTruthy();
         expect(empty.getTextContent()).toContain('widgetGlances.appEmptyReason');
         expect(empty.getTextContent()).not.toContain('widgetGlances.nothingRunning');
+        const outage = { kind: 'machineOutage' as const, machineId: 'm1',
+            outage: { kind: 'offline' as const, sentence: 'leeroy-mbp is offline.' } };
         // An offline machine replaces the promise with the reason, said once.
         const offline = await renderScreen(<LocalServicesGlanceView testID="offline" frameStyle="plain" machineName={null}
-            state={app([{ kind: 'offline', machineId: 'm1', machineName: 'leeroy-mbp' }])} />);
+            state={app([outage])} />);
         await flushHookEffects({ cycles: 2 });
         expect(offline.getTextContent()).not.toContain('widgetGlances.appEmptyReason');
         // With no machine listed, the title says what is known, never "Nothing running", and the reason only why.
         expect(offline.getTextContent()).toContain('widgetGlances.appUnlistedTitle');
-        expect(offline.getTextContent()).toContain('widgetGlances.appUnlistedOffline');
+        expect(offline.getTextContent()).toContain(outage.outage.sentence);
         expect(offline.getTextContent()).not.toContain('widgetGlances.appEmptyTitle');
         // Another machine answered with nothing running: that stays the title, the missing one its reason.
         const partial = await renderScreen(<LocalServicesGlanceView testID="partial" frameStyle="plain" machineName={null}
-            state={app([{ kind: 'offline', machineId: 'm1', machineName: 'leeroy-mbp' }], 1)} />);
+            state={app([outage], 1)} />);
         await flushHookEffects({ cycles: 2 });
         expect(partial.getTextContent()).toContain('widgetGlances.appEmptyTitle');
-        expect(partial.getTextContent()).toContain('widgetGlances.machineOffline');
+        expect(partial.getTextContent()).toContain(outage.outage.sentence);
         expect(partial.getTextContent()).not.toContain('widgetGlances.appUnlistedTitle');
     });
 

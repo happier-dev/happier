@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import type { MachinePublishedResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
   getWidgetSizeFootprintV1,
@@ -195,7 +196,7 @@ async function installVitalsRelayBoundary() {
   }));
 }
 
-async function installFleetWatchBoundary(sampledAt: number) {
+async function installFleetWatchBoundary(sampledAt: number, attention?: MachinePublishedResourceSummaryV1['attention']) {
   // Model an older daemon's transport. Its relay admission refuses the stream and the real
   // resource store falls back to watching samples with the incumbent RPC.
   const connection = await installVitalsRelayBoundary();
@@ -212,7 +213,7 @@ async function installFleetWatchBoundary(sampledAt: number) {
       signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
       return answer.promise;
     }
-    return { state: 'reporting', sample: sample(sampledAt), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+    return { state: 'reporting', sample: sample(sampledAt), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention };
   });
   return { restarts, watches, restore: () => connection.mockRestore() };
 }
@@ -969,7 +970,7 @@ describe('Vitals on an offline machine', () => {
       for (let turn = 0; turn < 8; turn++) await Promise.resolve();
     });
     // Live: the sentence about what the machine is doing is there, and the header says nothing.
-    expect(screen.getTextContent()).toContain('machineAttention.machine.idle');
+    expect(screen.getTextContent()).toContain('machines.widgets.body.vitals.summaryWorking');
     expect(screen.findByTestId('vitals.asOf')).toBeNull();
     // The machine drops offline while this app still holds its last reading.
     await act(async () => {
@@ -982,7 +983,7 @@ describe('Vitals on an offline machine', () => {
     expect(screen.findByTestId('vitals.offline')).toBeTruthy();
     expect(screen.findByTestId('vitals.asOf')).toBeTruthy();
     expect(screen.getTextContent()).not.toContain(
-      'machineAttention.machine.idle',
+      'machines.widgets.body.vitals.summaryWorking',
     );
   });
 });
@@ -1003,7 +1004,7 @@ describe('Vitals attention block', () => {
           swapping: true,
         },
       ],
-    },
+    } satisfies MachinePublishedResourceSummaryV1['attention'],
   };
   async function mountWithAttention(statedAbove: boolean) {
     const sampledAt = Date.now();
@@ -1016,12 +1017,7 @@ describe('Vitals attention block', () => {
         daemonState: { resources: attentionResources },
       }),
     );
-    boundary.rpc.mockResolvedValue({
-      state: 'reporting',
-      sample: sample(sampledAt),
-      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
-      attention: attentionResources.attention,
-    });
+    const { restore } = await installFleetWatchBoundary(sampledAt, attentionResources.attention);
     const statedKeys = new Set(statedAbove ? [JSON.stringify([HOME, 'm1'])] : []);
     const screen = await renderScreen(
       <MachineAttentionStatedAbove keys={statedKeys}>
@@ -1039,15 +1035,32 @@ describe('Vitals attention block', () => {
         </WidgetPresentationProvider>
       </MachineAttentionStatedAbove>,
     );
-    await act(async () => {
-      for (let turn = 0; turn < 8; turn++) await Promise.resolve();
-    });
-    return screen;
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('vitals.summary')).not.toBeNull());
+      return screen;
+    } finally { restore(); }
   }
 
   it('carries the full attention block and its one action on its own', async () => {
     const screen = await mountWithAttention(false);
     expect(screen.findByTestId('vitals.nextStep')).toBeTruthy();
+  });
+
+  it('leads with the resource that needs a look: its figure, what it is, and the reason in tone (Home widgets r5)', async () => {
+    const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+    const screen = await mountWithAttention(false);
+    const summary = screen.findAllByType(WidgetSummary)[0]?.props;
+    expect(summary).toMatchObject({ unit: expect.stringContaining('summaryMemoryFree'), tone: 'warning' });
+    expect(summary?.figure).toMatch(/\d/);
+    expect(summary?.sentence).toEqual(expect.any(String));
+  });
+
+  it('leads a calm machine with how many sessions work on it', async () => {
+    const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+    const screen = await mountWithAttention(true);
+    const summary = screen.findAllByType(WidgetSummary)[0]?.props;
+    expect(summary).toMatchObject({ figure: '0', unit: expect.stringContaining('summaryWorking') });
+    expect(summary?.tone).toBeUndefined();
   });
 
   it('steps back where the page above already names this machine: no repeated sentence, no second button', async () => {
@@ -1193,6 +1206,73 @@ describe('Machines widget presentation', () => {
       commitPreferredLanguage(locale);
       translate.mockRestore();
     }
+  });
+
+  it.each(['small', 'medium'] as const)('leads the %s fleet with how many machines are online, over its rows', async size => {
+    const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+    const { t } = await import('@/text');
+    const serverId = getActiveServerSnapshot().serverId;
+    const at = Date.now();
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'studio', active: true, activeAt: at }),
+      createMachineFixture({ id: 'build', active: true, activeAt: at }),
+      createMachineFixture({ id: 'cabin', active: false, activeAt: at - 86_400_000 }),
+    ]);
+    storage.getState().markMachineListSettled(serverId);
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+      <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findAllByType(WidgetSummary)[0]?.props).toMatchObject({
+        figure: t('machines.widgets.body.fleet.summaryOf', { online: 2, total: 3 }),
+        unit: t('machines.widgets.body.fleet.summaryUnit', { count: 3 }),
+      }));
+      expect(screen.findByTestId(size === 'small' ? 'fleet.strip.studio' : 'fleet.machine.studio')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('names Small’s machines in one strip, the one that needs a look first and offline last, folding what does not fit into "N more"', async () => {
+    const { router } = await import('expo-router');
+    const serverId = getActiveServerSnapshot().serverId;
+    const at = Date.now();
+    const named = (id: string, active: boolean, attention = false) => createMachineFixture({
+      id, active, activeAt: active ? at : at - 86_400_000, presenceProtocolVersion: 1, daemonStateVersion: 1,
+      metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
+      daemonState: attention ? { resources: { ...resources, attention: { level: 'needs_you', reasons: [{
+        key: 'memory', level: 'needs_you', since: at - 1000, metric: 'memory',
+        kind: 'memory_pressure', pressure: 'critical', swapping: true,
+      }] } } } : undefined,
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+      [named('studio', true), named('build', true, true), named('cabin', true), named('air', false)]);
+    storage.getState().markMachineListSettled(serverId);
+    const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+    const demand = vi.spyOn(machineResourceStore, 'demand');
+    const draw = (width: number) => <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')!,
+      geometry: { width, height: 120 } }}>
+      <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
+    </WidgetPresentationProvider>;
+    const screen = await renderScreen(draw(1000));
+    const strip = () => screen.findAll(node => typeof node.type === 'string'
+      && /^fleet\.strip\.[a-z]+$/.test(String(node.props.testID))).map(node => String(node.props.testID).split('.').at(-1));
+    try {
+      await vi.waitFor(() => expect(strip()).toEqual(['build', 'cabin', 'studio', 'air']));
+      // The offline machine is a ring, every present one a filled dot.
+      const hollow = (id: string) => screen.findAll(node => node.props.testID === `fleet.strip.${id}`)[0]
+        ?.findAll(node => typeof node.props.hollow === 'boolean')[0]?.props.hollow;
+      expect(hollow('air')).toBe(true);
+      expect(hollow('cabin')).toBe(false);
+      expect(screen.findByTestId('fleet.more')).toBeNull();
+      expect(screen.findByTestId('fleet.machine.build')).toBeNull();
+      expect(demand).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('fleet.strip.cabin');
+      expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('cabin'));
+      await screen.update(draw(320));
+      expect(strip()[0]).toBe('build');
+      expect(strip().length).toBeLessThan(4);
+      expect(screen.findByTestId('fleet.more')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('homeWidgets.yourHomeMore');
+    } finally { demand.mockRestore(); await screen.unmount(); }
   });
 
   it.each(['medium', 'large'] as const)('keeps local and remote Linux machine glyphs in the %s fleet', async size => {
@@ -1606,10 +1686,11 @@ describe('Machines widget presentation', () => {
       prepareUpdate.mockRestore(); prepareNames.mockRestore(); renderCard.mockRestore(); observe.mockRestore(); await screen.unmount(); vi.unstubAllGlobals(); restore(); }
   });
 
-  it('windows Large Fleet cards in the actual Home widget frame', async () => {
+  it('fits Large Fleet cards in the actual Home widget frame and opens overflow in Machines', async () => {
     const { HubWidgetSection } = await import('@/components/hub/HubWidgetSection');
     const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
     const { readWidgetDescriptor } = await import('@/components/widgets/widgetCatalog');
+    const { router } = await import('expo-router');
     const serverId = getActiveServerSnapshot().serverId;
     const at = Date.now();
     const rows = Array.from({ length: 400 }, (_, index) => {
@@ -1618,13 +1699,8 @@ describe('Machines widget presentation', () => {
         metadata: { ...createMachineFixture().metadata!, displayName: id, host: id } });
     });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, rows);
-    const { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } = await import('@/components/ui/lists/pageRowMetrics');
-    const { MACHINE_CARD_METRICS_HEIGHT_PX } = await import('@/components/machines/index/MachineCardBody');
-    const { CARD_GRID } = await import('@/components/ui/cardGrid/cardGridMetrics');
-    const lineHeight = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + MACHINE_CARD_METRICS_HEIGHT_PX + CARD_GRID.gapPx;
-    let offset = 0;
     const measure = (top: number, height: number) => ({
-      getBoundingClientRect: () => ({ left: 0, top: top - offset, width: 400, height }),
+      getBoundingClientRect: () => ({ left: 0, top, width: 400, height }),
     });
     const origin = measure(0, 400 * 260);
     const tracker = createNearViewportTracker({ initialViewportHeight: 420, quantum: 44,
@@ -1653,13 +1729,8 @@ describe('Machines widget presentation', () => {
         .map(node => node.props.testID));
       expect(mounted.size).toBeGreaterThan(0);
       expect(mounted.size).toBeLessThan(12);
-      await act(async () => {
-        offset = 399 * lineHeight;
-        tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset },
-          layoutMeasurement: { width: 400, height: 420 }, contentSize: { width: 400, height: 400 * 260 } } } as Parameters<typeof tracker.onScroll>[0]);
-      });
-      expect(screen.findByTestId(last)).not.toBeNull();
-      expect(screen.findByTestId(first)).toBeNull();
+      screen.pressByTestId('home-fleet.widget.more');
+      expect(router.push).toHaveBeenLastCalledWith('/settings/machines');
     } finally { await screen.unmount(); }
   });
 
@@ -1928,9 +1999,9 @@ describe('Machines widget presentation', () => {
       const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
         <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="rank-fleet" />
       </WidgetPresentationProvider>);
-      const outerRow = size === 'large' ? 'card' : 'row';
+      const outerRow = size === 'large' ? 'card-window' : size === 'small' ? 'strip' : 'row-window';
       const order = () => screen.findAll(node => typeof node.type === 'string'
-        && String(node.props.testID).startsWith(`rank-fleet.${outerRow}-window.rank-`))
+        && String(node.props.testID).startsWith(`rank-fleet.${outerRow}.rank-`))
         .slice(0, 2).map(node => String(node.props.testID).split('.').at(-1));
       const locale = getPreferredLanguage();
       const push = (row: typeof machines[number]) => storage.getState().applyMachines([row], false, {
@@ -1953,8 +2024,12 @@ describe('Machines widget presentation', () => {
             daemonState: { resources: { ...resources, attention: { level: 'calm', reasons: [] } } } }));
           expect(order()).toEqual(['rank-000', 'rank-002']);
           expect.soft(offlineVisits, 'offline visits after attention membership changes from 40 to 39').toBe(0);
-          expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.othersCalm');
-          expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.manyOffline');
+          // Small's strip folds the rest into "N more"; Wide says who is calm and who is offline.
+          if (size === 'small') expect(screen.findByTestId('rank-fleet.more')).not.toBeNull();
+          else {
+            expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.othersCalm');
+            expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.manyOffline');
+          }
         }
         if (size !== 'large') {
           const offline = machines[40]!;
@@ -1998,22 +2073,25 @@ describe('Machines widget presentation', () => {
       <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="sequence" />
     </WidgetPresentationProvider>);
     const order = () => screen.findAll(node => typeof node.type === 'string'
-      && String(node.props.testID).startsWith('sequence.row-window.sequence-')).map(node => String(node.props.testID).slice(-1));
+      && String(node.props.testID).startsWith(size === 'small' ? 'sequence.strip.sequence-' : 'sequence.row-window.sequence-'))
+      .map(node => String(node.props.testID).slice(-1));
     try {
-      expect(order()).toEqual(size === 'small' ? ['c'] : ['c', 'b', 'd', ...(size === 'tall' ? ['e'] : [])]);
+      // Small's strip names every machine it holds: the held preview, then offline last.
+      expect(order()).toEqual(size === 'small' ? ['c', 'b', 'd', 'e'] : ['c', 'b', 'd', ...(size === 'tall' ? ['e'] : [])]);
       await act(async () => {
         storage.getState().applyMachines([{ ...attention, daemonStateVersion: 2,
           daemonState: { resources: { ...resources, attention: { level: 'calm', reasons: [] } } } }, arrival], false, source);
       });
-      expect(order()).toEqual(size === 'small' ? ['c', 'b'] : ['c', 'b', 'd', 'a', ...(size === 'tall' ? ['e'] : [])]);
+      expect(order()).toEqual(size === 'small' ? ['c', 'b', 'a', 'd', 'e'] : ['c', 'b', 'd', 'a', ...(size === 'tall' ? ['e'] : [])]);
       await act(async () => storage.getState().applyMachineActivityUpdates([
         { id: unknown.id, active: true, activeAt: now + 1 }, { id: attention.id, active: false, activeAt: now + 1 },
       ], source));
-      expect(order()).toEqual(size === 'small' ? ['b', 'a'] : ['b', 'd', 'a', ...(size === 'tall' ? ['c', 'e'] : [])]);
+      expect(order()).toEqual(size === 'small' ? ['b', 'a', 'd', 'c', 'e'] : ['b', 'd', 'a', ...(size === 'tall' ? ['c', 'e'] : [])]);
     } finally { await screen.unmount(); }
   });
 
-  it.each(['small', 'medium', 'wide', 'large', 'full', 'tall'] as const)(
+  // Small names machines in a strip with no per-row work; its cost is the strip test's (no demand, at most eight names).
+  it.each(['medium', 'wide', 'large', 'full', 'tall'] as const)(
     'counts single-Machine work at 400 in %s Fleet',
     { timeout: 45_000 },
     async (size) => {
@@ -2023,7 +2101,7 @@ describe('Machines widget presentation', () => {
       const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
       const { createNearViewportTracker, createExactWidgetViewportTracker } = await import('@/components/widgets/nearViewport');
       const windowedRows = size === 'medium' || size === 'full' || size === 'tall';
-      const attentionCount = size === 'small' || size === 'wide' ? 40 : 2;
+      const attentionCount = size === 'wide' ? 40 : 2;
       const at = Date.now();
       const serverId = getActiveServerSnapshot().serverId;
       const scope = { serverId, accountId: 'owner' };
@@ -2198,18 +2276,15 @@ describe('Machines widget presentation', () => {
         } else {
           expect(mountedRows).toBeGreaterThan(0);
           expect(mountedRows).toBeLessThan(30);
-          if (size === 'small') expect(mountObservers).toBe(0);
-          else expect(mountObservers).toBeLessThan(30);
+          expect(mountObservers).toBeLessThan(30);
         }
         if (size !== 'large') {
           expect(results[0]!.elements).toBe(1);
           expect(results[0]!.siblings).toBe(0);
-          if (size !== 'small') {
-            expect(screen.findByTestId(`fleet.machine.${first}.need`)).not.toBeNull();
-            const { router } = await import('expo-router');
-            await screen.pressByTestIdAsync(`fleet.machine.${first}.action`);
-            expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
-          }
+          expect(screen.findByTestId(`fleet.machine.${first}.need`)).not.toBeNull();
+          const { router } = await import('expo-router');
+          await screen.pressByTestIdAsync(`fleet.machine.${first}.action`);
+          expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
         }
         if (size === 'medium' || size === 'large') {
           const [firstShell, secondShell] = [...heldShells.values()];
@@ -2346,7 +2421,7 @@ describe('Machines widget presentation', () => {
           expect(result.keys, result.event).toBeLessThanOrEqual(1 + result.observers);
           expect(result.named, result.event).toBeLessThanOrEqual(attentionCount * 2);
         }
-        if (size === 'small' || size === 'wide') {
+        if (size === 'wide') {
           // Use an interior row so this still exercises windowing independently of the Tab endpoints.
           const last = fleet[38]!.id;
           const shell = `fleet.machine.${last}`;
@@ -2357,7 +2432,7 @@ describe('Machines widget presentation', () => {
               { sourceServerId: serverId, sourceAccountId: 'owner' });
           });
           const group = screen.findHostByTestId('fleet.window.online');
-          expect(group.props['aria-rowcount']).toBe(39);
+          expect(group?.props['aria-rowcount']).toBe(39);
           expect(screen.findByTestId('fleet.rest')).not.toBeNull();
           await moveLast(at - 240_002);
           expect(screen.findByTestId(shell)).not.toBeNull();
@@ -2365,15 +2440,13 @@ describe('Machines widget presentation', () => {
             && /^fleet\.row-window\.sweep-/.test(String(node.props.testID)))[0]?.props.testID).toBe(`fleet.row-window.${last}`);
           await moveLast(at - 60_000 + 38);
           expect(screen.findByTestId(shell)).toBeNull();
-          await act(async () => { await scrollTo((size === 'small' ? 38 : 18) * rowHeight); });
+          await act(async () => { await scrollTo(18 * rowHeight); });
           expect(screen.findByTestId(shell)).not.toBeNull();
           const { router } = await import('expo-router');
           await screen.pressByTestIdAsync(shell);
           expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining(last));
-          if (size === 'wide') {
-            await screen.pressByTestIdAsync(`${shell}.action`);
-            expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
-          }
+          await screen.pressByTestIdAsync(`${shell}.action`);
+          expect(router.push).toHaveBeenLastCalledWith(expect.stringContaining('processes'));
         }
         if (windowedRows) {
           const { router } = await import('expo-router');
@@ -2450,21 +2523,46 @@ describe('Machines widget presentation', () => {
     const machines = Array.from({ length: count }, (_, index) => createMachineFixture({ id: `online-${index}`, active: true,
       activeAt: Date.now(), daemonStateVersion: 1, daemonState: { resources } }));
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
-    // Replies stay parked: the count is what the widget asks, not what it draws from answers.
-    boundary.rpc.mockImplementation(() => new Promise(() => {}));
-    const asked = () => new Set(boundary.rpc.mock.calls
-      .filter(([call]) => call.method.startsWith('machines.vitals') || call.method.startsWith('daemon.vitals'))
-      .map(([call]) => (call as { machineId?: string }).machineId));
-    // Small lists two compact rows without metrics; Wide lists two rows with them.
-    for (const [size, limit] of [['small', 0], ['wide', 2]] as const) {
-      boundary.rpc.mockClear();
-      const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
-        <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
-      </WidgetPresentationProvider>);
-      await act(async () => { for (let turn = 0; turn < 8; turn++) await Promise.resolve(); });
-      expect({ size, asked: asked().size }).toEqual({ size, asked: Math.min(limit, count) });
-      await screen.unmount();
-    }
+    const { watches, restore } = await installFleetWatchBoundary(Date.now());
+    // Small lists compact rows without meters. Wide asks only for the rows whose meters are visible.
+    try {
+      for (const size of ['small', 'wide'] as const) {
+        watches.clear();
+        const screen = await renderScreen(<WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
+          <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />
+        </WidgetPresentationProvider>);
+        try {
+          if (size === 'small') {
+            await flushHookEffects();
+            expect([...watches.keys()]).toEqual([]);
+          } else {
+            const visible = machines.filter(machine => screen.findByTestId(`fleet.machine.${machine.id}`)).map(machine => machine.id);
+            expect(visible).toHaveLength(2);
+            await vi.waitFor(() => expect(new Set(watches.keys())).toEqual(new Set(visible)));
+          }
+        } finally { await screen.unmount(); }
+      }
+    } finally { restore(); }
+  });
+
+  it.each([['tall', 40], ['large', 40], ['full', 12]] as const)('fits %s Fleet rows before starting meter demand for %i Machines', async (size, count) => {
+    const serverId = getActiveServerSnapshot().serverId;
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, Array.from({ length: count }, (_, index) =>
+      createMachineFixture({ id: `fit-${index}`, active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: { resources } })));
+    const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+    const demand = vi.spyOn(machineResourceStore, 'demand');
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size, bodyAllowance: 260,
+      footprint: getWidgetSizeFootprintV1('home', size)! }}>
+      <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fit-fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      expect(screen.findByTestId('fit-fleet.more')).not.toBeNull();
+      const presented = Array.from({ length: count }, (_, index) => `fit-${index}`).filter(id =>
+        screen.findByTestId(`fit-fleet.${size === 'large' ? 'card' : 'machine'}.${id}`));
+      expect(presented.length).toBeGreaterThan(0);
+      expect(presented.length).toBeLessThan(count);
+      expect(new Set(demand.mock.calls.map(([key]) => key.machineId))).toEqual(new Set(presented));
+    } finally { demand.mockRestore(); await screen.unmount(); }
   });
 
   it('says a fleet that is all offline as one line state, so the frame sizes the card to that line (owner 1111 B capture)', async () => {

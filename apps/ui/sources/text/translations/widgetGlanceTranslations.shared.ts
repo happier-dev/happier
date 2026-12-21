@@ -28,6 +28,10 @@ export type WidgetGlanceTranslation = Readonly<{
     moreFiles: (params: Readonly<{ count: number }>) => string;
     runningCount: (params: Readonly<{ count: number }>) => string;
     openInBrowser: (params: Readonly<{ name: string }>) => string;
+    /** The Local services card's unit beside its running count. */
+    runningOn: (params: Readonly<{ machine: string }>) => string;
+    runningOnMachines: (params: Readonly<{ count: number }>) => string;
+    pressOneToOpen: string;
     paneLinkA11y: (params: Readonly<{ pane: string }>) => string;
 }>;
 
@@ -60,5 +64,8 @@ export const widgetGlanceTranslationsEnglish = { en: {
         moreFiles: ({ count }) => (count === 1 ? '1 more file' : `${count} more files`),
         runningCount: ({ count }) => `${count} running`,
         openInBrowser: ({ name }) => `Open ${name} in the browser`,
+        runningOn: ({ machine }) => `running on ${machine}`,
+        runningOnMachines: ({ count }) => `running on ${count} machines`,
+        pressOneToOpen: 'Press one to open it.',
         paneLinkA11y: ({ pane }) => `${pane}. Opens beside the chat`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "en">;

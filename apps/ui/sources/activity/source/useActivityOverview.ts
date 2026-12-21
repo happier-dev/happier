@@ -26,7 +26,6 @@ import { createActivityOverviewSummaryProjector } from './activityOverviewSummar
 import {
     useSharedActivitySourceDetailProjection,
     useSharedActivitySourceProjection,
-    type ActivitySourceProjectionInput,
     type ActivitySourceProjector,
     type ActivitySourceProjectorFactory,
 } from './sharedActivitySourceProjection';
@@ -158,22 +157,6 @@ function createMountedActivityOverviewProjector(options: MountedActivityOverview
         },
         observeUnchangedSource: state => table.observeUnchangedSource(state),
     };
-}
-
-export type { ActivitySourceProjectionInput } from './sharedActivitySourceProjection';
-
-/**
- * One projection of the summary attention source for a consumer-specific `project` (it must be
- * stable): the shared projection owner selects and projects once per publication for every mounted
- * reader of the same `project`, `retain` keeps the previous value while it reads the same, and a
- * freshness boundary re-projects at the new instant.
- */
-export function useActivitySourceProjection<T extends Readonly<{ nextAttentionBoundaryMs: number | null }>>(
-    project: (input: ActivitySourceProjectionInput) => T,
-    retain: (previous: T | undefined, next: T) => T,
-): T {
-    const createProjector = React.useMemo<ActivitySourceProjectorFactory<T>>(() => () => ({ project }), [project]);
-    return useSharedActivitySourceProjection(createProjector, retain);
 }
 
 /** Count-only chrome (rail badge, dots, status lines) subscribes to the summary itself. */

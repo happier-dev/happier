@@ -10375,7 +10375,7 @@ type HomeWidgetTranslation = Shared_homeWidgetTranslations.HomeWidgetTranslation
 const homeWidgetTranslations = { pt: {
         open: ({ destination }) => `Abrir ${destination}`,
         refreshFailed: 'Não foi possível atualizar',
-        latestRunsTitle: 'Últimas execuções',
+        latestRunsTitle: 'Workflows',
         latestRunsLoading: 'Carregando as últimas execuções',
         latestRunsEmptyTitle: 'Ainda não há execuções',
         latestRunsEmptyReason: 'Cada execução de um workflow aparece aqui, com o resultado.',
@@ -10388,6 +10388,10 @@ const homeWidgetTranslations = { pt: {
         yourHomeWorking: ({ count }) => `${count} trabalhando`,
         yourHomeWorkingOn: ({ machines }) => `trabalhando em ${machines} ${machines === 1 ? 'máquina' : 'máquinas'}`,
         yourHomeOnlineOf: ({ total }) => `de ${total} online`,
+        latestRunsSummaryOf: ({ succeeded, total }) => `${succeeded} de ${total}`,
+        latestRunsWentWell: ({ period, total }) => (period === 'today' ? (total === 1 ? 'execução correu bem hoje' : 'execuções correram bem hoje') : (total === 1 ? 'execução recente correu bem' : 'execuções recentes correram bem')),
+        latestRunsLongest: ({ duration }) => `A mais longa levou ${duration}.`,
+        latestRunsNow: 'Agora',
         yourHomeOffline: ({ lastSeen }) => `Offline · visto ${lastSeen}`,
         yourHomeEmptyTitle: 'Ainda não há máquinas',
         yourHomeEmptyBody: 'As máquinas orbitam sua Home assim que entram.',
@@ -21950,6 +21954,9 @@ const widgetGlanceTranslations = { pt: {
         moreFiles: ({ count }) => (count === 1 ? 'mais 1 arquivo' : `mais ${count} arquivos`),
         runningCount: ({ count }) => `${count} em execução`,
         openInBrowser: ({ name }) => `Abrir ${name} no navegador`,
+        runningOn: ({ machine }) => `em execução em ${machine}`,
+        runningOnMachines: ({ count }) => `em execução em ${count} máquinas`,
+        pressOneToOpen: 'Toque em um para abri-lo.',
         paneLinkA11y: ({ pane }) => `${pane}. Abre ao lado do chat`,
     } } satisfies Pick<Readonly<Record<string, WidgetGlanceTranslation>>, "pt">;
 

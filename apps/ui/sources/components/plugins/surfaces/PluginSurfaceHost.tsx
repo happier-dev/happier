@@ -56,6 +56,7 @@ import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOrig
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import {
     PluginSurfaceSourceCauseContext,
@@ -155,7 +156,8 @@ import {
     type PluginSurfacePresentationState,
 } from '@/sync/domains/surfaces/copy';
 import { getPreferredLanguage, t } from '@/text';
-import { useActiveServerAccountScopeLifetime, useHomeHasMachines, useHomeHasOnlineMachine, useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { resolvePluginDisplayString } from '@/components/plugins/surfaces/resolvePluginDisplayString';
@@ -2179,7 +2181,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         contextualTarget: props.contextualExecutionTarget,
     }) : 'none', [accountUnionMount, descriptor, mountedPluginId, props.contextualExecutionTarget, props.pluginUiProjection]);
     const needsMachineExecution = machineDemand !== 'none';
-    const insideWidgetFrame = useWidgetPresentation() !== undefined;
+    const insideWidgetFrame = useIsWidgetFrameBody();
+    const widgetPresentation = useWidgetPresentation();
+    const widgetGlance = insideWidgetFrame || widgetPresentation !== undefined;
     // Inside a page column that already pads its edge (a Details tab's body), the chip band keeps only the rest.
     const executionOriginBandInsetPx = Math.max(0, HEADER_BAND_HORIZONTAL_PADDING_PX - React.useContext(HappierColumnEdgeContext));
     // A widget is a glance: it offers the plugin-wide Run-on choice only when it reads its own data on a
@@ -2193,7 +2197,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         React.useContext(PluginSideColumnPluginContext));
     const showsExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
         && !pageOwnsMachineChip
-        && (!insideWidgetFrame || machineDemand === 'data');
+        && (!widgetGlance || machineDemand === 'data');
+    const widgetOwnsMachineConnection = insideWidgetFrame && (machineDemand !== 'data' || showsExecutionOriginSelector);
     // An input picker opened from an Action form runs on its plugin's Run-on Machine too: when that Machine
     // cannot answer, it offers the same Machine choice as the plugin's pages.
     const ephemeralMachineChoice = ephemeralBinding !== null;
@@ -2258,13 +2263,15 @@ function PluginSurfaceHostMount(props: Readonly<(
         ...refusingMachineIds,
     ], [machineId, refusingMachineIds]);
     const machineDisplayNamesById = useMachineDisplayNamesById(machineDisplayIds);
-    const homeHasMachines = useHomeHasMachines();
-    const homeHasOnlineMachine = useHomeHasOnlineMachine();
     const machineDisplayName = typeof machineId === 'string'
         ? machineDisplayNamesById[machineId] ?? null
         : null;
     const serverId = hasEmbeddedRendererMount ? props.serverId : origin ? origin.serverId
         : accountUnionMount ? accountExecutionOrigin?.serverId ?? pluginExecution.selection.storedTarget?.serverIdentityId ?? null : props.serverId;
+    const { availability: homeMachineAvailability, outage: homeMachineOutage } = useHomeMachineReachability({
+        serverId, machineId: machineId ?? (refusingMachineIds.length === 1 ? refusingMachineIds[0] : null),
+        enabled: needsMachineExecution,
+    });
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
     const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
         machine => machine?.isShared === true);
@@ -2888,8 +2895,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             resourceScope: surfaceScope.declared ? surfaceScope.resourceScope : [],
             machineId,
             machineDisplayName,
-            homeHasMachines,
-            homeHasOnlineMachine,
+            ...(needsMachineExecution ? { homeMachineAvailability, homeMachineOutage } : {}),
             pluginDisplayName: installedPackagesById?.[mountedPluginId]?.displayName ?? null,
             serverId,
             occurrenceId: accountExecutionOrigin?.custodyId ?? mountedTarget?.occurrenceId ?? null,
@@ -2980,7 +2986,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     machineShared: refusingMachineShared } : {}),
             }) }
             : {}),
-        isDaemonConnectionPending: () => machinePrerequisitesPending,
+        isDaemonConnectionPending: () => machinePrerequisitesPending && !homeMachineOutage,
         readClientExecutableAdmission,
         subscribeClientExecutableAdmission,
         daemonConnectionFailure: contextualTargetRefusal
@@ -3451,7 +3457,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // fact, including fresh execution-origin validation, not only its retained
     // presentation inputs. Unrelated loading cannot hold an admitted target.
     const machineExecutionReady = controller.canInteractWithDaemon();
-    const machineConnectionPending = !machineExecutionReady && machinePrerequisitesPending;
+    const machineConnectionPending = !machineExecutionReady && machinePrerequisitesPending && !homeMachineOutage;
     const requesterExecutionReady = controller.isRequesterAdmitted() && requesterProjectionOriginAdmitted;
     const [accountHosting, setAccountHosting] = React.useState<Readonly<{
         owner: BoundPluginSurfaceController;
@@ -3613,7 +3619,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         : null;
     const stateSize = useSurfaceStateCardSize();
     const composerRole = composerBinding?.mount.role;
-    const compactSurface = stateSize === 'line'
+    const compactSurface = (stateSize === 'line' && !insideWidgetFrame)
         || composerRole === 'region'
         || composerRole === 'controlCompact'
         || composerRole === 'attachmentDisplay'
@@ -3862,7 +3868,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     };
     const renderAccountEncryptionModeReadiness = (): React.ReactElement => (
         accountModePending
-            ? accountModeReadRetrying || accountModeHomeEndpoint === 'connecting'
+            ? !insideWidgetFrame && (accountModeReadRetrying || accountModeHomeEndpoint === 'connecting')
                 ? <PluginSurfaceLoadingMarker reason="account_encryption_mode_pending" />
                 : renderUnavailable('account_encryption_mode_pending', 'loading')
             // The Home did not answer the Account-mode read: Retry runs that read again now.
@@ -4629,15 +4635,15 @@ function PluginSurfaceHostMount(props: Readonly<(
                         testIDPrefix="plugin-surface-execution" />;
                     return inHeader ? chip : (
                         <View style={[surfaceHostStyles.executionOriginBand, { paddingHorizontal: executionOriginBandInsetPx },
-                            insideWidgetFrame ? surfaceHostStyles.executionOriginBandInWidget : null]}>
+                            widgetGlance ? surfaceHostStyles.executionOriginBandInWidget : null]}>
                             {chip}
                         </View>
                     );
                 }}</WidgetFrameHeaderAction>
             ) : null}
-        {/* A page's own Machine chip already says it is connecting, and the page's states say what waits on it; a
-            notice floating over the page would cover its footer and Load more. */}
-        {machineConnectionPending && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
+        {/* A framed widget’s Machine-dependent data has its own recovery chip. Account bodies keep reading while
+            optional Machine Actions connect. A page with a Machine chip owns the connection status in its header. */}
+        {machineConnectionPending && !widgetOwnsMachineConnection && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
         <PluginSurfaceSourceCauseContext.Provider value={sourceCause}>
         <PluginSurfaceMachineRecoveryContext.Provider value={machineRecovery ?? null}>
             {/* Always mounted: an upload starting after first paint must not remount the surface. */}

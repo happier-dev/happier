@@ -12,9 +12,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
+import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import {
     useAllMachines,
-    useHomeHasMachines,
     useMachineCliDetectionTarget,
     useMachineCliDetectionTargets,
     useMachineDisplayById,
@@ -393,7 +393,7 @@ describe('W46-A scoped machine & session hooks + lazy MainView cost contracts', 
         await hook.unmount();
     });
 
-    it('keeps useAllMachines and useHomeHasMachines explicitly scoped and silent across 20 live streaming sessionMessages/sessions writes', async () => {
+    it('keeps useAllMachines and Home Machine reachability scoped and silent across 20 live streaming sessionMessages/sessions writes', async () => {
         const serverId = getActiveServerSnapshot().serverId;
         const machineA = createMachineFixture({ id: 'machine-a', active: true });
         storage.setState({
@@ -416,13 +416,12 @@ describe('W46-A scoped machine & session hooks + lazy MainView cost contracts', 
 
         const hook = await renderHook(() => {
             renders += 1;
-            return {
-                ids: useAllMachines(selectMachineIds),
-                hasMachines: useHomeHasMachines(),
-            };
+            const ids = useAllMachines(selectMachineIds);
+            const { machines } = useHomeMachineReachability();
+            return { ids, homeMachineIds: machines.map(machine => machine.id) };
         });
 
-        expect(hook.getCurrent()).toEqual({ ids: 'machine-a', hasMachines: true });
+        expect(hook.getCurrent()).toEqual({ ids: 'machine-a', homeMachineIds: ['machine-a'] });
 
         selectorEvaluations = 0;
         const mountedRenders = renders;
@@ -451,7 +450,7 @@ describe('W46-A scoped machine & session hooks + lazy MainView cost contracts', 
         expect(selectorEvaluations).toBe(0);
         expect(renders - mountedRenders).toBe(0);
 
-        // Verify source source check: useAllMachines and useHomeHasMachines both declare MACHINE_INVENTORY_SCOPE.
+        // useAllMachines declares its inventory scope explicitly.
         const hooksSource = fs.readFileSync(path.resolve(__dirname, './hooks.ts'), 'utf8');
         expect(hooksSource).toContain('MACHINE_INVENTORY_SCOPE');
 

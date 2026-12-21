@@ -1315,7 +1315,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
             daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
-            homeHasMachines: true, pluginDisplayName: 'PRs & Issues',
+            homeMachineAvailability: { kind: 'present' }, pluginDisplayName: 'PRs & Issues',
         } }), { wrapper: ({ children }) => React.createElement(WidgetFrameBodyNoticeContext.Provider, { value: lend }, children) });
         const invocation = request('executeAction', { action: 'refresh-index', input: {} });
         await settlePluginSurfaceHostApiRequest(invocation, () => hook.getCurrent().hostApi.handleRequest(invocation));
@@ -1324,17 +1324,19 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.unmount();
     });
 
-    it('says the Home’s machines are offline, not that none runs the plugin, when no machine is online', async () => {
+    it('uses the Home Machine owner’s reason when the roster is offline', async () => {
+        const outage = { kind: 'offline' as const, sentence: t('widgetGlances.appUnlistedOffline', { machine: 'Studio Mac' }) };
         const controller = createBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
             daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
-            homeHasMachines: true, homeHasOnlineMachine: false, pluginDisplayName: 'Database', resolveContributedAction: () => null,
+            homeMachineAvailability: { kind: 'unreachable', outage }, homeMachineOutage: outage,
+            pluginDisplayName: 'Database', resolveContributedAction: () => null,
         } });
         try {
             const invocation = request('executeAction', { action: 'refresh-index', input: {} });
             await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
                 .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
-                    message: t('settingsPlugins.surfaces.noMachineOnline', { plugin: 'Database' }) } });
+                    message: outage.sentence } });
         } finally { controller.dispose(); }
     });
 
@@ -1365,7 +1367,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             const mounted = renderHook(() => useBoundPluginSurfaceController({ facts: {
                 ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
                 daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
-                homeHasMachines: true, pluginDisplayName: 'PRs & Issues', executionOriginRefusal,
+                homeMachineAvailability: { kind: 'present' }, pluginDisplayName: 'PRs & Issues', executionOriginRefusal,
             } }), { wrapper: ({ children }) => React.createElement(WidgetFrameBodyNoticeContext.Provider, { value: lend }, children) });
             return { lend, mounted };
         };
