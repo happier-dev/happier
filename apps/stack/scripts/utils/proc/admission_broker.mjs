@@ -1673,6 +1673,20 @@ export function createAdmissionBroker({ root,
       return { diskGate: 'rotational-writer' };
     }
   }
+  // The controller's target descriptor is not mounted on remote workers.
+  // A local hold can raise the floor even for previously submitted work.
+  const diskHoldPath = join(root, 'host-disk-floor-bytes');
+  function diskOffer(item, reservations) {
+    let minimumFreeBytes = item.minimumFreeBytes;
+    if (existsSync(diskHoldPath)) {
+      const value = readFileSync(diskHoldPath, 'utf8').trim();
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+        throw new Error('Invalid worker host-disk-floor-bytes');
+      }
+      minimumFreeBytes = Math.max(minimumFreeBytes ?? 0, Number(value));
+    }
+    return checkDisk({ ...item, minimumFreeBytes, reservations });
+  }
   async function observeDiskAtOffer(item, ioWait = diskIoWait(item)) {
     if (ioWait) {
       const reason = ioWait.diskGate === 'io-pressure'
@@ -1692,7 +1706,7 @@ export function createAdmissionBroker({ root,
       const scratch = slot.diskRequest?.diskScratch;
       if ((slot.admitted || slot.recovered) && scratch && !running.has(scratch)) running.set(scratch, slot);
     }
-    let disk = await checkDisk({ ...item, reservations });
+    let disk = await diskOffer(item, reservations);
     if (disk.waitingForReservations && running.size) {
       if (!diskScratchScan && Date.now() >= nextDiskScratchScanAt
         && [...running.values()].some(slot => slot.diskReservations.some(reservation =>
@@ -1706,7 +1720,7 @@ export function createAdmissionBroker({ root,
         reservations.set(credit.device, reservations.get(credit.device) - credit.bytes);
         credited = true;
       }
-      if (credited) disk = await checkDisk({ ...item, reservations });
+      if (credited) disk = await diskOffer(item, reservations);
     }
     // On a rotational disk, diskIoWait already excluded active writers.
     // Retained checkout space still counts against every smaller offer.

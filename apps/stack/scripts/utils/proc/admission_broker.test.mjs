@@ -6631,6 +6631,29 @@ test('an overdue physical disk waiter lets an independent write device start', {
   await secondDeviceGrant.release();
 });
 
+test('a queued writer observes a raised host disk floor without losing its arrival', linux, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableBytes = 8_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'nl2', totalBytes: 40_000_000_000, availableBytes }) });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk, readCpuPressure: () => 0 });
+  const arrivedAt = Date.now() - 10_000;
+  const options = { minimumFreeBytes: 8_600_000_000, arrivedAt };
+  const writer = await acquire(root, 10, t, options);
+  const arrivals = async () => (await requestAdmissionSample(root, { kind: 'sample', includeQueue: true }))
+    .queue.waiting.map(row => row.arrivedAt);
+  assert.deepEqual(await arrivals(), [arrivedAt]);
+  await writeFile(join(root, 'host-disk-floor-bytes'), '20000000000\n');
+  availableBytes = 15_900_000_000;
+  await clock.tick();
+  assert.deepEqual(await arrivals(), [arrivedAt], 'the old 8.6 GB floor must not let the pending write through');
+  const probe = await acquire(root, 10, t, { ...options, noWait: true });
+  assert.equal((await probe.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  availableBytes = 20_000_000_000 + workerDiskAdditionalBytes('validation');
+  await clock.tick();
+  await (await writer.admit()).release();
+});
+
 test('physical disk capacity refuses an impossible request and keeps a recoverable one queued',
   { ...linux, timeout: 5000 }, async t => {
     const clock = captureRecoveryClock(t);
