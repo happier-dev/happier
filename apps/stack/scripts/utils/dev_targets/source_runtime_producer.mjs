@@ -71,7 +71,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, sy
       env: { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: syncSourceDir, HAPPIER_STACK_PROCESS_KIND: 'infra' },
       signal, silent: true, onLine: ({ stream, line }) => {
         if (respondToSourceRevisionArchiveRequest({ stream, line, target, repoDir, transferFile, signal,
-          writeControl: answer => child?.stdin.write(answer) })) return;
+          control: child?.stdin })) return;
         if (stream === 'stderr') refusal ??= parseSourceReloadRefusalLine(line, env);
         logger[stream === 'stderr' ? 'error' : 'log']?.(`[source-producer:${target.name}] ${redactFailureDiagnostic(line, env)}`);
       },

@@ -152,14 +152,7 @@ async function readTreeDescriptor(descriptorPath) {
   return descriptor;
 }
 
-/** Controller side: the revision's tracked bytes as one archive, for a host whose
- * mirror has no Git objects. Written once per base a host lacks. */
-export async function writeSourceRevisionArchive({ repoDir, revision, outputPath }) {
-  await mkdir(dirname(outputPath), { recursive: true });
-  await runGit('git', ['-C', repoDir, 'archive', '--format=tar.gz', '-1', '-o', `${outputPath}.tmp`, revision]);
-  await rename(`${outputPath}.tmp`, outputPath);
-  return outputPath;
-}
+export { writeSourceRevisionArchive } from '../utils/dev_targets/source_revision_archive_transport.mjs';
 
 async function stageRevisionBase({ repoDir, baseDir, staging, descriptor, marker, installPins, env, signal, requestBaseArchive }) {
   // A later role can reuse the sealed revision's generated clients and mounts.

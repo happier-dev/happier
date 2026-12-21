@@ -172,7 +172,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
             return;
           }
           if (respondToSourceRevisionArchiveRequest({ stream, line, target: plan.target, repoDir, transferFile,
-            signal: cancellation.signal, writeControl: answer => worker.child?.stdin.write(answer) })) return;
+            signal: cancellation.signal, control: worker.child?.stdin })) return;
           const preparation = stream === 'stdout' ? parseSourcePreparationPhaseLine(line) : null;
           if (preparation) phaseProjection = phaseProjection.then(() => onPhase?.(plan.target.name, preparation))
             .catch(error => { phaseError = error; });

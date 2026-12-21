@@ -219,7 +219,8 @@ test('rolling mirror production answers revision archive requests through its co
     spawnProcess: input => {
       let settle;
       const completion = new Promise(resolve => { settle = resolve; });
-      const stdin = { on() {}, write(answer) { answers.push(answer); settle({ code: 0, signal: null }); } };
+      const stdin = new PassThrough();
+      stdin.on('data', answer => { answers.push(answer.toString()); settle({ code: 0, signal: null }); });
       queueMicrotask(() => {
         if (!input.args.at(-1).includes('HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1')) {
           settle({ code: 1, signal: null }); return;
