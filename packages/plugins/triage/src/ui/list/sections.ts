@@ -44,6 +44,16 @@ export const TRIAGE_LIST_GROUPS_V1 = Object.freeze([
 ] as const);
 export type TriageListGroupIdV1 = (typeof TRIAGE_LIST_GROUPS_V1)[number];
 
+export function triageReviewGroupAxis(text: PluginTranslate) {
+  return [
+    { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
+    { key: 'needsYou', title: text('plugins.triage.surface.group.needsYou.title', 'Needs you') },
+    { key: 'withAgent', title: text('plugins.triage.surface.group.withAgent.title', 'With an agent') },
+    { key: 'inReview', title: text('plugins.triage.surface.group.inReview.title', 'In review') },
+    { key: 'everythingElse', title: text('plugins.triage.surface.group.everythingElse.title', 'Everything else') },
+  ] as const;
+}
+
 /** The source's status, impact count or supplementary text: the table's source-neutral Signal cell. */
 export type TriageListRowSignalV1 = Readonly<{
   label: string;

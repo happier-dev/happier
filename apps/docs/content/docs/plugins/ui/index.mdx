@@ -756,6 +756,19 @@ its host layout. Account-library definition edits affect their references;
 Duplicate creates independent content. Setup/edit UI and loaded-platform validation are still
 being completed in the widgets program.
 
+### Put a widget choice in its header
+
+In 0.3 development source, set `headerInputPath` on a `widget` view to put
+one of its existing inputs in the header. The path must match an entry in
+`inputs.fields` with `widget: 'select'`, `contextMode: 'own'`, and a non-empty
+`options` list. Describe the field's values and default in `inputSchema` as
+you would for a select in widget setup.
+
+When the placement allows edits, the header control saves a choice on that
+widget instance through the same input binding as the editor. Two copies of
+the widget can therefore keep different choices. See the [manifest reference](/plugins/manifest)
+for the generated JSON Schema.
+
 ### Start with one read, widget and page
 
 The development [widget-area example](https://github.com/happier-dev/happier/tree/dev/packages/plugin-sdk/examples/widget-areas)

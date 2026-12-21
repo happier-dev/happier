@@ -47,7 +47,6 @@ import {
 import {
   HAPPIER_COLLECTION_WINDOW_COMPLETE,
   type CollectionHeaderSlots,
-  type HappierCollectionGroup,
   type HappierCollectionWindow,
 } from '@happier-dev/plugin-ui';
 
@@ -106,6 +105,7 @@ import { planTriageTaskViewInventoryV1, TRIAGE_PR_VIEW_INVENTORY_V1 } from '../l
 import {
   TRIAGE_LIST_GROUPS_V1,
   planTriageListItemsV1,
+  triageReviewGroupAxis,
   readTriageSharedGroupReasonsV1,
   readTriageTaskBlockerNameV1,
   type TriageListGroupIdV1,
@@ -838,29 +838,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         unavailableReason: text('plugins.triage.tasks.statusDropUnavailable', 'This status needs a choice or is unavailable. Use the task’s status menu.'),
       }),
       { key: 'everythingElse', title: text('plugins.triage.tasks.unclassified', 'Other states') },
-    ] : [
-      { key: 'pinned', title: text('plugins.triage.surface.section.pinned', 'Pinned') },
-      {
-        key: 'needsYou',
-        title: text('plugins.triage.surface.group.needsYou.title', 'Needs you'),
-        description: groupDescription('needsYou', text('plugins.triage.surface.group.needsYou.description', 'You act next')),
-      },
-      {
-        key: 'withAgent',
-        title: text('plugins.triage.surface.group.withAgent.title', 'With an agent'),
-        description: groupDescription('withAgent', text('plugins.triage.surface.group.withAgent.description', 'A linked session is working')),
-      },
-      {
-        key: 'inReview',
-        title: text('plugins.triage.surface.group.inReview.title', 'In review'),
-        description: groupDescription('inReview', text('plugins.triage.surface.group.inReview.description', 'Waiting on someone else')),
-      },
-      {
-        key: 'everythingElse',
-        title: text('plugins.triage.surface.group.everythingElse.title', 'Everything else'),
-        description: groupDescription('everythingElse', text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')),
-      },
-    ] satisfies readonly (HappierCollectionGroup & Readonly<{ key: TriageListGroupIdV1 }>)[],
+    ] : triageReviewGroupAxis(text).map(group => {
+      switch (group.key) {
+        case 'pinned': return group;
+        case 'needsYou': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.needsYou.description', 'You act next')) };
+        case 'withAgent': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.withAgent.description', 'A linked session is working')) };
+        case 'inReview': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.inReview.description', 'Waiting on someone else')) };
+        case 'everythingElse': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')) };
+      }
+    }),
     groupOf: readTriageListItemGroup,
   }), [groupDescription, taskGroupItems, taskAudience, text]);
 

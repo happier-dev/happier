@@ -5845,15 +5845,19 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.uncertainEdit'
     | 'plugins.triage.tasks.write.uncertainMove'
     | 'plugins.triage.tasks.write.unconfirmed'
+    | 'plugins.triage.widget.byRepository'
     | 'plugins.triage.widget.empty'
     | 'plugins.triage.widget.empty.description'
     | 'plugins.triage.widget.error'
     | 'plugins.triage.widget.latest'
     | 'plugins.triage.widget.loading'
+    | 'plugins.triage.widget.more'
     | 'plugins.triage.widget.needYou'
     | 'plugins.triage.widget.noSources'
     | 'plugins.triage.widget.noSources.description'
     | 'plugins.triage.widget.retry'
+    | 'plugins.triage.widget.summary.needYou'
+    | 'plugins.triage.widget.summary.needsYou'
     | 'profiles.aiBackend.codebuddySubtitleExperimental'
     | 'profiles.aiBackend.devinSubtitleExperimental'
     | 'profiles.aiBackend.droidSubtitleExperimental'
@@ -11822,15 +11826,19 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.uncertainEdit",
   "plugins.triage.tasks.write.uncertainMove",
   "plugins.triage.tasks.write.unconfirmed",
+  "plugins.triage.widget.byRepository",
   "plugins.triage.widget.empty",
   "plugins.triage.widget.empty.description",
   "plugins.triage.widget.error",
   "plugins.triage.widget.latest",
   "plugins.triage.widget.loading",
+  "plugins.triage.widget.more",
   "plugins.triage.widget.needYou",
   "plugins.triage.widget.noSources",
   "plugins.triage.widget.noSources.description",
   "plugins.triage.widget.retry",
+  "plugins.triage.widget.summary.needYou",
+  "plugins.triage.widget.summary.needsYou",
   "profiles.aiBackend.codebuddySubtitleExperimental",
   "profiles.aiBackend.devinSubtitleExperimental",
   "profiles.aiBackend.droidSubtitleExperimental",

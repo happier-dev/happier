@@ -15,6 +15,8 @@ import {
   Status,
   TaskStatusGlyph,
   defineUiSurface,
+  fitWidgetBodyRows,
+  useCollectionPreviewGeometry,
   useHappierCollection,
   usePluginHostApi,
   usePluginTranslation,
@@ -23,6 +25,8 @@ import {
   usePluginSurfaceActivity,
   useWidgetPresentation,
   widgetFootprintBodyRows,
+  WidgetSummary,
+  resolveHappierWidgetSummaryHeightPx,
 } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../../actions/mountedUiProtocol.js';
@@ -30,8 +34,8 @@ import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, triageTaskStatusCategoryV1 } from '
 import { bindTriageMountedUiActions, presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { useTriageCurrentUiContextPublication } from '../currentContextPublication.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
-import { TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from '../../projection/listWindow.js';
-import { projectTriageSourceDescriptorsV1 } from '../detail/sourceSurface.js';
+import { TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey, triageFacetScopeKeyV1 } from '../../projection/listWindow.js';
+import { projectTriageSourceDescriptorsV1, projectTriageSourceWorkflowSubjectV1 } from '../detail/sourceSurface.js';
 import { readTriageRowBylinePlaceV1, readTriageRowMarkV1, readTriageTaskDueV1, useTriageListAnatomyV1 } from '../list/rows.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { projectTriageEntryDisplay } from '../window/entryDisplay.js';
@@ -40,7 +44,7 @@ import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from '../window/useTriageListWindowViewDemand.js';
 import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.js';
 import { useTriageListSessionActivitySourcesV1 } from '../list/useListSessionActivitySources.js';
-import { planTriageListItemsV1, type TriageListItemV1 } from '../list/sections.js';
+import { planTriageListItemsV1, triageReviewGroupAxis, type TriageListItemV1 } from '../list/sections.js';
 import { planTriageTaskViewInventoryV1 } from '../list/viewInventory.js';
 import { TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../navigation/location.js';
 import { readTriageHostOutageV1, readTriageListFailureNotice, resolveTriageListShellState } from '../shell/windowState.js';
@@ -50,12 +54,10 @@ import { isHostCancellation } from '../../hostCancellation.js';
 import { TRIAGE_SPLIT_LIST_RATIO_PREFERENCE_V1 } from '../shell/layout.js';
 import { useTriagePaneMinimumWidthsV1 } from '../shell/usePaneMinimumWidths.js';
 import { stageTriageTaskDraft } from '../taskDraftHandoff.js';
+import { readTriageLatestWidgetView, TRIAGE_LATEST_WIDGET_DEFAULT_VIEW } from './latestWidgetView.js';
 
-/**
- * How many of the newest entries the Home widget shows. Home is a glance, not the list: the page
- * holds everything else, one press away through each row and the section's Open.
- */
-export const TRIAGE_LATEST_WIDGET_ROWS_V1 = 5;
+/** My tasks retains its glance size. */
+const TRIAGE_TASKS_WIDGET_ROWS = 5;
 
 /** The widget has no lens of its own to narrow with. */
 const NOT_NARROWED = Object.freeze({ facets: false, search: false, narrowed: false });
@@ -73,18 +75,25 @@ function useLatestRowActions(item: TriageListItemV1) {
   };
 }
 
-function LatestEntries({ items, readSourceDescriptor, wide }: Readonly<{
+function LatestEntries({ items, readSourceDescriptor, table, showWhere, groups, groupGapPx }: Readonly<{
   items: readonly TriageListItemV1[];
   readSourceDescriptor: ReturnType<typeof projectTriageSourceDescriptorsV1>;
-  wide: boolean;
+  table: boolean;
+  showWhere: boolean;
+  groups: Parameters<typeof useHappierCollection<TriageListItemV1>>[0]['groups'];
+  groupGapPx: number;
 }>) {
   const hostApi = usePluginHostApi();
   const text = usePluginTranslation();
   const shared = useTriageListAnatomyV1({ readSourceDescriptor });
-  // This glance opens the page directly and has no detail peek, page drag surface, Signal or Agent columns.
   const anatomy = React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => ({
-    ...shared, wrapItem: undefined, peek: undefined, signal: undefined, agent: undefined,
-  }), [shared]);
+    ...shared, wrapItem: undefined, peek: undefined, byline: undefined, listFact: undefined,
+    where: table && showWhere ? shared.where : undefined,
+    reason: table ? shared.reason : undefined,
+    signal: table ? shared.signal : undefined,
+    agent: table ? shared.agent : undefined,
+    ...(table ? {} : { titleMeta: shared.reason, titleMetaAlign: 'row' as const }),
+  }), [shared, showWhere, table]);
   const open = React.useCallback((key: string | null) => {
     const item = items.find(item => item.key === key);
     if (item === undefined) return;
@@ -92,13 +101,13 @@ function LatestEntries({ items, readSourceDescriptor, wide }: Readonly<{
       if (result.kind === 'refused' && result.reason === 'unavailable') return presentTriageMountedUiActionFailure(hostApi, result.error, text);
     });
   }, [hostApi, items, text]);
-  const model = useHappierCollection({ items, keyOf: latestItemKey, openKey: null, onOpenChange: open });
+  const model = useHappierCollection({ items, keyOf: latestItemKey, groups, openKey: null, onOpenChange: open });
   const minimumWidths = useTriagePaneMinimumWidthsV1();
   return (
     <LatestRowOpenContext.Provider value={open}>
       <Collection model={model} anatomy={anatomy} {...minimumWidths}
         preferredListRatio={TRIAGE_SPLIT_LIST_RATIO_PREFERENCE_V1}
-        presentation={wide ? 'table' : 'list'} titleKind="section" detail="none" scroll="page"
+        presentation={table ? 'table' : 'list'} titleKind="section" detail="none" scroll="page" groupGapPx={groupGapPx}
         accessibilityLabel={TRIAGE_DISPLAY_NAME} useRowActions={useLatestRowActions}
         testID="triage-latest-widget.rows" />
     </LatestRowOpenContext.Provider>
@@ -114,7 +123,7 @@ function LatestEntries({ items, readSourceDescriptor, wide }: Readonly<{
  * fresh — with no timer anywhere. Mounting is the only demand it makes; Home builds it only while
  * it is focused and on screen.
  */
-export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?: boolean }>): React.ReactElement {
+export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<{ tasksOnly?: boolean; launchInput?: unknown }>): React.ReactElement {
   const text = usePluginTranslation();
   const hostApi = usePluginHostApi();
   const surfaceContext = useSurfaceContext();
@@ -148,38 +157,94 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
   const hostOutage = readTriageHostOutageV1(surfaceContext);
   const degraded = shellState.kind === 'window' && !hostOutage.speaks
     && (shellState.showReadWarning || tasksOnly && snapshot.window?.coverage === 'partial');
-  // A glance shows only the whole rows its frame has room for (two per grid row), never a row cut at the card foot;
-  // its one degraded line takes a row's room, so the line naming the failed source is never the part cut off.
-  const footprint = useWidgetPresentation()?.footprint;
-  const roomRows = footprint ? Math.min(TRIAGE_LATEST_WIDGET_ROWS_V1, widgetFootprintBodyRows(footprint)) : TRIAGE_LATEST_WIDGET_ROWS_V1;
+  // Tasks retains its Item layout and its existing degraded row budget.
+  const presentation = useWidgetPresentation();
+  const footprint = presentation?.footprint;
+  const roomRows = footprint ? Math.min(TRIAGE_TASKS_WIDGET_ROWS, widgetFootprintBodyRows(footprint)) : TRIAGE_TASKS_WIDGET_ROWS;
   const shownRows = Math.max(1, roomRows - (footprint && degraded ? 1 : 0));
-  const entryRefs = React.useMemo(() => tasksOnly ? snapshot.window?.rows.map(row => row.entryRef) ?? [] : [],
-    [snapshot.window, tasksOnly]);
-  const sourceInstanceIds = useTriageListSessionActivitySourcesV1(tasksOnly ? snapshot.window ?? null : null);
+  const grouping = readTriageLatestWidgetView(launchInput);
+  const table = presentation?.size === 'full' || presentation?.size === 'large';
+  // Tasks use work facts to rank urgency, the default groups use them to place rows, and tables show an Agent column.
+  const usesSessionActivity = tasksOnly || table || grouping === TRIAGE_LATEST_WIDGET_DEFAULT_VIEW;
+  const activityWindow = usesSessionActivity ? snapshot.window ?? null : null;
+  const entryRefs = React.useMemo(() => activityWindow?.rows.map(row => row.entryRef) ?? [], [activityWindow]);
+  const sourceInstanceIds = useTriageListSessionActivitySourcesV1(activityWindow);
   const sessionActivity = useTriageListSessionActivityV1({ entryRefs, sourceInstanceIds,
-    acquisition: snapshot.passes, active: tasksOnly && activity.active,
+    acquisition: snapshot.passes, sourceAcquisitions: snapshot.sourcePasses, active: activity.active && usesSessionActivity,
     taskProjection: snapshot.taskProjection, refreshList: refresh });
+  const committedItems = React.useRef<Readonly<{
+    owner: typeof window.readOwner;
+    items: readonly TriageListItemV1[];
+  }> | null>(null);
   const view = React.useMemo(
     () => {
       if (snapshot.window === undefined) return undefined;
       const projected = projectTriageListWindow(TRIAGE_LIST_DEFAULT_LENS_V1, hostApi, sharedScope)?.rows;
       if (projected === undefined) return undefined;
-      const items = planTriageListItemsV1({ rows: projected, pins: [], workflowSubjectOf: () => null,
+      const previous = committedItems.current;
+      const items = planTriageListItemsV1({ rows: projected, pins: [], locale: surfaceContext.locale,
+        workflowSubjectOf: entry => projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.source), entry.kindId),
         agentStatesOf: key => sessionActivity.agentStates.get(key) ?? [],
         ...(tasksOnly ? { tasks: { urgency: { nowMs: Date.now(), locale: surfaceContext.locale, text }, audience: 'mine' as const, hasSessions: () => false,
           isTask: planTriageTaskViewInventoryV1(source => readSourceDescriptor(source)?.kinds)
-            .includesKind } } : {}) });
+            .includesKind } } : {}) },
+      previous !== null && previous.owner === window.readOwner ? previous.items : undefined);
       // The section owner ranks needs-you, overdue, today, then started; Done and Canceled stay
       // on the page behind their collapsed bands (lab `tasks-widget`).
-      const shown = items.filter((item) => !tasksOnly || item.group !== 'completed' && item.group !== 'canceled').slice(0, shownRows);
+      const shown = tasksOnly ? items.filter(item => item.group !== 'completed' && item.group !== 'canceled').slice(0, shownRows) : items;
       const byKey = tasksOnly ? new Map(projected.map(row => [triageEntryRowKey(row.entryRef), row] as const)) : null;
       return { items: shown, taskRows: byKey === null ? [] : shown.flatMap(item => byKey.get(item.key) ?? []),
         inProgress: items.filter((item) => item.group === 'started').length,
         needsYou: items.filter((item) => item.group === 'needsYou').length };
     },
-    [hostApi, sharedScope, shownRows, snapshot.window, readSourceDescriptor, surfaceContext.locale, tasksOnly, sessionActivity.agentStates, text],
+    [hostApi, sharedScope, shownRows, snapshot.window, readSourceDescriptor, surfaceContext.locale, tasksOnly, sessionActivity.agentStates, text, window.readOwner],
   );
+  React.useLayoutEffect(() => {
+    committedItems.current = !tasksOnly && view ? { owner: window.readOwner, items: view.items } : null;
+  }, [tasksOnly, view, window.readOwner]);
   const rows = view?.items;
+  const needsYouCount = view?.needsYou ?? 0;
+  const geometry = useCollectionPreviewGeometry(true);
+  const tableGeometry = useCollectionPreviewGeometry(false);
+  const allowance = presentation?.bodyAllowance ?? Infinity;
+  const widthPx = presentation?.geometry?.width;
+  const preview = React.useMemo(() => {
+    if (!rows || tasksOnly) return null;
+    const byRepository = grouping !== TRIAGE_LATEST_WIDGET_DEFAULT_VIEW;
+    const flat = presentation?.size === 'full';
+    // Repository groups come from the source-admitted scope. Rows with no scope keep their Where cell.
+    const groupOf = (item: TriageListItemV1) => byRepository
+      ? triageFacetScopeKeyV1(item.row.entryRef.source, item.row.entryRef.collisionScope) : item.group;
+    const buckets = new Map<string, TriageListItemV1[]>();
+    for (const row of rows) {
+      const key = groupOf(row);
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(row); else buckets.set(key, [row]);
+    }
+    const axis = byRepository ? Array.from(buckets, ([key, bucket]) => ({ key, title: bucket[0]!.row.scopeDisplayName ?? bucket[0]!.row.scopeLabel }))
+      .sort((a, b) => a.title.localeCompare(b.title, surfaceContext.locale))
+      : triageReviewGroupAxis(text).filter(group => buckets.has(group.key)).map((group, index) => index ? group : { ...group, title: '' });
+    const ordered = axis.flatMap(group => buckets.get(group.key) ?? []);
+    // The summary ("4 need you") leads the card in the default view when something needs the person.
+    const summaryHeight = !byRepository && needsYouCount > 0
+      ? resolveHappierWidgetSummaryHeightPx({ unit: true, sentence: false, widthPx, textScale: surfaceContext.textScale }) : 0;
+    const leadingHeight = summaryHeight + (table ? geometry.tableHeader : 0) + (degraded ? geometry.metaLine : 0);
+    const rowHeight = table ? Math.max(geometry.tableRow, tableGeometry.listRow) : geometry.listRow;
+    const grouped = !flat && (!byRepository || axis.length > 1 && axis.every(group => group.title !== ''));
+    const firstRows = grouped ? axis.map(group => buckets.get(group.key)![0]!) : [];
+    const remaining = grouped ? axis.flatMap(group => buckets.get(group.key)!.slice(1)) : ordered;
+    const shape = firstRows.concat(remaining);
+    const fit = fitWidgetBodyRows({ count: shape.length, allowance, leadingHeight,
+      rowHeight: index => rowHeight + (grouped && index < axis.length && axis[index]!.title ? geometry.groupHeader : 0) });
+    const selected = new Set(shape.slice(0, fit.count));
+    const items = grouped ? ordered.filter(item => selected.has(item)) : ordered.slice(0, fit.count);
+    const shownGroups = new Set(items.map(groupOf));
+    const shownAxis = grouped ? axis.filter(group => shownGroups.has(group.key)) : [];
+    const showWhere = flat || !byRepository || shownAxis.length <= 1;
+    const headings = shownAxis.filter(group => group.title !== '').length;
+    return { items, groups: shownAxis.length ? { axis: shownAxis, groupOf } : undefined,
+      groupGapPx: headings && Number.isFinite(allowance) ? fit.remaining / headings : 0, showWhere, overflow: ordered.length - items.length };
+  }, [allowance, degraded, geometry, grouping, needsYouCount, presentation?.size, rows, surfaceContext.locale, surfaceContext.textScale, table, tableGeometry.listRow, tasksOnly, text, widthPx]);
   const openPage = React.useCallback(() => {
     void hostApi.openSurface(tasksOnly ? TRIAGE_TASK_DETAIL_DESTINATION_V1 : TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
       undefined, { subPath: tasksOnly ? 'tasks,mine' : '' }).catch(error => { if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(hostApi, error, text); });
@@ -199,7 +264,10 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
     : null), [createTask, newTaskLabel, tasksOnly]);
   const inProgress = view?.inProgress ?? 0;
   const needsYou = view?.needsYou ?? 0;
-  const openAttention = tasksOnly || needsYou === 0 ? undefined
+  // The figure says how many need the person; the footer then says only what the glance leaves out.
+  const summarized = !tasksOnly && needsYou > 0 && grouping === TRIAGE_LATEST_WIDGET_DEFAULT_VIEW;
+  const openAttention = preview && preview.overflow > 0 ? text('plugins.triage.widget.more', '{count} more', { count: preview.overflow })
+    : tasksOnly || needsYou === 0 || summarized ? undefined
     : needsYou === 1 ? text('plugins.triage.sessionLinks.needsYouCount', '{count} needs you', { count: needsYou })
       : text('plugins.triage.widget.needYou', '{count} need you', { count: needsYou });
   const header = <PaneHeaderContent
@@ -313,8 +381,11 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
   return (
     <>
     {header}
+    {summarized && preview ? <WidgetSummary testID="triage-latest-widget.summary" figure={String(needsYou)}
+      unit={needsYou === 1 ? text('plugins.triage.widget.summary.needsYou', 'needs you') : text('plugins.triage.widget.summary.needYou', 'need you')} /> : null}
     {degradedLine}
-    {!tasksOnly ? <LatestEntries items={rows} readSourceDescriptor={readSourceDescriptor} wide={footprint?.width === 'full'} />
+    {!tasksOnly && preview ? <LatestEntries items={preview.items} readSourceDescriptor={readSourceDescriptor} table={table} showWhere={preview.showWhere}
+        groups={preview.groups} groupGapPx={preview.groupGapPx} />
     : <ItemGroup testID="triage-latest-widget.rows">
       {view?.taskRows.map((row) => {
         const display = projectTriageEntryDisplay(row, text);
@@ -355,4 +426,4 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
   );
 }
 
-export const renderSurface: RenderSurface = defineUiSurface(() => <TriageLatestWidget />);
+export const renderSurface: RenderSurface = defineUiSurface(context => <TriageLatestWidget launchInput={context.launchInput} />);

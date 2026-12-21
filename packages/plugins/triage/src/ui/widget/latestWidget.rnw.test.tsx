@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { PluginClientTestkit, PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginClientTestkit, PluginUiTestkit, PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import type { RenderSurface, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface, WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -21,6 +21,7 @@ import {
     type TriageAdmittedOperationExecutorV1,
     type TriageAdmittedSourceV1,
 } from '../../actions/listEntries.js';
+import { TriageReadSourceSessionLinksActionResultV1Schema, TriageReadSourceSessionLinksInputV1Schema } from '../../actions/sessionLinksProtocol.js';
 import { TriageListEntriesInputV1Schema } from '../../actions/listEntriesProtocol.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../../corpus/collections/rowCodec.js';
@@ -33,6 +34,7 @@ import {
 import { createTriageEphemeralSharedScopeOriginFixture } from '../window/ephemeralSharedScope.test-support.js';
 import { invokeTriageMountedUiAction } from '../mountedActions.js';
 import { renderSurface as renderLatestWidget, TriageLatestWidget } from './latestWidget.js';
+import * as sections from '../list/sections.js';
 import { renderSurface as renderTasksWidget } from './tasksWidget.js';
 import * as mountedUiActionArtifact from '../../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
@@ -61,7 +63,7 @@ const TITLE = 'Replace the duplicated normalizer';
 function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {}, withPersonal = false,
     failing: Readonly<{ now: boolean }> = { now: false }, morePullRequests = 0,
     /** The first pull request's own facts, as its source reports them. */
-    pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean }> = {},
+    pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean; otherRepository?: string }> = {},
     /** The source is set up for the person (an Account-data instance, as Reviews is) and lists no row yet. */
     setupFree = false) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
@@ -123,8 +125,8 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
             sourceUpdatedAtMs: pullRequest.sourceUpdatedAtMs ?? 3_000,
         }, ...Array.from({ length: morePullRequests }, (_, index) => ({
             kind: 'present' as const,
-            localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: `${20 + index}` },
-            locator: testkitLocator(), snapshot: testkitSnapshot({ title: `Pull request ${index}` }),
+            localRef: { kindId: 'pull-request', collisionScope: pullRequest.otherRepository ?? 'example/repository', entryId: `${20 + index}` },
+            locator: testkitLocator(), snapshot: testkitSnapshot({ title: `Pull request ${index}`, scopeLabel: pullRequest.otherRepository ?? 'example/repository' }),
             viewer: testkitViewer(pullRequest.needsYou ? { involvement: ['reviewRequested'] } : {}), sourceUpdatedAtMs: 2_000 + index,
         })), ...(withTasks ? [true, false].map((mine, index) => ({
             kind: 'present' as const,
@@ -172,6 +174,8 @@ async function mountWidget(
     executeAction: (input: unknown) => Promise<unknown>,
     publishCurrentUiContext?: (enrichment: unknown) => void,
     options: Readonly<{ navigationFailure?: PluginError; surface?: RenderSurface; targetedContributions?: PluginUiTargetedContributionsV1; frameHeader?: boolean;
+        readSession?: PluginUiTestkitHostHandlers['readSession'];
+        textScale?: number;
         /** The host's own facts about this mount's Run on Machine (its offline band speaks when it cannot answer). */
         machine?: Readonly<{ machineExecutionReady: boolean; machineConnectionPending?: boolean }> }> = {},
 ): Promise<PluginUiTestkit> {
@@ -183,6 +187,7 @@ async function mountWidget(
             surface: options.surface ?? renderLatestWidget,
             surfaceContext: createSurfaceContextFixture({
                 ...(options.targetedContributions === undefined ? {} : { targetedContributions: options.targetedContributions }),
+                ...(options.textScale === undefined ? {} : { textScale: options.textScale }),
                 ...options.machine,
             }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope.forExecutionOrigin('fixture'),
@@ -190,6 +195,7 @@ async function mountWidget(
             handlers: {
                 publishCurrentUiContext: ({ enrichment }) => { publishCurrentUiContext?.(enrichment); },
                 executeAction: async ({ input }) => await executeAction(input),
+                ...(options.readSession ? { readSession: options.readSession } : {}),
                 openSurface: ({ view }) => { opened.push(view); if (options.navigationFailure) throw options.navigationFailure; },
                 presentActionFailure: async ({ failure }) => { navigationFailures.push(failure); return { reason: 'Cannot open', nextStep: 'Try again', technicalDetails: [
                     { key: 'code', label: 'Code', value: failure.errorCode },
@@ -213,6 +219,38 @@ afterEach(async () => {
 });
 
 describe('the New for you widget', () => {
+    it('reuses unchanged display items when a mounted refresh changes one pull request', async () => {
+        // Observe the actual planner results without replacing the projection or its source.
+        const plan = vi.spyOn(sections, 'planTriageListItemsV1');
+        try {
+            const scope = createTriageEphemeralSharedScopeOriginFixture();
+            const updatedTitle = 'Use the shared normalizer';
+            const pullRequest = { snapshot: { title: TITLE }, sourceUpdatedAtMs: 3000 };
+            const harness = createListHarness(false, {}, false, { now: false }, 4, pullRequest);
+            let published: unknown;
+            const widget = await mountWidget(scope, input => harness.executeAction(input),
+                enrichment => { published = enrichment; }, { targetedContributions: harness.targetedContributions });
+            await vi.waitFor(() => widget.getByText(TITLE));
+            const plannedItems = () => plan.mock.results.flatMap(result => result.type === 'return' ? [result.value] : []);
+            const before = plannedItems().filter(items => items.some(item => item.row.title === TITLE)).at(-1);
+            expect(before).toHaveLength(5);
+
+            const mountId = (published as { detail?: { mountedAction?: { mountId?: string } } })?.detail?.mountedAction?.mountId;
+            if (!mountId) throw new Error('Expected widget mountedAction');
+            pullRequest.snapshot = { title: updatedTitle };
+            pullRequest.sourceUpdatedAtMs += 1;
+            await act(async () => {
+                await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountId, { kind: 'refresh' }, new AbortController().signal);
+            });
+            await vi.waitFor(() => widget.getByText(updatedTitle));
+            const after = plannedItems().filter(items => items.some(item => item.row.title === updatedTitle)).at(-1);
+            expect(after).toHaveLength(5);
+            expect(after?.filter(item => item !== before?.find(prior => prior.key === item.key)).map(item => item.row.title))
+                .toEqual([updatedTitle]);
+        } finally {
+            plan.mockRestore();
+        }
+    });
     it('presents a linked row navigation refusal with its Code and Request ID', async () => {
         const harness = createListHarness();
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input), undefined,
@@ -366,11 +404,11 @@ describe('the New for you widget', () => {
             { machine: { machineExecutionReady: false, machineConnectionPending: true } });
         await vi.waitFor(() => connecting.getByRole('progressbar', { name: 'Loading the latest entries' }));
     });
-    it.each(['small', 'medium', 'wide'] as const)('uses the frame size to present shared rows at %s', async (size) => {
+    it.each(['small', 'medium', 'full'] as const)('uses the frame size to present shared rows at %s', async (size) => {
         // Give Collection the same roomy box in all cases: the frame's footprint must choose the rail on small and medium.
         const measure = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1100);
         try {
-            const wide = size === 'wide';
+            const wide = size === 'full';
             const harness = createListHarness(false, {}, false, { now: false }, 0, {
                 snapshot: { designation: '#17' }, needsYou: true,
                 sourceUpdatedAtMs: Date.now() - 2 * 60 * 60 * 1000,
@@ -382,11 +420,11 @@ describe('the New for you widget', () => {
                 undefined, { surface, targetedContributions: harness.targetedContributions });
             await vi.waitFor(() => widget.getByText(TITLE));
             await expect(widget.getByText('2h')).resolves.toBeDefined();
-            await expect(widget.getByText('Review requested')).resolves.toBeDefined();
             // Collection marks its static headers aria-hidden on web. Inspect the rendered columns.
             const rows = document.querySelector('[data-testid="triage-latest-widget.rows"]');
             expect(rows).not.toBeNull();
             const labels = Array.from(rows!.querySelectorAll('*'), element => element.textContent);
+            expect(labels).toContain('Review requested');
             for (const label of ['Entry', 'Where', 'Why it’s here', 'Age']) {
                 expect(labels.includes(label), label).toBe(wide);
             }
@@ -395,12 +433,13 @@ describe('the New for you widget', () => {
             measure.mockRestore();
         }
     });
-    it('publishes the attention count with the frame footer and leaves the header quiet', async () => {
+    it('leads with how many need the person, keeps that count out of the footer and the header', async () => {
         const harness = createListHarness(false, {}, false, { now: false }, 4, { needsYou: true });
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
             undefined, { frameHeader: true });
         await vi.waitFor(() => widget.getByText(TITLE));
-        const footer = await widget.getByRole('link', { name: '5 need you · Open PRs & Issues' });
+        expect(document.querySelector('[data-testid="triage-latest-widget.summary"]')?.textContent).toBe('5need you');
+        const footer = await widget.getByRole('link', { name: 'Open PRs & Issues' });
         expect(document.querySelector('[aria-label="Pane header"]')?.textContent).not.toMatch(/5 needs? you/);
         await act(async () => { await widget.press(footer); });
         expect(opened).toEqual([TRIAGE_ENTRY_DETAIL_DESTINATION_V1]);
@@ -416,7 +455,7 @@ describe('the New for you widget', () => {
     it('shows only the whole rows its frame has room for, never a row cut at the card foot', async () => {
         const harness = createListHarness(false, {}, false, { now: false }, 5);
         // A medium card declares four body rows (two per grid row); the page holds the rest.
-        const medium = { size: 'medium' as const, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular' as const, width: 'half' as const } };
+        const medium = { size: 'medium' as const, bodyAllowance: 144 };
         const surface = defineUiSurface(() => <WidgetPresentationProvider value={medium}><TriageLatestWidget /></WidgetPresentationProvider>);
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input), undefined, { surface });
         const titles = [TITLE, ...[0, 1, 2, 3, 4].map((index) => `Pull request ${index}`)];
@@ -424,11 +463,98 @@ describe('the New for you widget', () => {
         await vi.waitFor(async () => expect(await shownRows()).toBeGreaterThan(0));
         expect(await shownRows()).toBe(4);
     });
-    it('gives up a row for its one degraded line, so the line that names the failed source is never cut off', async () => {
+    it('reserves the enlarged summary before fitting PRs in a compact frame', async () => {
+        const presentation = { size: 'medium' as const, bodyAllowance: 170, geometry: { width: 280, height: 170 } };
+        const surface = defineUiSurface(() => <WidgetPresentationProvider value={presentation}><TriageLatestWidget /></WidgetPresentationProvider>);
+        const titles = [TITLE, ...[0, 1, 2, 3].map(index => `Pull request ${index}`)];
+        const visibleRows = async (textScale: number) => {
+            const harness = createListHarness(false, {}, false, { now: false }, 4, { needsYou: true });
+            const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+                undefined, { surface, targetedContributions: harness.targetedContributions, textScale });
+            try {
+                await vi.waitFor(() => widget.getByText('need you'));
+                return (await Promise.all(titles.map(title => widget.queryByText(title)))).filter(Boolean);
+            } finally { await widget.dispose(); }
+        };
+        expect((await visibleRows(1)).length).toBeGreaterThan(0);
+        expect(await visibleRows(2)).toHaveLength(0);
+    });
+    it('fills a tall frame with more than five admitted PRs when whole rows fit', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 7);
+        const presentation = { size: 'tall' as const, bodyAllowance: 410,
+            footprint: { columns: 2, columnSpan: 1, rowSpan: 5, height: 'tall' as const, width: 'half' as const } };
+        const surface = defineUiSurface(() => <WidgetPresentationProvider value={presentation}><TriageLatestWidget /></WidgetPresentationProvider>);
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+            undefined, { surface, targetedContributions: harness.targetedContributions });
+        await vi.waitFor(() => widget.getByText('Pull request 6'));
+    });
+    it('borrows Session links only when the selected widget view uses Agent activity', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 7);
+        let setView: ((view: string) => void) | undefined;
+        const surface = defineUiSurface(() => {
+            const [view, update] = React.useState('byRepository');
+            setView = update;
+            return <TriageLatestWidget launchInput={{ view }} />;
+        });
+        const sessionId = 'linked-work-session';
+        const linkRequests: string[][] = [];
+        // The installed host supplies current Session state for the link the Action returned.
+        const readSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['readSession']>>(() => ({
+            sessionId, lifecycle: 'active', runtime: 'working', operational: 'working',
+            pendingPermissions: [],
+            workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        }));
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => {
+            const links = TriageReadSourceSessionLinksInputV1Schema.safeParse(input);
+            if (!links.success || !('entries' in links.data)) return harness.executeAction(input);
+            linkRequests.push(links.data.entries.map(({ entryRef }) => entryRef.entryId));
+            return Promise.resolve(TriageReadSourceSessionLinksActionResultV1Schema.parse({
+                kind: 'entries', entries: links.data.entries.map(({ entryRef, sourceInstanceId }) => ({
+                    entryRef, sourceInstanceId, result: { kind: 'complete',
+                        links: entryRef.entryId === '17' ? [{ entryRef, sessionId, sourceInstanceId, linkedAtMs: 1,
+                            displayPath: 'example/repository' }] : [],
+                        lanes: entryRef.entryId === '17' ? [{ source: SOURCE, sourceInstanceId: INSTANCE,
+                            displayLabel: 'Example forge', kindIds: ['pull-request'], health: { kind: 'complete' } }] : [],
+                    },
+                })),
+            }));
+        }, undefined, { surface, targetedContributions: harness.targetedContributions, readSession });
+        await vi.waitFor(() => widget.getByText(TITLE));
+        expect(linkRequests).toEqual([]);
+        expect(readSession).not.toHaveBeenCalled();
+        await act(async () => { setView?.('needsYou'); });
+        await vi.waitFor(() => expect(readSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId })));
+        expect(linkRequests).toHaveLength(1);
+        expect(linkRequests[0]).toContain('17');
+        await expect(widget.getByText(TITLE)).resolves.toBeDefined();
+        await act(async () => { setView?.('byRepository'); });
+        expect(linkRequests).toHaveLength(1);
+        expect(readSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('regroups the held PR window by repository without reading it again', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 1, { otherRepository: 'example/docs' });
+        let setView: ((view: string) => void) | undefined;
+        const surface = defineUiSurface(() => {
+            const [view, update] = React.useState<string>();
+            setView = update;
+            return <TriageLatestWidget launchInput={view === undefined ? undefined : { view }} />;
+        });
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+            undefined, { surface, targetedContributions: harness.targetedContributions });
+        await vi.waitFor(() => widget.getByText('Pull request 0'));
+        expect(await widget.queryByText('example/docs')).toBeUndefined();
+        const reads = harness.reads;
+        await act(async () => { setView?.('byRepository'); });
+        await expect(widget.getByText('example/docs')).resolves.toBeDefined();
+        await expect(widget.getByText(TITLE)).resolves.toBeDefined();
+        expect(harness.reads).toBe(reads);
+    });
+    it('fits its inline notice and rows inside the same declared room', async () => {
         const scope = createTriageEphemeralSharedScopeOriginFixture();
         const failing = { now: false };
         const harness = createListHarness(false, {}, false, failing, 5);
-        const medium = { size: 'medium' as const, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular' as const, width: 'half' as const } };
+        const medium = { size: 'medium' as const, bodyAllowance: 144 };
         const surface = defineUiSurface(() => <WidgetPresentationProvider value={medium}><TriageLatestWidget /></WidgetPresentationProvider>);
         const titles = [TITLE, ...[0, 1, 2, 3, 4].map((index) => `Pull request ${index}`)];
         const first = await mountWidget(scope, (input) => harness.executeAction(input), undefined, { surface });

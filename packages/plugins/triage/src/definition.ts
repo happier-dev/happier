@@ -188,6 +188,7 @@ import { createInternalTaskSourceContributionV1, INTERNAL_TASK_ACTIONS_V1 } from
 import { FINDING_SEVERITY_OPTIONS } from './reviews/findingSeverity.js';
 import { createReviewSourceContributionV1, REVIEW_ACTIONS_V1 } from './reviews/contribution.js';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
+import { TRIAGE_LATEST_WIDGET_VIEW_INPUT } from './ui/widget/latestWidgetView.js';
 
 export { TRIAGE_DISPLAY_NAME };
 
@@ -573,9 +574,10 @@ function createTriagePlugin(): TriagePlugin {
         container: 'widget',
         target: { kind: 'app' },
         renderer: 'latest-widget',
-        title: { key: 'plugins.triage.widget.latest', fallback: 'New for you' },
+        title: TRIAGE_DISPLAY_NAME,
         icon: 'change-open',
         home: { default: 'shown' },
+        ...TRIAGE_LATEST_WIDGET_VIEW_INPUT,
       }, {
         id: 'my-tasks', container: 'widget', target: { kind: 'app' }, renderer: 'tasks-widget',
         title: { key: 'plugins.triage.tasks.myTasks', fallback: 'My tasks' }, icon: 'task',
