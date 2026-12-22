@@ -112,15 +112,72 @@ it.each([
   } });
 });
 
+it.each([
+  { origin: 'names no Account', receipt: undefined, expected: inherited },
+  { origin: 'has a receipt without an owner', receipt: 'writer', expected: filtered },
+  { origin: 'has the owner receipt', receipt: 'owner', expected: inherited },
+  { origin: 'has the owner receipt and Machine admission', receipt: 'admitted owner', expected: inherited },
+] as const)('records the Account when a Session start $origin', async ({ receipt, expected }) => {
+  stubEnvironment();
+  await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+    const { serverId, accountId, machineId, installationId } = fixture.requesterWorkAttributionV1;
+    const { sessionId } = fixture.session;
+    const bridge = fixture.bridge!;
+    const actions = createExecutionRunRpcActionExecutor({ manager: bridge, isExecutionRunsEnabled: () => true,
+      policy: resolveExecutionRunPolicy(),
+      context: { cwd: fixture.directory, sessionId, machineId, serverId, serverUrl: fixture.serverHttpBaseUrl,
+        runtimeAccountId: accountId, readPromptCredentials: () => fixture.credentials,
+        readHomeServerIdentityId: () => 'fixture-home',
+        readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1 } });
+    const result = await actions.execute('execution.run.start', {
+      sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+      instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+      ioMode: 'request_response', modelSelection: null, connectedServices: null,
+    }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', defaultSessionId: sessionId, serverId,
+      callerAuthority: 'present_user', runtimeAccountId: accountId,
+      ...(receipt ? { rpcSessionAuthorization: { kind: 'session.write', sessionId,
+        ...(receipt === 'writer' ? {} : { authority: 'sessionOwner' as const }) } } : {}),
+      ...(receipt === 'admitted owner' ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId,
+        machineId, installationId, role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } : {}) }));
+    if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
+    const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+    try {
+      await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
+      expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
+      expect(bridge.get(runId)?.admittedAccountId).toBe(expected === inherited ? accountId : null);
+    } finally {
+      await bridge.stop(runId);
+      await bridge.waitForTerminal(runId);
+    }
+  } });
+});
+
+const attribution = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
+const own = { requesterWorkAttributionV1: { ...attribution, accountId: 'account-a' } };
+
 it('matches a Run to the installed Account by its retained requester', () => {
-  const attribution = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
-  const own = { requesterWorkAttributionV1: { ...attribution, accountId: 'account-a' } };
-  expect(isInstalledAccountExecutionRun({ run: own, installedAccountId: 'account-a' })).toBe(true);
-  expect(isInstalledAccountExecutionRun({ run: {}, installedAccountId: 'account-a' })).toBe(true);
+  const other = { ...attribution, accountId: 'account-b' };
+  const matches = (run: Parameters<typeof isInstalledAccountExecutionRun>[0]['run']) =>
+    isInstalledAccountExecutionRun({ run, installedAccountId: 'account-a' });
+  expect(matches(own)).toBe(true);
+  expect(matches({ admittedAccountId: 'account-a' })).toBe(true);
+  expect(matches({ ...own, nativeRequester: null })).toBe(false);
+  expect(matches({ ...own, admittedAccountId: null })).toBe(false);
+  expect(matches({ requesterWorkAttributionV1: other })).toBe(false);
+  expect(matches({ admittedAccountId: 'account-a', requesterWorkAttributionV1: other })).toBe(false);
+  expect(matches({ ...own, nativeRequester: { kind: 'isolated', separationRequired: true, requester: other } })).toBe(false);
+});
+
+it('does not match a Run whose record names no Account', () => {
+  expect(isInstalledAccountExecutionRun({ run: {}, installedAccountId: 'account-a' })).toBe(false);
+  expect(isInstalledAccountExecutionRun({ run: undefined, installedAccountId: 'account-a' })).toBe(false);
+  // The launch of a resumed Run names the person resuming it.
+  expect(isInstalledAccountExecutionRun({ run: {}, installedAccountId: 'account-a', launch: { ingress: {
+    machineAdmission: { actorAccountId: 'account-a', custodianAccountId: 'account-a', machineId: 'machine',
+      installationId: 'installation', role: 'manage', encryptionMode: 'plain' } } } })).toBe(false);
+});
+
+it('matches no Run while the installed Account is unknown', () => {
+  expect(isInstalledAccountExecutionRun({ run: {}, installedAccountId: undefined })).toBe(false);
   expect(isInstalledAccountExecutionRun({ run: own, installedAccountId: undefined })).toBe(false);
-  expect(isInstalledAccountExecutionRun({ run: { ...own, nativeRequester: null }, installedAccountId: 'account-a' })).toBe(false);
-  expect(isInstalledAccountExecutionRun({ installedAccountId: 'account-a',
-    run: { requesterWorkAttributionV1: { ...attribution, accountId: 'account-b' } } })).toBe(false);
-  expect(isInstalledAccountExecutionRun({ installedAccountId: 'account-a', run: { ...own, nativeRequester: {
-    kind: 'isolated', separationRequired: true, requester: { ...attribution, accountId: 'account-b' } } } })).toBe(false);
 });

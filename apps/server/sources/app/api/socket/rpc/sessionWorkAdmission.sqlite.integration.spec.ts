@@ -70,9 +70,9 @@ describe('Session work admission after Machine grant withdrawal', () => {
 
     // Attachments require Use; headerless filesystem transfers require Manage.
     // Both enter the real protected receiver guard after Session admission.
-    it.each(['attachment', 'raw'] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s)', async transferCarrier => {
+    it.each([['attachment', 'plain'], ['raw', 'plain'], ['raw', 'e2ee']] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s, %s owner)', async (transferCarrier, ownerEncryptionMode) => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { encryptionMode: ownerEncryptionMode } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
             installationId: randomUUID(), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'work-admission', platform: 'linux', happyCliVersion: 'test',
@@ -84,7 +84,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
             machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level: transferCarrier === 'raw' ? 'admin' : 'view' })))
             .toMatchObject({ kind: 'saved' });
         const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(),
-            encryptionMode: 'plain', metadata: '{}' } });
+            encryptionMode: ownerEncryptionMode, metadata: '{}' } });
         expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: guest.id,
             machineId: machine.id, sessionId: session.id, data: 'opaque-session-key' }))).toMatchObject({ ok: true });
         const admitted = await resolveSessionScopedSocketBinding({ userId: guest.id, machineId: machine.id, sessionId: session.id });

@@ -144,6 +144,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
     const retainedStartContext = {
       ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
+      ...(run.admittedAccountId !== undefined ? { admittedAccountId: run.admittedAccountId } : {}),
       // Follow-up turns consume the live admission of the Run they continue.
       ...(run.installedReviewCustody ? { installedReviewCustody: run.installedReviewCustody } : {}),
       ...(run.requesterReviewPorts ? { requesterReviewPorts: run.requesterReviewPorts } : {}),
@@ -189,6 +190,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       try {
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           requesterWorkAttributionV1: round.requesterWorkAttributionV1,
+          admittedAccountId: round.admittedAccountId,
           installedReviewCustody: round.installedReviewCustody,
           requesterReviewPorts: round.requesterReviewPorts,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,

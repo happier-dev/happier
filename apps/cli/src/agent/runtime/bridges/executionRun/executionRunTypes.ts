@@ -86,6 +86,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowOriginSessionId?: string;
   /** Account of the person who started the Run through its own Session. */
   personStarterAccountId?: string;
+  /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */
+  admittedAccountId?: string | null;
   /** Exact admitted invocation corpus; host-private and never reconstructed from Run input. */
   workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   intent: ExecutionRunIntent;
@@ -255,6 +257,8 @@ export type ExecutionRunState = Readonly<{
   workflowOriginSessionId?: string;
   /** Account of the person who started the Run through its own Session. */
   personStarterAccountId?: string;
+  /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */
+  admittedAccountId?: string | null;
   sessionId: string | null;
   depth: number;
   intent: ExecutionRunManagerStartParams['intent'];
@@ -389,4 +393,4 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 }>;
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
-  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1'>;
+  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId'>;

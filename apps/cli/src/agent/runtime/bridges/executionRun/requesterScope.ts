@@ -28,26 +28,32 @@ export function isExecutionRunInRequesterAccountScope(
 }
 
 /**
- * Whether this Run belongs to the installed Account. Every identity it was admitted with must
- * match, and a null native requester does not.
+ * Whether this Run belongs to the installed Account. Its own record must name that Account and
+ * no identity may differ. The launch can only disagree: resuming a Run does not make it one's own.
  */
 export function isInstalledAccountExecutionRun(
   input: Readonly<{
-    run?: Pick<ExecutionRunState, 'requesterWorkAttributionV1' | 'executionAuthorization' | 'nativeRequester'>;
+    run?: Pick<ExecutionRunState, 'requesterWorkAttributionV1' | 'executionAuthorization' | 'nativeRequester'
+      | 'admittedAccountId' | 'personStarterAccountId'>;
     launch?: Pick<ExecutionRunProjectLaunchContext, 'ingress' | 'requester'>;
     installedAccountId: string | undefined;
   }>,
 ): boolean {
   const { run, launch, installedAccountId } = input;
-  const admitted = [
-    run?.executionAuthorization?.binding.accountId,
+  if (!installedAccountId || run?.nativeRequester === null || run?.admittedAccountId === null) return false;
+  const recorded = [
+    run?.admittedAccountId,
     run?.requesterWorkAttributionV1?.accountId,
+    run?.executionAuthorization?.binding.accountId,
     run?.nativeRequester?.requester.accountId,
+    run?.personStarterAccountId,
+  ];
+  const launching = [
     launch?.ingress?.callerInputAuthorization?.binding.accountId,
     launch?.ingress?.machineAdmission?.actorAccountId,
     launch?.ingress?.requesterSessionBootstrap?.attribution.accountId,
     launch?.requester?.bootstrap.attribution.accountId,
   ];
-  return run?.nativeRequester !== null
-    && admitted.every(accountId => accountId === undefined || accountId === installedAccountId);
+  return recorded.includes(installedAccountId)
+    && [...recorded, ...launching].every(accountId => accountId === undefined || accountId === installedAccountId);
 }
