@@ -12,7 +12,6 @@ import { Modal } from '@/modal';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from './WorkflowRunComposer';
-import { createWorkflowStartPlacementChips } from './workflowStartPlacementChips';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -67,9 +66,9 @@ describe('workflow composer accessibility', () => {
             const [rawTextValues, onChangeRawTextValues] = React.useState<Readonly<Record<string, string>>>({ cwd: '/authored-repo', instructions: 'An earlier focus' });
             return <WorkflowRunComposer definition={definition} inputs={definition.inputs}
                 machineId="hunt-machine" directory={directory} onChangeDirectory={onChangeDirectory} serverId="server-a"
-                extraActionChips={createWorkflowStartPlacementChips({ target: { machineId: 'hunt-machine', directory },
+                startPlacement={{ target: { machineId: 'hunt-machine', directory },
                     machineName: 'Hunt machine', onChange: target => { if ('directory' in target) onChangeDirectory(target.directory); },
-                    testID: 'hunt-where', testIDPrefix: 'hunt-where' })}
+                    testID: 'hunt-where', testIDPrefix: 'hunt-where' }}
                 values={values} onChangeValues={next => { onChangeValues(next); selected(); }}
                 rawTextValues={rawTextValues} onChangeRawTextValues={onChangeRawTextValues}
                 onRun={onRun} onCancel={() => {}} />;

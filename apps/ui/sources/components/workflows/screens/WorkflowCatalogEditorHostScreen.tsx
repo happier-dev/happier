@@ -29,7 +29,6 @@ import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows
 import { preparePluginWorkflowTemplateDraft, storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
-import { createWorkflowStartPlacementChips } from '../run/workflowStartPlacementChips';
 import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
@@ -186,10 +185,10 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         ...(retained || chooseSession ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowProjectTarget(current)
             ? { ...current, directory } : current) }),
         retainedRequest: retained,
-        extraActionChips: chooseSession ? [] : createWorkflowStartPlacementChips({ target: shownTarget, machines,
+        ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines,
             machineName: shownMachineName,
             ...(retained?.project ? {} : { onChange: setTarget }),
-            testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` }),
+            testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` } }),
         onRun: (inputs, overrides, _visibleTeamId, directory) => { void admit(inputs, overrides, directory); }, onCancel: () => { runNow.clearRefusal(); setOpen(false); },
         pending: runNow.isPending(runNow.pendingRunId ?? ''),
         startProblem: runNow.refusal,

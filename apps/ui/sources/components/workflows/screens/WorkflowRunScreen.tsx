@@ -48,7 +48,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
-import { createWorkflowStartPlacementChips } from '../run/workflowStartPlacementChips';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import { t } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
@@ -2460,13 +2459,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             machineName: runMachineName,
             machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
             executionTarget: runAgainRetained?.input.executionTarget ?? visibleAcceptedContext?.executionTarget,
-            ...(visibleAcceptedContext === null ? {} : { extraActionChips: [
-                // No setter: this is the accepted (or already sent) target, not another authored choice.
-                ...createWorkflowStartPlacementChips({ target: runAgainTarget, machineName: runMachineName ?? null,
+            ...(visibleAcceptedContext === null ? {} : {
+                // No setter: this is the accepted (or already sent) target.
+                startPlacement: { target: runAgainTarget, machineName: runMachineName ?? null,
                     machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
                     fallbackLabel: visibleAcceptedContext.machineId,
-                    testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' }),
-                ...(runAgainOverrideShown === null ? [] : [{ ...createExecutionRunStartContentChip({
+                    testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' },
+                ...(runAgainOverrideShown === null ? {} : { extraActionChips: [{ ...createExecutionRunStartContentChip({
                 ...getWorkflowContextChipDefinition('agentOverride'), title: t('workflows.start.agentForStep', { step: runAgainOverrideShown.step }), pending: true,
                 label: t('workflows.start.agentForStep', { step: runAgainOverrideShown.step }),
                 testID: 'workflow-run-another-agent-chip',
@@ -2477,7 +2476,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     directory={visibleAcceptedContext.workspaceTarget.project.directory}
                     disabled={runAgainPending || runAgainRetained !== null}
                     onChange={(engine) => setRunAgainAgentOverride((current) => current === null ? null : { ...current, engine })} />,
-            }) }])] }),
+            }) }] }),
+            }),
             onRun: (inputs) => { void admitRunAgain(inputs); },
             onCancel: () => setRunAgainInputOpen(false),
             pending: runAgainPending,

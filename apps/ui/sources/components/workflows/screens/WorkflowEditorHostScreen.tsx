@@ -142,7 +142,6 @@ import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkfl
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetControl';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
-import { createWorkflowStartPlacementChips } from '../run/workflowStartPlacementChips';
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -1459,13 +1458,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(ownedPlanOriginId && activeAccountScope ? { originSession: {
             serverId: activeAccountScope.serverId, sessionId: ownedPlanOriginId,
         } } : {}),
-        extraActionChips: [...createWorkflowStartPlacementChips({
+        startPlacement: {
             target: runRetained?.project ?? projectTarget, machineName: whereMachineName, machineHomeDir: whereHomeDir,
             machines, accountLifetime: props.accountLifetime,
             // The sent Where is shown without a setter; only a new start chooses again.
             ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => { if (isWorkflowProjectTarget(target)) changeReviewedProject(target); } }),
             testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
-        }),
+        },
+        extraActionChips: [
         // The page's Run as belongs to the next start; the review's "Each step runs in" row already names what a
         // sent request runs in (the composer's reviewed target), so Start adds no second chip saying it again.
         ...(ownedPlanOriginId && !reviewIsTestRun ? [{ ...createExecutionRunStartContentChip({ ...getWorkflowContextChipDefinition('planReport'), pending: true,

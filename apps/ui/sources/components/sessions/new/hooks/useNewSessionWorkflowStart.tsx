@@ -20,7 +20,6 @@ import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/w
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { createWorkflowStartPlacementChips } from '@/components/workflows/run/workflowStartPlacementChips';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { NewSessionSimplePanelProps } from '../components/NewSessionSimplePanel';
@@ -283,11 +282,11 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             </ManagedMachineCreationScopeContext.Provider>
         ),
     } : undefined, [hostedMachinePopover]);
-    const retainedWhere = React.useMemo(() => fixedProject === undefined ? null : createWorkflowStartPlacementChips({
+    const retainedWhere = React.useMemo<WorkflowRunComposerProps['startPlacement']>(() => fixedProject === undefined ? undefined : {
         target: fixedProject, machineName: retainedMachine.name ?? fixedProject.machineId,
         machineHomeDir: retainedMachine.homeDir,
         testID: 'new-session-workflow-where-chip', testIDPrefix: 'new-session-workflow-where',
-    }), [fixedProject, retainedMachine.name, retainedMachine.homeDir]);
+    }, [fixedProject, retainedMachine.name, retainedMachine.homeDir]);
     const composer = selection === null ? null : <WorkflowPromptLeaf key={selection.id} source={promptSource} render={prompt => <WorkflowRunComposer
         surfaceGroup={params.surfaceGroup} {...params.host}
         definition={selection.definition} sourceArtifactId={selection.source.kind === 'saved' ? selection.source.definitionId : null}
@@ -314,7 +313,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         authoringControls={retained || selection.repositoryProject ? undefined : { machineName: props.machineName, machinePopover,
             currentPath: props.selectedPath, folderChipState: props.folderChipState,
             onRemoveFolder: props.onRemoveFolder, pathPopover: props.pathPopover }}
-        extraActionChips={retained || selection.repositoryProject ? retainedWhere ?? undefined : props.agentInputExtraActionChips}
+        startPlacement={retainedWhere}
+        extraActionChips={retained || selection.repositoryProject ? undefined : props.agentInputExtraActionChips}
         // The host's own status row (a docked draft's status, new draft, collapse and close) stays in every mode.
         statusBadges={props.statusBadges} statusTrailingActions={props.statusTrailingActions}
         statusCard={managedRun ? <NewSessionManagedRunSlot presentation={managedRun} /> : undefined} />} />;

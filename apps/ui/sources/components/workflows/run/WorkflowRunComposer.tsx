@@ -107,7 +107,7 @@ import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetContr
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
-import { WORKFLOW_START_WHERE_CHIP_KEY } from './workflowStartPlacementChips';
+import { createWorkflowStartPlacementChips } from './workflowStartPlacementChips';
 import {
   getWorkflowStartVisibilityChipPlacement,
   getWorkflowStepTargetsChipPlacement,
@@ -279,7 +279,8 @@ export type WorkflowRunComposerProps = Readonly<{
   originSession?: ActionSessionAddressV1;
   /** Placement comes from the host, including New's phone floating composer. */
   surfaceGroup?: React.ComponentProps<typeof AgentInput>['surfaceGroup'];
-  /** Where and Roles come from their incumbent composer control owners. */
+  /** Placement and its existing setter for the Where and folder controls. */
+  startPlacement?: Parameters<typeof createWorkflowStartPlacementChips>[0];
   extraActionChips?: readonly AgentInputExtraActionChip[];
   /** The composer's own status row: a machine being created for this task (D23) shows its progress here. */
   statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
@@ -382,7 +383,7 @@ export function WorkflowRunComposer(
   const reviewedProject = retained?.project ?? (reviewedMachineId && props.directory
     ? { machineId: reviewedMachineId, directory: props.directory } : null);
   // One Where: the composer's chip already says it and changes it; the review row stands in only without one.
-  const hasWhereChip = props.extraActionChips?.some((chip) => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) === true;
+  const hasWhereChip = props.startPlacement !== undefined;
   const whereSummary = formatWorkflowWhereSummary({ target: reviewedProject,
     machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir })
     ?? t('workflows.page.inspector.whereMissing');
@@ -817,6 +818,7 @@ export function WorkflowRunComposer(
               ),
             }),
           ]),
+      ...(props.startPlacement === undefined ? [] : createWorkflowStartPlacementChips(props.startPlacement)),
       ...(props.extraActionChips ?? []),
       ...(visibility.teams.length === 0
         ? []
@@ -976,6 +978,7 @@ export function WorkflowRunComposer(
       participantFields,
       participantLabels,
       prefix,
+      props.startPlacement,
       props.extraActionChips,
       props.machineId,
       props.directory,
