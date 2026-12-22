@@ -15,7 +15,9 @@ import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinion
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, sealSessionGrantEnvelopeFixture } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DiscussionCreateInputV1Schema, DiscussionPostInputV1Schema, DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -30,9 +32,8 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGrantService';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0, serializeSessionDataKeyValue, parseSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
@@ -214,9 +215,7 @@ describe('Second opinion source admission (SQLite)', () => {
     it('opens the E2EE source as the previewed person only after the explicit canonical grant stores their sealed key', async () => {
         await getOrCreateServerIdentityId();
         const { owner, reader, source, answer } = await encryptedSourceFixture();
-        const recipientKeys = tweetnacl.box.keyPair();
-        await db.account.update({ where: { id: reader.id }, data: { encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
+        const { currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: reader.id });
         const key = randomBytes(32), nonce = randomBytes(12);
         // Cipher calls are the platform boundary; framing and JSON use the actual Protocol producers/readers.
         const cipher = createCipheriv('aes-256-gcm', key, nonce);
@@ -236,11 +235,10 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id } })).toBe(0);
         expect(await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,
             sessionId: source.id, messageId: answer.id }))).toMatchObject({ row: null });
+        const accountEnvelopeInput = await sealSessionGrantEnvelopeFixture(reader.id, new Uint8Array(key));
         const grant = await inTx(tx => putSessionAccessGrantInTx(tx, { actorAccountId: owner.id, authentication,
             sessionId: source.id, subject: { kind: 'account', accountId: reader.id },
-            grant: { accessLevel: 'view', canApprovePermissions: false }, accountEnvelopeInput: { v: 1,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: key,
-                    recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes })) } }));
+            grant: { accessLevel: 'view', canApprovePermissions: false }, accountEnvelopeInput }));
         expect(grant).toMatchObject({ ok: true, changed: true });
         const read = await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,
             sessionId: source.id, messageId: answer.id }));
@@ -250,7 +248,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const envelope = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
             sessionId_recipientAccountId: { sessionId: source.id, recipientAccountId: reader.id } } });
         const openedKey = openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(envelope.encryptedDataKey),
-            recipientSecretKeyOrSeed: recipientKeys.secretKey });
+            recipient: currentRecipient, purpose: 'session', kem: await loadXWingDraft11() });
         expect(openedKey).toEqual(new Uint8Array(key));
         if (!openedKey) throw new Error('Expected recipient source key');
         const bundle = readSessionDataKeyBundleV0(decodeBase64(stored.c));

@@ -36,7 +36,6 @@ import {
     type ShareSubjectError,
 } from "@/app/teams/shareEligibility";
 import { gainsSessionAccessDelegationCapabilityV1, type SessionAccessGrantCapabilityValueV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PrepareSessionGrantRecipientResponseV1, SetSessionAccessContextResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import {
@@ -305,12 +304,11 @@ export class SessionInitialAccessError extends Error {
     }
 }
 
-type InitialRecipientEnvelope = Readonly<{
+type AdmittedSessionGrantEnvelope = Readonly<{
     encryptedDataKey: Uint8Array<ArrayBuffer>;
-}> & (
-    | Readonly<{ suite?: undefined; recipientContentPublicKeyFingerprint?: undefined }>
-    | Readonly<{ suite: "other"; recipientContentPublicKeyFingerprint: string }>
-);
+    suite: "other";
+    recipientContentPublicKeyFingerprint: string;
+}>;
 
 type InitialSessionAccessAdmission = Readonly<{
     ok: true;
@@ -321,7 +319,7 @@ type InitialSessionAccessAdmission = Readonly<{
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
     }>[];
-    envelopeWrites: ReadonlyMap<string, InitialRecipientEnvelope>;
+    envelopeWrites: ReadonlyMap<string, AdmittedSessionGrantEnvelope>;
 }> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch" }>;
 
 /** Final creation admission. Materialization consumes these facts without a later permission read. */
@@ -358,19 +356,19 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
         grant: SessionAccessGrantValue;
         accountEnvelopeInput?: unknown;
     }> = [];
-    const envelopeWrites = new Map<string, InitialRecipientEnvelope>();
+    const envelopeWrites = new Map<string, AdmittedSessionGrantEnvelope>();
     const admitEnvelope = (accountId: string, input: unknown,
         recipient: Parameters<typeof admitPreparedSessionGrantEnvelope>[0],
     ): DirectSessionRecipientEnvelopeError | null => {
         if (sessionEncryptionMode === "plain") return input === undefined ? null : "data_key_not_required";
-        const admission = admitPreparedSessionGrantEnvelope(recipient, input, false);
+        const admission = admitPreparedSessionGrantEnvelope(recipient, input);
         if (admission.outcome === 'rejected') return admission.error;
         if (admission.outcome === 'write') {
-            const encryptedDataKey = decodeBase64(admission.encryptedDataKey);
-            envelopeWrites.set(accountId, admission.suite === 'other'
-                ? { encryptedDataKey, suite: admission.suite,
-                    recipientContentPublicKeyFingerprint: admission.recipientContentPublicKeyFingerprint }
-                : { encryptedDataKey });
+            envelopeWrites.set(accountId, {
+                encryptedDataKey: decodeBase64(admission.encryptedDataKey),
+                suite: admission.suite,
+                recipientContentPublicKeyFingerprint: admission.recipientContentPublicKeyFingerprint,
+            });
         }
         return null;
     };
@@ -517,7 +515,7 @@ export async function applyInitialSessionAccessInTx(
         accountId: string;
         data: Prisma.SessionGrantCreateManyInput;
     }>> = [];
-    const directEnvelopeEntries: Array<Readonly<{ recipientAccountId: string }> & InitialRecipientEnvelope> = [];
+    const directEnvelopeEntries: Array<Readonly<{ recipientAccountId: string }> & AdmittedSessionGrantEnvelope> = [];
     const collectiveGrantRows: Prisma.SessionGrantCreateManyInput[] = [];
     for (const item of resolved) {
         if (item.subject.kind === "account") {
@@ -989,11 +987,7 @@ export async function putSessionAccessGrantInTx(
         requiredByTeamPolicy = stillRequired;
     }
 
-    let storedEnvelope: Uint8Array | null = null;
-    let storedRecipientFingerprint: string | null = null;
-    let recipientContentPublicKeyFingerprint: string | undefined;
-    let envelopeToWrite: Uint8Array | null = null;
-    let suiteToWrite: "other" | undefined;
+    let envelopeToWrite: AdmittedSessionGrantEnvelope | null = null;
     if (subject.kind !== "account") {
         if (params.accountEnvelopeInput !== undefined) {
             return { ok: false, error: "invalid_request" };
@@ -1006,32 +1000,31 @@ export async function putSessionAccessGrantInTx(
             return { ok: false, error: "data_key_not_required" };
         }
     } else {
-        const storedTuple = await readStoredSessionDataKeyEnvelopeInTx(tx, {
-            sessionId: params.sessionId,
-            recipientAccountId: subject.accountId,
-        });
-        storedEnvelope = storedTuple?.encryptedDataKey ?? null;
-        storedRecipientFingerprint = storedTuple?.recipientContentPublicKeyFingerprint ?? null;
         const recipients = await readSessionGrantRecipientsInTx(tx, [subject.accountId]);
-        const envelopeAdmission = admitPreparedSessionGrantEnvelope(
-            recipients.get(subject.accountId), params.accountEnvelopeInput,
-            storedEnvelope !== null && isLegacyEncryptedDataKeyEnvelopeV1(storedEnvelope),
-        );
+        const envelopeAdmission = admitPreparedSessionGrantEnvelope(recipients.get(subject.accountId), params.accountEnvelopeInput);
         if (envelopeAdmission.outcome === "rejected") return { ok: false, error: envelopeAdmission.error };
         if (envelopeAdmission.outcome === "write") {
-            envelopeToWrite = decodeBase64(envelopeAdmission.encryptedDataKey);
-            suiteToWrite = envelopeAdmission.suite;
-            recipientContentPublicKeyFingerprint = envelopeAdmission.recipientContentPublicKeyFingerprint;
+            const encryptedDataKey = decodeBase64(envelopeAdmission.encryptedDataKey);
+            const storedTuple = await readStoredSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: params.sessionId,
+                recipientAccountId: subject.accountId,
+            });
+            if (!sameEncryptedDataKey(storedTuple?.encryptedDataKey ?? null, encryptedDataKey)
+                || storedTuple?.recipientContentPublicKeyFingerprint !== envelopeAdmission.recipientContentPublicKeyFingerprint) {
+                envelopeToWrite = {
+                    encryptedDataKey,
+                    suite: envelopeAdmission.suite,
+                    recipientContentPublicKeyFingerprint: envelopeAdmission.recipientContentPublicKeyFingerprint,
+                };
+            }
         }
     }
-    const envelopeChanges = envelopeToWrite !== null && (!sameEncryptedDataKey(storedEnvelope, envelopeToWrite)
-        || (recipientContentPublicKeyFingerprint ?? null) !== storedRecipientFingerprint);
     const valueChanges = stored === null
         || stored.accessLevel !== value.accessLevel
         || stored.canApprovePermissions !== value.canApprovePermissions
         || stored.requiredByTeamPolicy !== requiredByTeamPolicy;
 
-    if (!valueChanges && !envelopeChanges) {
+    if (!valueChanges && envelopeToWrite === null) {
         return {
             ok: true,
             changed: false,
@@ -1071,15 +1064,13 @@ export async function putSessionAccessGrantInTx(
                 canApprovePermissions: value.canApprovePermissions,
             },
         }));
-        // Grant and envelope commit together, so a recipient never sees access
-        // without the key the same request sealed for them, and a rejected
-        // envelope rolls the grant back with it.
-        if (envelopeChanges && envelopeToWrite !== null) {
+        // A supplied current key commits with the grant. An eligible recipient
+        // awaiting setup can have a grant without a new key.
+        if (envelopeToWrite !== null) {
             const envelopeWrite = await writeSessionDataKeyEnvelopeInTx(tx, {
                 sessionId: params.sessionId,
                 recipientAccountId: subject.accountId,
-                encryptedDataKey: envelopeToWrite,
-                ...(suiteToWrite === undefined ? {} : { suite: suiteToWrite, recipientContentPublicKeyFingerprint }),
+                ...envelopeToWrite,
                 // The transition effects below publish this recipient's change,
                 // including when only the envelope moved.
                 markRecipientChanged: false,

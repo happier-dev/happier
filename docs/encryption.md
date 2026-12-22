@@ -4741,16 +4741,13 @@ Account status and Session access must be checked separately before disclosing t
 projection. These owners alone do not establish completion of the Session-envelope
 persistence or sharing-flow cutover.
 
-The authenticated exact-user response used by trusted direct-grant hosts carries this
-same readiness decision alongside the already-published binding. The current UI and
-CLI hosts branch on that projection before sealing: authoritative unavailable recipients
-receive key-free logical grants and remain locked with their original setup or repair
-reason. Only `available` recipients have their binding verified and used; a malformed
-projection, invalid available binding, or failed lookup is not setup-pending readiness.
-Broad friend/search projections do not acquire a
-second readiness decision. The physical grant transaction still re-reads the Account
-row and applies the same server owner, so the projection is preparation input rather
-than authorization or a client-owned currentness claim.
+For new direct Session key delivery, the 0.3 Home returns the admitted signed
+current recipient binding or a typed unavailable reason. The App and CLI can
+save the grant without a wrap when a recipient is unavailable. An eligible
+recipient without enrollment reports `encryption_setup_required`, including
+when they have a signed classical content key. The grant transaction checks
+the same current recipient before writing any new wrap. Existing stored
+classical envelopes still use the Session read path.
 
 Access revocation cannot recall a disclosed content key. Retained keys can open any
 ciphertext subsequently obtained under those keys, including content the former member
@@ -10416,8 +10413,11 @@ the key, the app or CLI asks `/v2/sessions/access-grants/list` for the
 recipient's wrapping material. Session birth uses
 `/v2/sessions/access-grants/prepare-initial-recipient`. The Home checks actor
 authority and share eligibility before returning the signed current binding
-for OTHER, a verified classical binding for an unenrolled Account, or a typed
-unavailable reason. An inconsistent signed binding results in unavailable.
+for OTHER or a typed unavailable reason. An Account that hasn't enrolled gets
+`encryption_setup_required`, including when it has a signed classical content
+key. The host saves that grant without a wrap, and the recipient stays pending.
+Session reads still open predecessor envelopes stored before enrollment.
+An inconsistent signed binding results in unavailable.
 The clients verify the returned binding before sealing. OTHER verification
 uses the pinned Home, exact Account, and projected locator. Ordinary grant
 inspection and Session reads omit the preparation proof. A dishonest Home can

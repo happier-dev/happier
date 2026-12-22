@@ -32,7 +32,9 @@ import { accountSettingsSnapshotToContent } from "@/app/accountSettings/accountS
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { sealPreparedSessionGrantRecipientV1 } from "@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { prepareAdmittedSessionGrantRecipientInTx } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
@@ -107,6 +109,16 @@ export async function enrollE2eeFixtureAccount(accountId: string, recoverySecret
     });
     if (!enrollment) throw new Error("Missing enrolled E2EE fixture Account");
     return enrollment;
+}
+
+/** Seal a Session key as a grant client does, for the recipient the Home prepares. */
+export async function sealSessionGrantEnvelopeFixture(accountId: string, dataKey: Uint8Array) {
+    const sealed = await sealPreparedSessionGrantRecipientV1({
+        prepared: await inTx(tx => prepareAdmittedSessionGrantRecipientInTx(tx, accountId)),
+        accountId, homeId: await getOrCreateServerIdentityId(), dataKey, randomBytes: tweetnacl.randomBytes,
+    });
+    if (!sealed) throw new Error("Missing prepared Session recipient key");
+    return sealed;
 }
 
 /** A disposable E2EE Account whose signing key derives from its recovery secret, enrolled for current Home writes. */
