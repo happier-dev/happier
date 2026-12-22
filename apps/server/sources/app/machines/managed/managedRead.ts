@@ -1,5 +1,5 @@
 import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
-import { hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import { hasManagedHomeLifecycle, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -8,7 +8,8 @@ import { projectAdmittedManagedMachinePresetForRecipientV1, projectManagedMachin
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { Prisma } from '@prisma/client';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -481,6 +482,11 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
         } });
         if (changed.count !== 1 && !options.onlyIfUnsubmitted) throw new ManagedMachineError("intent_changed");
         if (changed.count === 1) await revokePendingManagedPairingInTx(tx, row);
+        // Home's hosted worker owns cleanup of a funded row's possible allocation.
+        // Its own cleanup (admittedCreationRecovery) is already that work: waking it would race a second cleanup.
+        if (changed.count === 1 && possibleResource && !options.admittedCreationRecovery && hasManagedHomeLifecycle(row, admitted)) {
+            afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
+        }
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, current);
         return { machine: await projectManagedMachineForActorInTx(tx, current, params.actorAccountId) };

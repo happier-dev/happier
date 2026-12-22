@@ -429,9 +429,8 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
     const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
     if (observation.availability === 'absent') return PrivateProvisionBrokerLifecycleResultV1Schema.parse(cleaned);
     if (observation.availability !== 'present') throw new Error('Private broker native availability is unknown');
-    if (Date.now() < input.operation.expiresAt) {
-        return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleanup_pending', reason: 'private_allocation_active' });
-    }
+    // Home asks for cleanup only once it will not use this allocation again
+    // (its Run ended, its owner deleted the Machine, or Account erasure).
     const destroy = provisioner.actions?.destroy;
     if (!destroy) return null;
     const result = MachineProvisionerDestroyResultV1Schema.parse(await invoke(destroy, { resource }));

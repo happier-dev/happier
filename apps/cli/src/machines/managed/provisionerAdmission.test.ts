@@ -8,6 +8,7 @@ import {
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { executeCliManagedAccountPower } from './accountPower';
+import { executeCliManagedAccountDelete } from './accountDelete';
 import { prepareCliManagedProvisionerAdmission } from './provisionerAdmission';
 import { ManagedGetOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -66,6 +67,32 @@ it('passes Home-managed Stop to admission without opening an encrypted preset', 
         presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
     },
   })).resolves.toMatchObject({ kind: 'accepted', managedId: 'managed', intentRevision: 3 });
+});
+
+it('leaves a failed funded creation\'s Delete to Home cleanup without opening its encrypted preset', async () => {
+  // A Broker-funded row whose bootstrap failed: no enrollment, possible allocation, no receipt.
+  const machine = { id: 'managed', homeId: 'home', custodianAccountId: 'owner', homeStop: true,
+    preset: { id: 'preset', revision: 0, contentEncryptionMode: 'e2ee' },
+    allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 2,
+    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
+  const presetContent = { content: { t: 'encrypted', c: Buffer.alloc(48).toString('base64') }, recipientEnvelope: null };
+  const actionId = 'machines.managed.delete';
+  const input = { homeId: 'home', managedId: 'managed', intent: 'delete', when: 'now', expectedRevision: 2, reviewedDependencies: true } as const;
+  const context = { surface: 'cli', actionRequestId: 'funded-cleanup' } as const;
+  await expect(prepareCliManagedProvisionerAdmission({ actionId, input, context }, {
+    serverUrl: 'https://home.example', managedMachineAction: async () => ({ machine, presetContent }),
+  })).resolves.toBeNull();
+  const paths: string[] = [];
+  await expect(executeCliManagedAccountDelete({ body: input, context, serverUrl: 'https://home.example',
+    credentials: { token: 'test', encryption: null },
+    readMachine: async () => unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse({ machine, presetContent })),
+    post: async (path, _body, schema) => {
+      paths.push(path);
+      return schema.parse({ machine: { ...machine, desired: 'delete', intentRevision: 3 },
+        presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
+    },
+  })).resolves.toMatchObject({ kind: 'accepted', managedId: 'managed', intentRevision: 3 });
+  expect(paths).toEqual(['admit-control']);
 });
 
 it('admits an accepted-input Start without feeding the opened E2EE Machine to the public read parser', async () => {

@@ -6,7 +6,7 @@ import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SES
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
-import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
 import type { Fastify } from "@/app/api/types";
@@ -99,8 +99,10 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
         if (request.externalActionExecutionAuthorized === true) {
             const stopAdmission = options.admission?.action === MANAGED_POWER_SET_ACTION_ID_V1
                 && options.admission.input.when === 'now' && options.admission.input.intent === 'stop';
-            const ownerDelete = request.externalActionEffectActionId === MANAGED_DELETE_ACTION_ID_V1
-                && input.requestId !== undefined && request.externalActionExecutionRequestId === input.requestId;
+            const ownerDelete = (request.externalActionEffectActionId === MANAGED_DELETE_ACTION_ID_V1
+                && input.requestId !== undefined && request.externalActionExecutionRequestId === input.requestId)
+                // Cancel retires the same creation as Delete; its signed root names this exact effect.
+                || (request.externalActionEffectActionId === MANAGED_CANCEL_ACTION_ID_V1 && options.creationMutation === true);
             // The owning Account's signed root carries its exact Stop or Delete whatever credential
             // invoked it (app, CLI, approved Agent): Action approval defaults decide consent, not a
             // present-user floor (owner 2026-10-29). The mutation owns admission and later consumes

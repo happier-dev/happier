@@ -33,6 +33,7 @@ import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
+import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { auth } from '@/app/auth/auth';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
@@ -479,9 +480,9 @@ describe('private provision broker arm route', () => {
                 return Response.json({ ...native, state: sandboxState,
                     metadata: { 'happier-managed-id': createdManagedId } });
             }
-            if (url.pathname === `/sandboxes/${native.sandboxID}` && request.method === 'DELETE'
-                && (scenario === 'erasure during Broker outage' || scenario === 'erasure across Broker removal'
-                    || scenario === 'erasure across incomplete Broker configuration') && !sandboxAbsent) {
+            if (url.pathname === `/sandboxes/${native.sandboxID}` && request.method === 'DELETE') {
+                // E2B answers a repeated delete of a removed sandbox with 404.
+                if (sandboxAbsent) return Response.json({ message: 'not found' }, { status: 404 });
                 sandboxAbsent = true;
                 return new Response(null, { status: 204 });
             }
@@ -828,17 +829,24 @@ describe('private provision broker arm route', () => {
                         expect(await lease()).toMatchObject({ status: 'hibernated' });
                         return;
                     }
-                    expect(errors).toHaveLength(1);
-                    expect(held).toMatchObject({ status: 'reserved', startedAt: null });
+                    // One bootstrap failure; a failure diff names any other error.
+                    expect(errors.map(error => error instanceof Error ? error.message : String(error))).toEqual([expect.any(String)]);
                     const row = () => db.managedMachine.findUnique({ where: { id: arm.managedId } });
-                    expect(await row()).toMatchObject({ allocation: 'may-exist' });
+                    if (scenario !== 'failed bootstrap') {
+                        // A failed bootstrap ends its Run, so Home's cleanup already settled it (asserted below).
+                        expect(held).toMatchObject({ status: 'reserved', startedAt: null });
+                        expect(await row()).toMatchObject({ allocation: 'may-exist' });
+                    }
                     expect(durableBeforeBootstrap).toMatchObject({ result: { kind: 'bound' } });
                     expect(JSON.stringify(durableBeforeBootstrap)).toContain(native.sandboxID);
                     if (scenario === 'failed bootstrap') {
                         expect(await run()).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
                         expect(homeRequests).toEqual([fundingRequest, provisionRequest, { ...lifecycle, intent: 'cleanup' }]);
-                        sandboxAbsent = true;
-                        await drainWorker();
+                        // A failed creation has no Broker receipt; Home still owns its Delete and Cancel.
+                        expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: arm.managedId } })))
+                            .toMatchObject({ homeStop: true });
+                        // Home's cleanup ends the failed creation at once: no provider-side delete by hand.
+                        expect(sandboxAbsent).toBe(true);
                         expect(await row()).toMatchObject({ allocation: 'confirmed-absent' });
                         expect(await lease()).toMatchObject({ status: 'failed', providerResourceId: native.sandboxID, settledCredits: 0 });
                         const entries = await db.sandboxCreditEntry.findMany({ where: { accountId } });
@@ -849,11 +857,14 @@ describe('private provision broker arm route', () => {
                     expect(await run()).toMatchObject({ state: 'queued' });
                     expect(await lease()).toMatchObject({ status: 'reserved' });
                     expect(homeRequests).toEqual([fundingRequest, provisionRequest]);
+                    // Erasure keeps a live allocation only because the Broker is unreachable.
+                    if (eraseDuringBrokerOutage) brokerAvailable = false;
                     await expect(cancelAutomationRun({ accountId, runId: arm.runId })).resolves.toMatchObject({ state: 'cancelled' });
                     await drainWorker();
                     expect(homeRequests).toEqual([fundingRequest, provisionRequest, { ...lifecycle, intent: 'cleanup' }]);
-                    expect(await row()).toMatchObject({ allocation: 'may-exist' });
                     if (eraseDuringBrokerOutage) {
+                        expect(await row()).toMatchObject({ allocation: 'may-exist' });
+                        outsideAttempts.length = 0;
                         brokerAvailable = false;
                         vi.stubEnv('POLAR_ACCESS_TOKEN', 'polar_oat_erasure_test');
                         const result = await deleteAccountForErasure({ accountId });
@@ -946,9 +957,7 @@ describe('private provision broker arm route', () => {
                         expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
                         return;
                     }
-                    expect(await lease()).toMatchObject({ status: 'reserved' });
-                    sandboxAbsent = true;
-                    await drainWorker();
+                    expect(sandboxAbsent).toBe(true);
                     expect(await row()).toMatchObject({ allocation: 'confirmed-absent' });
                     expect(await lease()).toMatchObject({ status: 'failed', providerResourceId: native.sandboxID, settledCredits: 0 });
                     expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
@@ -969,12 +978,11 @@ describe('private provision broker arm route', () => {
                     await Promise.race([bootstrapReached.promise, posting.then(result => { throw new Error(`Provision settled before guest bootstrap: ${result}`); })]);
                     client.abort();
                     expect(await posting).toBe('AbortError');
-                    expect((await cleanup()).json()).toEqual({ state: 'cleanup_pending', reason: 'private_allocation_active' });
+                    expect((await cleanup()).json()).toMatchObject({ state: 'cleaned' });
+                    expect(sandboxAbsent).toBe(true);
                     await bootstrapEnded.promise;
                     expect(guestSawCancellation).toBe(true);
                     expect(JSON.stringify(durableBeforeBootstrap)).toContain(native.sandboxID);
-                    sandboxAbsent = true;
-                    expect((await cleanup()).json()).toMatchObject({ state: 'cleaned' });
                 } finally {
                     client.abort();
                     releaseBootstrap.resolve();
@@ -1012,13 +1020,12 @@ describe('private provision broker arm route', () => {
             }
             if (scenario !== 'success') {
                 expect(provisioned.statusCode).not.toBe(200);
-                const pending = await cleanup();
-                expect(pending.statusCode).toBe(200);
-                expect(pending.json()).toEqual({ state: 'cleanup_pending', reason: 'private_allocation_active' });
+                const cleaned = await cleanup();
+                expect(cleaned.statusCode).toBe(200);
+                expect(cleaned.json()).toMatchObject({ state: 'cleaned' });
                 expect(requests.some(candidate => candidate.method === 'GET'
                     && new URL(candidate.url).pathname === '/v2/sandboxes')).toBe(true);
-                sandboxAbsent = true;
-                expect((await cleanup()).json()).toMatchObject({ state: 'cleaned' });
+                expect(sandboxAbsent).toBe(true);
                 expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
                 return;
             }
@@ -1060,11 +1067,6 @@ describe('private provision broker arm route', () => {
             expect(completed.statusCode).toBe(200);
             expect(completed.json()).toEqual({ state: 'completed' });
 
-            const pendingCleanup = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-                headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'cleanup' } });
-            expect(pendingCleanup.statusCode).toBe(200);
-            expect(pendingCleanup.json()).toEqual({ state: 'cleanup_pending', reason: 'private_allocation_active' });
-            sandboxAbsent = true;
             const cleaned = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'cleanup' } });
             expect(cleaned.statusCode).toBe(200);

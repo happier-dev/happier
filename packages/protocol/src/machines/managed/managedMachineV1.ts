@@ -2,6 +2,7 @@ import * as z from '../../zodRuntimePolicy.js';
 export { classifyManagedMachineAllocationV1, type ManagedMachineAllocationPresentationV1 } from './managedAllocationPresentationV1.js';
 import { ManagedMachineBirthSourceV1Schema } from './birthSourceV1.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
+import { MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from './actionIdsV1.js';
 import { RetentionV1Schema, ReusableRetentionV1Schema } from './retentionV1.js';
 export { RetentionV1Schema, ReusableRetentionV1Schema, type RetentionV1 } from './retentionV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -291,6 +292,7 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
     recovery: z.optional(z.never()),
     devcontainerChild: z.optional(z.never()),
     preset: z.nonoptional(preset),
+    /** Home owns this Broker-funded row's Stop, Delete and Cancel; the Account adds no native effect. */
     homeStop: z.optional(z.literal(true)),
     machineSetup: z.optional(ManagedOpaqueMachineSetupStateV1Schema),
     observation: z.optional(ManagedOpaquePresetObservationV1Schema),
@@ -308,10 +310,11 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
 });
 export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMachineV1Schema>;
 
-/** A structural Home fact consumed before a foreground power effect is prepared. */
-export function isManagedHomeStopV1(machine: ManagedMachineV1, request: Readonly<{ intent?: unknown; when?: unknown }>): boolean {
-  return isManagedOpaquePresetMachineV1(machine) && machine.homeStop === true
-    && request.intent === 'stop' && request.when === 'now';
+/** A structural Home fact: Home performs this control of a funded row, so the Account prepares no native effect. */
+export function isManagedHomeOwnedControlV1(machine: ManagedMachineV1, actionId: string, input: object): boolean {
+  if (!isManagedOpaquePresetMachineV1(machine) || machine.homeStop !== true) return false;
+  if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return true;
+  return actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && input.intent === 'stop' && 'when' in input && input.when === 'now';
 }
 
 /** Public rows retain legacy full reads alongside the current opaque preset projection. */

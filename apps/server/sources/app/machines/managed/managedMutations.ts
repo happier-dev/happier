@@ -47,7 +47,7 @@ import {
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
-import { hasManagedHomeStop, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
@@ -315,7 +315,8 @@ export async function admitManagedControl(params: Readonly<{
         }
         const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
             && request.input.when === 'now' && request.input.intent === 'stop';
-        const homeStop = immediateStop && hasManagedHomeStop(row, admitted);
+        const homeLifecycle = hasManagedHomeLifecycle(row, admitted);
+        const homeStop = immediateStop && homeLifecycle;
         if (!controller && immediateStop && !homeStop) {
             throw new ManagedMachineError('controller_unavailable');
         }
@@ -475,9 +476,10 @@ export async function admitManagedControl(params: Readonly<{
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
-        if (homeStop && current.enrolledMachineId) {
+        if (homeLifecycle && !params.admittedCreationRecovery && (homeStop || current.desired === 'delete')) {
+            // Home's hosted worker performs this row's Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
-            afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
+            afterTx(tx, () => emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' }));
         }
         const retainedControl = readManagedAdmissionState(current.admittedInput).currentAdmission;
         return { ...await projectControl(current), replayed: false,

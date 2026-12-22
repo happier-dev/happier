@@ -14,7 +14,7 @@ import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/a
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { listActionOperations } from '@/sync/ops/actionOperations';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import type { ManagedControllerAccessV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, type ManagedControllerAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
@@ -275,7 +275,8 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     if (actionId === 'machines.managed.cancel') {
         const canceled = await createManagedMachineActionClient({ request: account.request }).execute(actionId,
             ManagedMachineActionInputSchemasV1[actionId].parse(input), { signal: params.signal });
-        if (canceled.machine.controller || canceled.machine.allocation === 'confirmed-absent') {
+        if (canceled.machine.controller || canceled.machine.allocation === 'confirmed-absent'
+            || isManagedHomeOwnedControlV1(canceled.machine, actionId, {})) {
             return validateExecution({ ok: true, result: canceled });
         }
         const deletion = await executeUiManagedAccountControl(params, { action: 'machines.managed.delete', input: {

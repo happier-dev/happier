@@ -136,8 +136,9 @@ export const managedMachineProjectionSelect = {
 } satisfies Partial<Record<keyof StoredManagedMachine, true>>;
 type ManagedMachineProjectionRow = Pick<StoredManagedMachine, keyof typeof managedMachineProjectionSelect>;
 
-export function hasManagedHomeStop(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker'>): boolean {
-    return row.controllerMachineId === null && admitted.privateProvisionBroker?.receipt !== undefined;
+/** Home owns a controllerless Broker-funded row's Stop, Delete and Cancel, with or without a Broker receipt. */
+export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker'>): boolean {
+    return row.controllerMachineId === null && admitted.privateProvisionBroker !== undefined;
 }
 
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
@@ -179,7 +180,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
         ...(admission.creationScopeRetention ? { creationScopeRetention: admission.creationScopeRetention } : {}),
         ...(row.cleanup !== null ? { cleanup: row.cleanup } : {}),
     };
-    return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop: hasManagedHomeStop(row, admission) };
+    return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop: hasManagedHomeLifecycle(row, admission) };
 }
 
 // Retain at most 2 MiB of declaration text (including the parsed projection).
