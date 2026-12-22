@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync, existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { cp, link, lstat, mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1335,7 +1335,15 @@ export const defaultWorkspaceBuildBoundary = {
 };
 
 async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDirs, includePriorOwnDist, env }) {
-  const { directory, cleanup } = await createOwnedBuildStaging(tmpdir(), { prefix: 'happier-workspace-capture' });
+  const lifecycleTemp = await realpath(tmpdir());
+  let captureRoot = lifecycleTemp;
+  // TypeScript omits JSON emits for sources under node_modules even in a
+  // private capture. Keep lifecycle temp overrides for all other captures.
+  if (lifecycleTemp.split(sep).some(segment => segment.toLowerCase() === 'node_modules')) {
+    captureRoot = join(monorepoRoot, '.happier');
+    await mkdir(captureRoot, { recursive: true });
+  }
+  const { directory, cleanup } = await createOwnedBuildStaging(captureRoot, { prefix: 'happier-workspace-capture' });
   const repoDir = join(directory, 'repo');
   const capturedDirs = [packageDir, ...dependencyDirs];
   try {
