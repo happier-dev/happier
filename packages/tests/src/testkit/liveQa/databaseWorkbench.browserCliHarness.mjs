@@ -288,7 +288,14 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                     if (ready) return openOwnedAppRoute({ page, url: url.href, ready });
                     return gotoCommittedWithRetries(page, url.href);
                 };
-                await operation(page, open);
+                try { await operation(page, open); }
+                catch (error) {
+                    // The browser closes before the run settles, so the page is the only witness of what it showed.
+                    // Visible text excludes field values, which hold the recovery key.
+                    const shown = await page.locator('body').innerText().catch(() => 'page unavailable');
+                    console.log(JSON.stringify({ step: 'browser-step-failed', path: new URL(page.url()).pathname, shown }));
+                    throw error;
+                }
                 if (!bootstrapAccount) storage = await context.storageState();
             } finally {
                 try { await browser?.close(); }
