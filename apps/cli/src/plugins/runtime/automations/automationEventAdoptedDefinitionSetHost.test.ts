@@ -28,6 +28,7 @@ import {
   type PluginMachineMaterializationRefV1,
   type PluginWebhookInvocationReferenceV1,
   MAX_AUTOMATION_EVENT_PAYLOAD_UTF8_BYTES,
+  type AutomationEventSourcesListInputV1,
   MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE,
   SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
   readServerHttpRequestBodyUtf8ByteLengthV1,
@@ -762,34 +763,36 @@ describe('Automation Event adopted-definition host factory', () => {
     expect(encryptedOwner.readPublicProjection()).toEqual({ kind: 'initializing' });
   });
 
-  it('reads one current checkpointed definition through the Action and the host recovery binding', async () => {
+  it.each([2, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE + 1])('reads only the selected definition among %i rows without replacing the adopted catalog', async (catalogSize) => {
     let sourceStillCurrent = true;
     let callerCurrent = true;
+    let revision = '7';
+    const stored = [
+      { ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } },
+      ...Array.from({ length: catalogSize - 1 }, (_, index) => storedDefinition({
+        triggerId: AutomationTriggerIdSchema.parse(`other-trigger-${index}`),
+        sourceSelectorId: secondSourceSelectorId,
+      })),
+    ];
+    // Home's stored-definition boundary owns exact selection and pagination.
     const readStoredDefinitions = vi.fn(async ({ input }: Readonly<{
-      input: { knownRevision?: string };
+      input: AutomationEventSourcesListInputV1;
     }>) => {
-      if (input.knownRevision === '7') {
-        return sourceStillCurrent
-          ? { kind: 'unchanged' as const, revision: '7', eventDeclarationRelease }
-          : {
-            kind: 'page' as const,
-            revision: '8',
-            eventDeclarationRelease,
-            definitions: [],
-            nextCursor: null,
-          };
+      if (input.knownRevision === revision) {
+        return { kind: 'unchanged' as const, revision, eventDeclarationRelease };
       }
+      const selected = input.definition;
+      const rows = !sourceStillCurrent ? [] : selected === undefined ? stored : stored.filter(row =>
+        row.automationId === selected.automationId && row.triggerId === selected.triggerId
+        && row.triggerRevision === selected.triggerRevision && row.sourceSelectorId === selected.sourceSelectorId);
+      const start = Number(input.cursor ?? 0);
+      const end = Math.min(start + (input.pageSize ?? MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE), rows.length);
       return {
-        kind: 'page' as const,
-        revision: '7',
-        eventDeclarationRelease,
-        definitions: [
-          { ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } },
-          storedDefinition({ triggerId: AutomationTriggerIdSchema.parse('other-trigger'), sourceSelectorId: secondSourceSelectorId }),
-        ],
-        nextCursor: null,
+        kind: 'page' as const, revision, eventDeclarationRelease,
+        definitions: rows.slice(start, end), nextCursor: end < rows.length ? String(end) : null,
       };
     });
+    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
     const owner = createAutomationEventAdoptedDefinitionSetHostV1({
       credentials,
       caller,
@@ -805,6 +808,14 @@ describe('Automation Event adopted-definition host factory', () => {
       resolveAccountEncryptionMaterial: async () => null,
     });
 
+    // A finite requester owner starts without any adopted watcher catalog.
+    await expect(owner.readCurrentCheckpointedPullSource({ reset: definition })).resolves.toMatchObject(definition);
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
+      input: { transport: { kind: 'checkpointedPull' }, pageSize: MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, definition },
+    }));
+    expect(owner.readPublicProjection()).toEqual({ kind: 'initializing' });
+
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
     const send = createAutomationEventActionExecutor({
       credentials,
@@ -814,9 +825,8 @@ describe('Automation Event adopted-definition host factory', () => {
       resolveAdoptedDefinitionSet: () => owner,
     });
     const transport = { kind: 'checkpointedPull' } as const;
-    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
     const read = (
-      input: Extract<Parameters<typeof send>[0], { actionId: 'automation.event.sources.list' }>['input'],
+      input: unknown,
     ) => send({
       actionId: 'automation.event.sources.list', caller: { ...actionCaller, kind: 'plugin' }, input,
     });
@@ -831,7 +841,7 @@ describe('Automation Event adopted-definition host factory', () => {
     });
     expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
     expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
-      input: { transport, pageSize: 500, knownRevision: '7' },
+      input: { transport, pageSize: MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, definition },
     }));
     await expect(read({ transport, definition, knownRevision: '7' })).resolves.toEqual({ kind: 'unchanged', revision: '7' });
     await expect(read({ transport, definition: { ...definition, triggerRevision: triggerRevision + 1 }, knownRevision: '7' }))
@@ -843,6 +853,9 @@ describe('Automation Event adopted-definition host factory', () => {
     await expect(read({ transport, definition })).resolves.toMatchObject({ ok: false });
     callerCurrent = true;
 
+    revision = '8';
+    owner.invalidate();
+    readStoredDefinitions.mockClear();
     await expect(owner.readCurrentCheckpointedPullSource({
       reset: {
         automationId: 'automation-1',
@@ -851,17 +864,24 @@ describe('Automation Event adopted-definition host factory', () => {
         sourceSelectorId,
       },
     })).resolves.toMatchObject({
-      automationId: 'automation-1',
-      triggerId,
-      triggerRevision,
-      sourceSelectorId,
+      ...definition,
       sourceConfig: { repositoryId: 42 },
       observationOnly: { kind: 'observationOnly' },
       observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
     });
     expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
-      input: { transport: { kind: 'checkpointedPull' }, pageSize: 500, knownRevision: '7' },
+      input: { transport, pageSize: MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, definition },
     }));
+
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(owner.readPublicProjection()).toMatchObject({
+      kind: 'available', revision: '7', definitions: stored.map(row => ({ triggerId: row.triggerId })),
+    });
+    // The exact read must not consume the pending full-catalog invalidation.
+    readStoredDefinitions.mockClear();
+    await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '8' });
+    expect(readStoredDefinitions.mock.calls.every(([request]) => request.input.definition === undefined)).toBe(true);
+    expect(owner.readPublicProjection()).toMatchObject({ kind: 'available', revision: '8', definitions: stored.map(row => ({ triggerId: row.triggerId })) });
 
     await expect(owner.readCurrentCheckpointedPullSource({
       reset: {
@@ -871,6 +891,10 @@ describe('Automation Event adopted-definition host factory', () => {
         sourceSelectorId: secondSourceSelectorId,
       },
     })).resolves.toBeNull();
+
+    await expect(read({ transport, definition, knownRevision: '8' })).resolves.toEqual({ kind: 'unchanged', revision: '8' });
+    await expect(read({ transport, definition: { ...definition, triggerRevision: triggerRevision + 1 }, knownRevision: '8' }))
+      .resolves.toEqual({ kind: 'page', revision: '8', definitions: [], nextCursor: null });
 
     sourceStillCurrent = false;
     await expect(read({ transport, definition, knownRevision: '7' }))
