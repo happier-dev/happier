@@ -305,6 +305,41 @@ describe('GuardTab', () => {
         }
     });
 
+    it('switches Activity filters while keeping one live query and the whole-range summary', async () => {
+        const stopped: MachineGuardActivityRowV1 = { v: 1, id: 'filtered-stop', at: 1000, kind: 'stopped_session', rule: 'idle_sessions',
+            subject: { kind: 'session', sessionId: 'stopped', title: 'Closed session' }, outcome: 'done', attribution: { kind: 'unknown' } };
+        const cleaned: MachineGuardActivityRowV1 = { v: 1, id: 'filtered-cleanup', at: 1001, kind: 'trash_moved', rule: 'housekeeping',
+            subject: { kind: 'trash', items: 1 }, inTrashBytes: GiB, outcome: 'done', attribution: { kind: 'unknown' } };
+        const queries: unknown[] = [];
+        const { screen } = await mount({ params: { id: 'guard', page: 'activity' }, rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return undefined;
+            queries.push(payload.filter);
+            return { entries: payload.filter === 'stopped' ? [stopped] : [cleaned, stopped],
+                counts: { stopped: 1, cleanedUp: 1, needsLook: 0, others: 0 }, asOf: 2000 };
+        } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-filtered-cleanup')).not.toBeNull()); });
+        const summary = screen.findByTestId('machine-activity-summary');
+        expect(summary).not.toBeNull();
+        await act(async () => screen.pressByTestId('machine-activity-filter:stopped'));
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-filtered-cleanup')).toBeNull()); });
+        expect(screen.findByTestId('machine-activity-filtered-stop')).not.toBeNull();
+        expect(screen.findByTestId('machine-activity-summary')).not.toBeNull();
+        expect(queries).toEqual(['all']);
+    });
+
+    it('shows a Kept running receipt when it is the only Activity in the range', async () => {
+        const kept: MachineGuardActivityRowV1 = { v: 1, id: 'terminal-kept', at: 1000, kind: 'kept_running', rule: 'idle_terminals',
+            subject: { kind: 'terminal', terminalKey: 'build', label: 'Build', idleMs: 120_000 }, outcome: 'done', attribution: { kind: 'unknown' } };
+        const { screen } = await mount({ params: { id: 'guard', page: 'activity' }, rpc: method => {
+            if (method !== RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return undefined;
+            return { entries: [kept], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 2000 };
+        } });
+        const key = { machineId: 'machine', serverId: 'srv_guard_tab', expectedAccountId: 'owner', range: '7d' as const, filter: 'all' as const };
+        await act(async () => { await vi.waitFor(() => expect(machineGuardStore.getActivity(key).list?.entries).toEqual([kept])); });
+        expect(screen.findByTestId('machine-activity-nothing-yet')).toBeNull();
+        expect(screen.findByTestId('machine-activity-terminal-kept')).not.toBeNull();
+    });
+
     it('does not label an Activity page Live from the unrelated Guard watch', async () => {
         const { serverId } = await mount({ barAccessoryShown: true });
         const screen = await renderScreen(<GuardBarAccessory serverId={serverId} machineId="machine" online params={{ id: 'guard', page: 'activity' }} />);

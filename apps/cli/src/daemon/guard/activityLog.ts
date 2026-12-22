@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { MachineGuardActivityEntryV1, MachineGuardActivityListV1, MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
-import { MachineGuardActivityEntryV1Schema, MachineGuardActivityStoredReadV1Schema, isGuardActionEntry, isMachineGuardRestorationWayBackV1 } from '@happier-dev/protocol/machines/guard/activityV1';
+import { MachineGuardActivityEntryV1Schema, MachineGuardActivityStoredReadV1Schema, isGuardActionEntry, isMachineGuardRestorationWayBackV1, matchesMachineGuardActivityFilterV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import type { MachineResourceSummary } from '../resources/machineResourceSummary';
 import { createDayPartitionedJsonl } from '../persistence/dayPartitionedJsonl';
 import { logger } from '@/ui/logger';
@@ -115,19 +115,19 @@ export async function createActivityLog(input: Readonly<{
     }).reverse().sort((a, b) => b.at - a.at);
     return rows;
   };
-  const stopped = (row: MachineGuardActivityRowV1) => ['stopped_session', 'closed_browser', 'stopped_service', 'stopped_left_behind', 'closed_terminal'].includes(row.kind);
-  const cleanedUp = (row: MachineGuardActivityRowV1) => ['trash_moved', 'trash_emptied', 'housekeeping'].includes(row.kind);
-  const needsLook = (row: MachineGuardActivityRowV1) => row.outcome !== 'done'
-    || ['out_of_steps', 'stop_failed', 'ceiling_near', 'ceiling_reached', 'system_oom_kill', 'start_failed'].includes(row.kind);
   const list = async (request: ActivityLogListInput): Promise<MachineGuardActivityListV1> => {
     const asOf = nowMs();
     const since = request.range === 'today' ? Math.floor(asOf / dayMs) * dayMs : asOf - (request.range === '7d' ? 7 : 30) * dayMs;
     const rows = await readRows(since, asOf);
     const { entries: visible, others } = projectGuardActivityRowsForRequester(rows, request.requester);
-    const counts = { stopped: visible.filter(stopped).length, cleanedUp: visible.filter(cleanedUp).length,
-      needsLook: visible.filter(needsLook).length, others };
+    const counts = {
+      stopped: visible.filter(row => matchesMachineGuardActivityFilterV1(row, 'stopped')).length,
+      cleanedUp: visible.filter(row => matchesMachineGuardActivityFilterV1(row, 'cleaned_up')).length,
+      needsLook: visible.filter(row => matchesMachineGuardActivityFilterV1(row, 'needs_look')).length,
+      others,
+    };
     const filter = request.filter ?? 'all';
-    return { entries: filter === 'all' ? visible : visible.filter(filter === 'stopped' ? stopped : filter === 'cleaned_up' ? cleanedUp : needsLook), counts, asOf };
+    return { entries: filter === 'all' ? visible : visible.filter(row => matchesMachineGuardActivityFilterV1(row, filter)), counts, asOf };
   };
   return {
     append,

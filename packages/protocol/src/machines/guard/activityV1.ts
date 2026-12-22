@@ -69,6 +69,22 @@ export const MachineGuardActivityListV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type MachineGuardActivityListV1 = z.infer<typeof MachineGuardActivityListV1Schema>;
 
+export function matchesMachineGuardActivityFilterV1(
+  entry: MachineGuardActivityRowV1,
+  filter: z.infer<typeof MachineGuardActivityFilterV1Schema>,
+): boolean {
+  switch (filter) {
+    case 'all': return true;
+    case 'stopped':
+      return ['stopped_session', 'closed_browser', 'stopped_service', 'stopped_left_behind', 'closed_terminal'].includes(entry.kind);
+    case 'cleaned_up':
+      return ['trash_moved', 'trash_emptied', 'housekeeping'].includes(entry.kind);
+    case 'needs_look':
+      return entry.outcome !== 'done'
+        || ['out_of_steps', 'stop_failed', 'ceiling_near', 'ceiling_reached', 'system_oom_kill', 'start_failed'].includes(entry.kind);
+  }
+}
+
 export function isGuardActionEntry(entry: MachineGuardActivityEntryV1): entry is MachineGuardActivityEntryV1 & {
   kind: 'stopped_session' | 'closed_browser' | 'stopped_service' | 'stopped_left_behind';
   rule: 'memory_guard' | 'idle_sessions' | 'left_behind' | 'ceiling';
