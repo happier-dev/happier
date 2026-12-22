@@ -20,8 +20,9 @@ class BigQueryRefusal extends Error {
 }
 
 const decimal = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
+const EMPTY_RECORD: Readonly<Record<string, unknown>> = Object.freeze({});
 const object = (value: unknown): Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
+    typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : EMPTY_RECORD as Record<string, unknown>;
 const sequence = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
@@ -101,9 +102,8 @@ async function hasOnDemandBilling(address: Endpoint, signal?: AbortSignal): Prom
     }
 }
 
-async function quoteOnDemand(address: Endpoint, estimatedBytes: string, maximumUsd?: number, signal?: AbortSignal) {
-    const rate = readBigQueryOnDemandUsdPerTiB(address.location);
-    if (rate === undefined || !await hasOnDemandBilling(address, signal)) return {};
+function quoteOnDemandFromRate(rate: number | undefined, onDemand: boolean, estimatedBytes: string, maximumUsd?: number) {
+    if (rate === undefined || !onDemand) return {};
     const estimatedUsd = bigQueryBytesToUsd(estimatedBytes, rate);
     const maximumBytesBilled = maximumUsd === undefined ? undefined : bigQueryBytesForUsdLimit(maximumUsd, rate);
     return { ...(estimatedUsd === undefined ? {} : { estimatedUsd }),
@@ -393,15 +393,24 @@ export const bigQueryEngine = {
                     }
                 }
                 const query = queryConfiguration(input.statement);
-                const estimate = admittedEstimate ?? await dryRunRead(address, query, signal);
                 if (request?.kind === 'estimate') {
+                    const rate = readBigQueryOnDemandUsdPerTiB(address.location);
+                    const billingAbort = new AbortController();
+                    const billingSignal = signal ? AbortSignal.any([signal, billingAbort.signal]) : billingAbort.signal;
+                    const estimatePromise = dryRunRead(address, query, signal).catch((error) => {
+                        billingAbort.abort();
+                        throw error;
+                    });
+                    const onDemandPromise = rate === undefined ? Promise.resolve(false) : hasOnDemandBilling(address, billingSignal);
+                    const [estimate, onDemand] = await Promise.all([estimatePromise, onDemandPromise]);
                     if (!estimate) throw new BigQueryRefusal('estimate_unavailable');
-                    const quote = await quoteOnDemand(address, estimate.bytes, request.maximumUsd, signal);
+                    const quote = quoteOnDemandFromRate(rate, onDemand, estimate.bytes, request.maximumUsd);
                     return { ok: true, operation: 'statement.run', cost: {
                         estimatedBytes: estimate.bytes, estimatedBytesAccuracy: estimate.accuracy,
                         ...quote, preview: previewProof(address, input, estimate, quote.maximumBytesBilled),
                     }, results: [] };
                 }
+                const estimate = admittedEstimate ?? await dryRunRead(address, query, signal);
                 const maximumBytesBilled = request?.kind === 'execute' ? request.maximumBytesBilled : undefined;
                 signal?.throwIfAborted();
                 if (maximumBytesBilled !== undefined && !DatabaseMaximumBytesBilledV1Schema.safeParse(maximumBytesBilled).success) {
