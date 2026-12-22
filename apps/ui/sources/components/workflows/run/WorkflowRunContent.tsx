@@ -1416,6 +1416,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         remedyAction]
         .filter((element) => element !== null && element !== primaryElement);
     const sourceFolded = phonePage;
+    const dockStep = activeAttentionIndexRows[0]?.invocation;
+    const dockRequest = dockStep && approvalPresentation.byInvocationId.get(dockStep.id);
+    const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
+    // The phone's dock already opens this Hold when it has no separate Session or approval to open.
+    const dockOpensCurrentWork = phoneDock && currentWork?.id === dockStep?.id
+        && !opensPermissionSession && !(dockRequest && props.onOpenPublicationRequest);
+    const showCurrentWork = !isTerminalWorkflowRunState(props.run.state)
+        && (!sourceFolded || (currentWork !== null && !dockOpensCurrentWork));
+    const showViewActions = !sourceFolded || showCurrentWork;
+    const showViewSwitch = navigationShown || showViewActions;
     const stopAvailable = props.run.availability.cancel && props.onCancel !== undefined;
     // The Wait card owns the paired Stop while it can act. During an exact read the Run header keeps Stop.
     const stopInReview = stopAvailable && props.reviewOffersRunStop === true;
@@ -1844,13 +1854,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 workflowFailureCode={props.run.errorCode}
                 openedFromHeader={resultIsReview}
                 testID={`${testIDPrefix}-review`} style={[styles.section, pageSectionStyle, phone ? null : styles.onTitleEdge,
-                    phone && !navigationShown && sourceFolded && isTerminalWorkflowRunState(props.run.state) ? styles.sectionBeforeView : null]} /> : null}
+                    phone && !showViewSwitch ? styles.sectionBeforeView : null]} /> : null}
 
             {/* The view switch: Map · Steps · Activity (07 §2.1, §3 control table). `flow` stays the
                 route's view id; the person reads the one map as Map. */}
             {/* A phone keeps its pages in the bottom bar and folds a settled Run's source action into ⋯: with neither
                 here, the row is absent rather than an empty band above the view. */}
-            {!navigationShown && sourceFolded && isTerminalWorkflowRunState(props.run.state) ? null : (
+            {showViewSwitch ? (
             <View testID={`${testIDPrefix}-view-switch`} style={[styles.viewSwitch, phone ? styles.viewSwitchPhone : styles.viewSwitchOnMark]}>
                 {/* A phone's pages usually live in the bottom bar; no wrapper, so an absent strip leaves no gap. */}
                 {phone ? <WorkflowPageNavigation navigation={navigation} phone
@@ -1861,12 +1871,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         onSelect={selectNavigation} />
                 </View>}
                 {/* A phone folds the source action into ⋯, so a settled Run's phone page has no row here to reserve. */}
-                {sourceFolded && isTerminalWorkflowRunState(props.run.state) ? null : <View style={[styles.viewActions, phone ? styles.viewActionsPhone : styles.viewActionsTrailing]}>
+                {showViewActions ? <View style={[styles.viewActions, phone ? styles.viewActionsPhone : styles.viewActionsTrailing]}>
                     {/* A quiet way back to what is happening now; the source action stays the bordered one (lab run-A). */}
-                    {isTerminalWorkflowRunState(props.run.state) ? null : <SectionActionButton testID={`${testIDPrefix}-show-current-work`}
+                    {showCurrentWork ? <SectionActionButton testID={`${testIDPrefix}-show-current-work`}
                         title={t('workflows.run.showCurrentWork')} icon="target"
                         disabled={currentWork === null}
-                        onPress={(event) => { if (currentWork !== null) selectInvocation(currentWork.id, event); }} />}
+                        onPress={(event) => { if (currentWork !== null) selectInvocation(currentWork.id, event); }} /> : null}
                     {sourceFolded ? null : props.sourceAction ? <ToolbarButton
                         testID={`${testIDPrefix}-${props.sourceAction.kind}-workflow`}
                         label={props.sourceAction.kind === 'edit' ? t('workflows.run.editWorkflow') : t('workflows.run.openWorkflow')}
@@ -1882,9 +1892,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         onPress={props.onSaveAsWorkflow} disabled={props.saveAsWorkflowPending === true}
                         busy={props.saveAsWorkflowPending === true}
                     /> : null}
-                </View>}
+                </View> : null}
             </View>
-            )}
+            ) : null}
         </View>
     );
 
@@ -2341,9 +2351,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         },
     }), [hideWorkflowLabel, showWorkflowLabel, runMarkColor, runName, runPaneState]);
 
-    const dockStep = activeAttentionIndexRows[0]?.invocation;
-    const dockRequest = dockStep && approvalPresentation.byInvocationId.get(dockStep.id);
-    const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
     const dockProgress = phoneDock && !opensPermissionSession && dockStep?.lifecycle === 'waiting_for_review'
         ? structureProgressById?.get(dockStep.id) : undefined;
     const dockWait = dockStep && dockProgress?.wait ? projectWorkflowWaitV1({ index: dockStep, progress: dockProgress }) : null;

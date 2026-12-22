@@ -864,9 +864,7 @@ describe('WorkflowRunContent', () => {
         });
         const actionId =
           kind === 'sourceless' ? 'save-as-workflow' : `${kind}-workflow`;
-        expect(
-          screen.findByTestId('workflow-run-show-current-work'),
-        ).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-show-current-work') !== null).toBe(width !== 390);
         if (kind === 'deleted') {
           expect(screen.findByTestId('workflow-run-edit-workflow')).toBeNull();
           expect(screen.findByTestId('workflow-run-open-workflow')).toBeNull();
@@ -1274,6 +1272,22 @@ describe('WorkflowRunContent', () => {
     });
     expect(screen.findAllByType(WorkflowLifecycleStatus).find(node => node.props.testID === 'workflow-run-flow-node-check-state')?.props.lifecycle).toBe('completed');
     expect(screen.findAllByType(Icon).filter(node => node.props.name === 'hand')).toHaveLength(0);
+  });
+
+  it('uses the phone dock as the only shortcut to the same current Hold', async () => {
+    viewport.window = { width: 390, height: 844 };
+    const onSelectInvocation = vi.fn();
+    const hold = createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_review' });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'waiting_for_review' }),
+      invocations: [hold],
+      invocationProgressById: openedLeafProgress(hold.id),
+      onSelectInvocation,
+    });
+    await screen.pressByTestIdAsync('workflow-run-needs-you-dock-review');
+    expect(onSelectInvocation).toHaveBeenCalledExactlyOnceWith(hold.id);
+    expect(screen.findByTestId('workflow-run-show-current-work')).toBeNull();
+    expect(screen.findByTestId('workflow-run-view-switch')).toBeNull();
   });
 
   it('shows current executable work without selecting a completed row or a running frame', async () => {
