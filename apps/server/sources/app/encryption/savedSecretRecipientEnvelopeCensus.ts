@@ -38,8 +38,9 @@ export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountReci
 export async function attachResourceRecipientPqBindingsInTx<Row extends ResourceRecipientAccountRow>(
     tx: Tx, accounts: readonly Row[],
 ): Promise<readonly (Row & ResourceRecipientAccountRow)[]> {
-    if (!accounts.length) return accounts;
-    const recipients = await readAccountResourceRecipientAdmissionsInTx(tx, accounts.map(account => account.id));
+    const recipientIds = accounts.filter(isResourceEnvelopeRecipientCandidate).map(account => account.id);
+    if (!recipientIds.length) return accounts;
+    const recipients = await readAccountResourceRecipientAdmissionsInTx(tx, recipientIds);
     return accounts.map(account => {
         const admission = recipients.get(account.id);
         if (!admission) return account;
@@ -161,25 +162,13 @@ export async function readTeamResourceRecipientAccountsInTx(
     memberIdsByTeam: ReadonlyMap<string, readonly string[]>;
     accountsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
 }>> {
-    const uniqueTeamIds = [...new Set(teamIds)];
-    const memberIdsByTeam = new Map(uniqueTeamIds.map(teamId => [teamId, [] as string[]]));
-    const accountsById = new Map<string, ResourceRecipientAccountRow>();
-    for (const chunk of portableQueryChunks({ values: uniqueTeamIds, bindingsPerValue: 1, fixedBindings: 16 })) {
-        const memberships = await tx.teamMembership.findMany({
-            where: teamAudienceMembershipWhere(chunk),
-            select: {
-                teamId: true,
-                accountId: true,
-                account: { select: RESOURCE_RECIPIENT_ACCOUNT_SELECT },
-            },
-        });
-        for (const membership of memberships) {
-            memberIdsByTeam.get(membership.teamId)?.push(membership.accountId);
-            if (!accountsById.has(membership.account.id)) {
-                accountsById.set(membership.account.id, membership.account);
-            }
-        }
-    }
+    // A nested Account select can rebind every member ID on SQLite. Both
+    // projections here stay scoped by Team IDs.
+    const [memberIdsByTeam, teamAccounts] = await Promise.all([
+        readTeamAudienceAccountIdsInTx(tx, teamIds),
+        readTeamAudienceAccountsInTx(tx, teamIds),
+    ]);
+    const accountsById = new Map(teamAccounts.map(account => [account.id, account]));
     const additionalAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, additionalAccountIds.filter(id => !accountsById.has(id)),
     );
@@ -290,8 +279,8 @@ export async function readSavedSecretAudienceRecipientEnvelopeCensusInTx(
     };
 }
 
-/** Plain Accounts participate in the audience without receiving a private-label data key. */
-export function isPrivateLabelEnvelopeRecipient(account: ResourceRecipientAccountRow | undefined): boolean {
+/** Plain Accounts stay in the audience without receiving a resource data key. */
+function isResourceEnvelopeRecipientCandidate(account: ResourceRecipientAccountRow | undefined): boolean {
     return account?.encryptionMode !== "plain";
 }
 
@@ -309,7 +298,7 @@ export async function readPrivateLabelRecipientEnvelopeCensusInTx(
     const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
     return recipients.filter(({ account: { accountId } }) => {
         const account = accountsById.get(accountId);
-        return isPrivateLabelEnvelopeRecipient(account)
+        return isResourceEnvelopeRecipientCandidate(account)
             && (!input.forTeamSeal || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
     });
 }
@@ -390,7 +379,7 @@ export function readRequiredPrivateLabelRecipientEnvelopeRejectionV1(
         ...input,
         requiredAccountIds: [input.authorAccountId],
         expectedRecipientAccountIds: input.expectedRecipientAccountIds.filter(accountId =>
-            isPrivateLabelEnvelopeRecipient(input.recipientsById.get(accountId))),
+            isResourceEnvelopeRecipientCandidate(input.recipientsById.get(accountId))),
     });
 }
 

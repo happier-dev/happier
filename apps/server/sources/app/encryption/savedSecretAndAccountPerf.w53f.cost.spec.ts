@@ -30,10 +30,10 @@ function makeAccountRow(id: string) {
 }
 
 describe("W53-F Server cost contracts (Saved Secrets, ConnectionRows, SessionDrafts, ConnectedServicesProjection)", () => {
-    it("readTeamResourceRecipientAccountsInTx reads team membership + accounts in 1 query and chunks >1000 teamIds (P2029-safe)", async () => {
+    it("bounds both Team recipient projections by Team IDs, including a batch above the SQLite binding limit", async () => {
         const accountA = makeAccountRow("acct-a");
         const teamMembershipCalls: number[] = [];
-        let accountFindManyCalls = 0;
+        const accountTeamCalls: number[] = [];
 
         const tx = {
             teamMembership: {
@@ -43,18 +43,13 @@ describe("W53-F Server cost contracts (Saved Secrets, ConnectionRows, SessionDra
                     return inList.slice(0, 1).map((teamId) => ({
                         teamId,
                         accountId: accountA.id,
-                        account: accountA,
                     }));
                 }),
             },
             account: {
                 findMany: vi.fn(async (args: any) => {
-                    accountFindManyCalls += 1;
-                    // Also capture unchunked teamId IN if legacy path calls account.findMany
-                    const nestedIn = args?.where?.teamMemberships?.some?.teamId?.in;
-                    if (Array.isArray(nestedIn)) {
-                        teamMembershipCalls.push(nestedIn.length);
-                    }
+                    const teamIds: string[] = args.where.teamMemberships.some.teamId.in;
+                    accountTeamCalls.push(teamIds.length);
                     return [accountA];
                 }),
             },
@@ -63,17 +58,16 @@ describe("W53-F Server cost contracts (Saved Secrets, ConnectionRows, SessionDra
         const small = await readTeamResourceRecipientAccountsInTx(tx, ["t-1", "t-2", "t-3"]);
         expect(small.accountsById.get("acct-a")?.id).toBe("acct-a");
         expect(small.memberIdsByTeam.get("t-1")).toEqual(["acct-a"]);
-        // Cost contract: 1 teamMembership query, 0 separate account.findMany join queries.
-        expect(tx.teamMembership.findMany).toHaveBeenCalledTimes(1);
-        expect(accountFindManyCalls).toBe(0);
+        expect(teamMembershipCalls).toEqual([3]);
+        expect(accountTeamCalls).toEqual([3]);
 
-        // Large batch (> 999 SQLite bind limit) must chunk every IN clause <= 900.
         teamMembershipCalls.length = 0;
+        accountTeamCalls.length = 0;
         const largeTeamIds = Array.from({ length: 1_200 }, (_, i) => `team-${i}`);
         const large = await readTeamResourceRecipientAccountsInTx(tx, largeTeamIds);
         expect(large.accountsById.size).toBe(1);
+        expect(accountTeamCalls).toEqual(teamMembershipCalls);
         expect(Math.max(...teamMembershipCalls)).toBeLessThanOrEqual(950);
-        expect(accountFindManyCalls).toBe(0);
     });
 
     it("resolveSavedSecretAudienceAccountIdsInTx and readSavedSecretAudienceRecipientAccountsInTx chunk >1000 team/group IDs and run team + group queries concurrently", async () => {
