@@ -4074,6 +4074,7 @@ describe('executeExternalAction', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(resolveTarget).toHaveBeenCalledWith({
       onAdmittedSessionMachine: expect.any(Function),
+      onSharedSession: expect.any(Function),
       actionId: 'session.spawn_new',
       actionInput: { directory: '/workspace', prompt: 'hello' },
       target: undefined,
@@ -4266,6 +4267,43 @@ describe('executeExternalAction', () => {
     expect(sessionReads).toContain('Bearer owner-token');
   });
 
+  it("tells a person why a Run can't start in a Session shared with them", async () => {
+    const sharedId = 'c111111111111111111111111';
+    // What the Home sends a recipient who holds edit on the Session and a grant on its Machine.
+    const shared = createSessionRecordFixture({ id: sharedId, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+      metadata: JSON.stringify({ v: 1 }), share: { accessLevel: 'edit', canApprovePermissions: false },
+      computerMachineBinding: { homeId: 'srv_home', machineId: 'machine-1' } });
+    const network = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }) };
+      if (path.startsWith('/v2/sessions/')) return path === `/v2/sessions/${sharedId}`
+        ? { status: 200, data: { session: shared } } : { status: 404, data: { error: 'Session not found' } };
+      throw new Error(`Unexpected Home GET ${path}`);
+    });
+    onTestFinished(() => network.mockRestore());
+    const execute = vi.fn();
+    const start = async (sessionId: string) => await executeExternalAction({
+      actionId: 'execution.run.start',
+      envelope: { v: 1, target: { kind: 'machine', machineId: 'machine-1' }, input: { sessionId, intent: 'delegate',
+        instructions: 'Return the synthetic result.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        runClass: 'bounded', ioMode: 'request_response' } },
+      principal: { accountId: 'account-2', principalId: 'principal-2', credentialId: 'credential-2', authority: 'account_automation' },
+      currentMachineId: 'machine-1',
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'guest-token', encryption: null } }),
+      executor: { execute },
+    });
+
+    expect(await start(sharedId)).toMatchObject({ kind: 'response', response: { execution: { ok: false,
+      errorCode: 'execution_run_not_allowed', details: { executionRunStart: { runCreation: 'noRunCreated' } } } } });
+    // A Session this person can't read is refused without saying that it exists or who shares it.
+    const unreadable = await start('c222222222222222222222222');
+    expect(unreadable).toMatchObject({ kind: 'response', response: { execution: { ok: false } } });
+    expect(JSON.stringify(unreadable)).not.toMatch(/execution_run_not_allowed|shared Session/u);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('rejects an explicit session target that is no longer owned by this daemon', async () => {
     const execute = vi.fn();
     const resolveTarget = vi.fn(async () => null);
@@ -4302,6 +4340,7 @@ describe('executeExternalAction', () => {
 
     expect(resolveTarget).toHaveBeenCalledWith({
       onAdmittedSessionMachine: expect.any(Function),
+      onSharedSession: expect.any(Function),
       actionId: 'session.open',
       actionInput: { sessionId: 'session-other-machine' },
       target: { kind: 'session', sessionId: 'session-other-machine' },
@@ -4344,6 +4383,7 @@ describe('executeExternalAction', () => {
 
     expect(resolveTarget).toHaveBeenCalledWith({
       onAdmittedSessionMachine: expect.any(Function),
+      onSharedSession: expect.any(Function),
       actionId: 'session.open',
       actionInput: { sessionId: 'session-1' },
       target: { kind: 'session', sessionId: 'session-1' },

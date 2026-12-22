@@ -32,6 +32,7 @@ import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/p
 import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
@@ -634,7 +635,7 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
   currentMachineHost?: string | null;
   currentMachineHomeDir?: string | null;
 }>): ResolveExternalActionTarget {
-  return async ({ actionId, actionInput, target, currentMachineId, context, onAdmittedSessionMachine, signal }) => {
+  return async ({ actionId, actionInput, target, currentMachineId, context, onAdmittedSessionMachine, onSharedSession, signal }) => {
     if (!target) {
       return { kind: 'machine', machineId: currentMachineId };
     }
@@ -668,7 +669,10 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
         accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }),
       rawSession: transport.rawSession,
     });
-    if (!localityRecord?.machineId) return null;
+    if (!localityRecord?.machineId) {
+      if (readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') onSharedSession?.();
+      return null;
+    }
 
     const locality = await resolveMachineControlLocalityProof({
       sessionMachineId: localityRecord.machineId,
