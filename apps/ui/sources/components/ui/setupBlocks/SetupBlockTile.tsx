@@ -143,7 +143,10 @@ const styles = StyleSheet.create((theme) => ({
         ...TITLE_HYPHENATION,
         color: theme.colors.text.primary,
     },
+    // A tile's title is a step under a row's: the body step, semibold, at the lab's normal tracking
+    // (home-widgets-1212 `.setup b`), so the tiles sit lighter than the widgets above them.
     titleCard: {
+        ...Typography.variant('body', 'semiBold'),
         letterSpacing: 0,
     },
     subtitle: {
