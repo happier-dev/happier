@@ -35,7 +35,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import { SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } from '@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing';
-import { useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useActiveServerAccountScope, useSession, useSetting } from '@/sync/store/hooks';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -417,6 +417,14 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     }, [writeSetting]);
     const resetDockWidth = React.useCallback(() => commitDockWidth(null), [commitDockWidth]);
     const dockWidth = storedWidth === null ? composerWidth : Math.min(columnWidth, Math.max(minWidth, storedWidth));
+    // The dock's seat in the window: where a move starts from, and with that move, where a companion rests clear of it.
+    const seat = { x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight };
+    const reportComposer = useReportSessionCockpitComposerChromeHeight(shown);
+    const dockX = seat.x + (moved ? move?.x ?? 0 : 0);
+    const dockY = seat.y + (moved ? move?.y ?? 0 : 0);
+    React.useEffect(() => {
+        if (dockHeight > 0) reportComposer(0, 0, 0, { x: dockX, y: dockY, width: dockWidth, height: dockHeight, centred: false });
+    }, [dockHeight, dockWidth, dockX, dockY, reportComposer]);
     // The frost clears within the page column: it never spills over the navigation column or a side panel.
     const sideRoom = Math.max(0, (pane.width - dockWidth) / 2);
     // The seat follows the route, the window and the bar under it; the card's content does not. One element per
@@ -455,7 +463,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     const composer = <View pointerEvents={pointer.nativePointerEvents}
         style={phone ? [pointer.webStyle, { width: '100%' }] : [styles.desktopSeat, pointer.webStyle, { marginLeft: pane.left, width: pane.width, marginBottom: reach.bottom }]}>
         <NewSessionDockMoveFrame enabled={movable} offset={move} onMove={setMove} onLifted={setLifted} cardRef={panelRef}
-            seat={{ x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight }}
+            seat={seat}
             available={{ x: 0, y: 0, width: windowWidth, height: windowHeight }}>
             {dock}
         </NewSessionDockMoveFrame>

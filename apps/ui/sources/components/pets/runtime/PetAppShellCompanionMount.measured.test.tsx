@@ -14,8 +14,10 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { PET_COMPANION_POSITION_DEFAULT, petCompanionPositionState } from '@/sync/domains/pets/companionPosition/companionPosition';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffold.web';
 import {
     SessionCockpitChromeRegistryProvider,
+    useSessionCockpitTranscriptBottomClearance,
     useSessionCockpitPageFloatingCover,
     useSessionCockpitPetRect,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -67,6 +69,46 @@ function PetRectProbe() {
 
 function PageCoverProbe() {
     return <View testID="measured-page-cover" accessibilityValue={{ now: useSessionCockpitPageFloatingCover() }} />;
+}
+
+function TranscriptRoomProbe() {
+    return <View testID="measured-transcript-room" accessibilityValue={{ now: useSessionCockpitTranscriptBottomClearance() }} />;
+}
+
+/**
+ * The web pet over a page with a real composer: the browser's measurement of the composer band is the boundary.
+ * `layOut` is what a layout pass reports (a draft growing, a hidden screen), at rest unless a keyboard lifts it.
+ */
+async function renderPetOverComposer(input: Readonly<{ width: number; height: number; band: FrameRect; keyboard?: number }>) {
+    host.os = 'web';
+    host.width = input.width;
+    host.height = input.height;
+    let band = input.band;
+    const keyboard = input.keyboard ?? 0;
+    const visualViewport = Object.assign(new EventTarget(), {
+        width: input.width, height: input.height - keyboard, offsetTop: 0 });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: input.width, innerHeight: input.height, visualViewport,
+        matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)', addEventListener: () => {}, removeEventListener: () => {} }) }));
+    if (keyboard > 0) {
+        vi.stubGlobal('document', Object.assign(new EventTarget(), { activeElement: { tagName: 'TEXTAREA' } }));
+    }
+    const scene = (composer: boolean) => <SessionCockpitChromeRegistryProvider>
+        {composer ? <ComposerKeyboardScaffold mode="session" composerTestID="composer" composer={<View />}><View /></ComposerKeyboardScaffold> : null}
+        <WebPetMount /><PetRectProbe /><TranscriptRoomProbe />
+    </SessionCockpitChromeRegistryProvider>;
+    const screen = await renderScreen(scene(true), {
+        createNodeMock: (element) => (element.props as { testID?: string }).testID === 'composer'
+            ? { measureInWindow: (report: (x: number, y: number, width: number, height: number) => void) => report(band.x, band.y, band.width, band.height) }
+            : null,
+    });
+    const layOut = async (next: FrameRect) => {
+        band = next;
+        await act(async () => { screen.findByTestId('composer')!.props.onLayout({ nativeEvent: { layout: { width: next.width, height: next.height } } }); });
+    };
+    await layOut(band);
+    const pet = () => readRect(screen)!;
+    return { screen, layOut, pet, scene,
+        room: () => screen.findByTestId('measured-transcript-room')!.props.accessibilityValue.now as number };
 }
 
 function readRect(screen: Awaited<ReturnType<typeof renderScreen>>): FrameRect | null {
@@ -232,6 +274,82 @@ describe('PetAppShellCompanionMount', () => {
             expect(readRect(screen)!.y).toBeCloseTo(24, 6);
             await screen.update(scene(false));
             expect(readRect(screen)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('stands on the composer so Send stays free, follows a growing draft and goes back when the composer leaves', async () => {
+        const band = { x: 0, y: 664, width: 390, height: 118 };
+        const { screen, layOut, pet, room, scene } = await renderPetOverComposer({ width: 390, height: 844, band });
+        try {
+            expectEnabledBuiltIn(screen);
+            expect(pet().y + pet().height).toBeCloseTo(band.y, 3);
+            expect(pet().x).toBeCloseTo(390 - 24 - 92, 3);
+            const drawn = StyleSheet.flatten(screen.findByTestId('pet-app-shell-companion-root')!.props.style).transform;
+            expect(drawn[1].translateY).toBeCloseTo(band.y - (844 - 24), 3);
+            // The transcript can bring its last row out from under the pet.
+            expect(room()).toBe(Math.round(pet().height));
+
+            await layOut({ x: 0, y: 420, width: 390, height: 362 });
+            expect(pet().y + pet().height).toBeCloseTo(420, 3);
+
+            await screen.update(scene(false));
+            expect(pet().y + pet().height).toBeCloseTo(844 - 24, 3);
+            expect(room()).toBe(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps its corner beside a centred composer and lifts where the composer reaches it', async () => {
+        const wide = await renderPetOverComposer({ width: 1440, height: 900, band: { x: 0, y: 700, width: 1440, height: 160 } });
+        try {
+            expect(wide.pet().y + wide.pet().height).toBeCloseTo(900 - 24, 3);
+            expect(wide.room()).toBe(0);
+        } finally { await wide.screen.unmount(); }
+        const narrow = await renderPetOverComposer({ width: 900, height: 900, band: { x: 0, y: 700, width: 900, height: 160 } });
+        try {
+            expect(narrow.pet().y + narrow.pet().height).toBeCloseTo(700, 3);
+        } finally { await narrow.screen.unmount(); }
+    });
+
+    it('stays off a long draft that an open keyboard lifts', async () => {
+        // Measured lifted onto the keyboard, 144..544: at rest the same draft reaches from 444 down.
+        const { screen, pet } = await renderPetOverComposer({ width: 390, height: 844, keyboard: 300,
+            band: { x: 0, y: 144, width: 390, height: 400 } });
+        try {
+            const clear = pet().y + pet().height <= 144.001 || pet().y >= 543.999;
+            expect({ clear, pet: pet() }).toMatchObject({ clear: true });
+        } finally { await screen.unmount(); }
+    });
+
+    it('puts a pet dropped on the composer beside it, and drags on from where it is seen', async () => {
+        const band = { x: 0, y: 664, width: 390, height: 118 };
+        const { screen, pet } = await renderPetOverComposer({ width: 390, height: 844, band });
+        class TestPointerEvent extends Event {
+            clientX: number; clientY: number; screenX: number; screenY: number;
+            constructor(type: string, init: { clientX: number; clientY: number }) {
+                super(type);
+                this.clientX = this.screenX = init.clientX;
+                this.clientY = this.screenY = init.clientY;
+            }
+        }
+        vi.stubGlobal('PointerEvent', TestPointerEvent);
+        const drag = async (deltaX: number, deltaY: number) => {
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('pet-app-shell-companion-hitbox'), 'onPointerDown', {
+                    button: 0, clientX: 300, clientY: 600, screenX: 300, screenY: 600,
+                    target: { closest: (selector: string) => selector.includes('data-pet-mascot') ? {} : null },
+                    preventDefault: () => {}, stopPropagation: () => {},
+                });
+                window.dispatchEvent(new TestPointerEvent('pointermove', { clientX: 300 + deltaX, clientY: 600 + deltaY }));
+                window.dispatchEvent(new TestPointerEvent('pointerup', { clientX: 300 + deltaX, clientY: 600 + deltaY }));
+            });
+        };
+        try {
+            const start = pet();
+            await drag(-100, -200);
+            expect(pet().x).toBeCloseTo(start.x - 100, 3);
+            expect(pet().y).toBeCloseTo(start.y - 200, 3);
+            await drag(0, 230);
+            expect(pet().y + pet().height).toBeCloseTo(band.y, 3);
         } finally { await screen.unmount(); }
     });
 

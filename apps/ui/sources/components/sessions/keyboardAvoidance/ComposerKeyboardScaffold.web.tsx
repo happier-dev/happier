@@ -93,7 +93,8 @@ export function ComposerKeyboardScaffold(props: ComposerKeyboardScaffoldProps): 
             const top = windowSize.height - y - lift;
             // Where the session column ends: a pane docked beside it (Info, Files) moves this edge in.
             const rightInset = windowSize.width - (x + width);
-            reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0, Number.isFinite(rightInset) ? rightInset : 0);
+            reportComposerChromeHeight(height, Number.isFinite(top) ? top : 0, Number.isFinite(rightInset) ? rightInset : 0,
+                { x, y: y + lift, width, height: measuredHeight, centred: true });
         });
     }, [layout, reportComposerChromeHeight, reportPageComposerChrome, safeAreaBottom]);
     const { height: windowHeight } = useWindowDimensions();

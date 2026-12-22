@@ -80,7 +80,12 @@ const {
   useSessionCockpitBottomChromeHeightSetter,
   useSessionCockpitPageBottomClearance,
   useSessionCockpitComposerChromeHeight,
+  useSessionCockpitComposerRects,
 } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+
+function ComposerRects() {
+  return React.createElement('ComposerRects', { rects: useSessionCockpitComposerRects() });
+}
 
 /** The phone's tab bar under the page, and the page's read of how far floating chrome covers its bottom. */
 function PhoneBarAndPage(props: Readonly<{ bar: number }>) {
@@ -826,7 +831,7 @@ describe('web shell Docked composer', () => {
   it('keeps the phone bar clearance when the dock opens and closes', async () => {
     boundary.width = 390;
     await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
-    const tree = () => <SessionCockpitChromeRegistryProvider><Journey /><PhoneBarAndPage bar={60} /></SessionCockpitChromeRegistryProvider>;
+    const tree = () => <SessionCockpitChromeRegistryProvider><Journey /><PhoneBarAndPage bar={60} /><ComposerRects /></SessionCockpitChromeRegistryProvider>;
     const screen = await renderScreen(tree());
     const clearance = () => (screen.tree.root.findByType('PageClearance' as never).props as { value: number }).value;
     expect(clearance()).toBe(60);
@@ -838,9 +843,15 @@ describe('web shell Docked composer', () => {
     });
     await act(async () => dock()[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 180 } } }));
     expect(clearance()).toBe(60);
+    // The pet rests clear of the card it can see here: its seat above the bar, gone again with the card.
+    const composerRects = () => screen.tree.root.findByType('ComposerRects' as never).props.rects as readonly { x: number; y: number; width: number; height: number }[];
+    expect(composerRects()).toHaveLength(1);
+    expect(composerRects()[0]).toMatchObject({ height: 180, y: 900 - 60 - 8 - 180 });
+    expect(composerRects()[0]!.x + composerRects()[0]!.width / 2).toBeCloseTo(195, 3);
     await screen.pressByTestIdAsync('close-dock');
     await act(async () => {});
     expect(clearance()).toBe(60);
+    expect(composerRects()).toEqual([]);
     await act(async () => screen.unmount());
   });
 
