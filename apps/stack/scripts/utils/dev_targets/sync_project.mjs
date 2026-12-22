@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readProcessHostIdentitySync } from '@happier-dev/cli-common/processInstance';
 
@@ -17,6 +17,7 @@ import {
   isExecutionHostCandidateSyncOwner,
   isMutagenProjectOwnedBy,
   renderMutagenProject,
+  resolveLegacyMutagenSessionName,
   resolveMutagenRepositoryKey,
   resolveMutagenSessionName,
   resolvePrimaryStandbySessionName,
@@ -229,9 +230,8 @@ function shellQuote(value) {
 }
 
 export function formatDevTargetSyncServiceScope({ stackName = 'main', sourceDir, targetNames }) {
-  const repository = resolveMutagenRepositoryKey(sourceDir);
   return ` --stack=${shellQuote(stackName)}`
-    + (repository ? ` --repo=${shellQuote(resolve(sourceDir))}` : '')
+    + (sourceDir ? ` --repo=${shellQuote(resolve(sourceDir))}` : '')
     + ` --targets=${targetNames.join(',')}`;
 }
 
@@ -464,24 +464,29 @@ async function ensureDevTargetSyncProjectUnlocked(
   requireSuccessful(listed, 'Mutagen repository session inventory');
   const sessions = JSON.parse(listed.out || '[]');
   if (!Array.isArray(sessions)) throw new Error('[dev-targets] invalid Mutagen repository session inventory');
+  const sourcePath = resolve(sourceDir);
+  const hasSource = session => session.alpha?.protocol === 'local' && resolve(session.alpha.path ?? '') === sourcePath;
+  const hasReplica = (session, target) => {
+    const remotePath = target.platform === 'windows' ? win32 : posix;
+    return session.beta?.protocol === 'ssh' && session.beta.host === mutagenSshHost(target.ssh)
+      && remotePath.normalize(session.beta.path ?? '') === remotePath.normalize(target.repoDir);
+  };
   // A project lock scopes its alpha, but the daemon can hold projects for
   // other alphas too. Never activate a second source writer at their endpoint.
   for (const target of targets) {
-    const collision = sessions.some(session => session.beta?.protocol === 'ssh'
-      && session.beta.host === mutagenSshHost(target.ssh)
-      && posix.normalize(session.beta.path ?? '') === posix.normalize(target.repoDir)
-      && (session.alpha?.protocol !== 'local' || resolve(session.alpha.path ?? '') !== resolve(sourceDir)));
+    const collision = sessions.some(session => hasReplica(session, target) && !hasSource(session));
     if (collision) throw Object.assign(new Error(`[dev-targets] ${target.name} replica destination belongs to another source`), {
       code: 'DEV_TARGET_REPLICA_COLLISION',
     });
   }
   const projectNames = new Set([...projectSessionNames(existingProject), ...projectSessionNames(desiredProject)]);
+  const legacyTargets = new Map(targets.map(target => [resolveLegacyMutagenSessionName(target.name, sourceDir), target]));
   const terminated = new Set();
   for (const session of sessions) {
-    if (!projectNames.has(session.name) || session.alpha?.protocol !== 'local'
-      || resolve(session.alpha.path ?? '') !== resolve(sourceDir)
-      || session.mode !== 'one-way-replica' || !session.labels?.['io.mutagen.project']
+    if (!hasSource(session) || session.mode !== 'one-way-replica' || !session.labels?.['io.mutagen.project']
       || session.labels['io.mutagen.project'] === projectId) continue;
+    const legacyTarget = legacyTargets.get(session.name);
+    if (!projectNames.has(session.name) && !(legacyTarget && hasReplica(session, legacyTarget))) continue;
     if (!session.identifier) throw new Error('[dev-targets] orphan Mutagen session has no identifier');
     requireSuccessful(await runProcess({ label: 'sync', command: 'mutagen',
       args: ['sync', 'terminate', session.identifier], env: mutagenRuntime.env }), 'orphan Mutagen session termination');

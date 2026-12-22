@@ -26,7 +26,7 @@ function resolveGitPath(rawPath, { baseDir, pathApi }) {
   return pathApi.isAbsolute(path) ? pathApi.resolve(path) : pathApi.resolve(baseDir, path);
 }
 
-function resolveGitDir(repoRoot, fileOps) {
+export function resolveGitCommonDir(repoRoot, fileOps = defaultFileOps) {
   try {
     const pathApi = pathApiFor(repoRoot);
     const gitPath = pathApi.join(repoRoot, '.git');
@@ -89,7 +89,7 @@ export function resolveRepoStackIdentity({
   let base = currentBase;
   const oldHash = createHash('sha256').update(String(repoRoot)).digest('hex').slice(0, 10);
   const oldName = `repo-${currentBase}-${oldHash}`;
-  const gitDir = resolveGitDir(repoRoot, fileOps);
+  const gitDir = resolveGitCommonDir(repoRoot, fileOps);
   let id = oldHash;
   if (gitDir) {
     const basePath = pathApiFor(gitDir).join(gitDir, 'happier-stack-stackless-base');

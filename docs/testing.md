@@ -2234,9 +2234,11 @@ In 0.3 development, `apps/stack/bin/hstack-dev-target-control` owns the native p
 The 0.3 routing producer owns one Mutagen daemon/data directory for development
 mirrors, separate from product workspace synchronization. Each source checkout
 has its own project and one session per used target in that daemon; sibling
-command configurations do not own daemons. Session identity includes the source
-root, so two repositories routed to the same worker have independent causal
-barriers. Stack and QA supervisors only borrow existing producer mirrors and
+command configurations do not own daemons. The primary checkout identified by
+the routing repository keeps its existing session names and configured mirror
+directories. Linked tooling checkouts use the same routing owner. Other source
+roots use path-scoped session names and a sibling mirror directory. Stack and
+QA supervisors only borrow existing producer mirrors and
 cannot replace their membership or retire them on shutdown. Provisioning and
 retirement belong to the routing sync service. Source replicas retain authored
 `.project/plans`, `.project/tasks` and `.project/scripts` inputs, including compiler
@@ -2273,7 +2275,9 @@ from its exact owned generated project files; malformed ownership or source evid
 blocks activation. The same pause and session readback then verify retirement.
 Before project activation, the sync owner removes orphan writers from that project's existing
 or desired session membership by exact session identifier, using Mutagen's project
-label and current lock identity. A failed project termination preserves the project
+label and current lock identity. It also removes a legacy name for the same
+source and destination when that session belongs to a different project.
+A failed project termination preserves the project
 file; replacement flushes current old membership before termination.
 The same session inventory rejects activating a replica destination already owned
 by another source with `DEV_TARGET_REPLICA_COLLISION`, before any project or writer

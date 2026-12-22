@@ -9,7 +9,7 @@ import { getRepoDir, getRootDir } from '../paths/paths.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../stack/dirs.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
-import { resolveMutagenRepositoryKey, resolveSourceReplicaDir } from './mutagen_project.mjs';
+import { resolveSourceReplicaDir } from './mutagen_project.mjs';
 
 // The probe runs no source from the Stack's checkout. The running tooling owns a
 // prepared, synchronized checkout; a committed source checkout has neither.
@@ -18,7 +18,6 @@ const TOOLING_REPO_DIR = fileURLToPath(new URL('../../../../../', import.meta.ur
 export const DEFAULT_QA_TARGET_NAMES = Object.freeze(['nl3', 'nl1', 'mac3-linux']);
 
 export function resolveControlledRuntimeSyncConfig(config, sourceDir) {
-  if (!resolveMutagenRepositoryKey(sourceDir)) return config;
   return { ...config, targets: config.targets.map(target => ({
     ...target, repoDir: resolveSourceReplicaDir(target.repoDir, sourceDir, target.platform),
   })) };

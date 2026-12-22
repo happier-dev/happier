@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { commandExecutionUsesTarget, DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
-import { resolveDevTargetServicePlans } from './service_placement.mjs';
+import { resolveControlledRuntimeSyncConfig, resolveDevTargetServicePlans } from './service_placement.mjs';
 import { resolveMutagenSessionName, resolveSourceReplicaDir } from './mutagen_project.mjs';
 import { startRemovedCommandRepositoryRetirement, withCommandReplicaLifecycle } from './command_replica_retirement.mjs';
 import { renderNativeCommandPolicy } from './remote_commands.mjs';
@@ -27,7 +27,7 @@ function assignment(name, value) {
 
 export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoRoot, commandExecution, runtimeConfig } = {}) {
   const normalized = parseDevTargetsConfig(config);
-  if (resolve(repoRoot) === resolve(executorRepoRoot)) return normalized;
+  if (resolve(repoRoot) === resolve(executorRepoRoot)) return resolveControlledRuntimeSyncConfig(normalized, repoRoot);
   if (!isAbsolute(repoRoot) || dirname(resolve(repoRoot)) !== dirname(resolve(executorRepoRoot))) {
     throw new Error('[dev-targets] --repo must identify an absolute sibling checkout');
   }
@@ -77,7 +77,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
 export function renderNativeExecutionProjection(config, { repoRoot = '', executorRepoRoot = null, configPath = null, stackBaseDir = '.', env = process.env } = {}) {
   const normalized = executorRepoRoot
     ? resolveCommandRepositoryConfig(config, { repoRoot, executorRepoRoot })
-    : parseDevTargetsConfig(config);
+    : resolveControlledRuntimeSyncConfig(parseDevTargetsConfig(config), repoRoot || undefined);
   const policy = resolveDevTargetExecutionPolicy(normalized).commands;
   const targets = normalized.targets.filter((target) => target.platform === 'posix');
   const syncRuntime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir: repoRoot || undefined, env });
