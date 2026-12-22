@@ -425,7 +425,7 @@ export async function commitFromPrivateIndex({
     supersession = { key: readExactSupersessionKey(file && path.resolve(cwd, file)), supersedePublishedExactRequest };
   }
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
-  const removeScratch = registerCommitIndexScratch(temp);
+  let removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   const git = (...args) => gitAt(cwd, env)(...args).trim();
   try {
@@ -500,12 +500,10 @@ export async function commitFromPrivateIndex({
     const packet = { base, tree: git('write-tree') };
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
-    // The gate consumes the candidate object. Reconciliation starts with an empty index.
-    try {
-      fs.unlinkSync(env.GIT_INDEX_FILE);
-    } catch (error) {
-      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
-    }
+    // The frozen candidate owns the packet from here. End ingress scratch
+    // custody before admission can wait for another publisher.
+    removeScratch();
+    removeScratch = undefined;
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
     let tooling;
     const revision = partial ? gitAt(fileURLToPath(new URL('../..', import.meta.url)), process.env)('rev-parse', 'HEAD').trim() : undefined;
@@ -524,7 +522,7 @@ export async function commitFromPrivateIndex({
     if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
-    await reconcilePublishedCheckout(cwd, env, commit, { exactTree: true }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
+    await reconcileExactTreeCheckout({ repo: cwd, commit }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
     try {
       if (partial && process.env.P03_COMMIT_KICK?.trim()) {
@@ -540,7 +538,7 @@ export async function commitFromPrivateIndex({
     // Finish local reconciliation even if an optional resident notice stalls.
     if (supersession) {
       try {
-        const primary = git('worktree', 'list', '--porcelain', '-z').split('\0', 1)[0].slice('worktree '.length);
+        const primary = gitAt(cwd, process.env)('worktree', 'list', '--porcelain', '-z').split('\0', 1)[0].slice('worktree '.length);
         const { key, supersedePublishedExactRequest } = supersession;
         for (const requestId of new Set(supersedeExact)) {
           try {
@@ -556,7 +554,7 @@ export async function commitFromPrivateIndex({
     }
     return commit;
   } finally {
-    removeScratch();
+    removeScratch?.();
   }
 }
 

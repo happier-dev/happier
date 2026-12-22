@@ -446,7 +446,60 @@ test('waits for an existing index.lock without deleting it', async (t) => {
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'unrelated'), '');
 });
 
-test('removes its private index scratch on SIGTERM while preserving the foreign lock', { skip: process.platform === 'win32' }, async t => {
+test('normal origin publication reconciles the checkout after ingress scratch disappears while waiting', async t => {
+  const f = fixture(t, { initialBranch: 'v0.3' });
+  const origin = path.join(f.cwd, 'origin.git');
+  f.git('init', '--bare', '-q', origin);
+  f.git('remote', 'add', 'origin', origin);
+  f.git('push', '-q', '--set-upstream', 'origin', 'v0.3');
+  const message = 'fix: publish selected change\n\nSigned-off-by: Fixture Author <fixture@example.invalid>\nLane: FIXTURE-REPLAY\n';
+  f.write('message', message);
+  f.write('changed', 'landed by packet\n');
+  f.write('selected.patch', f.git('diff', '--full-index', '--', 'changed'));
+  f.write('changed', 'base\n');
+  f.write('unrelated', 'foreign stage\n');
+  f.git('add', '--', 'unrelated');
+  const foreignStage = f.git('ls-files', '--stage', '--', 'unrelated');
+  f.write('unrelated', 'foreign checkout\n');
+  const index = path.join(f.cwd, '.git', 'index');
+  const lock = `${index}.lock`;
+  fs.copyFileSync(index, lock);
+
+  const scratch = path.join(f.cwd, 'owned-scratch');
+  fs.mkdirSync(scratch);
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'selected.patch')], {
+    cwd: f.cwd, env: { ...process.env, P03_COMMIT_TREE_WORK_DIR: scratch }, stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  const closed = once(child, 'close');
+  let stderr = '';
+  await Promise.race([
+    new Promise(resolve => child.stderr.on('data', data => {
+      stderr += data;
+      if (stderr.includes('Waiting for shared index lock')) resolve();
+    })),
+    closed.then(() => assert.fail(`commit exited before waiting for the shared index lock: ${stderr}`)),
+  ]);
+  const commit = f.git('rev-parse', 'HEAD').trim();
+  assert.equal(f.git('--git-dir', origin, 'rev-parse', 'refs/heads/v0.3').trim(), commit);
+  assert.equal(f.git('--git-dir', origin, 'show', '-s', '--format=%B', commit).trimEnd(), message.trimEnd());
+  const ingress = fs.readdirSync(scratch, { recursive: true })
+    .filter(name => /^(?:happier-commit|commit-scratch)-[a-zA-Z0-9]{6}$/u.test(path.basename(name)));
+  for (const directory of ingress) fs.rmdirSync(path.join(scratch, directory));
+  fs.renameSync(lock, index);
+
+  const [code] = await closed;
+  assert.equal(code, 0, stderr);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'landed by packet\n', stderr);
+  assert.equal(f.git('diff', 'HEAD', '--', 'changed'), '');
+  assert.equal(f.git('ls-files', '--stage', '--', 'unrelated'), foreignStage);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'unrelated'), 'utf8'), 'foreign checkout\n');
+  assert.deepEqual(ingress, [], 'ingress custody ends before the gate waits');
+  assert.doesNotMatch(stderr, /HSTACK_COMMITTED_CHECKOUT_(?:DRIFT|REPORT_FAILED)/u);
+});
+
+test('retires ingress scratch before a shared index wait and preserves the foreign lock on SIGTERM', { skip: process.platform === 'win32' }, async t => {
   const f = fixture(t);
   const root = path.join(f.cwd, 'owned-scratch');
   fs.mkdirSync(root);
@@ -467,9 +520,7 @@ test('removes its private index scratch on SIGTERM while preserving the foreign 
     })),
     closed.then(() => assert.fail(`commit exited before waiting for the shared index lock: ${stderr}`)),
   ]);
-  const scratch = fs.readdirSync(root, { recursive: true });
-  assert.match(scratch.join('\n'), /(?:happier-commit|commit-scratch)-/u);
-  assert.deepEqual(scratch.filter(name => path.basename(name) === 'index'), [], 'a frozen packet must release its private index before waiting');
+  assert.doesNotMatch(fs.readdirSync(root, { recursive: true }).join('\n'), /(?:happier-commit|commit-scratch)-/u);
   child.kill('SIGTERM');
   const [code, signal] = await closed;
   assert.ok(code === 143 || signal === 'SIGTERM');
