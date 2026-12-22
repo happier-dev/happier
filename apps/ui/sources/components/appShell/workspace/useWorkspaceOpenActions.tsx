@@ -202,7 +202,11 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
             case WORKSPACE_OPEN_IN_WINDOW_ID: {
                 const workspace = factsRef.current?.read();
                 if (!canOpenWindow) return false;
-                const tabId = options?.sourceTabId ?? (href ? workspace?.findOpenHref?.(href)?.tabId : undefined);
+                const backHref = options?.backHref;
+                // An addressed row opens its own location even when the singleton page is already open.
+                const tabId = backHref === undefined
+                    ? options?.sourceTabId ?? (href ? workspace?.findOpenHref?.(href)?.tabId : undefined)
+                    : undefined;
                 const scope = workspace?.desktopPresentation;
                 if (browserWindow) {
                     const pane = options?.windowTarget;
@@ -222,15 +226,15 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
                     }, { kind: 'destination', target: { kind: destination.kind, params: { ...destination.params } } });
                     return true;
                 }
-                const windowTarget = options?.windowTarget ?? (scope && href && options?.backHref !== undefined
+                const windowTarget = options?.windowTarget ?? (scope && href && backHref !== undefined
                     ? { kind: 'destination' as const, serverId: scope.serverId, accountId: scope.accountId,
-                        ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href, backHref: options.backHref }
+                        ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href, backHref }
                     : scope && tabId
                     ? { kind: 'workspaceTab' as const, serverId: scope.serverId, accountId: scope.accountId,
                         ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), tabId }
                     : scope && href ? { kind: 'destination' as const, serverId: scope.serverId, accountId: scope.accountId,
                         ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href } : null);
-                const sessionTarget = options?.backHref === undefined && (options?.windowTarget?.kind === 'session' ? options.windowTarget
+                const sessionTarget = backHref === undefined && (options?.windowTarget?.kind === 'session' ? options.windowTarget
                     : !options?.windowTarget && target?.kind === 'session' ? {
                         sessionId: target.params.id, serverId: target.params.serverId,
                     } : null);

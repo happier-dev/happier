@@ -3182,6 +3182,23 @@ skip the labels.
 <NavigationList.Group title={repo.name} detail={machine.name} detailEnd={`${machine.shortId} · ${t('Offline')}`} />
 ```
 
+Give a `NavigationList.Row` a `destination` with a page ID and a `subPath` to
+open that detail through the host's **Open in Window** action. Set the optional
+`backLocation` to the list's subpath on the same page. A native desktop window
+opens on the detail with Back to the list. A browser popup opens on the detail.
+Use the same locations in `onPress` for ordinary row activation.
+
+```tsx
+const subPath = `reviews/${encodeURIComponent(review.id)}`;
+const backLocation = 'reviews';
+
+<NavigationList.Row
+  title={review.title}
+  destination={{ destination: 'reviews', subPath, backLocation }}
+  onPress={() => hostApi.openSurface('reviews', undefined, { subPath, backLocation })}
+/>
+```
+
 ## Shared story components (0.3 development)
 
 Use `Timeline` for an ordered activity rail. Supply `items`, `keyForItem`,

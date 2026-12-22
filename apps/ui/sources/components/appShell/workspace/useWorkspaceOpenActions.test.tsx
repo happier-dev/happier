@@ -1,9 +1,12 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
+import { resolvePluginPages } from '@/components/plugins/pages/pluginPages';
+import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { createWorkspaceState } from './workspaceState';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
-import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 
 const frontDoorExecute = vi.hoisted(() => vi.fn(async () => ({ ok: true as const, result: {} })));
 
@@ -143,6 +146,57 @@ describe('workspace Session window menu', () => {
         expect(frontDoorExecute).toHaveBeenLastCalledWith('desktop.windows.open', { target: {
             kind: 'destination', serverId: 'home', accountId: 'account', layoutId: 'main', href: '/settings/usage', backHref: '/settings',
         } }, expect.objectContaining({ surface: 'ui' }));
+    });
+
+    it('opens the addressed Workbench table in a browser window while its database root is already open', async () => {
+        const openPopup = vi.fn<(href: string) => void>();
+        const popupWindow = { open: openPopup, location: { href: '' } };
+        vi.stubGlobal('window', popupWindow);
+        const catalog = resolveCompactAppDestinations({
+            builtins: { externalSessions: false, inbox: true, workflows: false, friends: false },
+            pages: resolvePluginPages({ target: { kind: 'app' }, placements: [createPluginPagePlacementFixture({
+                pluginId: 'happier.database', localId: 'database-workbench', title: 'Database Workbench', targetKind: 'app',
+            })] }),
+        });
+        const rootSubPath = '~run-on/home/machine/install/target/selector';
+        const tableSubPath = `${rootSubPath}/data/public/orders`;
+        const rootHref = `/plugins/happier.database/database-workbench/${rootSubPath}`;
+        const tableHref = `/plugins/happier.database/database-workbench/${tableSubPath}`;
+        const rootTarget = resolveDestinationRefFromHref(catalog, rootHref)!;
+        const state = createWorkspaceState({ id: 'database-root', target: rootTarget, pinned: false, preview: false });
+        const adapter = createWorkspaceNavigationAdapter({
+            getState: () => state, getCatalog: () => catalog, dispatch: () => {}, transport: { commit: () => {} },
+            createId: () => 'new-tab', onChange: () => {},
+        });
+        expect(adapter.findOpenHref(tableHref)?.tabId).toBe('database-root');
+        const workspace = {
+            active: true, state, catalog, canGoBack: false, canGoForward: false,
+            desktopPresentation: { serverId: 'home', accountId: 'account', layoutId: 'main' },
+            openHref: adapter.openHref, findOpenHref: adapter.findOpenHref,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        } satisfies WorkspaceNavigationContextValue;
+        function Probe({ addressed }: { addressed: boolean }) {
+            return React.createElement('menu-probe', { actions: useWorkspaceOpenActions(tableHref, undefined,
+                addressed ? { backHref: rootHref } : undefined) });
+        }
+        const render = (addressed: boolean) => <WorkspaceNavigationProvider value={workspace}><Probe addressed={addressed} /></WorkspaceNavigationProvider>;
+        const screen = await renderScreen(render(false));
+        const openAndReadPopup = () => {
+            openPopup.mockClear();
+            expect(screen.root.findByType('menu-probe').props.actions.select('workspace.open.window')).toBe(true);
+            expect(openPopup).toHaveBeenCalledOnce();
+            popupWindow.location.href = new URL(openPopup.mock.calls[0]![0], 'https://happier.example').href;
+            return readBrowserAppWindowRecord();
+        };
+        expect(openAndReadPopup()?.selectedAddress).toEqual({ kind: 'destination', target: rootTarget });
+
+        await screen.update(render(true));
+        expect(openAndReadPopup()).toMatchObject({
+            homeId: 'home', accountId: 'account',
+            selectedAddress: { kind: 'destination', target: { kind: rootTarget.kind, params: { subPath: tableSubPath } } },
+        });
     });
 
     it('opens a browser Details tab synchronously without changing the source workspace', async () => {
