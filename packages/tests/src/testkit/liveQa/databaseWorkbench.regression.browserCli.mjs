@@ -231,7 +231,7 @@ async function replay(resources, config) {
     const machine = { serverId, machineId };
     try {
         if (initialAgent?.installed === false) {
-            assert.equal(env.HAPPIER_MANAGED_TOOLS_ROOT, resolve(env.HAPPIER_HOME_DIR, '..', 'tools'));
+            assert.equal(dirname(env.HAPPIER_MANAGED_TOOLS_ROOT), testDir, 'Managed agent tools must stay in the disposable fixture');
             installRequested = true;
             const installed = invoke(target, 'machines.agents.install', { machineId, agentId: 'opencode', intent: 'install',
                 consent: { vendorRecipe: true }, waitForTerminal: true },
