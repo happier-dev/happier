@@ -8803,7 +8803,7 @@ const pl: typeof en = {
         testConnectionTitle: 'To nie przeszło przez twoją bramę',
         testConnectionBody: ({ home }: { home: string }) => `${home} może sprawdzić tylko żądanie, które przychodzi przez twoją bramę. Połącz się przez adres bramy i przetestuj ponownie.`,
         testNoCertificateTitle: 'Nie otrzymano zweryfikowanego certyfikatu',
-        testNoCertificateBody: 'Nie wiemy dlaczego. Urządzenie mogło go nie wysłać albo brama go nie przekazała.',
+        testNoCertificateBody: "Wybierz certyfikat i spróbuj ponownie. Jeśli jest już wybrany, sprawdź, czy brama przekazuje go w formacie wybranym w ustawieniach bramy.",
         testNotEligibleTitle: 'Twój certyfikat nie jest akceptowany',
         testNotEligibleBody: 'Dotarł, ale jego wystawca, domena e-mail lub tożsamość nie pasują do tych ustawień.',
     },

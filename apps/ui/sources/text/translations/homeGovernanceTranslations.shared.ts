@@ -551,7 +551,7 @@ export const en = {
         testConnectionTitle: 'This didn’t come through your gateway',
         testConnectionBody: ({ home }: { home: string }) => `${home} can only check a request that arrives through your gateway. Connect at your gateway’s address, then test again.`,
         testNoCertificateTitle: 'No verified certificate received',
-        testNoCertificateBody: 'We can’t tell why. The device may not have sent one, or the gateway may not have passed it on.',
+        testNoCertificateBody: "Select your certificate and try again. If it’s already selected, check that the gateway forwards it in the format selected in Your gateway.",
         testNotEligibleTitle: 'Your certificate isn’t accepted',
         testNotEligibleBody: 'It arrived, but its issuer, email domain or identity doesn’t match these settings.',
     },

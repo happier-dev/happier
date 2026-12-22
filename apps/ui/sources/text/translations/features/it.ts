@@ -8783,7 +8783,7 @@ const it: typeof en = {
         testConnectionTitle: 'Non è passato dal tuo gateway',
         testConnectionBody: ({ home }: { home: string }) => `${home} può controllare solo una richiesta che arriva dal tuo gateway. Connettiti all’indirizzo del gateway, poi riprova il test.`,
         testNoCertificateTitle: 'Nessun certificato verificato ricevuto',
-        testNoCertificateBody: 'Non sappiamo perché. Il dispositivo potrebbe non averlo inviato, o il gateway potrebbe non averlo inoltrato.',
+        testNoCertificateBody: "Seleziona il certificato e riprova. Se è già selezionato, verifica che il gateway lo inoltri nel formato scelto in Il tuo gateway.",
         testNotEligibleTitle: 'Il tuo certificato non è accettato',
         testNotEligibleBody: 'È arrivato, ma emittente, dominio email o identità non corrispondono a queste impostazioni.',
     },

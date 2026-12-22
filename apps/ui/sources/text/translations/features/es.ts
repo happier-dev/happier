@@ -8671,7 +8671,7 @@ const es: typeof en = {
         testConnectionTitle: 'Esto no ha pasado por tu pasarela',
         testConnectionBody: ({ home }: { home: string }) => `${home} solo puede comprobar una solicitud que llegue por tu pasarela. Conéctate a la dirección de tu pasarela y vuelve a probar.`,
         testNoCertificateTitle: 'No se ha recibido ningún certificado verificado',
-        testNoCertificateBody: 'No sabemos por qué. Puede que el dispositivo no haya enviado ninguno o que la pasarela no lo haya transmitido.',
+        testNoCertificateBody: "Selecciona tu certificado y vuelve a intentarlo. Si ya lo seleccionaste, comprueba que la pasarela lo reenvíe en el formato elegido en Tu pasarela.",
         testNotEligibleTitle: 'Tu certificado no se acepta',
         testNotEligibleBody: 'Ha llegado, pero su emisor, dominio de correo o identidad no coinciden con esta configuración.',
     },

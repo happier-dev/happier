@@ -8692,7 +8692,7 @@ const zhHant: typeof en = {
         testConnectionTitle: '這次請求沒有經過你的閘道',
         testConnectionBody: ({ home }: { home: string }) => `${home} 只能檢查經由你的閘道送達的請求。請透過閘道位址連線，然後再次測試。`,
         testNoCertificateTitle: '未收到經過驗證的憑證',
-        testNoCertificateBody: '無法確定原因。可能是裝置沒有送出憑證，或閘道沒有轉送它。',
+        testNoCertificateBody: "請選擇憑證，然後重試。如果已選擇，請檢查閘道是否以你在閘道設定中選擇的格式轉送憑證。",
         testNotEligibleTitle: '你的憑證未被接受',
         testNotEligibleBody: '憑證已送達，但其簽發者、電子郵件網域或身分與這些設定不符。',
     },

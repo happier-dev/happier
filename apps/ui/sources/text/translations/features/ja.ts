@@ -8732,7 +8732,7 @@ const ja: typeof en = {
         testConnectionTitle: 'ゲートウェイを経由していません',
         testConnectionBody: ({ home }: { home: string }) => `${home} が確認できるのはゲートウェイ経由で届いたリクエストだけです。ゲートウェイのアドレスで接続してから、もう一度テストしてください。`,
         testNoCertificateTitle: '確認済みの証明書を受信していません',
-        testNoCertificateBody: '理由はわかりません。デバイスが送信しなかったか、ゲートウェイが渡さなかった可能性があります。',
+        testNoCertificateBody: "証明書を選択して再試行してください。選択済みの場合は、ゲートウェイが設定画面で選んだ形式で証明書を転送しているか確認してください。",
         testNotEligibleTitle: '証明書が受け入れられません',
         testNotEligibleBody: '届きましたが、発行元、メールドメイン、または ID がこの設定と一致しません。',
     },

@@ -8787,7 +8787,7 @@ const de: typeof en = {
         testConnectionTitle: 'Das kam nicht über dein Gateway',
         testConnectionBody: ({ home }: { home: string }) => `${home} kann nur Anfragen prüfen, die über dein Gateway ankommen. Verbinde dich über die Adresse deines Gateways und teste dann erneut.`,
         testNoCertificateTitle: 'Kein geprüftes Zertifikat empfangen',
-        testNoCertificateBody: 'Wir können nicht sagen, warum. Das Gerät hat vielleicht keins gesendet, oder das Gateway hat es nicht weitergegeben.',
+        testNoCertificateBody: "Wähle dein Zertifikat und versuche es erneut. Prüfe bei bereits ausgewähltem Zertifikat, ob das Gateway es im dort eingestellten Format weitergibt.",
         testNotEligibleTitle: 'Dein Zertifikat wird nicht akzeptiert',
         testNotEligibleBody: 'Es kam an, aber Aussteller, E-Mail-Domain oder Identität passen nicht zu diesen Einstellungen.',
     },

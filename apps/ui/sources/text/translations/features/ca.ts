@@ -8776,7 +8776,7 @@ const ca: typeof en = {
         testConnectionTitle: 'Això no ha passat per la teva passarel·la',
         testConnectionBody: ({ home }: { home: string }) => `${home} només pot comprovar una sol·licitud que arribi per la teva passarel·la. Connecta’t a l’adreça de la passarel·la i torna a provar.`,
         testNoCertificateTitle: 'No s’ha rebut cap certificat verificat',
-        testNoCertificateBody: 'No sabem per què. Potser el dispositiu no n’ha enviat cap, o la passarel·la no l’ha transmès.',
+        testNoCertificateBody: "Selecciona el certificat i torna-ho a provar. Si ja està seleccionat, comprova que la passarel·la l’enviï en el format triat a La teva passarel·la.",
         testNotEligibleTitle: 'El teu certificat no s’accepta',
         testNotEligibleBody: 'Ha arribat, però l’emissor, el domini de correu o la identitat no coincideixen amb aquesta configuració.',
     },

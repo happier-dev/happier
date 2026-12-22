@@ -8672,7 +8672,7 @@ const zhHans: typeof en = {
         testConnectionTitle: '这次请求没有经过你的网关',
         testConnectionBody: ({ home }: { home: string }) => `${home} 只能检查经由你的网关到达的请求。请通过网关地址连接，然后再次测试。`,
         testNoCertificateTitle: '未收到经过验证的证书',
-        testNoCertificateBody: '无法确定原因。可能是设备没有发送证书，或网关没有转发它。',
+        testNoCertificateBody: "请选择证书，然后重试。如果已选择，请检查网关是否使用你在网关设置中选择的格式转发证书。",
         testNotEligibleTitle: '你的证书未被接受',
         testNotEligibleBody: '证书已到达，但其签发者、邮箱域名或身份与这些设置不符。',
     },
