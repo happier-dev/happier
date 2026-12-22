@@ -18,13 +18,20 @@ type AliasResolver = (pathname: string, params: RouteParams) => string | null;
 // once per published set rather than sorting the page inventory on each route read.
 const resolvers = new WeakMap<Readonly<Record<string, PageAliasSource>>, AliasResolver>();
 
-/** An app-page entrance with no declaration in the Demo package settles as unavailable. */
+/** A retained entrance whose page no installed plugin declares, once declarations have settled. */
+export const PLUGIN_APP_PAGE_ROUTE_UNDECLARED = 'plugin_app_page_route_undeclared';
+
+/**
+ * The page a retained entrance borrows, or null while declarations may still arrive. Once they have
+ * settled, an entrance no page declares is unavailable (the Demo package says so in its own words).
+ */
 export function readPluginAppPageRouteAlias(pathname: string, params: RouteParams): string | null {
     const href = resolvePluginAppPageRouteAlias(pathname, params);
-    if (href !== null || !isDemoRuntimeInstalled()) return href;
+    if (href !== null) return href;
     const scope = getActiveServerAccountScope();
-    if (!scope || readCurrentAppShellDeclarationsPending({ scope, declarationsOnly: true })) return null;
-    return DEMO_UNAVAILABLE;
+    if (!scope || readCurrentAppShellDeclarationsPending({ scope, declarationsOnly: true })
+        || readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }) === null) return null;
+    return isDemoRuntimeInstalled() ? DEMO_UNAVAILABLE : PLUGIN_APP_PAGE_ROUTE_UNDECLARED;
 }
 
 /** Workspace hosting and Expo redirects consume the same admitted app-page aliases. */

@@ -4,7 +4,7 @@ import { projectPluginUiDeclarationEntriesV1 } from '@happier-dev/protocol/plugi
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
-import { resolvePluginAppPageRouteAlias } from './pluginPageRouteAliases';
+import { PLUGIN_APP_PAGE_ROUTE_UNDECLARED, readPluginAppPageRouteAlias, resolvePluginAppPageRouteAlias } from './pluginPageRouteAliases';
 import { buildPluginAppPageRoutePath, parsePluginAppPageRoutePath } from './pluginPageRoute';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -67,5 +67,15 @@ describe('contributed app-page aliases', () => {
             } finally { sorting.mockRestore(); }
         } finally { dispose(); }
         expect(resolvePluginAppPageRouteAlias('/retired', {})).toBeNull();
+    });
+
+    it('settles a retained entrance no page declares as unavailable, and waits while declarations are unknown', () => {
+        expect(readPluginAppPageRouteAlias('/zen', {})).toBeNull();
+        const dispose = installAliases();
+        try {
+            expect(readPluginAppPageRouteAlias('/retired', {})).toBe('/plugins/acme.work/work');
+            expect(readPluginAppPageRouteAlias('/zen', {})).toBe(PLUGIN_APP_PAGE_ROUTE_UNDECLARED);
+        } finally { dispose(); }
+        expect(readPluginAppPageRouteAlias('/zen', {})).toBeNull();
     });
 });
