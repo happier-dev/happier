@@ -1,5 +1,7 @@
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
+import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -30,7 +32,7 @@ import { enforceExternalActionResponseEnvelopeLimitV1, ExternalActionHttpErrorSc
 import { projectUsageAccountingSessionIds, projectUsageAccountingSessionMembership } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { usageAppCallsSourceId } from '@happier-dev/plugin-sdk/usage';
-import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_CALENDAR_EXPORT_ACTION_ID_V1, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
@@ -2484,6 +2486,109 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(paths.every(path => !path.includes('refresh'))).toBe(true);
     await app.close();
   });
+  it('exports Calendar with the admitted Agent Session Account and refuses a crossed quota source', async () => {
+    const app = fastify();
+    const origin = 'http://usage-agent-calendar.test';
+    const serverIdentityId = 'srv_home';
+    const target = { kind: 'machine', machineId: 'installed-machine' } as const;
+    const installationId = 'installed-identity';
+    const actionId = USAGE_CALENDAR_EXPORT_ACTION_ID_V1;
+    const custodian = { accountId: 'installed-account', token: 'installed-bearer', encryption: null };
+    const requester = { accountId: 'agent-requester', token: 'requester-bearer', keys: tweetnacl.box.keyPair() };
+    const installation = tweetnacl.sign.keyPair();
+    const caller = { kind: 'session', sessionId: 'requester-agent-session', starterDepth: 0, turnDepth: 1 } as const;
+    const invocation = projectExternalActionRequesterInvocationContextV1({
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: caller.sessionId,
+    });
+    if (!invocation) throw new Error('Agent invocation is unavailable');
+    const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'requester-quota' } };
+    const crossedRef = { ...source.ref, accountId: 'installed-quota' };
+    const recordKey = { providerId: 'test', accountSubjectId: 'requester-subject', subjectKind: 'account' as const, quotaScope: 'account' as const };
+    const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1,
+      recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'test',
+      accountSubject: { kind: 'providerSubject', id: 'requester-subject' }, observedAtMs: 100, fetchedAtMs: 100,
+      staleAfterMs: 1000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+      meters: [{ meterId: 'week', label: 'Weekly', used: 20, limit: 100, utilizationPct: 20, unit: 'requests',
+        status: 'ok', resetsAt: Date.UTC(2026, 9, 12, 4, 30) }],
+    });
+    const encryption = { type: 'dataKey' as const, machineKey: requester.keys.secretKey, publicKey: requester.keys.publicKey };
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(requester.keys.publicKey) });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const settings = { version: 1, content: sealAccountSettingsV2RawContent({ credentials: { token: requester.token, encryption }, raw: {},
+      writePolicy, envelopeKind: 'encrypted', randomBytes }) };
+    const sealed = sealProviderAccountUsageSnapshot({ material: encryption, snapshot, writePolicy, randomBytes });
+    const record = { content: { t: 'encrypted', c: sealed.ciphertext },
+      metadata: { fetchedAt: 100, staleAfterMs: 1000, status: 'ok' }, sources: [source] };
+    const resolutionPath = '/v4/connect/qualified/provider-account-usage/sources/resolve';
+    const recordPath = '/v4/connect/qualified/provider-account-usage/record';
+    const readQuotaSource = async (request: FastifyRequest, reply: FastifyReply) => {
+      const { source: value } = request.query as { source: string };
+      const selected = QualifiedConnectedServiceUsageSourceV4Schema.parse(JSON.parse(value));
+      if (selected.ref.accountId !== source.ref.accountId) return reply.code(409).send({ error: 'ownership_unproven' });
+      return { source, recordId: snapshot.recordId, providerAccountId: 'requester-subject', fetchedAt: 100, staleAfterMs: 1000 };
+    };
+    app.addHook('preHandler', async request => {
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      const bearer = request.headers.authorization;
+      if (bearer) expect(bearer).toBe(`Bearer ${requester.token}`);
+      else expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]
+        ?? framed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('home-admitted-agent-action');
+    });
+    app.get('/v1/account/profile', async () => ({ id: requester.accountId }));
+    app.post('/v1/account/profile', async () => ({ id: requester.accountId }));
+    app.route({ method: ['GET', 'POST'], url: '/v1/account/encryption/currentness', handler: async () => currentness });
+    app.route({ method: ['GET', 'POST'], url: '/v2/account/settings', handler: async () => settings });
+    app.route({ method: ['GET', 'POST'], url: resolutionPath, handler: readQuotaSource });
+    app.route({ method: ['GET', 'POST'], url: recordPath, handler: async () => record });
+    app.post('/v2/pending/reset-starts/read', async () => ({ entries: [] }));
+    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+      installationId, createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      privateKey: encodeBase64(installation.secretKey, 'base64url') });
+
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
+      token: custodian.token, credentials: custodian, serverId: 'home', serverIdentityId, serverHttpBaseUrl: origin,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
+    }) });
+    const run = async (ref: typeof source.ref, requestId: string) => {
+      const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-agent-action', binding: {
+        accountId: requester.accountId, custodianAccountId: custodian.accountId,
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+        serverIdentityId, machineId: target.machineId, installationId, target, actionId, requestId, requestEnvelopeDigest: 'A'.repeat(43),
+        sessionActionSource: { machineId: target.machineId, installationId },
+        sessionActionOrigin: { v: 1, caller, sourceTurnId: 'requester-agent-turn', callerPermissionMode: null, requestId },
+      } });
+      const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, invocation,
+        purpose: { kind: 'external_action' }, credentials: { token: requester.token, encryption: {
+          publicKey: encodeBase64(requester.keys.publicKey), machineKey: encodeBase64(requester.keys.secretKey),
+        } }, installationPublicKey: installation.publicKey, randomBytes });
+      const prepared = await prepareInstalledRequesterAccountActionContext({
+        authorization, purpose: { kind: 'external_action' }, machineId: target.machineId, serverId: 'home', serverHttpBaseUrl: origin,
+        ownCredentials: custodian,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId }),
+        createExecutor: () => executor,
+      });
+      if (!prepared) throw new Error('Agent requester custody was not admitted');
+      try {
+        return await prepared.executor.execute(actionId, { query: normalizeUsageQuery({}), selectedEvents: [{ account: ref, kind: 'reset', meterId: 'week' }] },
+          { surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: caller.sessionId,
+            serverId: 'home', serverIdentityId, actionRequestId: requestId, externalActionTarget: target,
+            externalActionExecutionAuthorization: prepared.authorization, actionsSettings: prepared.actionsSettings });
+      } finally { await prepared.dispose?.(); }
+    };
+    try {
+      const result = await run(source.ref, 'own-quota');
+      expect(result.ok, result.ok ? '' : result.errorCode).toBe(true);
+      const file = UsageFileResultSchema.parse(result.ok ? result.result : undefined);
+      expect(new TextDecoder().decode(decodeBase64(file.base64))).toContain('DTSTART:20261012T043000Z\r\n');
+      const crossed = await run(crossedRef, 'crossed-quota');
+      expect(crossed).toMatchObject({ ok: false, errorCode: 'ownership_unproven' });
+      expect(crossed).not.toHaveProperty('result');
+    } finally { await app.close(); }
+  });
+
   it('asks for every key a grouped Project\'s usage may carry, from one census read (owner 11-08)', async () => {
     const app = fastify();
     const admitted: Array<ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>> = [];
