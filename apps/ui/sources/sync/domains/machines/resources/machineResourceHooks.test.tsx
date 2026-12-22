@@ -9,6 +9,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const boundary = vi.hoisted(() => ({
     rpc: vi.fn<(input: { method: string; payload: unknown; serverId?: string | null; machineId?: string; signal?: AbortSignal; onDispatched?: () => void }) => Promise<unknown>>(),
@@ -367,7 +368,6 @@ describe('machine resource visibility and demand', () => {
     it('shows and clears Machine enrollment recovery from a cold row with Monitoring Off', async () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const machine = createMachineFixture({ id: 'off-enrollment-recovery', active: true, activeAt: Date.now() });
         const reason = 'account_mode_downgrade_unverified';
