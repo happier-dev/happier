@@ -290,11 +290,11 @@ as Git trailers in the message file. Missing trailers stop the dry run
 before it checks the candidate's source.
 
 Ordinary commit packets can prepare against the current ref while earlier
-tickets wait to publish. The gate releases a preparation slot when the
-check completes. A later packet can publish first only when the gate
-rechecks that its preparation and each preceding packet's overlap evidence
-are disjoint at the exact current parent. Overlapping packets keep their
-publication order.
+tickets wait for preparation. The gate checks a prepared packet against
+the current parent and publishes through one ref lock. It reuses verified
+outputs when their inputs still match and prepares affected outputs again
+when they change. A full render that needs another pass reserves the next
+full preparation opening while ordinary packets can still publish.
 
 Routed commit preparation also watches its SSH session for worker output,
 including observed compiler CPU progress. After the measured preparation
