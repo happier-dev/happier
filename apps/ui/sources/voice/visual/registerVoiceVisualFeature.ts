@@ -35,6 +35,7 @@ import type {
     MountedVoiceVisualTurn,
     MountedVoiceVisualTurnPorts,
     VoiceVisualSelection,
+    VoiceVisualComputerFrame,
     VoiceVisualRunWatchResult,
     VoiceVisualWatchState,
     VoiceVisualWorkflowHost,
@@ -81,6 +82,17 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         subscribe(listener: () => void): () => void;
         start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
         stop(runKey: string): void;
+    }>;
+    /**
+     * Watch the region a person marked on the held Computer picture. Live Watch keeps watching after each change until Stop;
+     * the other observation modes end the watch on its first change.
+     */
+    regionWatch: Readonly<{
+        read(binding: VoiceVisualComputerBinding): RegionWatchState | null;
+        subscribe(listener: () => void): () => void;
+        start(binding: VoiceVisualComputerBinding,
+            frames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void): void;
+        stop(binding: VoiceVisualComputerBinding): void;
     }>;
     readSharedContext(): string | null;
     subscribeSharedContext(listener: () => void): () => void;
@@ -132,6 +144,9 @@ function readSharedBrowserObservation(selection: VoiceVisualSelection, label: st
         },
     };
 }
+
+/** A region watch's state; a continuing Live Watch counts the changes it has reported. */
+export type RegionWatchState = VoiceVisualWatchState | Readonly<{ kind: 'region'; status: 'watching'; changes: number }>;
 
 type ComputerGuidancePicturePort = Readonly<{
     primaryDisplayHeight: number;
@@ -331,6 +346,36 @@ export async function registerVoiceVisualFeature(
         browserWatchState = state;
         for (const listener of browserWatchListeners) listener();
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceBrowser.watch.cleanup' }));
+    const regionWatchListeners = new Set<() => void>();
+    let watchedRegion: Readonly<{
+        binding: VoiceVisualComputerBinding;
+        frames: Parameters<RegisteredVoiceVisualFeature['regionWatch']['start']>[1];
+        continuing: boolean;
+        changes: number;
+    }> | null = null;
+    let regionWatchState: RegionWatchState | null = null;
+    const publishRegion = (state: RegionWatchState) => {
+        regionWatchState = state;
+        for (const listener of regionWatchListeners) listener();
+    };
+    function startRegion(watched: NonNullable<typeof watchedRegion>): void {
+        watchedRegion = watched;
+        const source = registered.createComputerRegionWatchSource(watched.binding, watched.frames);
+        if (source) regionWatch.start(source);
+        else {
+            regionWatch.stop();
+            publishRegion({ kind: 'region', status: 'unavailable', code: 'target_unavailable' });
+        }
+    }
+    const regionWatch = registered.createVoiceWatch(state => {
+        const watched = watchedRegion;
+        if (state.status === 'changed' && watched?.continuing && !attempt.signal.aborted && !watched.binding.signal.aborted) {
+            // Live Watch reports the change and watches on, comparing the next frames with the changed picture.
+            startRegion({ ...watched, changes: watched.changes + 1 });
+            return;
+        }
+        publishRegion(state.status === 'watching' && watched?.changes ? { ...state, status: 'watching', changes: watched.changes } : state);
+    }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceComputer.regionWatch.cleanup' }));
     const showDesktopGuidance: RegisteredVoiceVisualFeature['showDesktopGuidance'] = async (source, presentation) => {
         try {
             const port = await createDesktopNativeOverlayPort(presentation.route);
@@ -458,6 +503,20 @@ export async function registerVoiceVisualFeature(
                 }));
             },
             stop(selection) { if (selection === watchedBrowser) browserWatch.stop(); },
+        },
+        regionWatch: {
+            read: binding => binding === watchedRegion?.binding ? regionWatchState : null,
+            subscribe(listener) {
+                regionWatchListeners.add(listener);
+                return () => { regionWatchListeners.delete(listener); };
+            },
+            start(binding, frames) {
+                if (attempt.signal.aborted) return;
+                // The person's observation preference is read once, when they start this watch.
+                const continuing = readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
+                startRegion({ binding, frames, continuing, changes: 0 });
+            },
+            stop(binding) { if (binding === watchedRegion?.binding) regionWatch.stop(); },
         },
         showDesktopGuidance,
         async showComputerDesktopGuidance(binding, picture, signal) {

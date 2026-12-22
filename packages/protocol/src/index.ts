@@ -4129,6 +4129,7 @@ export type {
   VoiceVisualRecipientLink,
   VoiceVisualRefusal,
   VoiceVisualRegionSample,
+  VoiceVisualComputerFrame,
   VoiceVisualReviewedSubmit,
   VoiceVisualReviewedSubmitOperands,
   VoiceVisualRunWatchResult,

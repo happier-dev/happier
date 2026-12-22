@@ -17,7 +17,7 @@ import { createGlanceController } from './glanceController.js';
 import { createVisualHandoff } from './handoff.js';
 import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createOrderedWorkflow, executeVoiceCodeModeOperation } from './orderedWorkflow.js';
-import { createBrowserWatchSource, createRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
+import { createBrowserWatchSource, createComputerRegionWatchSource, createRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
@@ -185,6 +185,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,
         createRegionWatchSource,
+        createComputerRegionWatchSource,
         createBrowserWatchSource,
         async showDesktopGuidance(invoke, source, presentation) {
             const lifetime = host.mergeSignals([host.signal, source.signal]);

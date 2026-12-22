@@ -1,5 +1,11 @@
 import { expect, it, vi } from 'vitest';
-import { createBrowserWatchSource, createRegionWatchSource, createVoiceWatch, type VoiceWatchEvent, type VoiceWatchSource } from './watch.js';
+import type { VoiceVisualComputerBinding, VoiceVisualComputerFrame } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+
+import { createVoicePictureMarks } from './computerSharing.js';
+import {
+    createBrowserWatchSource, createComputerRegionWatchSource, createRegionWatchSource, createVoiceWatch, readHeldRegion,
+    type VoiceWatchEvent, type VoiceWatchSource,
+} from './watch.js';
 
 function feed<K extends VoiceWatchSource['kind']>(kind: K) {
     type E = VoiceWatchEvent<K>;
@@ -111,4 +117,75 @@ it('manually stops an ongoing watch without waiting for another source event', (
     browser.emit({ status: 'matched' });
     expect(browser.release).toHaveBeenCalledOnce();
     expect(publish).toHaveBeenLastCalledWith({ kind: 'browser', status: 'stopped' });
+});
+
+function heldComputer(rect: { x: number; y: number; width: number; height: number }) {
+    const share = new AbortController();
+    const marks = createVoicePictureMarks(share.signal);
+    const picture = { id: 'held', image: { width: 4, height: 2, scale: 1 }, uri: 'data:image/png;base64,AQID' };
+    marks.present(picture);
+    marks.update(picture, 'person', [{ id: 'box', kind: 'rectangle', color: 'red', size: 'm', rect }]);
+    const binding = { signal: share.signal, marks } as unknown as VoiceVisualComputerBinding;
+    return { binding, share };
+}
+
+/** A 4x2 RGBA frame (8 pixels); `lit` pixels are white, the rest black. */
+function frame(...lit: number[]): VoiceVisualComputerFrame {
+    const rgba = new Uint8Array(4 * 2 * 4);
+    for (let index = 0; index < 8; index += 1) rgba.set(lit.includes(index) ? [255, 255, 255, 255] : [0, 0, 0, 255], index * 4);
+    return { status: 'frame', width: 4, height: 2, rgba };
+}
+
+it('derives the watched region from the person\'s marks, or the whole held picture without any', () => {
+    const image = { width: 4, height: 2, scale: 1 };
+    expect(readHeldRegion({ v: 1, image, marks: [] })).toEqual({ x: 0, y: 0, width: 4, height: 2 });
+    expect(readHeldRegion({ v: 1, image, marks: [
+        { id: 'a', kind: 'arrow', color: 'red', size: 'm', from: { x: 1, y: 0.5 }, to: { x: 2.5, y: 1 } },
+    ] })).toEqual({ x: 1, y: 0, width: 2, height: 1 });
+    expect(readHeldRegion({ v: 1, image, crop: { x: 2, y: 0, width: 2, height: 2 }, marks: [] })).toEqual({ x: 2, y: 0, width: 2, height: 2 });
+});
+
+it('alerts on a change inside the marked region only, with no work for unchanged frames or movement outside it', () => {
+    const { binding } = heldComputer({ x: 0, y: 0, width: 2, height: 2 });
+    const publish = vi.fn();
+    const release = vi.fn();
+    let deliver!: (next: VoiceVisualComputerFrame) => void;
+    const source = createComputerRegionWatchSource(binding, receive => { deliver = receive; return release; });
+    if (!source) throw new Error('Expected a held region');
+    createVoiceWatch(new AbortController().signal)(publish, vi.fn()).start(source);
+
+    deliver(frame());        // the first live frame is the baseline
+    deliver(frame());        // unchanged
+    deliver(frame(3, 7));    // an animation outside the marked left half
+    expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }]);
+    expect(release).not.toHaveBeenCalled();
+
+    deliver(frame(3, 5));    // one pixel inside the region (column 1, row 1)
+    expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
+    expect(release).toHaveBeenCalledOnce();
+});
+
+it('ends a region watch when Voice stops sharing the computer or the frame source disconnects', () => {
+    const stopped = heldComputer({ x: 0, y: 0, width: 4, height: 2 });
+    const publish = vi.fn();
+    const release = vi.fn();
+    const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
+    watch.start(createComputerRegionWatchSource(stopped.binding, () => release)!);
+    stopped.share.abort();
+    expect(publish).toHaveBeenLastCalledWith({ kind: 'region', status: 'unavailable', code: 'target_unavailable' });
+    expect(release).toHaveBeenCalledOnce();
+
+    const lost = heldComputer({ x: 0, y: 0, width: 4, height: 2 });
+    let deliver!: (next: VoiceVisualComputerFrame) => void;
+    watch.start(createComputerRegionWatchSource(lost.binding, receive => { deliver = receive; return release; })!);
+    deliver(frame());
+    deliver({ status: 'unavailable', code: 'stream_ended' });
+    expect(publish).toHaveBeenLastCalledWith({ kind: 'region', status: 'unavailable', code: 'stream_ended' });
+    expect(release).toHaveBeenCalledTimes(2);
+});
+
+it('offers no region watch before a picture is held', () => {
+    const share = new AbortController();
+    const binding = { signal: share.signal, marks: createVoicePictureMarks(share.signal) } as unknown as VoiceVisualComputerBinding;
+    expect(createComputerRegionWatchSource(binding, () => () => {})).toBeNull();
 });

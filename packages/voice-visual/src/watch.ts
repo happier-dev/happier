@@ -1,5 +1,8 @@
+import type { ImageMarksDocumentV1, ImageMarksImageV1, ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type {
     VoiceVisualBrowserCondition as BrowserConditionResult,
+    VoiceVisualComputerBinding,
+    VoiceVisualComputerFrame as ComputerFrame,
     VoiceVisualRegionSample as RegionSample,
     VoiceVisualRunWatchResult,
     VoiceVisualSelection,
@@ -11,16 +14,20 @@ import type {
 
 export type { VoiceWatchEvent, VoiceWatchSource } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-/** The source supplies only the pixels inside the held region and retires an invalid mapping. */
+/**
+ * The source supplies only the pixels inside the held region and retires an invalid mapping. Without a baseline the
+ * first sample after subscription becomes it, so a live source is compared with itself and never with a re-encoded capture.
+ */
 export function createRegionWatchSource(
     signal: AbortSignal,
-    baseline: Uint8Array,
+    initialBaseline: Uint8Array | null,
     subscribe: (receive: (sample: RegionSample) => void, signal: AbortSignal) => () => void,
 ): WatchSource<'region'> {
     return {
         kind: 'region',
         signal,
         subscribe(receive, operation) {
+            let baseline = initialBaseline;
             return subscribe(sample => {
                 if (operation.aborted) return;
                 if (sample.status === 'unavailable') {
@@ -28,7 +35,9 @@ export function createRegionWatchSource(
                     return;
                 }
                 const { pixels } = sample;
-                if (pixels.length !== baseline.length) {
+                if (!baseline) {
+                    baseline = pixels;
+                } else if (pixels.length !== baseline.length) {
                     receive({ status: 'unavailable', code: 'region_geometry_changed' });
                 } else if (pixels.some((value, index) => value !== baseline[index])) {
                     receive({ status: 'changed' });
@@ -36,6 +45,72 @@ export function createRegionWatchSource(
             }, operation);
         },
     };
+}
+
+type Region = Readonly<{ x: number; y: number; width: number; height: number }>;
+
+function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Readonly<{ x: number; y: number }>[] {
+    switch (mark.kind) {
+        case 'arrow': return [mark.from, mark.to];
+        case 'freehand': case 'highlighter': return mark.points;
+        case 'text': case 'step': return [mark.at];
+        default: return [mark.rect, { x: mark.rect.x + mark.rect.width, y: mark.rect.y + mark.rect.height }];
+    }
+}
+
+/** The area a person marked on the held picture, in its image pixels: the crop, else the marks' bounds, else the whole picture. */
+export function readHeldRegion(document: ImageMarksDocumentV1): Region {
+    const { width, height } = document.image;
+    const clamp = (rect: ImageRectV1): Region => {
+        const x0 = Math.max(0, Math.floor(rect.x));
+        const y0 = Math.max(0, Math.floor(rect.y));
+        const x1 = Math.min(width, Math.max(x0 + 1, Math.ceil(rect.x + rect.width)));
+        const y1 = Math.min(height, Math.max(y0 + 1, Math.ceil(rect.y + rect.height)));
+        return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : { x: 0, y: 0, width, height };
+    };
+    if (document.crop) return clamp(document.crop);
+    const points = document.marks.flatMap(markBounds);
+    if (!points.length) return { x: 0, y: 0, width, height };
+    const xs = points.map(point => point.x);
+    const ys = points.map(point => point.y);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    // A single point or a straight line still watches the pixel row or column it covers.
+    return clamp({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
+}
+
+/** The region's RGBA bytes in a live frame, scaled from the held picture's pixels to the frame's. */
+function cropFrame(frame: Extract<ComputerFrame, { status: 'frame' }>, image: ImageMarksImageV1, region: Region): Uint8Array {
+    const scaleX = frame.width / image.width;
+    const scaleY = frame.height / image.height;
+    const x0 = Math.max(0, Math.floor(region.x * scaleX));
+    const y0 = Math.max(0, Math.floor(region.y * scaleY));
+    const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * scaleX));
+    const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * scaleY));
+    const row = Math.max(0, x1 - x0) * 4;
+    const pixels = new Uint8Array(row * Math.max(0, y1 - y0));
+    for (let y = y0; y < y1; y += 1) {
+        const start = (y * frame.width + x0) * 4;
+        pixels.set(frame.rgba.subarray(start, start + row), (y - y0) * row);
+    }
+    return pixels;
+}
+
+/**
+ * Watch the region a person marked on the held Computer picture in the share's live frames. The share's lifetime ends the
+ * watch on Stop sharing, retirement or disconnect; an unavailable frame (stream ended, hidden source) ends it with its code.
+ */
+export function createComputerRegionWatchSource(
+    binding: VoiceVisualComputerBinding,
+    subscribeFrames: (receive: (frame: ComputerFrame) => void, signal: AbortSignal) => () => void,
+): WatchSource<'region'> | null {
+    const held = binding.marks.read();
+    if (!held?.picture.uri || binding.signal.aborted) return null;
+    const { image } = held.picture;
+    const region = readHeldRegion(held.person);
+    return createRegionWatchSource(binding.signal, null, (receive, signal) => subscribeFrames(frame => {
+        receive(frame.status === 'frame' ? { status: 'sample', pixels: cropFrame(frame, image, region) } : frame);
+    }, signal));
 }
 
 function createConditionWatchSource<K extends 'run' | 'browser'>(

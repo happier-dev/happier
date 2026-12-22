@@ -326,6 +326,8 @@ export type VoiceVisualWatchState = Readonly<{ kind: VoiceVisualWatchKind }> & (
     | Readonly<{ status: 'watching' | 'stopped' }>
 );
 export type VoiceVisualRegionSample = VoiceVisualWatchUnavailable | Readonly<{ status: 'sample'; pixels: Uint8Array }>;
+/** One decoded live frame of a shared Computer source: row-major RGBA, `width * height * 4` bytes. */
+export type VoiceVisualComputerFrame = VoiceVisualWatchUnavailable | Readonly<{ status: 'frame'; width: number; height: number; rgba: Uint8Array }>;
 export type VoiceVisualBrowserCondition = WatchMatch['browser'] | VoiceVisualWatchUnavailable;
 export type VoiceVisualRunWatchResult = WatchMatch['run'] | VoiceVisualWatchUnavailable;
 
@@ -444,10 +446,16 @@ export type VoiceVisualFeatureModule = Readonly<{
         stop(): void;
     }>;
     createRunWatchSource(signal: AbortSignal, waitForTerminal: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): VoiceVisualWatchSource<'run'>;
+    /** `null` baseline: the first sample after subscription is the baseline. */
     createRegionWatchSource(
-        signal: AbortSignal, baseline: Uint8Array,
+        signal: AbortSignal, baseline: Uint8Array | null,
         subscribe: (receive: (sample: VoiceVisualRegionSample) => void, signal: AbortSignal) => () => void,
     ): VoiceVisualWatchSource<'region'>;
+    /** The person's marked region of the held Computer picture, compared across the share's live frames; null without a held picture. */
+    createComputerRegionWatchSource(
+        binding: VoiceVisualComputerBinding,
+        subscribeFrames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void,
+    ): VoiceVisualWatchSource<'region'> | null;
     createBrowserWatchSource(
         selection: VoiceVisualSelection,
         waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<VoiceVisualBrowserCondition>,

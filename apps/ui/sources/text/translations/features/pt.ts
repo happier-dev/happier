@@ -20743,6 +20743,7 @@ const voicePresenceTranslations = { pt: {
         readAloud: { preparing: "Preparando a leitura", speaking: "Lendo em voz alta", stop: "Parar a leitura" },
         nativeGuidance: { point: "Apontar", viewerFallback: "A orientação no ecrã não está disponível. Usa o visualizador partilhado.", localMacOnly: "A orientação no ecrã requer o Happier no Mac partilhado. Usa o visualizador partilhado." },
         runWatch: { start: "Acompanhar a execução com Voice", stop: "Parar de acompanhar a execução", finished: "A execução terminou.", unavailable: "Não foi possível acompanhar essa execução." },
+        heldPicture: { modes: "Ponteiro", interact: "Interagir", point: "Apontar", draw: "Desenhar", watchRegion: "Vigiar área", watch: "Vigiar", stopWatch: "Parar de vigiar área", changed: "A área mudou.", unavailable: "Não foi possível vigiar a área." },
         browser: {
             chooseTab: "Compartilhar aba do navegador", noTabs: "Abra uma aba do navegador gerenciado para compartilhá-la.", shareUnavailable: "A aba mudou. Selecione-a novamente para compartilhar.",
             shareDetails: ({ processor }) => `A Voz pode enviar o texto, a estrutura e capturas de tela da página para ${processor}. O acesso de uso permite editar campos. O envio de um formulário exige sua confirmação.`,

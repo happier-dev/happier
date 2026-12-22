@@ -811,3 +811,62 @@ it.runIf(packagePresent)('redirects Watch across mounted surfaces without lettin
     region.stop();
     expect(release).toHaveBeenCalledOnce();
 });
+
+it.runIf(packagePresent)('watches the held Computer region from live frames and keeps watching in Live Watch until Stop', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const previous = getStorage().getState();
+    try {
+        const feature = await registerVoiceVisualFeature({ attemptId: 'region', signal: attempt.signal, readAccountScope: () => scope });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const binding = await feature.reviewComputerShare({
+            source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } },
+            access: 'see', processingDestination: 'Local conversation',
+        }, {
+            sourceId: 'region-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }).share();
+        if (!('marks' in binding)) throw new Error('Expected the Computer selection');
+        const picture = { id: 'held', image: { width: 2, height: 1, scale: 1 }, uri: 'data:image/png;base64,AQID' };
+        binding.marks.present(picture);
+        binding.marks.update(picture, 'person', [{ id: 'box', kind: 'rectangle', color: 'red', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } }]);
+        const pixel = (left: number, right: number) => ({ status: 'frame' as const, width: 2, height: 1, rgba: new Uint8Array([left, 0, 0, 255, right, 0, 0, 255]) });
+
+        let deliver!: (frame: ReturnType<typeof pixel>) => void;
+        const release = vi.fn();
+        const frames = vi.fn((receive: typeof deliver) => { deliver = receive; return release; });
+        const watch = feature.regionWatch;
+        watch.start(binding, frames);
+        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        deliver(pixel(0, 0));
+        deliver(pixel(0, 9));
+        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        deliver(pixel(9, 9));
+        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'changed' });
+        expect(release).toHaveBeenCalledOnce();
+        expect(frames).toHaveBeenCalledOnce();
+
+        getStorage().setState({ settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
+            visual: { ...previous.settings.voice.visual, observationMode: 'live_watch' } } } });
+        watch.start(binding, frames);
+        deliver(pixel(0, 0));
+        deliver(pixel(5, 0));
+        // Live Watch reports the change and keeps watching against the changed picture.
+        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+        expect(frames).toHaveBeenCalledTimes(3);
+        deliver(pixel(5, 0));
+        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+        watch.stop(binding);
+        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
+        expect(release).toHaveBeenCalledTimes(3);
+
+        watch.start(binding, frames);
+        binding.release();
+        expect(watch.read(binding)).toMatchObject({ kind: 'region', status: 'unavailable' });
+        expect(release).toHaveBeenCalledTimes(4);
+    } finally {
+        getStorage().setState({ settings: previous.settings, settingsScope: previous.settingsScope });
+        attempt.abort();
+    }
+});

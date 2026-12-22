@@ -20833,6 +20833,7 @@ const voicePresenceTranslations = { fr: {
         readAloud: { preparing: "Préparation de la lecture", speaking: "Lecture à voix haute", stop: "Arrêter la lecture" },
         nativeGuidance: { point: "Pointer", viewerFallback: "Le guidage à l’écran est indisponible. Utilise la vue partagée.", localMacOnly: "Le guidage à l’écran nécessite Happier sur le Mac partagé. Utilise la vue partagée." },
         runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", unavailable: "Impossible de suivre ce Run." },
+        heldPicture: { modes: "Pointeur", interact: "Interagir", point: "Pointer", draw: "Dessiner", watchRegion: "Surveiller la zone", watch: "Surveiller", stopWatch: "Arrêter de surveiller la zone", changed: "La zone a changé.", unavailable: "Impossible de surveiller la zone." },
         browser: {
             chooseTab: "Partager un onglet", noTabs: "Ouvre un onglet du navigateur géré pour le partager.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",
             shareDetails: ({ processor }) => `Voice peut envoyer le texte, la structure et des captures d’écran de cette page à ${processor}. Le mode Utiliser permet de modifier les champs. L’envoi d’un formulaire requiert ta confirmation.`,

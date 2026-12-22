@@ -10,6 +10,8 @@ export type ComputerScreenPicture = Readonly<{
     up: boolean;
     size: Readonly<{ width: number; height: number }> | null;
     nativeGeometry?: ComputerNativeGeometryV1;
+    /** The live frame now shown, while the picture is up and live; a region watch samples these. */
+    frameUrl?: string;
 }>;
 
 const geometryBase64Length = Math.ceil(COMPUTER_PNG_NATIVE_GEOMETRY_PREFIX_BYTES / 3) * 4;
@@ -36,11 +38,14 @@ export function ComputerPictureReporter({ up, width, height, frameUrl, onChange 
     const kind = geometry?.kind;
     const { x = 0, y = 0, width: nativeWidth = 0, height: nativeHeight = 0 } = geometry?.bounds ?? {};
     const scaleFactor = geometry?.scaleFactor ?? 0;
+    const frame = up && frameUrl ? frameUrl : undefined;
     useEffect(() => {
         const size = width && height ? { width, height } : null;
-        onChange(kind
-            ? { up, size, nativeGeometry: { kind, bounds: { x, y, width: nativeWidth, height: nativeHeight }, scaleFactor } }
-            : { up, size });
-    }, [height, kind, nativeHeight, nativeWidth, onChange, scaleFactor, up, width, x, y]);
+        onChange({
+            up, size,
+            ...(kind ? { nativeGeometry: { kind, bounds: { x, y, width: nativeWidth, height: nativeHeight }, scaleFactor } } : {}),
+            ...(frame ? { frameUrl: frame } : {}),
+        });
+    }, [frame, height, kind, nativeHeight, nativeWidth, onChange, scaleFactor, up, width, x, y]);
     return null;
 }
