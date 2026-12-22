@@ -954,7 +954,8 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retains the draft on an external file change', async () => {
+it.each(['save the draft', 'delete after Undo'] as const)(
+  'FC1 and FC2: edits a checkout Work opened from its exact manifest and retains the draft on an external file change (%s)', async recovery => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -1001,6 +1002,7 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   let written: Promise<JsonValue | null> | undefined;
   let folderImportReads: Promise<string[]> | undefined;
   let observeRead: ((read: { result: Promise<JsonValue | null> }) => void) | undefined;
+  let observeLayerWrite: ((write: { result: Promise<JsonValue | null> }) => void) | undefined;
   const presentations: Parameters<NonNullable<PluginUiHostApi['presentActionFailure']>>[0][] = [];
   const presentation = {
     reason: 'The checkout changed after Studio opened it.',
@@ -1038,6 +1040,7 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
       : account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
     if (id === DESIGN_ACTION_IDS.read) observeRead?.({ result: pending });
     else written = pending;
+    if (id === DESIGN_ACTION_IDS.edit) observeLayerWrite?.({ result: pending });
     // The folder import's own reads; the Uploads pane then reads the new images separately.
     if (id === DESIGN_ACTION_IDS.assetsImportRepoFolder) {
       const operands = () => readPaths.slice(firstRead);
@@ -1073,9 +1076,13 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   await act(async () => { await expect(written, 'Second edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Second edit');
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
-  const external = (await readFile(framePath, 'utf8'))
+  let external = (await readFile(framePath, 'utf8'))
     .replace('Second edit', 'External edit')
     .replace('In the checkout', 'Kept from the checkout');
+  if (recovery === 'delete after Undo') {
+    external = external.replace(/(\n<\/div>\s*)$/, '\n  <span data-node-id="checkout-added">Added outside Studio</span>$1');
+    expect(external).toContain('Added outside Studio');
+  }
   await writeFile(framePath, external);
   await setRepoHeadline(studio.root, 'Unsaved draft');
   await act(async () => { await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' }); });
@@ -1118,6 +1125,36 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
   expect(pending).toBe(afterRefresh);
   expect(await readFile(framePath, 'utf8')).toBe(external);
+  if (recovery === 'delete after Undo') {
+    const subtitle = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
+      ?.querySelector<HTMLElement>('[data-sc-layer="subtitle"]');
+    expect(subtitle?.textContent?.trim()).toBe('In the checkout');
+    await act(async () => {
+      subtitle!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1, clientX: 5, clientY: 5 }));
+      subtitle!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+      subtitle!.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, clientX: 5, clientY: 5 }));
+    });
+    await act(async () => {
+      const deletion = new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true });
+      studio.root.querySelector('.dce')!.dispatchEvent(deletion);
+      expect(deletion.defaultPrevented).toBe(true);
+    });
+    expect(pending, 'THE_NEXT_EDIT_AFTER_UNDO_REACHES_CHECKOUT_RESTORE').not.toBe(afterRefresh);
+    await act(async () => { await expect(pending).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
+    const manifestAfterRestore = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+    const restoredFrame = await readFile(join(dirname(manifestPath), manifestAfterRestore.frames[FRAME]!.file), 'utf8');
+    expect(restoredFrame).toContain('Unsaved draft');
+    expect(restoredFrame).toContain('Added outside Studio');
+    expect(restoredFrame).not.toContain('Kept from the checkout');
+    await studio.unmount();
+    studio = await openStudio();
+    await act(async () => { await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' }); });
+    const reopenedFrame = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot;
+    expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+    expect(reopenedFrame?.querySelector('[data-sc-layer="checkout-added"]')?.textContent?.trim()).toBe('Added outside Studio');
+    expect(reopenedFrame?.querySelector('[data-sc-layer="subtitle"]')).toBeNull();
+    return;
+  }
   await act(async () => button(studio.root, 'Save draft').click());
   await act(async () => { await expect(pending).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
   const restored = external.replace('External edit', 'Unsaved draft');
@@ -1169,8 +1206,13 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   await writeFile(join(directory, 'icons/mark.png'), Uint8Array.of(...image, 1));
   expect(new Uint8Array(await readFile(join(dirname(manifestPath), asset!.file)))).toEqual(image);
   expect(await readFile(framePath, 'utf8')).toBe(restored);
+  const nextLayerWrite = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+  observeLayerWrite = nextLayerWrite.resolve;
   await setRepoHeadline(studio.root, 'Edit after import');
-  await act(async () => { await expect(written).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  await act(async () => {
+    await expect((await nextLayerWrite.promise).result).resolves.toMatchObject({ frameRevision: expect.any(Number) });
+  });
+  observeLayerWrite = undefined;
   expect(await readFile(framePath, 'utf8')).toContain('Edit after import');
 
   const externalManifest = Buffer.from(JSON.stringify({ ...imported, title: 'Edited outside Studio' }) + '\n');

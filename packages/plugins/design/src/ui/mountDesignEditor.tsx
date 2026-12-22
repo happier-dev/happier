@@ -2559,10 +2559,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function saveRestoredCheckoutDraft(draft: DesignWorkV1, refuse: RefuseSave) {
+  async function saveRestoredCheckoutDraft(
+    draft: DesignWorkV1,
+    refuse: RefuseSave,
+    edit?: Readonly<{ frameId: string; operations: readonly DesignLayerEditV1[]; revision: number }>,
+  ) {
     const pendingDraft = restoredCheckoutDraft();
     if (!pendingDraft || !committed) return false;
-    const merged = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
+    const recovered = mergeCheckoutDraft(pendingDraft.checkoutRefresh.previous, draft, committed);
+    const applied = edit && editDesignWorkLayers(recovered, edit.frameId, edit.operations, edit.revision);
+    const merged = applied?.work ?? recovered;
     const existing = new Set(committed.assets);
     const needed = new Set(merged.assets.filter(assetId => !existing.has(assetId)));
     const newMedia = needed.size && media ? encodeDesignRepoActionMedia({
@@ -2575,6 +2581,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted || awaitingApproval(result, 'draft', 'adding', refuse)) return false;
     acceptMutation(result);
     layerHistory.invalidate(entry => entry === pendingDraft);
+    if (edit && applied) layerHistory.record({ frameId: edit.frameId, inverse: applied.inverse });
     input.onStatus('');
     return true;
   }
@@ -2798,7 +2805,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (entry) repo?.pendingEdits.add(entry);
       enqueue(async (snapshot, refuse) => {
         if (local && restoredCheckoutDraft()) {
-          if (await saveRestoredCheckoutDraft(local.work, refuse) && entry) layerHistory.record(entry);
+          await saveRestoredCheckoutDraft(draftBasis, refuse, { frameId, operations, revision: draftVersion });
           if (entry) repo?.pendingEdits.delete(entry);
           return;
         }
