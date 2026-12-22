@@ -330,6 +330,8 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 id: 'category',
                 label: t('actionPicker.category'),
                 testID: `${testID}.filter:category`,
+                searchPlaceholder: t('common.search'),
+                phonePresentation: 'sheet',
                 active: category !== null,
                 selectedId: category ?? ALL_CATEGORIES,
                 options: [
@@ -351,6 +353,7 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
                 id: 'show-only',
                 label: t('actionPicker.showOnly'),
                 testID: `${testID}.filter:show-only`,
+                phonePresentation: 'sheet',
                 active: showOnly !== null,
                 selectedId: showOnly ?? ALL_CATEGORIES,
                 options: [

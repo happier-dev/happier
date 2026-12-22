@@ -9,7 +9,21 @@ import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { listWebFocusableElements } from '@/keyboard/webFocusableElements';
 import { t } from '@/text';
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
+import { ACTION_SETTINGS_FAMILY_TITLE_KEYS } from '../actionSettingsFamily';
+
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, fontScale: 1, scale: 1 }));
+vi.mock('react-native', async () => {
+    const native = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
+    return {
+        ...native,
+        Dimensions: {
+            ...native.Dimensions,
+            get: () => viewport,
+            addEventListener: native.Dimensions.addEventListener.bind(native.Dimensions),
+        },
+        useWindowDimensions: () => viewport,
+    };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-reanimated', async () => {
@@ -27,7 +41,11 @@ const { ActionPicker } = await import('./ActionPicker');
 const { buildActionPickerCatalog } = await import('./actionPickerCatalog');
 
 let unmount: (() => void) | undefined;
-afterEach(() => unmount?.());
+afterEach(() => {
+    unmount?.();
+    viewport.width = 1440;
+    viewport.height = 900;
+});
 
 it('moves focus into details, skips the covered picker, and restores the invoking caret', async () => {
     const host = document.createElement('div');
@@ -126,4 +144,54 @@ it('shows selected and eligible counts on the Category choices', async () => {
     await act(async () => host.querySelector<HTMLElement>('[data-testid="action-picker.filter:category"]')?.click());
     const option = document.querySelector<HTMLElement>(`[data-testid="action-picker.filter:category:${category}"]`);
     expect(option?.textContent).toContain(t('actionPicker.countOf', { count: 1, total: 2 }));
+});
+
+it.each([[1440, 900], [390, 844]])('searches Category and applies the choice at %i px', async (width, height) => {
+    viewport.width = width;
+    viewport.height = height;
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const catalog = buildActionPickerCatalog([getActionSpec('session.list'), getActionSpec('artifact.list')]);
+    await act(async () => root.render(
+        <ActionPicker catalog={catalog} value={{ families: [], ids: [] }} onChange={() => {}} />,
+    ));
+
+    const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const trigger = byId('action-picker.filter:category')!;
+    const category = catalog.byId.get('artifact.list')!.category;
+    const sessionCategory = catalog.byId.get('session.list')!.category;
+    const option = (id: string) => byId(`action-picker.filter:category:${id}`);
+    await act(async () => trigger.click());
+    expect(option(category)).not.toBeNull();
+    expect(option(sessionCategory)).not.toBeNull();
+    const input = byId('action-picker.filter:category.list')?.querySelector('input');
+    expect(input).toBeTruthy();
+    const label = t(ACTION_SETTINGS_FAMILY_TITLE_KEYS.artifacts);
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, label);
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(option(sessionCategory)).toBeNull();
+    const choice = option(category)!;
+    expect(choice.closest('[role="dialog"]') !== null).toBe(width === 390);
+    await act(async () => choice.click());
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(byId('action-picker.action:artifact.list')).not.toBeNull();
+    expect(byId('action-picker.action:session.list')).toBeNull();
+
+    if (width === 390) {
+        const showOnly = byId('action-picker.filter:show-only')!;
+        await act(async () => showOnly.click());
+        const dialog = byId('action-picker.filter:show-only.list')?.closest('[role="dialog"]');
+        expect(dialog).toBeTruthy();
+        const close = dialog!.querySelector<HTMLElement>('[data-testid="popover-sheet.close"]');
+        expect(close).toBeTruthy();
+        await act(async () => close!.click());
+        expect(showOnly.getAttribute('aria-expanded')).toBe('false');
+        expect(byId('action-picker.action:artifact.list')).not.toBeNull();
+        expect(byId('action-picker.action:session.list')).toBeNull();
+    }
 });

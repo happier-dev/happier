@@ -67,7 +67,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     const hasChooser = filter.renderPopoverContent !== undefined
         || (filter.options !== undefined && filter.options.length > 0 && filter.onChange !== undefined);
     const canOpen = hasChooser && filter.disabled !== true;
-    const phoneSheet = filter.renderPopoverContent !== undefined || filter.selectedIds !== undefined;
+    const phoneSheet = filter.phonePresentation === 'sheet'
+        || filter.renderPopoverContent !== undefined || filter.selectedIds !== undefined;
     const largePicker = filter.popoverSize === 'large';
     const clearable = !hasChooser && filter.onClear !== undefined && filter.disabled !== true;
     const toggleable = !hasChooser && !clearable && filter.onToggle !== undefined && filter.disabled !== true;
@@ -209,8 +210,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     : { ...MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, sizeToContent: true }}
                 containerStyle={{ paddingHorizontal: 0 }}
                 onRequestClose={closeFromUi}
-                // A chooser that lays out its own content, or keeps several choices open, is the app's bottom
-                // sheet on a phone; a plain one-tap list stays the anchored menu beside its chip.
+                // Custom content and multi-select already use the phone sheet. Other lists can opt into it.
                 {...(phoneSheet ? { phonePresentation: 'sheet' as const, accessibilityLabel: filter.label } : {})}
             >
                 {({ maxHeight }) => (
@@ -250,6 +250,7 @@ function FilterChipOptions({
     const filter = open ? currentFilter : lastOpenFilter;
     const optionsStep = React.useMemo<SelectionListStep>(() => ({
         id: `filter:${filter.id}`,
+        inputPlaceholder: filter.searchPlaceholder,
         sections: [{
             kind: 'static',
             id: `filter:${filter.id}:options`,
@@ -264,7 +265,7 @@ function FilterChipOptions({
                 testID: `${testID}:${option.id}`,
             })),
         }],
-    }), [filter.id, filter.options, filter.resultHint, testID]);
+    }), [filter.id, filter.options, filter.resultHint, filter.searchPlaceholder, testID]);
     return (
         <SelectionList
             currentUiContextCommandScope={open && commandScope ? `${commandScope}.list` : undefined}

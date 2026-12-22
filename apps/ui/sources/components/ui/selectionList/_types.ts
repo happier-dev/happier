@@ -257,6 +257,10 @@ export type SelectionListFilter = Readonly<{
     /** The value is a placeholder ("Choose a machine") rather than a choice. */
     muted?: boolean;
     options?: ReadonlyArray<SelectionListFilterOption>;
+    /** A search field in the shared options list. Omit for short, one-tap choices. */
+    searchPlaceholder?: string;
+    /** Open the shared chooser as a sheet at the phone breakpoint. */
+    phonePresentation?: 'sheet';
     /** Status shown beneath the choice list. */
     resultHint?: string;
     selectedId?: string | null;
