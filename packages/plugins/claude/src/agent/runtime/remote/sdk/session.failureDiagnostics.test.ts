@@ -56,6 +56,12 @@ describe('Claude SDK turn failure diagnostics', () => {
             cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
         },
         {
+            label: 'the native authentication type on an HTTP 401',
+            message: { type: 'assistant', error: 'authentication_failed', api_error_type: 'authentication_error',
+                api_error_status: 401, message: { role: 'assistant', content: [{ type: 'text', text: 'Invalid key' }] } },
+            cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
+        },
+        {
             label: 'the SDK assistant error for a bodiless 403',
             message: { type: 'assistant', error: 'authentication_failed', api_error_status: 403,
                 message: { role: 'assistant', content: [{ type: 'text',
@@ -105,7 +111,12 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
-    it.each(['assistant', 'result'] as const)('preserves the Vercel gateway refusal carried by the native %s', async ending => {
+    it.each([
+        { ending: 'assistant', providerErrorCode: 'no_providers_available', httpStatus: 403 },
+        { ending: 'result', providerErrorCode: 'no_providers_available', httpStatus: 403 },
+        { ending: 'assistant', providerErrorCode: 'not_found_error', httpStatus: 404 },
+        { ending: 'result', providerErrorCode: 'not_found_error', httpStatus: 404 },
+    ])('preserves structured $providerErrorCode carried by the native $ending', async ({ ending, providerErrorCode, httpStatus }) => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
         const operations = createClaudeAgentSdkTurnOperations({
@@ -120,8 +131,8 @@ describe('Claude SDK turn failure diagnostics', () => {
             if (event.kind === 'transcript-agent-message-committed') transcriptMessages.push(event.body);
         });
         const sessionId = 'a4d429e6-cfda-4a80-aa12-d68028f27817';
-        const providerText = 'API Error: 403 fixture-private-provider-detail';
-        const gatewayRefusal = { api_error_type: 'no_providers_available', api_error_status: 403, session_id: sessionId };
+        const providerText = 'API Error: ' + httpStatus + ' fixture-private-provider-detail';
+        const gatewayRefusal = { api_error_type: providerErrorCode, api_error_status: httpStatus, session_id: sessionId };
         try {
             operations.beginProviderTurn('vercel-turn');
             await operations.sendProviderTurnPrompt('prompt');
@@ -140,11 +151,10 @@ describe('Claude SDK turn failure diagnostics', () => {
             await completion;
 
             expect(issues).toEqual([expect.objectContaining({
-                code: 'claude_no_providers_available',
+                code: 'claude_' + providerErrorCode,
                 source: 'agent_session_error',
                 failureCause: {
-                    phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 403,
-                    providerErrorCode: 'no_providers_available',
+                    phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode,
                 },
             })]);
             expect(JSON.stringify({ issues, transcriptMessages })).not.toContain('fixture-private-provider-detail');

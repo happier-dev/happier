@@ -35,7 +35,7 @@ import {
     readClaudePendingLocalId,
 } from '../../providerOperations.js';
 import { raceWithTimeout } from '@happier-dev/plugin-sdk/async';
-import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -443,19 +443,30 @@ function readSdkFailureUsageLimit(
     return { ...rejectedAllowance, retryAfterMs: terminal.retryAfterMs ?? rejectedAllowance.retryAfterMs };
 }
 
-const GATEWAY_NO_PROVIDERS_AVAILABLE = 'no_providers_available';
-
-/** A structured gateway refusal can be carried inside Claude's generic authentication wrapper. */
-function readTypedGatewayRefusal(record: Readonly<Record<string, unknown>>): ClaudeProviderFailureEvidence | null {
-    const providerErrorCode = record.api_error_type ?? record.apiErrorType;
+/** Claude may put a typed provider refusal inside its generic authentication wrapper. */
+function readStructuredProviderRefusal(
+    message: SDKMessage,
+    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+): ClaudeProviderFailureEvidence | null {
+    const record = message as Readonly<Record<string, unknown>>;
+    const nativeCode = record.api_error_type ?? record.apiErrorType;
     const httpStatus = record.api_error_status ?? record.apiErrorStatus;
-    if (providerErrorCode !== GATEWAY_NO_PROVIDERS_AVAILABLE || httpStatus !== 403) return null;
+    if (typeof nativeCode !== 'string' || typeof httpStatus !== 'number' || !Number.isInteger(httpStatus)
+        || httpStatus < 400 || httpStatus > 599 || httpStatus === 401) return null;
+    const { code: providerErrorCode } = readProviderErrorDiagnosticFacts({ code: nativeCode });
+    if (!providerErrorCode) return null;
+    // Classify the actual type without Claude's generic wrapper or an ambiguous HTTP 403.
+    const decoded = projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode });
+    if (decoded?.phase === 'authentication') return null;
     return {
         code: normalizeProviderErrorCode(providerErrorCode),
         occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
         source: 'agent_session_error',
         preview: null,
-        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
+        failureCause: httpStatus === 429
+            ? projectProviderSessionFailureCause(undefined, 'turn', { code: providerErrorCode, httpStatus })
+            : { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
+        usageLimit: readSdkFailureUsageLimit(message, rejectedAllowance),
     };
 }
 
@@ -467,10 +478,10 @@ function readProviderFailureEvidence(
     const record = message as Readonly<Record<string, unknown>>;
     const providerErrorCode = readString(record.error);
     const isApiErrorMessage = record.isApiErrorMessage === true;
-    const gatewayRefusal = readTypedGatewayRefusal(record);
-    if (!providerErrorCode && !isApiErrorMessage && !gatewayRefusal) return null;
+    const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
+    if (!providerErrorCode && !isApiErrorMessage && !refusal) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
-    if (gatewayRefusal) return gatewayRefusal;
+    if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readAssistantText(message));
     const code = normalizeProviderErrorCode(providerErrorCode ?? 'provider_error');
     const status = record.api_error_status ?? record.apiErrorStatus;
@@ -494,8 +505,8 @@ function buildResultFailureEvidence(
     message: SDKResultMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
 ): ClaudeProviderFailureEvidence {
-    const gatewayRefusal = readTypedGatewayRefusal(message as Readonly<Record<string, unknown>>);
-    if (gatewayRefusal) return gatewayRefusal;
+    const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
+    if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
     const code = normalizeProviderErrorCode(readString(message.subtype) ?? 'result_error');
     return {
@@ -1791,7 +1802,7 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
-    function publishResultEvidence(turn: ResultTurn): void {
+    function publishResultEvidence(turn: ResultTurn, publishTranscript = true): void {
         const observedAtMs = Date.now();
         if (params.publishTranscriptMessages === true) {
             publishRuntimeEvent(mapSdkResultUsageTranscriptEvent({
@@ -1802,7 +1813,7 @@ export function createClaudeAgentSdkTurnOperations(
             }));
         }
         publishResultUsage(turn.message, observedAtMs, turn.modelId);
-        if ((params.publishTranscriptMessages === true || params.publishSdkMessages === true)
+        if (publishTranscript && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
             && (!turn.publishedTranscriptText || turn.message.structured_output !== undefined)) {
             const resultTranscriptEvent = mapResultTranscriptEvent({
                 message: turn.message,
@@ -2278,7 +2289,7 @@ export function createClaudeAgentSdkTurnOperations(
                     })
                     : null;
                 if (nextProviderFailure?.failureCause?.phase !== 'authentication'
-                    && nextProviderFailure?.failureCause?.providerErrorCode !== GATEWAY_NO_PROVIDERS_AVAILABLE
+                    && nextProviderFailure?.preview !== null
                     && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
                     && toolRuntimeEvents?.projectedTaskResult !== true) {
                     const transcriptEvent = mapSdkTranscriptEvent({
@@ -2407,11 +2418,12 @@ export function createClaudeAgentSdkTurnOperations(
                     && !cancelledQueries.has(turnQuery)
                     && retainForeground
                 ) {
-                    publishResultEvidence(resultTurn);
+                    const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance);
+                    publishResultEvidence(resultTurn, failure?.preview !== null);
                     completedMessageCandidate = null;
-                    if (!isSuccessfulResultMessage) {
+                    if (failure) {
                         params.ctx.logger.warn('[ClaudeAgentSdk] Earlier result failed while user turns remain queued', {
-                            error: createResultError(message, buildResultFailureEvidence(message, rejectedAllowance)),
+                            error: createResultError(message, failure),
                         });
                     }
                     rejectedAllowance = null;
