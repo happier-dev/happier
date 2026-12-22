@@ -558,7 +558,13 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 { kind: 'direct', setup: { scripts: [{ body: '\r\necho direct\r\n' }] } },
             ];
             return MachineSetupPlanResultV1Schema.parse({ desiredRevision: 6, exclusions: [], support: [], sources,
-                ...('mode' in request.input && request.input.mode === 'effects' ? { recipePlans: [] } : {}) });
+                // The receiving daemon addresses every script an effects Plan runs.
+                ...('mode' in request.input && request.input.mode === 'effects' ? { recipePlans: [], review: {
+                    target: { homeId: 'home', machineId: 'guest' }, administratorRequired: false, downtime: 'none',
+                    steps: sources.map((_, index) => ({ planIndex: 0, stepId: `script:${index}`,
+                        label: { key: 'machinePresets.setup.scriptNumbered', fallback: 'Script {index}', params: { index: index + 1 } } })),
+                    presetUpdateEffects: { toolchain: false, scripts: sources.map((_, sourceIndex) => ({ sourceIndex, scriptIndex: 0 })) },
+                } } : {}) });
         },
         machineSetupApply: async request => {
             actions.push({ actionId: 'machines.setup.apply', input: request.input });
@@ -1246,13 +1252,21 @@ describe('ordinary managed creation continuation', () => {
         expect(progressWhilePending).toContainEqual(expect.objectContaining({ kind: 'setup_pending', state: 'running',
             machineSetup: expect.objectContaining({ state: 'running', operation: { operationId: 'setup' } }) }));
     });
-    it('offers setup recovery after a newly admitted creation joins but its setup stage fails', async () => {
+    it('retries failed Setup on the enrolled Machine after the original Create settles failed', async () => {
         const boundary = transport({ setupFails: true,
             machineSetup: { setup: { scripts: [{ body: 'echo ready' }] }, state: 'pending' } });
         expect(await boundary.run()).toEqual({ kind: 'failed', code: 'setup_failed' });
         expect(boundary.progress).toContainEqual(expect.objectContaining({ kind: 'failed', managedId: 'paid',
             machineSetup: expect.objectContaining({ state: 'failed' }), retrySetupAvailable: true, retryInstallationAvailable: false,
             continueWithoutSetupAvailable: true }));
+
+        const resumed = await boundary.run({ acquisition: boundary.getAcquisition(), setupRecovery: 'retry' });
+        expect(resumed).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest',
+            machineSetup: { state: 'succeeded' } } });
+        expect(boundary.actions.filter(value => value.actionId === 'machines.managed.acquire')).toHaveLength(1);
+        expect(boundary.actions.some(value => value.actionId === 'machines.managed.bootstrap.retry')).toBe(false);
+        expect(boundary.actions.filter(value => value.actionId === 'machines.setup.apply').map(value => value.input))
+            .toMatchObject([{ homeId: 'home', machineId: 'guest' }]);
     });
     it('retains the offered archive Delete choice on a shared controller without creating a FIN trigger', async () => {
         const created = transport({ custodianAccountId: 'alice' });

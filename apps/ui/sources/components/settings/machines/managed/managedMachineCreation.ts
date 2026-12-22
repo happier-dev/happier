@@ -388,8 +388,13 @@ export async function runManagedMachineCreation(input: Readonly<{
     }
     const operationFailure = observedOperation?.state === 'failed' ? operationError?.errorCode ?? 'installation_failed'
         : observedOperation?.state === 'cancelled' ? 'creation_canceled' : null;
-    if (operationFailure) return fail(machine.machineSetup?.state === 'failed' ? machine.machineSetup.errorCode ?? operationFailure : operationFailure,
-        canRetryManagedInstallation(machine));
+    const canRecoverSetup = input.setupRecovery !== undefined
+        && setup?.recoveryActions.includes(input.setupRecovery === 'retry' ? 'retrySetup' : 'continueWithoutSetup');
+    // Once the enrolled Machine offers Setup recovery, an explicit recovery can outlive the failed Create.
+    if (operationFailure && !(observedOperation?.state === 'failed' && canRecoverSetup)) {
+        return fail(machine.machineSetup?.state === 'failed' ? machine.machineSetup.errorCode ?? operationFailure : operationFailure,
+            canRetryManagedInstallation(machine));
+    }
     if (bootstrapFailureCode) return fail(bootstrapFailureCode, canRetryManagedInstallation(machine),
         bootstrapFailure ? describeManagedObservationDiagnostic(bootstrapFailure) : undefined);
     if (!machine.enrolledMachineId) {
@@ -398,9 +403,7 @@ export async function runManagedMachineCreation(input: Readonly<{
     }
     const enrolledMachineId = machine.enrolledMachineId;
     if (input.setupRecovery) {
-        if (!setup?.recoveryActions.includes(input.setupRecovery === 'retry' ? 'retrySetup' : 'continueWithoutSetup')) {
-            return fail('setup_recovery_unavailable');
-        }
+        if (!canRecoverSetup) return fail('setup_recovery_unavailable');
         const actionId = input.setupRecovery === 'retry' ? 'machines.setup.apply' as const : 'machines.managed.setup.skip' as const;
         let actionInput: unknown = { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
         if (input.setupRecovery === 'retry') {
