@@ -245,14 +245,12 @@ function createAgentExecutionRunStartExecutor(
 }
 
 describe('execution-run RPC Action settings provider', () => {
-  it('uses each protected Run policy snapshot without reinstalling the RPC Action dependencies', async () => {
-    const listPublicForRequest = vi.fn(() => []);
-    const restricted = normalizeActionsSettingsV1({ v: 1, actions: { 'execution.run.list': { enabled: false } } });
+  it('uses each protected Run start policy snapshot without reinstalling the RPC Action dependencies', async () => {
+    const restricted = normalizeActionsSettingsV1({ v: 1, actions: { 'execution.run.start': { enabled: false } } });
     const permitted = normalizeActionsSettingsV1({ v: 1, actions: {} });
     const settings = { ...accountSettingsParse({}), executionRunsNotifyParentOnCompletionDefault: true };
     const readProtectedRunSettings = vi.fn()
       .mockResolvedValueOnce({ ...settings, actionsSettingsV1: restricted })
-      .mockResolvedValueOnce({ ...settings, actionsSettingsV1: permitted })
       .mockResolvedValueOnce({ ...settings, actionsSettingsV1: permitted });
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started',
@@ -262,7 +260,7 @@ describe('execution-run RPC Action settings provider', () => {
     const resolveProjectLaunchContext = vi.fn(async () => launch);
     let installs = 0;
     const executor = createExecutionRunRpcActionExecutor({
-      manager: createExecutionRunBridgeWithRun({ listPublicForRequest, start }),
+      manager: createExecutionRunBridgeWithRun({ start }),
       context: { sessionId: 'sess_1', cwd: '/workspace', readProtectedRunSettings, resolveProjectLaunchContext },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
@@ -273,23 +271,20 @@ describe('execution-run RPC Action settings provider', () => {
         },
       },
     });
-    const caller = { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, authority: 'account_automation' } as const;
-    const list = { sessionId: 'sess_1' };
+    const caller = { surface: 'rpc', bypassApprovals: true } as const;
 
-    await expect(executor.execute('execution.run.list', list, { ...caller, actionsSettings: permitted }))
+    await expect(executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { ...caller, actionsSettings: permitted }))
       .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
-    expect(listPublicForRequest).not.toHaveBeenCalled();
-    await expect(executor.execute('execution.run.list', list, { ...caller, actionsSettings: restricted }))
-      .resolves.toMatchObject({ ok: true });
-    expect(listPublicForRequest).toHaveBeenCalledOnce();
-    await expect(executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { surface: 'rpc', bypassApprovals: true }))
+    expect(start).not.toHaveBeenCalled();
+    expect(resolveProjectLaunchContext).not.toHaveBeenCalled();
+    await expect(executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, { ...caller, actionsSettings: restricted }))
       .resolves.toMatchObject({ ok: true, result: { runId: 'run_started' } });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       projectLaunchContext: expect.objectContaining(launch),
       accountSettings: expect.objectContaining({ actionsSettingsV1: permitted, executionRunsNotifyParentOnCompletionDefault: true }),
     }), undefined);
     expect(resolveProjectLaunchContext).toHaveBeenCalledOnce();
-    expect(readProtectedRunSettings).toHaveBeenCalledTimes(3);
+    expect(readProtectedRunSettings).toHaveBeenCalledTimes(2);
     expect(installs).toBe(1);
   });
 
