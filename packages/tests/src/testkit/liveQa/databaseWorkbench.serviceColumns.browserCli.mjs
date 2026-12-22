@@ -1,5 +1,5 @@
 /**
- * F20, CT19 and CT20 against a live Database Workbench QA bed.
+ * F20, F21, CT19 and CT20 against a live Database Workbench QA bed.
  *
  * ./apps/stack/bin/hstack-exec --heavyweight-admission --class=playwright-ui -- node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
@@ -103,6 +103,7 @@ async function replay(resources) {
                 const visible = id => page.getByTestId(id).filter({ visible: true });
                 const row = visible(rowId);
                 const cell = field => visible(rowId + ':column:' + pluginId + '/' + field);
+                const byline = field => visible(rowId + ':byline:' + pluginId + '/' + field);
                 const choice = field => visible(menus + '.column:' + pluginId + '/' + field);
                 const paths = field => cell(field).locator('svg path');
                 const menu = async () => {
@@ -128,11 +129,11 @@ async function replay(resources) {
                 };
                 await open('/projects/deployments');
                 await expect(row).toBeVisible();
-                await check({ page, row, cell, choice, menu, choices, wide, visible });
+                await check({ page, row, cell, byline, choice, menu, choices, wide, visible });
             });
             console.log('PASS ' + label);
         };
-        await phase('F20 keyed trends, live scalar and folded demand', async ({ page, row, cell, choice, menu, wide, visible }) => {
+        await phase('F20 keyed trends, live scalar and folded demand', async ({ page, cell, byline, choice, menu, wide, visible }) => {
             await menu();
             for (const field of fields) {
                 await expect(choice(field)).toHaveAttribute('aria-checked', 'false');
@@ -146,7 +147,7 @@ async function replay(resources) {
             const demandBefore = (await readFile(demandFile, 'utf8')).length;
             await page.setViewportSize({ width: 390, height: 844 });
             for (const field of fields) await expect(cell(field)).toBeHidden();
-            await expect(row.getByText(/^120\s+ms$/u)).toBeVisible();
+            await expect(byline('latency')).toHaveText(/^Dispatch latency\s+120\s+ms$/u);
             await expect.poll(async () => (await readFile(demandFile, 'utf8')).slice(demandBefore).split('\n').includes('[]'),
                 { timeout: 65_000 }).toBe(true);
             await page.setViewportSize({ width: 1600, height: 1000 });
@@ -155,6 +156,37 @@ async function replay(resources) {
         await phase('CT19 saved choices survive browser restart', async ({ choices, wide }) => {
             await wide(8);
             await choices(true);
+        });
+        await phase('F21 a dual fact moves between the byline and its visible column', async ({
+            page, cell, byline, choice, menu, visible,
+        }) => {
+            const field = 'latency';
+            const value = /^120\s+ms$/u;
+            const bylineValue = /^Dispatch latency\s+120\s+ms$/u;
+            await expect(cell(field)).toHaveText(value);
+            await expect(byline(field)).toHaveCount(0);
+            await menu();
+            await choice(field).click();
+            await expect(choice(field)).toHaveAttribute('aria-checked', 'false');
+            await visible(menus).click();
+            await expect(cell(field)).toHaveCount(0);
+            await expect(byline(field)).toHaveText(bylineValue);
+            await menu();
+            await choice(field).click();
+            await expect(choice(field)).toHaveAttribute('aria-checked', 'true');
+            await visible(menus).click();
+            await expect(cell(field)).toHaveText(value);
+            await expect(byline(field)).toHaveCount(0);
+            await page.setViewportSize({ width: 820, height: 900 });
+            await expect(visible('all-deployments.row.' + environmentId + ':column:state')).toBeVisible();
+            await expect(cell(field)).toHaveCount(0);
+            await expect(byline(field)).toHaveText(bylineValue);
+            await page.setViewportSize({ width: 390, height: 844 });
+            await expect(cell(field)).toHaveCount(0);
+            await expect(byline(field)).toHaveText(bylineValue);
+            await page.setViewportSize({ width: 1600, height: 1000 });
+            await expect(cell(field)).toHaveText(value);
+            await expect(byline(field)).toHaveCount(0);
         });
         await uninstall(false);
         await phase('CT20 retired plugin leaves delivery and menu', async ({ menu, choice, cell }) => {

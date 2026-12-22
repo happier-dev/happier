@@ -331,19 +331,21 @@ reads that named entry from the row's `facts` map. A missing entry displays
 as unknown. A declaration that omits `source.fact` reads the row's top-level
 scalar and provenance. Collection gives `byline` and `bylineLead` the displayed
 `layout.shownColumnKeys` after preferences and width fit. Beside its columns,
-Services adds only facts that have no column of their own: a fact with a column
-shows there when the person chose it in Columns, never under the name as well.
+Services omits any byline fact already shown in a column. A fact still appears
+in the byline if its column is hidden or does not fit.
 The folded Services row keeps its
 shipped facts and appends up to two declared facts in declaration order,
 independent of wide column choices. Each added fact supplies its full scalar
 for the accessible label. A list anatomy with focusable facts sets
 `bylineHasControls` so Collection places those controls beside the row’s
 primary press target. The custom byline passes pointer events to the row
-except over the controls themselves. The host requests trend history only when
-a mounted column reads the top-level value. Keyed facts and bylines request
-scalars. Telemetry publishes p95 and error rate as columns with
-their coverage in the same read as Requests; only open exception issues are
-also a byline fact, because healthy figures stay off the row's own line.
+except over the controls themselves. The host requests top-level trend
+history for a mounted top-level column. A keyed column with `source.trend: true`
+requests its named series in `trendFacts` and reads the series from the
+corresponding keyed fact. Byline and scalar-only reads request scalar values.
+Telemetry publishes p95 and error rate as columns with their coverage in the
+same read as Requests; only open exception issues are also a byline fact,
+because healthy figures stay off the row's own line.
 Open issues come from one Account-scoped batch across the mounted Environments.
 The Telemetry Resource reads the existing own and admitted Team-shared Collection
 index, counts open protected records by owner and row, and refreshes on entitled

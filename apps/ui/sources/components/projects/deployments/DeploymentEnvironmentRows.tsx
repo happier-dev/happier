@@ -278,9 +278,8 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
     },
     byline: (row, layout) => {
       const columns = layout?.fieldColumns === true;
-      // Beside the columns, a fact that has one shows only where the person chose it in Columns, never under the name.
       const facts = columns
-        ? contributed.byline.filter(fact => fact.field.declaration.column === undefined)
+        ? contributed.byline.filter(fact => !layout.shownColumnKeys?.has(fact.field.id))
         : contributed.byline.slice(0, 2);
       const deploying = row.steps?.some(step => step.state === 'running') === true;
       const caption = deploying ? formatDeployingRowStepCaption(row.steps, row.stepCaption) : row.stepCaption;
