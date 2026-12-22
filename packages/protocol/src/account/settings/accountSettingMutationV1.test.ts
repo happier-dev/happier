@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '../../actions/actionSettings.js';
+import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '../../sessions/replaySeedBudget.js';
 
 import {
   ACCOUNT_SETTING_DEFINITIONS,
@@ -121,15 +122,17 @@ describe('AccountSettingMutationV1', () => {
     }
   });
   it('preserves a retained Replay budget below the writable floor during an unrelated preference change', () => {
-    // This value is retained by the real QA Account; new Replay writes must
-    // still meet the seed renderer's structural floor.
-    const raw = { sessionReplayMaxSeedChars: 1024, machineOfflineAlertsV1: { machineIds: ['peer'] } };
+    const belowFloor = HAPPIER_REPLAY_MIN_SEED_CHARS - 1;
+    const raw = { sessionReplayMaxSeedChars: belowFloor, machineOfflineAlertsV1: { machineIds: ['peer'] } };
     expect(applyAccountSettingMutationV1(raw, {
       operations: [{ op: 'set', key: 'machineOfflineAlertsV1', value: { machineIds: ['peer', 'machine-one'] } }],
     })).toEqual({ status: 'applied', raw: { ...raw, machineOfflineAlertsV1: { machineIds: ['peer', 'machine-one'] } } });
     expect(applyAccountSettingMutationV1({}, {
-      operations: [{ op: 'set', key: 'sessionReplayMaxSeedChars', value: 1024 }],
+      operations: [{ op: 'set', key: 'sessionReplayMaxSeedChars', value: belowFloor }],
     })).toEqual({ status: 'invalid', reason: 'invalidValue' });
+    expect(applyAccountSettingMutationV1({}, {
+      operations: [{ op: 'set', key: 'sessionReplayMaxSeedChars', value: HAPPIER_REPLAY_MIN_SEED_CHARS }],
+    })).toEqual({ status: 'applied', raw: { sessionReplayMaxSeedChars: HAPPIER_REPLAY_MIN_SEED_CHARS } });
   });
   it('persists machine offline enrollment through the Account preference owner', () => {
     const result = applyAccountSettingMutationV1({ showLineNumbers: false }, {
