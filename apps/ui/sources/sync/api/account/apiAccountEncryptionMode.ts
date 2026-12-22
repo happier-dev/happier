@@ -843,7 +843,7 @@ async function readReportedAccountEncryptionCurrentness(
                     let expectedAccountId: string | null = null;
                     try {
                         secret = stored?.token === credentials.token && 'secret' in stored && stored.secret === credentials.secret
-                            ? decodeBase64(credentials.secret)
+                            ? decodeBase64(credentials.secret, 'base64url')
                             : null;
                         expectedAccountId = parseToken(credentials.token);
                     } catch {
