@@ -1478,7 +1478,7 @@ const enPluginSurfaces = {
       reason: 'More than one source can run it. Pick one to load it.',
     },
     namedUnavailable: ({ name }: { name: string }) => `${name} can’t open`,
-    namedPageUnavailable: ({ name }: { name: string }) => `This page isn't available from ${name}`,
+    namedPageUnavailable: ({ name }: { name: string }) => `This page isn’t available from ${name}`,
     namedFailed: ({ name }: { name: string }) => `${name} couldn’t load`,
   },
   offlineSnapshot: {
