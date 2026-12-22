@@ -91,8 +91,10 @@ import {
   decryptSessionPayload,
   deriveSessionInputEqualityTagV1,
   sealSessionStoredContent,
+  resolveSessionTransportContextFromMaterial,
   tryDecryptSessionOwnerMetadataView,
   type SessionStoredContentCryptoContext,
+  type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { getExecutionRun } from '@/session/services/executionRuns';
 import {
@@ -107,7 +109,8 @@ import {
     isWorkflowSessionTurnForInput, readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
-import { resolveSessionTransportContext } from './resolveSessionTransportContext';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { resolveSessionTransportContext, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import {
@@ -266,6 +269,11 @@ type SendSessionMessageParams = Readonly<{
   expectedSessionAddress?: ActionSessionAddressV1;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
+  /**
+   * Another person's Session, opened through the signed Start in `callerInputAuthorization`.
+   * It replaces every read the installed Machine owner's credential would otherwise make.
+   */
+  signedStartSession?: Readonly<{ rawSession: RawSessionRecord; material: SessionTransportEncryptionMaterial }>;
   message: string;
   wait: boolean;
   timeoutMs: number;
@@ -368,6 +376,13 @@ function cancelledBeforeAdmission(
           : {}),
       }
     : null;
+}
+
+function resolveSignedStartTarget(session: NonNullable<SendSessionMessageParams['signedStartSession']>):
+  ResolveSessionTransportContextResult<null> {
+  const crypto = resolveSessionTransportContextFromMaterial(session);
+  return crypto.ok ? { ...crypto, sessionId: session.rawSession.id, rawSession: session.rawSession, accountEncryptionCurrentness: null }
+    : { ...crypto, sessionId: session.rawSession.id };
 }
 
 function rejectedProtectedInputBeforeAdmission(
@@ -1563,9 +1578,9 @@ export async function sendSessionMessage(
 ): Promise<SendSessionMessageResult> {
   const cancelledAtStart = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
   if (cancelledAtStart) return cancelledAtStart;
-  let sessionTarget: Awaited<ReturnType<typeof resolveSessionTransportContext>>;
+  let sessionTarget: ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>;
   try {
-    sessionTarget = await resolveSessionTransportContext({
+    sessionTarget = params.signedStartSession ? resolveSignedStartTarget(params.signedStartSession) : await resolveSessionTransportContext({
       reason: 'session-control',
       credentials: params.credentials,
       idOrPrefix: params.idOrPrefix,
@@ -1594,7 +1609,8 @@ export async function sendSessionMessage(
         : {}),
     };
   }
-  params.onResolvedSessionTarget?.(sessionTarget);
+  const { accountEncryptionCurrentness } = sessionTarget;
+  if (accountEncryptionCurrentness) params.onResolvedSessionTarget?.({ ...sessionTarget, accountEncryptionCurrentness });
   const sessionId = sessionTarget.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throw new Error('Resolved session transport context is missing session id');
@@ -1655,10 +1671,10 @@ export async function sendSessionMessage(
     }
   }
   const usesScopedSessionKey = params.exactSessionMaterial?.proof === 'stored_metadata';
-  const decryptedMetadata = usesScopedSessionKey ? null : tryDecryptSessionOwnerMetadataView({
+  const decryptedMetadata = usesScopedSessionKey || !accountEncryptionCurrentness ? null : tryDecryptSessionOwnerMetadataView({
     credentials: params.credentials,
     rawSession: sessionTarget.rawSession,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+    accountEncryptionMode: accountEncryptionCurrentness.mode,
   });
   // Externally linked Sessions receive Agent-visible input only after External
   // Sessions takeover. This is the canonical pre-admission refusal for every
@@ -2043,7 +2059,8 @@ export async function sendSessionMessage(
         };
       }
       let terminal = false;
-      if (result.status === 'alreadyAccepted' && !executionRunRecipient) {
+      // Home answered for the requester; the Machine owner's credential cannot read their queue.
+      if (result.status === 'alreadyAccepted' && !executionRunRecipient && !params.signedStartSession) {
         try {
           const pendingStatuses = await listPendingQueueV2DeliveryStatusesFromServer({
             token: params.credentials.token,

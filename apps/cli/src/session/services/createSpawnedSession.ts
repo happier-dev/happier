@@ -1833,7 +1833,7 @@ async function createSpawnedSessionInTransportScope(
   // through the one Message-owned admission owner only after the settled
   // candidate is authenticated, so the returned disposition is the exact
   // admission outcome, never a fabricated acceptance.
-  const submitInitialInput = (rejoinSession?: import('@/session/transport/http/sessionsHttp').RawSessionRecord) => submitSpawnInitialInput({
+  const submitInitialInput = (rejoinSession?: import('@/session/transport/http/sessionsHttp').RawSessionRecord, restrictedStart?: 'created' | 'rejoined') => submitSpawnInitialInput({
     credentials: params.credentials,
     serverIdentityId: params.serverIdentityId,
     ...(params.serverId ? { serverId: params.serverId } : {}),
@@ -1842,6 +1842,7 @@ async function createSpawnedSessionInTransportScope(
     initialInput: params.initialInput,
     localId: initialInputLocalId,
     ...(rejoinSession ? { rejoinSession } : {}),
+    ...(restrictedStart ? { restrictedStart } : {}),
     initialInputHandoff,
     callerInputAuthorization: params.initialInputAuthorization,
     machineAdmissionTransport: params.machineAdmissionTransport,
@@ -1854,7 +1855,7 @@ async function createSpawnedSessionInTransportScope(
   if (params.accountEncryptionCurrentness === null) {
     return { disposition: sessionCreationOutcome.disposition, sessionId,
       organizationPlacement: sessionCreationOutcome.organizationPlacement,
-      initialInput: await submitInitialInput() };
+      initialInput: await submitInitialInput(undefined, sessionCreationOutcome.disposition) };
   }
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
   const [visibility, accountEncryptionCurrentness] = await Promise.all([
