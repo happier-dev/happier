@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -555,6 +556,43 @@ test('run settles success only after inherited stdio closes', async (t) => {
 
 test('run settles non-timeout failure only after inherited stdio closes', async (t) => {
   await assertRunSettlesAfterInheritedStdio(t, 7);
+});
+
+test('a finite command returns its exit and output while retiring a worker holding stderr', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happy-proc-test-'));
+  const pidPath = join(root, 'worker.pid');
+  const worker = `require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)); setInterval(() => {}, 1_000);`;
+  const leader = `
+    const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'inherit' });
+    child.unref();
+    const ready = setInterval(() => {
+      if (!require('node:fs').existsSync(${JSON.stringify(pidPath)})) return;
+      clearInterval(ready);
+      process.stdout.write('final stdout\\n', () => process.stderr.write('final stderr\\n', () => { process.exitCode = 7; }));
+    }, 10);`;
+  t.after(async () => {
+    const pid = Number(await readFile(pidPath, 'utf8').catch(() => ''));
+    if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
+    await rm(root, { recursive: true, force: true });
+  });
+  let deadline;
+  const interrupted = new Promise((_, reject) => {
+    deadline = setTimeout(() => reject(new Error('finite command did not settle after the leader exited')), 5_000);
+  });
+  try {
+    await assert.rejects(Promise.race([interrupted,
+      run(process.execPath, ['-e', leader], { terminateGroupOnExit: true, captureFailureDiagnostic: true, stdio: 'ignore' }),
+    ]), error => {
+      assert.equal(error.exitCode, 7, error.message);
+      assert.match(error.message, /final stdout/);
+      assert.match(error.message, /final stderr/);
+      return true;
+    });
+    const pid = Number(await readFile(pidPath, 'utf8'));
+    assert.equal(isPidAlive(pid), false);
+  } finally { clearTimeout(deadline); }
 });
 
 test('run completion keeps a workspace build lock held until inherited stdio closes', async (t) => {

@@ -2006,11 +2006,16 @@ async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, 
       captureDependencies: pinCheckout || Boolean(captured.revision) || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot',
       outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, recordPayloadDigests, projectDir, runtimeDir, manifest, requireFromProject, esbuild, env, signal });
     if (guestPayloadTargets) {
+      const guestStarted = performance.now();
       console.error(`[source-bundle] phase=guest-payload component=${component} status=building`);
       built.guestPayload = await buildSourceGuestPayload({ repoDir, sourceRepoDir, outputDir,
         cargoTargetDir: built.irohInputDigest && sourceRuntimeCargoTarget(outputDir, built.irohInputDigest),
         ...(captured.dependencyRootDir ? { dependencyRootDir } : {}),
-        targets: guestPayloadTargets, sourceCapture, env, signal });
+        targets: guestPayloadTargets, sourceCapture, env, signal,
+        onTiming: ({ phase, target, elapsedMs }) => {
+          console.error(`[source-bundle] phase=${phase} component=${component} target=${target} elapsedMs=${elapsedMs}`);
+        } });
+      logSourceRuntimePhase(component, 'guest-payload-return', guestStarted);
       built.env = { ...built.env, ...sourceGuestPayloadEnvironment(built.guestPayload) };
     }
     const identityStarted = performance.now();
@@ -2176,6 +2181,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       await run(process.execPath, sourceBuildNodeArgs({ repoDir, scriptPath: generatorPath,
         args: ['--daemon-projections', '--daemon-output-root', daemonProjectionRoot] }), {
         cwd: repoDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
+        terminateGroupOnExit: true,
       });
       await lstat(join(daemonProjectionRoot, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
     }

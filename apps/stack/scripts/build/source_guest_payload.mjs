@@ -230,6 +230,7 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
       pathToFileURL(join(repoDir, 'packages/cli-common/src/systemTasks/kinds/createScpReadyPayloadArchive.ts')).href, import.meta.url);
     const runCommand = (command, args, options) => run(command, args, {
       ...options, env: { ...captureEnv, ...options?.env }, signal, stdio: 'ignore', captureFailureDiagnostic: true,
+      terminateGroupOnExit: true,
     });
     // Older pinned revisions build the full payload without providing a retention input identity.
     if (typeof prepareCliBinaryArtifactCodePayload !== 'function') retention = null;

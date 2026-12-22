@@ -449,7 +449,7 @@ export async function killProcessTree(child, signal, { graceMs = 800, boundary }
 const FOREGROUND_CUSTODY_ARG = '--happier-foreground-custody';
 
 // A detached compiler cannot observe its wrapper's SIGKILL. The IPC-connected
-// group leader stays alive until command close; parent loss kills its own group,
+// group leader stays alive through command completion; parent loss kills its own group,
 // including native workers. This is the same owner, with no polling/deadline.
 function runForegroundCustody(invocation) {
   const stopOwnGroup = () => process.kill(-process.pid, 'SIGKILL');
@@ -474,7 +474,8 @@ function runForegroundCustody(invocation) {
   child.once('error', (error) => {
     process.send({ error: { message: error.message, code: error.code, errno: error.errno, syscall: error.syscall, path: error.path, spawnargs: error.spawnargs } });
   });
-  child.once('close', (status, signal) => {
+  const settle = (status, signal) => {
+    child.removeListener('close', settle);
     // A command can exit before a signal-ignoring worker. Keep its group
     // identity alive so the parent's existing tree terminator can finish.
     if (cancelling) {
@@ -482,8 +483,8 @@ function runForegroundCustody(invocation) {
       return;
     }
     if (invocation.terminateGroupOnExit) {
-      // An inspector can retain stderr after its renderer exits. Flush the
-      // renderer's own verdict before retiring the still-owned group.
+      // A worker can retain its leader's pipes. Send the leader's result before
+      // retiring the group. The caller still drains the wrapper's output.
       process.send({ commandResult: { status, signal } }, stopOwnGroup);
       return;
     }
@@ -491,7 +492,10 @@ function runForegroundCustody(invocation) {
     process.off('disconnect', stopOwnGroup);
     process.disconnect();
     exitWithCommandResult({ status, signal });
-  });
+  };
+  if (invocation.terminateGroupOnExit) child.once('exit', settle);
+  // Spawn errors have a close event without an exit event.
+  child.once('close', settle);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === FOREGROUND_CUSTODY_ARG) {
@@ -514,7 +518,7 @@ export function spawnForegroundCommand(cmd, args, options = {}) {
   const { shell: shellOverride, ownedProcessGroup = false, followLauncher = false, terminateGroupOnExit,
     forwardParentSignals = true, signal: abortSignal, ...spawnOptions } = options;
   const invocation = resolveProcSpawnInvocation(cmd, args, spawnOptions.env ?? process.env, shellOverride);
-  const detached = process.platform !== 'win32' && (ownedProcessGroup || spawnOptions.detached === true);
+  const detached = process.platform !== 'win32' && (ownedProcessGroup || terminateGroupOnExit || spawnOptions.detached === true);
   const ownsTree = detached || ownedProcessGroup;
   const stdio = spawnOptions.stdio ?? 'pipe';
   // Only an explicitly inherited extra descriptor can cross foreground custody.

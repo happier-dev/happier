@@ -403,7 +403,7 @@ async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
   await rm(output, { recursive: true, force: true });
   await run(process.execPath, sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: generator,
     args: ['--daemon-projections', '--daemon-output-root', output] }), {
-    cwd: treeDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true });
+    cwd: treeDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
   const target = join(treeDir, 'apps/cli', BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH);
   await mkdir(dirname(target), { recursive: true });
   await rm(target, { force: true });
