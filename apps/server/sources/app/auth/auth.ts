@@ -1782,15 +1782,17 @@ class AuthModule {
             && !options.signIn.replaces.signInId ? readLegacyPairingId(extras) : undefined;
         if (pairingId && !await isLegacyPairingCurrent(tx, userId, pairingId)) throw new RefreshCredentialBootstrapRefusedError();
         const issued = await this.createTokenInternalInTx(tx, userId, extras, options, 24 * 60 * 60);
-        if (!issued.signInId) throw new AccountSignInMissingError();
+        const signInId = issued.signInId;
+        if (!signInId) throw new AccountSignInMissingError();
         if (pairingId) {
             const links = await tx.terminalSignInMachine.findMany({ where: { accountId: userId, terminalSignInId: pairingId, endedAt: null }, select: { machineId: true } });
-            for (const { machineId } of links) {
-                const key = { accountId: userId, terminalSignInId: issued.signInId, machineId };
-                await tx.terminalSignInMachine.upsert({ where: { accountId_terminalSignInId_machineId: key }, create: key, update: {} });
-            }
+            // Legacy bootstrap issued a fresh sign-in. The source pairing key already
+            // makes each Machine unique, so copying these links needs one insert.
+            if (links.length > 0) await tx.terminalSignInMachine.createMany({
+                data: links.map(({ machineId }) => ({ accountId: userId, terminalSignInId: signInId, machineId })),
+            });
         }
-        return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, issued.signInId, issued.refreshContext) };
+        return { token: issued.token, refreshCredential: await issueRefreshCredentialInTx(tx, signInId, issued.refreshContext) };
     }
 
     /** Preserve legacy revocation and custody while proving exactly one retained installation. */

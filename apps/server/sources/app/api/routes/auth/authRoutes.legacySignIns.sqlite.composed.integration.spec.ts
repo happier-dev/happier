@@ -14,6 +14,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
 import { ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
@@ -123,9 +124,12 @@ it("groups pre-update sign-ins and withdraws their access while keeping the curr
 it("ends a carried-over pairing and its upgraded sign-in when its Machine is removed", async () => {
     const account = await db.account.create({ data: { encryptionMode: "plain" } });
     const machine = await db.machine.create({ data: { id: "machine-carried", accountId: account.id, metadata: "{}" } });
+    const peer = await db.machine.create({ data: { id: "machine-carried-peer", accountId: account.id, metadata: "{}" } });
     // Seed the released 0.2 storage boundary, including on the pre-port RED tree.
     await db.$executeRawUnsafe('CREATE TABLE IF NOT EXISTS "TerminalSignInMachine" ("accountId" TEXT NOT NULL, "terminalSignInId" TEXT NOT NULL, "machineId" TEXT NOT NULL, "endedAt" DATETIME, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY ("accountId", "terminalSignInId", "machineId"))');
-    await db.$executeRawUnsafe('INSERT INTO "TerminalSignInMachine" ("accountId", "terminalSignInId", "machineId") VALUES (?, ?, ?)', account.id, "carried-pairing", machine.id);
+    for (const id of [machine.id, peer.id]) {
+        await db.$executeRawUnsafe('INSERT INTO "TerminalSignInMachine" ("accountId", "terminalSignInId", "machineId") VALUES (?, ?, ?)', account.id, "carried-pairing", id);
+    }
     const generator = await createPersistentTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
     const token = await generator.new({ user: account.id, extras: { session: "carried-pairing" } });
     const other = await generator.new({ user: account.id, extras: { session: "other-pairing" } });
@@ -136,9 +140,19 @@ it("ends a carried-over pairing and its upgraded sign-in when its Machine is rem
     enableAuthentication(app);
     authRoutes(app);
     try {
-        const upgraded = await app.inject({ method: "POST", url: "/v1/auth/refresh/bootstrap", headers: { authorization: `Bearer ${token}` } });
+        let pairingWrites = 0;
+        const stop = observeSqliteRequests({ before(request) {
+            if (request.model === "TerminalSignInMachine" && (request.action === "upsertOne" || request.action === "createMany")) pairingWrites++;
+        } });
+        const upgraded = await app.inject({ method: "POST", url: "/v1/auth/refresh/bootstrap", headers: { authorization: `Bearer ${token}` } })
+            .finally(stop);
         expect(upgraded.statusCode, upgraded.body).toBe(200);
-        expect(await auth.verifyTokenForRoute(upgraded.json().token)).not.toBeNull();
+        const upgradedSignInId = (await auth.verifyTokenForRoute(upgraded.json().token))?.signIn?.id;
+        if (!upgradedSignInId) throw new Error("Expected a verified upgraded sign-in");
+        expect(await db.terminalSignInMachine.findMany({
+            where: { accountId: account.id, terminalSignInId: upgradedSignInId, endedAt: null },
+            select: { machineId: true }, orderBy: { machineId: "asc" },
+        })).toEqual([{ machineId: machine.id }, { machineId: peer.id }]);
         expect(await inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId: machine.id }))).toMatchObject({ ok: true });
         expect(await auth.verifyTokenForRoute(token)).toBeNull();
         expect(await auth.verifyTokenForRoute(upgraded.json().token)).toBeNull();
@@ -150,6 +164,7 @@ it("ends a carried-over pairing and its upgraded sign-in when its Machine is rem
         const retry = await app.inject({ method: "POST", url: "/v1/auth/refresh/bootstrap", headers: { authorization: `Bearer ${token}` } });
         expect(retry.statusCode).toBe(401);
         expect(retry.json()).toEqual({ error: "invalid_refresh_credential" });
+        expect(pairingWrites).toBe(1);
     } finally { await app.close(); }
 });
 
