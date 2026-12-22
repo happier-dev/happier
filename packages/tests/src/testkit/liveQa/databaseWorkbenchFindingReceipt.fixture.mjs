@@ -3,7 +3,7 @@ import { Readable, Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 
 const acp = await import(pathToFileURL(process.argv[2]));
-const [, , , mcpFixturePath, briefActionId, mcpPrompt] = process.argv;
+const [, , , mcpClientPath, briefActionId, mcpPrompt] = process.argv;
 const sessions = new Map();
 const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
 const app = acp.agent({ name: 'dbw-capture-receipt-fixture' });
@@ -12,7 +12,7 @@ app.onConnect(({ client }) => { host = client; })
     .onRequest('initialize', () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: {} }))
     .onRequest('session/new', ({ params }) => {
         const sessionId = randomUUID();
-        if (mcpFixturePath) sessions.set(sessionId, params);
+        if (mcpClientPath) sessions.set(sessionId, params);
         return { sessionId };
     })
     .onRequest('session/prompt', async ({ params }) => {
@@ -26,9 +26,17 @@ app.onConnect(({ client }) => { host = client; })
             const session = sessions.get(params.sessionId);
             const server = session?.mcpServers.find(item => item.name === 'happier' && item.command);
             if (!server) throw new Error('Selected Session did not advertise Happier Action tools');
-            const { connectStdioMcp } = await import(pathToFileURL(mcpFixturePath));
-            const { client } = await connectStdioMcp({ command: server.command, args: server.args, cwd: session.cwd,
-                env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])) });
+            const { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpBearerTokenSchema,
+                SessionMcpUnavailableError } = await import('../../../../../apps/cli/src/mcp/runtime/sessionMcpLocalContext.ts');
+            const { connectSessionMcpClient, readSessionMcpContextFromEnvironment } = await import(pathToFileURL(mcpClientPath));
+            const advertised = name => server.env.find(entry => entry.name === name)?.value;
+            const bearer = SessionMcpBearerTokenSchema.safeParse(advertised(SESSION_MCP_BEARER_ENV));
+            // Placed Sessions advertise a target-holder registration instead of this local credential.
+            if (!bearer.success) throw new SessionMcpUnavailableError('mcp_socket_access_unavailable', { phase: 'context_read' });
+            const context = await readSessionMcpContextFromEnvironment({
+                [SESSION_MCP_CONTEXT_FILE_ENV]: advertised(SESSION_MCP_CONTEXT_FILE_ENV) ?? process.env[SESSION_MCP_CONTEXT_FILE_ENV],
+            });
+            const { client, close } = await connectSessionMcpClient({ ...context, bearerToken: bearer.data });
             try {
                 const spec = await client.callTool({ name: 'action_spec_get', arguments: { id: actionId } });
                 if (spec.isError) throw new Error('Capture Build Action spec refused');
@@ -46,7 +54,10 @@ app.onConnect(({ client }) => { host = client; })
                     sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Finished the selected Capture Build Action.' },
                 } });
             } finally {
-                await client.close();
+                await close().catch(() => {
+                    console.error('Cleanup incomplete for the disposable Finding receipt MCP client');
+                    process.exitCode = 1;
+                });
             }
             return { stopReason: 'end_turn' };
         }

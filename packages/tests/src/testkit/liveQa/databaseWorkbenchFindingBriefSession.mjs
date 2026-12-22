@@ -47,7 +47,7 @@ async function configureReceiptAgent({ auth, home }, mcpActionId) {
         id: backendId, name: backendId, title: 'DBW Capture receipt fixture', createdAt: 1, updatedAt: 1,
         launch: { kind: 'command', command: process.execPath, args: [
             ...nodeArgs, fileURLToPath(new URL('./databaseWorkbenchFindingReceipt.fixture.mjs', import.meta.url)), sdkEntry,
-            ...(mcpActionId ? [join(repo, 'packages/tests/src/testkit/externalMcp.ts'), mcpActionId, CAPTURE_BUILD_MCP_PROMPT] : []),
+            ...(mcpActionId ? [join(repo, 'apps/cli/src/mcp/runtime/sessionMcpLocalClient.ts'), mcpActionId, CAPTURE_BUILD_MCP_PROMPT] : []),
         ] },
         capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
             supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
