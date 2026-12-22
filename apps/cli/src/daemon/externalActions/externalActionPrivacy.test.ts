@@ -57,7 +57,8 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalEx
 import { registerDaemonExternalActionRoute } from './registerDaemonExternalActionRoute';
 import { executeExternalAction } from './executeExternalAction';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
-import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { projectInstalledCredentialsForCall, readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import type { StoredCredentials } from '@/persistence';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { logger } from '@/ui/logger';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -204,6 +205,57 @@ describe('private external Action origins with the real CLI executor', () => {
       }
     }));
 
+  it.each([
+    { custodian: principal.accountId, opensContent: true },
+    { custodian: 'machine-owner', opensContent: false },
+  ])('replays an approved token request with its content access only on the requester’s own Machine ($custodian)', ({ custodian, opensContent }) =>
+    withConfiguredDaemonTestHome({ prefix: 'e2ee-pat-replay-' }, async () => {
+      const installation = await readOrCreateInstallationIdentity();
+      const actionId = 'action.invoke';
+      const requestBinding = { ...binding, actionId };
+      const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
+      const wrappingSecret = new Uint8Array(32).fill(3);
+      const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId: binding.serverIdentityId,
+        accountId: principal.accountId, tokenId: credentialId, contentPublicKey }, wrappingSecret,
+        contentPrivateKey: material.machineKey, randomBytes: tweetnacl.randomBytes });
+      const machineMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(54) };
+      const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        binding: requestBinding, material: machineMaterial, randomBytes: tweetnacl.randomBytes,
+        input: { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } },
+        apiTokenContentAccess: { contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') } });
+      const root = executionAuthorization(actionId, envelope);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
+        custodianAccountId: custodian, installationId: installation.installationId, accountEncryptionMode: 'e2ee' } });
+      const app = fastify();
+      registerActionHttpBodyBoundary(app);
+      const home = 'https://e2ee-pat-replay.test';
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
+      let accessReads = 0;
+      app.post('/v1/auth/api-tokens/encryption-access', async () => {
+        accessReads += 1;
+        return { v: 1, accountId: principal.accountId, tokenId: credentialId, encryptionAccess };
+      });
+      const restore = installAxiosFastifyAdapter({ app, origin: home });
+      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
+        daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
+        resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material: machineMaterial }),
+      });
+      let prepared: Awaited<ReturnType<typeof prepare>> = null;
+      try {
+        prepared = await prepare({ authorization, originalActionEnvelope: envelope });
+        expect(prepared).not.toBeNull();
+        expect({ access: readApiTokenDeploymentContentAccess(prepared!.authorization) !== null, accessReads,
+          key: readRequesterTokenAccountKvCredentials(prepared!.authorization)?.encryption?.type })
+          .toEqual({ access: opensContent, accessReads: opensContent ? 1 : 0, key: opensContent ? 'dataKey' : undefined });
+      } finally {
+        await prepared?.dispose?.();
+        restore();
+        await app.close();
+      }
+    }));
+
   it('does not acquire Account content for a protected read carrying legacy content access', async () => {
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
@@ -282,10 +334,14 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(await admitted!.requesterAccountProjection!.isCurrent()).toBe(false);
     } finally { executed.mockRestore(); network.mockRestore(); diagnostics.mockRestore(); }
   });
-  it.each(['plain', 'e2ee'] as const)('hands a PAT-invoked contributed Action the requester Account projection, never the custodian (%s)', async mode => {
+  it.each([
+    { mode: 'plain', custodian: 'alice', opensRequesterRow: true },
+    { mode: 'e2ee', custodian: principal.accountId, opensRequesterRow: true },
+    { mode: 'e2ee', custodian: 'alice', opensRequesterRow: false },
+  ] as const)('gives a PAT-invoked contributed Action only the requester’s own content ($mode, Machine of $custodian)', async ({ mode, custodian, opensRequesterRow }) => {
     // SQ5/SQ6: SDK, protected HTTP and PAT MCP reach this ingress with the same
-    // signed root. Encrypted content goes only to the requester's own Machine; a plain
-    // Account's projection also applies on another person's (custodian 'alice').
+    // signed root. On another person's Machine an encrypted requester gets no content,
+    // and the custodian's installed keys never stand in for it.
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
     const invokeBinding = { ...binding, actionId: 'action.invoke', requestId: `invoke-${mode}` };
@@ -310,17 +366,23 @@ describe('private external Action origins with the real CLI executor', () => {
       writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
       randomBytes: length => new Uint8Array(length).fill(3) });
     const row = requesterCipher.seal({ key, value: { pinned: true } });
+    const custodianKey = new Uint8Array(32).fill(23);
+    const installed: StoredCredentials = { token: 'custodian-sign-in', encryption: { type: 'dataKey', machineKey: custodianKey,
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(custodianKey).publicKey } };
+    let callCredentials: StoredCredentials | undefined;
     // Observe the real executor. Read the row during the call: its keys are wiped when the call returns.
     const execute = executor.execute.bind(executor);
     let opened: unknown;
     const executed = vi.spyOn(executor, 'execute').mockImplementation(async (id, data, context) => {
-      opened = context?.externalActionExecutionAuthorization?.requesterAccountProjection?.projectAccountRowCipher.open(key, row);
+      const authorization = context?.externalActionExecutionAuthorization;
+      opened = authorization?.requesterAccountProjection?.projectAccountRowCipher.open(key, row);
+      callCredentials = projectInstalledCredentialsForCall(installed, authorization);
       return await execute(id, data, context);
     });
     try {
       const root = executionAuthorization('action.invoke', envelope, `invoke-root-${mode}`);
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
-        custodianAccountId: mode === 'plain' ? 'alice' : principal.accountId, accountEncryptionMode: mode } });
+        custodianAccountId: custodian, accountEncryptionMode: mode } });
       Object.defineProperty(authorization, 'requesterHttpProjection', { enumerable: false, value: { accountId: principal.accountId,
         serverId: binding.serverIdentityId, serverIdentityId: binding.serverIdentityId, serverHttpBaseUrl: 'https://token.test',
         accountEncryptionMode: mode, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } });
@@ -330,6 +392,12 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(executed).toHaveBeenCalled();
       const admitted = executed.mock.calls[0]?.[2]?.externalActionExecutionAuthorization;
       const projection = admitted?.requesterAccountProjection;
+      if (!opensRequesterRow) {
+        expect(opened).toBeUndefined();
+        expect(callCredentials).toMatchObject({ encryption: null, encryptionUnavailable: { errorCode: 'client_required' } });
+        expect(network).not.toHaveBeenCalled();
+        return;
+      }
       expect(projection && { accountId: projection.accountId, mode: projection.accountEncryptionMode })
         .toEqual({ accountId: principal.accountId, mode });
       expect(opened).toMatchObject({ value: { pinned: true } });

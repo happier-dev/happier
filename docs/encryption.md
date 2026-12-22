@@ -5399,7 +5399,8 @@ only to the token's own Account (`allowsApiTokenContentDelegation`). The SDK sen
 in a request sealed with that Account's own material, which another Account's Machine
 cannot open even if Home misreports who owns the Machine. Requests protected by
 independent Machine or Runner keys carry none. The daemon also drops access received from
-an older client when the signed root names another custodian.
+an older client when the signed root names another custodian, at ingress and again when an
+approval replays the stored request.
 Each reading Action declares the host-private
 `requesterAccountContentDemandForInput(input, ctx)` on its spec. The protocol's
 public-schema-checked predicate derives demand only from that declaration,
