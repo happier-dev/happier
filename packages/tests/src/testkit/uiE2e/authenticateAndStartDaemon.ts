@@ -22,6 +22,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   createAccount?: boolean;
   accountReadyTimeoutMs?: number;
   allowStoredCredentialsWithoutReady?: boolean;
+  waitForSignedAccount?: () => Promise<void>;
   beforeTerminalConnect?: (page: Page) => Promise<void>;
   initialUiGotoTimeoutMs?: number;
   initialUiReadyTimeoutMs?: number;
@@ -73,6 +74,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
     await createAccountAndReachConnectMachineState({
       page: params.page,
       requirePersistedAuthCredentials: false,
+      waitForSignedAccount: params.waitForSignedAccount,
     });
   }
 

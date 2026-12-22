@@ -229,6 +229,7 @@ export async function createAccountAndReachConnectMachineState(params: Readonly<
   page: CreateAccountAndReachConnectMachineStatePage;
   useFirstCreateButton?: boolean | undefined;
   requirePersistedAuthCredentials?: boolean | undefined;
+  waitForSignedAccount?: (() => Promise<void>) | undefined;
 }>): Promise<void> {
   const machineDraft = params.page.getByTestId('settings.machines.draft.form');
   const switchedToSessionsTabRef = { current: false };
@@ -268,10 +269,20 @@ export async function createAccountAndReachConnectMachineState(params: Readonly<
     }, { timeout: 60_000 })
     .toBe(true);
 
-  if (initialState === 'create-account') {
-    await clickCreateAccountButton(initialCreateButton);
+  const createAccount = initialState === 'create-account'
+    ? clickCreateAccountButton(initialCreateButton)
+    : Promise.resolve();
+  if (params.waitForSignedAccount) {
+    // The verified sign-up can finish while Chromium is still waiting for a
+    // Welcome control that the signed Home has already replaced.
+    const signedAccount = params.waitForSignedAccount();
+    await Promise.race([createAccount, signedAccount]);
+    await signedAccount;
+    await discardMachineAddDraftIfVisible({ page: params.page });
+    return;
   }
 
+  await createAccount;
   await expect
     .poll(async () => {
       if (await clickPreAuthProgressButtonIfPresent(params.page)) return false;

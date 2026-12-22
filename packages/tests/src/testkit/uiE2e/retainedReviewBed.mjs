@@ -402,12 +402,12 @@ export async function replayReviewJourney(journey, run, options = {}) {
         authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
           serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
           requireMachineControlReady: true, initialUiReadyTimeoutMs: appReadyTimeout,
-          beforeTerminalConnect: async () => {
-            // Let sign-up reach the signed Home before starting any wait for its Profile.
+          waitForSignedAccount: async () => {
             await (profile ?? bindProfile(await page.waitForResponse(isSignedHomeProfile)));
             await verifiedSignup;
-            await prepareAccount?.(page, open);
-          } }).then(daemon => { record.daemon = daemon; }),
+          },
+          beforeTerminalConnect: async () => { await prepareAccount?.(page, open); },
+        }).then(daemon => { record.daemon = daemon; }),
       ]);
       // Keep Playwright's browser state in memory and scoped to the real App.
       // The next managed step creates a fresh browser context with that same sign-in.
