@@ -28,6 +28,7 @@ import {
     type PluginUiSubPathV1,
     type ComposerRefV1,
     type PluginHostedWebBridgeResponseEnvelopeV1,
+    type PluginUiCurrentUiActionResultV1,
     type PluginUiHostApiErrorCodeV1,
     type PluginUiHostApiErrorPayloadV1,
     type PluginUiHostApiRequestMethodV1,
@@ -137,6 +138,7 @@ export type PluginHostedWebHostMessageSink = (
 const HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
     [
         'actionControl',
+        'watchCurrentUiAction',
         'watchContext',
         'watchResource',
         'watchComposer',
@@ -150,6 +152,7 @@ const HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
 const HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
     [
         'actionControl',
+        'watchCurrentUiAction',
         'watchResource',
         'watchComposer',
         'acquireComposerInputLock',
@@ -447,7 +450,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
      */
     function isPublishableHostResourceState(
         state: 'pending' | 'active' | 'retired' | undefined,
-    ): boolean {
+    ): state is 'pending' | 'active' {
         return state === 'pending' || state === 'active';
     }
     let currentSurface: PluginUiJsonValueV1 | undefined = params.canonicalHostApi?.surface;
@@ -803,6 +806,23 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                                 identity: binding.identity,
                                 subscriptionId: message.subscriptionId,
                                 event: parsed,
+                            });
+                        },
+                    } } } : {}),
+                    ...(message.method === 'watchCurrentUiAction' ? { options: { currentUiActionSubscription: {
+                        retain: (release: () => void) => {
+                            const state = hostResourceState(message.subscriptionId);
+                            if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
+                            hostResourceSubscriptions.set(message.subscriptionId, { state, release });
+                        },
+                        publish: (event: PluginUiCurrentUiActionResultV1) => {
+                            if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
+                            pushToFrame({
+                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
+                                kind: 'subscription',
+                                identity: binding.identity,
+                                subscriptionId: message.subscriptionId,
+                                event,
                             });
                         },
                     } } } : {}),

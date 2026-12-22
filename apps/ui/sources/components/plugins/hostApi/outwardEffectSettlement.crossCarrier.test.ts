@@ -6,6 +6,7 @@ import type {
     PluginHostedWebBridgeEnvelopeV1,
     PluginHostedWebBridgeHostMessageEnvelopeV1,
     PluginUiEntityDragDropStateV1,
+    PluginUiCurrentUiActionResultV1,
     PluginUiHostMethodV1,
     PluginUiJsonValueV1,
     PluginUiSurfaceContextV1,
@@ -230,6 +231,32 @@ function hostedRequest(
 }
 
 describe('outward-effect settlement across the React Native and hosted-web carriers', () => {
+    it.each(['native', 'hosted'] as const)('delivers current UI Action results over %s until the mount unsubscribes', async kind => {
+        let publish: ((event: PluginUiCurrentUiActionResultV1) => void) | undefined;
+        const mount = createMount({ handlers: { watchCurrentUiAction: (_request, options) => {
+            publish = options?.currentUiActionSubscription?.publish;
+            options?.currentUiActionSubscription?.retain(() => { publish = undefined; });
+            return null;
+        } } });
+        const carrier = await createAuthorCarrier(mount, kind);
+        try {
+            const receive = vi.fn();
+            const watcher = carrier.api.watchCurrentUiAction;
+            expect(watcher).toBeDefined();
+            const subscription = await watcher!(receive);
+            const event = { action: 'current-action', input: { frameId: 'current' }, result: { frameRevision: 4 } };
+            const publishFromMountedRecord = publish;
+            expect(publishFromMountedRecord).toBeDefined();
+            publishFromMountedRecord!(event);
+            expect(receive).toHaveBeenCalledExactlyOnceWith(event);
+
+            subscription.dispose();
+            await vi.waitFor(() => expect(publish).toBeUndefined());
+            publishFromMountedRecord!({ ...event, result: { frameRevision: 5 } });
+            expect(receive).toHaveBeenCalledExactlyOnceWith(event);
+        } finally { carrier.dispose(); mount.host.dispose?.(); }
+    });
+
     it.each(['native', 'hosted'] as const)('preserves the canonical Action refusal request id through %s', async kind => {
         let requestId = '';
         const mount = createMount({ handlers: { executeAction: request => {
