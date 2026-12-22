@@ -599,6 +599,10 @@ function SessionModelSourceBrowse(props: Readonly<{
     );
 }
 
+function readProjectedPickerSourceLabel(source: SessionModelPickerSource): string | undefined {
+    return source.options.find(option => option.source)?.source?.label;
+}
+
 function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<{
     sourceUsage?: ReturnType<typeof useProviderConnectionUsageForSource>;
     onBrowseSource?: (scope: SessionModelBrowseScope) => void;
@@ -1128,10 +1132,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const unnamedFailure = failedConnectionIds.some((id) => !props.providerGroups.some((group) => group.connectionId === id));
     // The same connection read names the band's Provider sources through the Runs-through content model.
     const bandListsProviderSources = selectedSourceGroup?.sources.some(source => source.providerConnectionId !== null) === true;
+    // A single serving source shows only its name, which the current model projection already supplies.
+    const bandHasProjectedSourceName = props.providerProjectionAuthoritative && !sourceResolving
+        && selectedSourceGroup?.sourceCount === 1 && selectedSourceGroup.sources.length === 1
+        && Boolean(readProjectedPickerSourceLabel(selectedSourceGroup.sources[0]!));
     const sharedMachine = useProviderPickerMachineIsShared(props.sourceBrowse?.serverId, props.sourceBrowse?.machineId);
     const browseLocalSources = sharedMachine && !props.scope && props.onBrowseSource !== undefined;
     const sourceConnections = useProviderConnections({
-        enabled: browseLocalSources || (unnamedFailure || bandListsProviderSources) && props.sourceBrowse !== undefined,
+        enabled: browseLocalSources || (unnamedFailure || bandListsProviderSources && !bandHasProjectedSourceName)
+            && props.sourceBrowse !== undefined,
         machineId: sharedMachine ? null : props.sourceBrowse?.machineId ?? null,
         serverId: props.sourceBrowse?.serverId ?? null,
     });
@@ -1165,7 +1174,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const selectedOptionBand = React.useMemo<OptionPickerSelectedBand | undefined>(() => {
         const group = selectedSourceGroup;
         const sourceLabel = (source: SessionModelPickerSource) => {
-            const listed = source.options.find(option => option.source)?.source?.label;
+            const listed = readProjectedPickerSourceLabel(source);
             if (listed) return listed;
             const hidden = props.hiddenSources?.find(candidate => candidate.connectionId === source.providerConnectionId);
             return hidden ? providerConnectionSourceLabel(hidden) : t('settingsProviders.models.builtIn');
