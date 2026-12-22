@@ -83,6 +83,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   readLaunchProfile(profileId: string): Promise<AiLaunchProfile | null>;
   /** The current revision of one of this Account's Saved Secret resources, or null when it can't be read. */
   readSavedSecretRevision(ref: string): Promise<number | null>;
+  /** One fresh observation of the exact unresolved Profile defaults. Unavailable references are absent. */
+  readSavedSecretRevisions?(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
 }>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
@@ -94,10 +96,12 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     }
     bindings[name] = reference;
   }
-  const selectDefault = async (name: string, ref: string): Promise<ActionExecuteFailure | null> => {
-    if (parseSavedSecretRefV1(ref).kind !== 'shared_resource') return refuseSavedSecret(name, 'not_shareable');
+  const selectDefault = async (name: string, ref: string, revisions?: ReadonlyMap<string, number>): Promise<ActionExecuteFailure | null> => {
+    const parsed = parseSavedSecretRefV1(ref);
+    if (parsed.kind !== 'shared_resource') return refuseSavedSecret(name, 'not_shareable');
     // One resource reaches a Session at one revision, so a reviewed selection of it decides.
-    const revision = Object.values(bindings).find(selected => selected.ref === ref)?.revision ?? await input.readSavedSecretRevision(ref);
+    const revision = Object.values(bindings).find(selected => selected.ref === ref)?.revision
+      ?? (revisions ? revisions.get(parsed.resourceId) ?? null : await input.readSavedSecretRevision(ref));
     if (revision === null) return refuseSavedSecret(name, 'unavailable');
     bindings[name] = { ref, revision };
     return null;
@@ -115,16 +119,33 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     }
     const literal = listProfileEnvironmentVariables(selected).find(isLiteralSecret);
     if (literal) return refuseSavedSecret(literal.name, 'literal');
+    const defaults = new Map<string, { ref: string; resourceId: string }>();
+    let profileRefusal: ActionExecuteFailure | undefined;
     for (const requirement of selected.envVarRequirements ?? []) {
-      if ((requirement.kind ?? 'secret') !== 'secret' || Object.hasOwn(bindings, requirement.name)) continue;
-      const ref = selected.secretBindings?.[requirement.name];
+      const { name } = requirement;
+      if ((requirement.kind ?? 'secret') !== 'secret' || Object.hasOwn(bindings, name) || defaults.has(name)) continue;
+      const ref = selected.secretBindings?.[name];
       if (ref) {
-        const refusal = await selectDefault(requirement.name, ref);
-        if (refusal) return refusal;
-      } else if (requirement.required && !spawnInput.environmentVariables?.[requirement.name]) {
-        return refuseSavedSecret(requirement.name, 'missing');
+        const parsed = parseSavedSecretRefV1(ref);
+        if (parsed.kind !== 'shared_resource') {
+          profileRefusal = refuseSavedSecret(name, 'not_shareable');
+          break;
+        }
+        defaults.set(name, { ref, resourceId: parsed.resourceId });
+      } else if (requirement.required && !spawnInput.environmentVariables?.[name]) {
+        profileRefusal = refuseSavedSecret(name, 'missing');
+        break;
       }
     }
+    const reviewedRefs = new Set(Object.values(bindings).map(binding => binding.ref));
+    const unresolved = new Set([...defaults.values()].filter(({ ref }) => !reviewedRefs.has(ref)).map(({ resourceId }) => resourceId));
+    const revisions = unresolved.size > 1 ? await input.readSavedSecretRevisions?.([...unresolved]) : undefined;
+    // Report the first failing requirement in Profile order, including a withdrawal before a later missing selection.
+    for (const [name, { ref }] of defaults) {
+      const refusal = await selectDefault(name, ref, revisions);
+      if (refusal) return refusal;
+    }
+    if (profileRefusal) return profileRefusal;
     launchProfile = Object.fromEntries(Object.entries(selected).filter(([field]) =>
       !PROFILE_SOURCE_FIELDS.some(source => source === field))) as AiLaunchProfile;
   }

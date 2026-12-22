@@ -45,6 +45,11 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         throw error;
       }
     },
+    readSavedSecretRevisions: async resourceIds => {
+      const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+      return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
+        resourceIds, signal, isCurrent: input.isCurrent });
+    },
     readSavedSecretRevision: async ref => {
       const parsed = parseSavedSecretRefV1(ref);
       if (parsed.kind !== 'shared_resource') return null;

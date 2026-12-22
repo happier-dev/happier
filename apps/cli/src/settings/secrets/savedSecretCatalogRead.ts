@@ -426,17 +426,16 @@ export async function readSavedSecretMaterializerForOperation(input: SavedSecret
   return { snapshot, materializer };
 }
 
-/** A server-owned resource reference has no legacy Settings alias to resolve. */
-export async function withExactSavedSecretResourceForOperation<T>(input: Readonly<{
+type ExactSavedSecretOperationV1 = Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
-  resourceId: string;
-  expectedRevision?: number;
   signal?: AbortSignal;
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
-  secretSources?: TargetSecretSourcesV1;
-  isCurrent(): boolean;
-}>, use: (material: Readonly<{ value: string; revision: number }>) => T): Promise<T> {
+  isCurrent(): boolean | Promise<boolean>;
+}>;
+
+/** A server-owned resource reference has no legacy Settings alias to resolve. */
+function createExactSavedSecretOperation(input: ExactSavedSecretOperationV1) {
   const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(input.credentials.token);
   const operationContext = createInvocationSavedSecretOperationContextV1({
     credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmission: input.machineAdmission,
@@ -444,6 +443,37 @@ export async function withExactSavedSecretResourceForOperation<T>(input: Readonl
     snapshot: { scopeKey: expectedScopeKey, source: 'none', settings: accountSettingsParse({}),
       settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [] },
   });
+  return { expectedScopeKey, operationContext };
+}
+
+/** Pin selected scalar resources together, retaining no plaintext beyond this admission. */
+export async function readExactSavedSecretResourceRevisionsForOperation(input: ExactSavedSecretOperationV1 & Readonly<{
+  resourceIds: readonly string[];
+}>): Promise<ReadonlyMap<string, number>> {
+  const admission = createExactSavedSecretOperation(input);
+  const references = input.resourceIds.map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false }));
+  try {
+    const snapshot = await readSavedSecretCatalogForOperation({ ...admission, references, signal: input.signal });
+    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: admission.operationContext });
+    const revisions = new Map<string, number>();
+    for (const resource of snapshot.savedSecretResources ?? []) {
+      input.signal?.throwIfAborted();
+      const material = materializer.resolve(formatSharedSavedSecretRefV1(resource.resourceId));
+      if (material.status === 'ready' && material.source === 'shared_resource') revisions.set(resource.resourceId, resource.revision);
+    }
+    if (!await input.isCurrent()) throw new Error('saved_secret_account_lifetime_changed');
+    input.signal?.throwIfAborted();
+    return revisions;
+  } finally { admission.operationContext.withdrawCatalog(); }
+}
+
+export async function withExactSavedSecretResourceForOperation<T>(input: Omit<ExactSavedSecretOperationV1, 'isCurrent'> & Readonly<{
+  resourceId: string;
+  expectedRevision?: number;
+  secretSources?: TargetSecretSourcesV1;
+  isCurrent(): boolean;
+}>, use: (material: Readonly<{ value: string; revision: number }>) => T): Promise<T> {
+  const { expectedScopeKey, operationContext } = createExactSavedSecretOperation(input);
   const ref = formatSharedSavedSecretRefV1(input.resourceId);
   try {
     const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({
