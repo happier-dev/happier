@@ -749,9 +749,14 @@ function releaseCompactDestinationPublication(publication: CompactDestinationPub
     if (latestCompactDestinationPublication === publication) latestCompactDestinationPublication = null;
 }
 
+function readCompactDestinationTranslationRuntime(source: CompactAppDestinationSources): PluginUiTranslationRuntime | null {
+    const scope = source.accountLifetime?.scope;
+    return readCurrentAppShellPluginUiTranslationRuntime(source.projection, scope && { scope, declarationsOnly: true });
+}
+
 function bindCompactDestinationTranslations(publication: CompactDestinationPublication): void {
     if (!compactDestinationPublications.has(publication) || !isCompactDestinationSourceCurrent(publication.source)) return;
-    const runtime = readCurrentAppShellPluginUiTranslationRuntime(publication.source.projection);
+    const runtime = readCompactDestinationTranslationRuntime(publication.source);
     if (runtime !== publication.translationRuntime) {
         publication.releaseTranslations?.();
         publication.translationRuntime = runtime;
@@ -837,7 +842,7 @@ export function commitCompactAppDestinationSources(source: CompactAppDestination
     if (!publication.prepared) {
         const projection = source.projection;
         const resolve = createPluginLocalizedTextResolver({ projection, locale: source.locale,
-            runtime: readCurrentAppShellPluginUiTranslationRuntime(projection) });
+            runtime: readCompactDestinationTranslationRuntime(source) });
         const localize = (pluginId: string, value: unknown) => {
             if (typeof value === 'object' && value !== null && 'key' in value) publication.demandedPlugins.add(pluginId);
             return resolve(pluginId, value);

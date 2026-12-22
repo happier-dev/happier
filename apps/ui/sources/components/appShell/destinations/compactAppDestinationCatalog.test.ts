@@ -8,6 +8,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginPages, selectPluginPagePlacements, type PluginPage } from '@/components/plugins/pages/pluginPages';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { createPluginUiTranslationRuntime } from '@/sync/domains/plugins/ui/i18n';
 import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
 import type { RightSidebarPluginTabDefinition } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import {
@@ -1136,6 +1137,51 @@ describe('committed compact destination catalog', () => {
             for (const release of unsubscribe) release();
             retireActiveServerAccountScopeLifetime();
             publishAppliedActiveServerSnapshot(previousRuntime, previousAvailability);
+        }
+    });
+
+    it('publishes the localized app-page title from the admitted Account declarations', async () => {
+        const previousRuntime = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        const previousLanguage = getPreferredLanguage();
+        const scope = { serverId: 'home-a', accountId: 'catalog-copy-account' };
+        storage.getState().activateProfileScope(scope);
+        publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://home-a.test', generation: 23 });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected active catalog Account');
+
+        const placement = createProjectedAppPage();
+        const projection = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            surfacePlacementsById: { [placement.id]: { ...placement, display: {
+                titleKey: 'notes.label', developerFallback: 'Notes',
+            } } },
+            translationsByPluginId: { 'acme.notes': {
+                id: 'notes-copy', pluginId: 'acme.notes', contributionKind: 'translations' as const,
+                locales: ['de'], resourceIdsByLocale: { de: 'i18n-de' },
+            } },
+        };
+        const runtime = createPluginUiTranslationRuntime({ projection,
+            readResourceBytes: async () => new TextEncoder().encode(JSON.stringify({ 'notes.label': 'Deutsche Notizen' })),
+        });
+        const release = publishCommittedAppShellPluginUiProjection(
+            input => input?.declarationsOnly && input.scope === lifetime.scope ? projection : null,
+            undefined, undefined, runtime,
+        );
+        try {
+            commitPreferredLanguage('de');
+            const source: CompactAppDestinationSources = {
+                projection, accountLifetime: lifetime, ready: true, locale: 'de', builtins: CORE_BUILTINS,
+            };
+            await act(async () => { commitCompactAppDestinationSources(source); });
+            expect(readCommittedCompactAppDestinations(source)
+                .find(row => row.kind === 'plugin')?.title).toBe('Deutsche Notizen');
+        } finally {
+            release();
+            runtime.dispose();
+            retireActiveServerAccountScopeLifetime();
+            publishAppliedActiveServerSnapshot(previousRuntime, previousAvailability);
+            commitPreferredLanguage(previousLanguage);
         }
     });
 
