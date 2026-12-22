@@ -7,7 +7,8 @@ import type { NewSessionPresentationModeV1 } from '@/sync/domains/settings/regis
 import { createFriendsStackScreenOptions, createInboxStackScreenOptions } from '@/utils/navigation/createSocialStackScreenOptions';
 import { resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebModalStyle, resolveNewSessionSecretRequirementRoutePresentation } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { createSessionPageScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
-import { SessionsFallbackBackButton } from './sessionsFallbackBack';
+import type { Href } from '@/components/appShell/workspace/destinationRoute';
+import { RouteFallbackBackButton } from './sessionsFallbackBack';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
 
 export type StackScreenOptions = Exclude<NonNullable<ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>
@@ -43,6 +44,10 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
             headerTitle: '',
             headerBackTitle: back,
         };
+        const pageWithBack = (testID: string, fallbackHref: Href): StackScreenOptions => ({
+            ...visibleBlankBack,
+            headerLeft: ({ tintColor }) => createElement(RouteFallbackBackButton, { testID, fallbackHref, tintColor }),
+        });
         const visibleSessionHistory: StackScreenOptions = {
             headerShown: true,
             headerTitle: t('sessionHistory.title'),
@@ -145,6 +150,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             visibleBlankBack,
+            sessionsLibrary: pageWithBack('sessions-library-back', '/'),
             sessionRecent: visibleSessionHistory,
             sessionArchived: visibleSessionHistory,
             teamSessions: {
@@ -159,7 +165,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             // Entity pages (a listing and an installed plugin): their own header names the plugin, so the native title stays empty.
-            pluginsDetail: visibleBlankBack,
+            pluginsDetail: pageWithBack('plugin-detail-back', '/plugins'),
             changelog: {
                 headerShown: true,
                 headerTitle: t('navigation.whatsNew'),
@@ -181,7 +187,8 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             // The Artifact publishes its own title once known. The route only provides the way back.
-            artifactsId: visibleBlankBack,
+            artifactsId: pageWithBack('artifact-detail-back', '/artifacts'),
+            reviewsId: pageWithBack('review-detail-back', '/reviews'),
             artifactsNew: {
                 // The action/kind chrome is distinct from the editable entity name; the route writes a Doc,
                 // so it reads as the Docs browser's own create action does.
@@ -232,10 +239,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
     })();
     const routes: Record<string, StackScreenOptions> = {
         'index': options.index,
-        'sessions': {
-            ...options.visibleBlankBack,
-            headerLeft: ({ tintColor }) => createElement(SessionsFallbackBackButton, { testID: 'sessions-library-back', tintColor }),
-        },
+        'sessions': options.sessionsLibrary,
         'inbox/index': options.inboxIndex,
         'friends/index': options.friendsIndex,
         'discussions/index': options.hiddenHeader,
@@ -313,7 +317,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'artifacts/index': options.artifactsIndex,
         'artifacts/[id]': options.artifactsId,
         // A Review's page is the same reader under Reviews.
-        'reviews/[id]': options.artifactsId,
+        'reviews/[id]': options.reviewsId,
         'artifacts/new': options.artifactsNew,
         'bot-template': options.visibleBlankBack,
         'artifacts/edit/[id]': options.artifactsEdit,

@@ -230,6 +230,27 @@ describe('DestinationInstanceHost', () => {
         else expect(navigation.replace).toHaveBeenCalledWith('/');
         await screen.unmount();
     });
+    it.each([
+        ['/reviews/review-a', 'Reviews', '/reviews', 'review-detail-back'],
+        ['/artifacts/artifact-a', 'Documents', '/artifacts', 'artifact-detail-back'],
+        ['/plugins/happier.agent.opencode', 'OpenCode', '/plugins', 'plugin-detail-back'],
+    ] as const)('keeps the phone title and can leave %s from a cold link or a push', async (pathname, title, fallback, testID) => {
+        let hasHistory = false;
+        const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => hasHistory };
+        const screen = await renderScreen(<DestinationInstanceHost tabId="linked-item" phone
+            ref={{ kind: 'destination', params: { href: pathname } }} pathname={pathname} focused visible navigation={navigation}>
+            <PageHeader title={title} alwaysShowTitle />
+        </DestinationInstanceHost>);
+        expect(screen.getTextContent()).toContain(title);
+        await screen.pressByTestIdAsync(testID);
+        expect(navigation.replace).toHaveBeenCalledWith(fallback);
+        expect(navigation.back).not.toHaveBeenCalled();
+        hasHistory = true;
+        await screen.pressByTestIdAsync(testID);
+        expect(navigation.back).toHaveBeenCalledOnce();
+        expect(navigation.replace).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
     it('claims no Back on a phone page that draws no bar, so the page keeps its own way back', async () => {
         const { useNavigationChromeShowsBack } = await import('@/components/ui/layout/navigationTitleChrome');
         let showsBack: boolean | undefined;
