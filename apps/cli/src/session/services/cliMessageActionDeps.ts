@@ -697,12 +697,16 @@ export function createCliMessageActionDeps(
               && saved.result.sessionId === result.messageRef.session.sessionId && saved.result.messageId === result.messageRef.messageId
               ? { kind: 'cancelled' as const, partialText: result.partialText, messageRef: result.messageRef }
             : result.kind === 'failed' && saved?.kind === 'failed'
-              ? (result.runtimeIssueV1 ? { kind: 'failed' as const, runtimeIssueV1: result.runtimeIssueV1 } : { kind: 'failed' as const })
+              ? { ...saved, ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) }
             : result.kind === 'fulfilled' && !('result' in result.outcome)
               ? result.outcome : null;
           if (!outcome) return await failObservation('session_reply_unavailable');
           const consumed = await observe('inline', observationSignal);
           if (!consumed.ok) return await failObservation(consumed.error);
+          if (outcome.kind === 'failed') {
+            return { status: 'failed', localId: admission.localId, code: 'session_input_turn_failed',
+              ...(outcome.runtimeIssueV1 ? { runtimeIssueV1: outcome.runtimeIssueV1 } : {}) };
+          }
           return { status: 'replied', localId: admission.localId, outcome,
             ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
         } catch {
