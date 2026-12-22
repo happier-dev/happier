@@ -7,7 +7,7 @@ import { bundledPluginManifestAssetRelativePath } from './build-owned/bundledPlu
 /** Source CLI locators read workspace package roots. Materialize their graphs
  * from the CLI's own bundled declarations through the shared source compiler.
  * Return per-plugin failures so optional hosts can keep healthy graphs available. */
-export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames, pluginFailures = [], inputCacheDir }) {
+export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames, pluginFailures = [], inputCacheDir, cacheOnly = false }) {
   const excluded = new Set(pluginFailures.map(failure => failure.packageName));
   const plugins = [];
   const artifactOutputDirs = {};
@@ -25,6 +25,11 @@ export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNam
   if (plugins.length === 0) return null;
   await import('../../../packages/cli-common/registerSourceRuntime.mjs');
   const { prepareSourcePluginUiArtifacts } = await import('../../ui/scripts/prepareSourcePluginUiArtifacts.mjs');
-  return await prepareSourcePluginUiArtifacts({ repoRoot, plugins, artifactOutputDirs, inputCacheDir,
+  return await prepareSourcePluginUiArtifacts({ repoRoot, plugins, artifactOutputDirs, inputCacheDir, cacheOnly,
     outputDir: resolve(repoRoot, '.project/tmp/source-cli-plugin-ui') });
+}
+
+/** Publish retained graphs, or report that at least one graph needs compilation. */
+export async function tryReuseSourceCliPluginUiArtifacts(options) {
+  return await prepareSourceCliPluginUiArtifacts({ ...options, cacheOnly: true }) !== false;
 }

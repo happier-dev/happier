@@ -132,7 +132,7 @@ test('daemon revision trees publish voice graphs at their declared plugin roots 
     `import ${JSON.stringify(ownerUrl('../../../../packages/cli-common/registerSourceRuntime.mjs'))};`);
   await mkdir(join(repoDir, 'apps/cli/scripts'), { recursive: true });
   await writeFile(join(repoDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'),
-    `export { prepareSourceCliPluginUiArtifacts } from ${JSON.stringify(ownerUrl('../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'))};`);
+    `export * from ${JSON.stringify(ownerUrl('../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'))};`);
   await mkdir(join(repoDir, 'apps/cli/node_modules'), { recursive: true });
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')),
     join(repoDir, 'apps/cli/node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -153,7 +153,7 @@ test('daemon revision trees publish voice graphs at their declared plugin roots 
     await mkdir(join(root, 'src'), { recursive: true });
     const declarationPath = join(repoDir, 'apps/cli/assets/bundled-plugin-manifests', `${directory}.json`);
     await mkdir(dirname(declarationPath), { recursive: true });
-    await writeFile(declarationPath, renderIndexedBundledDeclaration({
+    await writeFile(declarationPath, directory === 'voice-broken' ? '{invalid declaration' : renderIndexedBundledDeclaration({
       summary: { v: 1, declarationDigest: manifest.id, canonicalDeclarationDigest: manifest.id,
         manifest, inputHintsByActionId: {} },
       inputSchema: { valuesByActionId: {} },
@@ -161,8 +161,7 @@ test('daemon revision trees publish voice graphs at their declared plugin roots 
     }));
     await writeFile(join(root, 'package.json'), JSON.stringify({ name, version: '0.0.0', type: 'module', exports }));
     await writeFile(join(root, 'src/index.ts'), 'export {};');
-    await writeFile(join(root, 'src/voice.ts'), directory === 'voice-broken' ? 'export function activate( {'
-      : `import { marker } from '@happier-dev/shared'; export function activate() { return ${JSON.stringify(directory)} + marker; }`);
+    await writeFile(join(root, 'src/voice.ts'), `import { marker } from '@happier-dev/shared'; export function activate() { return ${JSON.stringify(directory)} + marker; }`);
     locators.push({ sourceSpec: { locator: name }, daemonEntryPath: null, manifest });
   }
   const locatorPath = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts';
@@ -206,12 +205,25 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
     diagnostics += String(chunk);
     return stderr(chunk, ...args);
   });
+  const originalFork = childProcess.fork;
+  let heavyweightAdmissions = 0;
+  const observeAdmission = t.mock.method(childProcess, 'fork', (entry, args, options) => {
+    if (entry.endsWith('/utils/proc/proc.mjs') && options?.cwd?.startsWith(fixture.root)) {
+      const invocation = JSON.parse(args[1]);
+      if (invocation.args[1] === '--heavyweight-admission') heavyweightAdmissions++;
+    }
+    return originalFork(entry, args, options);
+  });
+  syncBuiltinESMExports();
   let otherDaemon;
   try {
     ({ daemon: otherDaemon } = await prepare('daemon', otherRevision, 'other-qa'));
   } finally {
+    observeAdmission.mock.restore();
+    syncBuiltinESMExports();
     capture.mock.restore();
   }
+  assert.equal(heavyweightAdmissions, 0, 'retained Plugin UI graphs require zero heavyweight admissions');
   assert.equal(otherDaemon.sourceCapture.revision, otherRevision.revision);
   assert.equal(fs.existsSync(manifestAt(join(sourceRevisionTreesRoot(fixture.path('stacks/other-qa')), otherRevision.base))), false,
     'a cold overlaid daemon publishes UI only in its selected tree');
@@ -241,7 +253,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES = ${JSON.stringify(locator
     } });
     if (directory === 'voice-broken') {
       assert.equal(admitted.failure, 'generated_react_native_artifact_missing',
-        'an optional plugin compiler failure stays typed unavailable without refusing the daemon or its healthy siblings');
+        'an invalid optional plugin declaration stays typed unavailable without refusing the daemon or its healthy siblings');
       continue;
     }
     assert.ok(generated, `${directory}: the declaration reader must find its generated manifest`);

@@ -75,7 +75,7 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
  * package dist or compiler projections. Callers publish a consumer-owned inventory
  * beside retained input roots, never the shared source-tree projection. A caller
  * supplying an input cache serializes its preparation against other writers. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath, cacheOnly = false }) {
   const artifactRoots = {};
   const pluginManifests = {};
   /** @type {Map<string, Awaited<ReturnType<typeof collectBundledPluginUiArtifactSources>>>} */
@@ -206,6 +206,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
           protocolExternals: retainedProtocolExternals, reusedRoot: artifactRoots[directory] });
         continue;
       }
+      if (cacheOnly) return false;
       const manifestPath = join(outputDir, `${directory}.json`);
       await writeJsonAtomic(manifestPath, compilerManifest);
       const protocolExternals = new Map();
