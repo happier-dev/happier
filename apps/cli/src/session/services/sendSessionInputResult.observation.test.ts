@@ -822,3 +822,47 @@ it('reads settled exact input evidence once even when resolving transport passes
   expect(result)
     .toMatchObject({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'Done' } });
 });
+
+it.each([
+  { home: 'current', held: (progress: object) => ({ v: 1, settled: 'reply', reply: { v: 1, status: 'available', progress } }) },
+  { home: 'older', held: (progress: object) => ({ v: 1, status: 'available', progress }) },
+  { home: 'closing', held: (progress: object) => ({ v: 1, settled: 'server_shutdown',
+    reply: { v: 1, status: 'available', progress } }) },
+] as const)('observes an API-token reply through Home\'s held reply read ($home Home)', async ({ home, held }) => {
+  const sessionId = 'c' + 'f'.repeat(24);
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  let settled = false;
+  const heldReads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (url.endsWith('/by-local-id/token-ask/reply?wait=settled')) {
+      heldReads.push(url);
+      // A current Home answers when custody settles; an older Home ignores the opt-in.
+      if (home === 'current') settled = true;
+      if (home === 'closing' && heldReads.length > 1) throw new Error('Second observation after shutdown');
+      return { status: 200, data: held(settled ? { ...waiting, outcome: { kind: 'cancelled' } } : waiting) };
+    }
+    if (url.endsWith('/by-local-id/token-ask/reply')) return { status: 200, data: {
+      v: 1, status: 'available', progress: settled ? { ...waiting, outcome: { kind: 'cancelled' } } : waiting } };
+    if (url.endsWith('/by-local-id/token-ask')) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
+    if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
+      createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+    throw new Error(`unexpected_token_reply_read:${url}`);
+  });
+  const socketsBefore = socketBoundary.create.mock.calls.length;
+  const result = await waitForSessionInputResult({ credentials: { token: 'execution-token', encryption: null },
+    idOrPrefix: sessionId, localId: 'token-ask', observeReply: true, observeThroughHomeReplyWait: true,
+    observation: { kind: 'no_deadline' } });
+  // Neither Home is observed through a Session socket.
+  expect(socketBoundary.create.mock.calls.length).toBe(socketsBefore);
+  expect(heldReads).toHaveLength(1);
+  expect(result).toEqual(home === 'current'
+    ? expect.objectContaining({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } })
+    : { ok: false, code: 'result_read_failed', failureCause: { phase: 'session.message.send', errorClass: 'Error',
+        errorCode: home === 'closing' ? 'server_shutdown' : 'reply_wait_unsupported', httpStatus: null } });
+});

@@ -1,7 +1,7 @@
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { randomUUID } from 'node:crypto';
@@ -227,7 +227,7 @@ export function createCliMessageActionDeps(
             idempotencyKey: idempotencyKey!,
           })
         : undefined;
-      const [{ buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@happier-dev/protocol/actions/externalActionBindingAuthority"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
+      const [{ buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody, isOriginalSessionInputAccountActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@happier-dev/protocol/actions/externalActionBindingAuthority"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
       const pluginInputAdmission = pluginCaller
         ? buildPluginSessionInputAdmissionV1({
             caller: pluginCaller,
@@ -646,16 +646,19 @@ export function createCliMessageActionDeps(
           try { await observe('release', observationSignal); }
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
         };
-        const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1) => {
+        const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1,
+          failureCause?: ActionFailureCauseV1) => {
           const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
             ? 'session_reply_timeout' : code;
           if (errorCode !== 'session_not_found') await release();
           const error = errorCode === 'permission_mode_not_granted'
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
             : errorCode;
-          return { ok: false as const, errorCode, error, details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
+          return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
+            details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
         };
         const accountPending = context?.accountPendingSessionId === sent.sessionId;
+        const executionBinding = context?.externalActionExecutionAuthorization?.binding;
         try {
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
@@ -666,11 +669,14 @@ export function createCliMessageActionDeps(
             ...(accountPending ? { scope: 'user' as const } : {}),
             ...((serverId ?? params.serverId) ? { serverId: serverId ?? params.serverId } : {}),
             ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
+            // The API-token executor is the one projection with no Session socket; Home holds its wait.
+            ...(executionBinding && 'credentialId' in executionBinding && isOriginalSessionInputAccountActionCustody(executionBinding)
+              ? { observeThroughHomeReplyWait: true } : {}),
             observation: { kind: 'no_deadline' },
             ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
             ...(observationSignal ? { signal: observationSignal } : {}),
           });
-          if (!observed.ok) return await failObservation(observed.code);
+          if (!observed.ok) return await failObservation(observed.code, undefined, observed.failureCause);
           const blocked = observed.blockedSend && projectSessionMessageSendActionResult(observed.blockedSend);
           if (blocked) {
             await release();

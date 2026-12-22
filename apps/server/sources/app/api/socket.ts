@@ -14,6 +14,7 @@ import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVE
 import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
 import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
 import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
+import { registerSessionInputReplyChangedHandler } from '@/app/session/messages/sessionInputReplyWake';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
 import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
 import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
@@ -449,11 +450,13 @@ export function startSocket(app: Fastify, options: Readonly<{
         onSignInPolicyChange: listener => eventRouter.onSignInPolicyChange(listener) });
     const releaseAccountSignInRevokedNotice = registerAccountSignInRevokedHandler(io, accountId => eventRouter.receiveAccountSignInRevoked(accountId));
     const releaseAccountSignInRevocation = registerAccountSignInRevocation(listener => eventRouter.onAccountSignInRevoked(listener));
+    const releaseSessionInputReplyChanged = registerSessionInputReplyChangedHandler(io, change => eventRouter.receiveSessionInputReplyChange(change));
     // Access-loss and sign-in policy pushes between nodes are at-most-once Pub/Sub; re-check this
     // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
         ? registerClusterPushReconcile({ io, redis: { onSocketClusterAdapterResubscribed, onSocketClusterAdapterPublishLost }, reconcile: () => {
             humanPresence.reconcileArtifactRooms();
+            eventRouter.receiveSessionInputReplyChange(null);
             hostedAnalyticsWatch.reconcile();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
@@ -1431,6 +1434,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         releaseSignInPolicyChange();
         releaseSignInPolicyEviction();
         releaseAccountSignInRevokedNotice();
+        releaseSessionInputReplyChanged();
         releaseAccountSignInRevocation();
         releaseClusterPushReconcile();
         try {

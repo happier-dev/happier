@@ -31,7 +31,8 @@ import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
-import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
+import { createSessionInputReplyProgressInTx, projectSessionInputRepliesFromTurnInTx } from '@/app/session/messages/sessionMessageReply';
+import { buildSessionInputAdmissionReceipt, readCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -54,10 +55,11 @@ import { projectInstalledAccountEncryption } from '../../../../../../cli/src/dae
 import { prepareInstalledRequesterAccountActionContext, projectInstalledCredentialsForCall } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitRequesterSessionBootstrap, resolveRequesterSessionBootstrapFromCustody } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { encodeRequesterCredentials, type StoredCredentials, writeStoredCredentialsForServerId } from '../../../../../../cli/src/persistence';
+import { encodeRequesterCredentials, readStoredCredentials, type StoredCredentials, writeStoredCredentialsForServerId } from '../../../../../../cli/src/persistence';
 import { registerExternalActionRpcHandler } from '../../../../../../cli/src/rpc/handlers/externalAction';
 import { buildSessionMetadataEnvelopeFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { withCliApiToken } from '../../../../../../cli/src/auth/cliApiToken';
 import { createDaemonExternalActionExecution } from '../../../../../../cli/src/daemon/externalActions/execution';
 import { createDaemonShutdownCancellationDomains } from '../../../../../../cli/src/daemon/startup/shutdownCancellationDomains';
 import { readInstallationIdentityIfExistsSync } from '../../../../../../cli/src/daemon/identity/store';
@@ -170,9 +172,7 @@ it.each([
             }
             const sessionKeys = new Map<string, Uint8Array>();
             const createSession = async ({ id: machineId, installationId }: typeof shared) => {
-                const sessionId = randomUUID();
                 const sessionKey = tweetnacl.randomBytes(32);
-                sessionKeys.set(sessionId, sessionKey);
                 const stored = buildSessionMetadataEnvelopeFields({
                     credentials, accountEncryptionMode: mode,
                     ...(encryption ? { storedContentMode: 'e2ee' as const, encryptionKey: sessionKey, encryptionVariant: 'dataKey' as const }
@@ -180,13 +180,17 @@ it.each([
                     writePolicy,
                     metadata: { machineId, path: '/workspace' }, agentState: null,
                 });
-                await db.session.create({ data: { id: sessionId, accountId: guest.id, tag: sessionId, active: false,
-                    runtimeMachineTarget: { homeId: server.homeId, accountId: guest.id, sessionId, machineId, installationId },
+                const { id: sessionId } = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(), active: false,
                     encryptionMode: mode, metadataLayoutVersion: stored.metadataLayoutVersion, metadata: stored.sharedMetadata.ciphertext,
                     ownerMetadata: JSON.stringify(stored.ownerMetadata), agentState: stored.agentState,
                     ...(encryption ? { dataKeyEnvelopes: { create: { recipientAccountId: guest.id,
                         encryptedDataKey: Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
                             recipientPublicKey: encryption.publicKey, dataKey: sessionKey, randomBytes: tweetnacl.randomBytes })) } } } : {}) } });
+                // Use Home's persisted Session id so the CLI receives the same exact-id shape a person does.
+                await db.session.update({ where: { id: sessionId }, data: {
+                    runtimeMachineTarget: { homeId: server.homeId, accountId: guest.id, sessionId, machineId, installationId },
+                } });
+                sessionKeys.set(sessionId, sessionKey);
                 await db.accessKey.create({ data: { accountId: guest.id, sessionId, machineId,
                     data: encryption ? encodeBase64(encrypt(encryption.machineKey, 'dataKey', Array.from(sessionKey))) : 'plain-fixture' } });
                 return sessionId;
@@ -249,6 +253,49 @@ it.each([
                     await bootstrap.admitted.dispose();
                 }
                 const accepted: string[] = [];
+                // An admitted ask named here becomes the Session's committed input with its reply custody; its
+                // turn then ends through the reply owner while the token's held reply read waits.
+                const replyTurns = new Map<string, Readonly<{ status: 'completed' | 'cancelled'; text?: string }>>();
+                const turnsSettling: Promise<void>[] = [];
+                const transcriptContent = (sessionId: string, role: 'user' | 'agent', text: string) => {
+                    const value = { role, content: { type: 'text', text } };
+                    const key = sessionKeys.get(sessionId);
+                    if (mode === 'plain') return { t: 'plain', v: value };
+                    if (!key) throw new Error('Missing fixture Session key');
+                    return { t: 'encrypted', c: encodeBase64(encrypt(key, 'dataKey', value)) };
+                };
+                const commitAdmittedAsk = async (sessionId: string, localId: string, machineId: string) => {
+                    const turn = replyTurns.get(localId);
+                    if (!turn) return;
+                    const inputSeq = await inTx(async tx => {
+                        const progress = await createSessionInputReplyProgressInTx(tx, {
+                            accountId: guest.id, requestSessionId: sessionId, reply: { mode: 'wait' } });
+                        if (!progress) throw new Error('Missing fixture reply admission');
+                        // Home's Machine-socket admission stores this receipt for the exact admitted target;
+                        // the reply owner reads it to recognize the token's requester.
+                        const admittedTarget = await readCurrentSessionInputMachineTargetInTx(tx,
+                            { accountId: guest.id, sessionId, machineId }, { admittedWork: true });
+                        if (!admittedTarget) throw new Error('Missing fixture admitted target');
+                        const inputAdmissionReceipt = buildSessionInputAdmissionReceipt({ issuer: 'authenticatedMachine', admittedTarget });
+                        const { seq } = await tx.session.update({ where: { id: sessionId }, data: { seq: { increment: 1 } }, select: { seq: true } });
+                        await tx.sessionMessage.create({ data: { sessionId, localId, seq, messageRole: 'user',
+                            content: transcriptContent(sessionId, 'user', 'Keep my work moving'),
+                            replyProgress: progress, replyDisposition: progress.disposition, inputAdmissionReceipt } });
+                        return seq;
+                    });
+                    turnsSettling.push(new Promise<void>(resolve => setImmediate(resolve)).then(() => inTx(async tx => {
+                        const turnId = randomUUID();
+                        const now = BigInt(Date.now());
+                        const final = turn.text === undefined ? null : (await tx.sessionMessage.create({ data: { sessionId,
+                            seq: (await tx.session.update({ where: { id: sessionId }, data: { seq: { increment: 1 } }, select: { seq: true } })).seq,
+                            messageRole: 'agent', content: transcriptContent(sessionId, 'agent', turn.text) } }));
+                        const transcriptAnchorsJson = JSON.stringify({ userMessageSeqs: [inputSeq], startUserMessageSeq: inputSeq,
+                            endSeqInclusive: final?.seq ?? inputSeq, ...(final ? { finalAssistantMessageSeq: final.seq } : {}) });
+                        await tx.sessionTurn.create({ data: { sessionId, turnId, status: turn.status, startedAt: now, updatedAt: now,
+                            terminalAt: now, transcriptAnchorsJson } });
+                        await projectSessionInputRepliesFromTurnInTx(tx, { sessionId, turnId, status: turn.status, transcriptAnchorsJson });
+                    })));
+                };
                 const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: server.baseUrl, token: credentials.token });
                 if (mode === 'e2ee') {
                     if (snapshot.status !== 'ready') throw new Error('Missing fixture Home features');
@@ -280,6 +327,7 @@ it.each([
                                 expect(opened).not.toHaveProperty('meta.model');
                             }
                             accepted.push(request.localId);
+                            await commitAdmittedAsk(request.sessionId, request.localId, request.targetMachineId);
                             return { status: 'accepted', localId: request.localId };
                     };
                     const createExecutor = (selected: StoredCredentials) => createCliActionExecutorFromCredentials({
@@ -585,10 +633,22 @@ it.each([
                             expect(AutomationSessionSendSelectionV1Schema.parse(await selection.json()))
                                 .toEqual({ status: 'ready' });
                         }
+                        replyTurns.set('protected-ask', { status: 'completed', text: 'Moved your work forward' });
                         const asked = await execute(ask);
+                        await Promise.all(turnsSettling);
                         expect(accepted, 'active Ask reached its selected publisher: ' + JSON.stringify(asked))
                             .toEqual(['protected-ask']);
-                        expect(asked).toMatchObject({ ok: false, details: { admission: { status: 'accepted', localId: 'protected-ask' } } });
+                        // Home holds the token's reply read until the turn's reply custody settles; the daemon
+                        // opens the stored E2EE answer with the Session key the token sealed to it.
+                        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { status: 'replied', localId: 'protected-ask',
+                            outcome: { kind: 'answer', text: 'Moved your work forward' } } });
+                        replyTurns.set('stopped-ask', { status: 'cancelled' });
+                        const stopped = await execute(await prepare(actionId, token, {
+                            ...envelope(sharedSession, 'stopped-ask').input, reply: 'wait' }, 'exact'));
+                        await Promise.all(turnsSettling);
+                        expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true,
+                            result: { status: 'replied', localId: 'stopped-ask', outcome: { kind: 'cancelled' } } });
+                        accepted.splice(accepted.indexOf('stopped-ask'), 1);
                         // The SDK's `reply` support discovery runs action.spec.get on the same Session target first.
                         const tokenSdk = connect({ endpoint: server.baseUrl, token: await protectedCredential() });
                         try {
@@ -602,6 +662,23 @@ it.each([
                         } finally {
                             await tokenSdk.close();
                         }
+                        replyTurns.set('cli-protected-ask', { status: 'completed', text: 'Reached the CLI requester' });
+                        // `happier actions invoke` with HAPPIER_TOKEN: the CLI's own credential reader
+                        // keeps the compound credential for the in-process SDK and hands readers the bearer.
+                        const cliAsked = await withCliApiToken(await protectedCredential(), async () => {
+                            const credentials = await readStoredCredentials();
+                            if (!credentials) throw new Error('The CLI did not read its API token');
+                            const tokenCli = createCliActionExecutorFromCredentials({ credentials,
+                                serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl });
+                            return await tokenCli.execute(actionId, {
+                                ...envelope(sharedSession, 'cli-protected-ask').input, reply: 'wait',
+                            }, { surface: 'cli' });
+                        });
+                        await Promise.all(turnsSettling);
+                        expect(cliAsked, JSON.stringify(cliAsked)).toMatchObject({ ok: true, result: { status: 'replied',
+                            localId: 'cli-protected-ask', outcome: { kind: 'answer', text: 'Reached the CLI requester' } } });
+                        expect(accepted, 'CLI Ask passed discovery: ' + JSON.stringify(cliAsked))
+                            .toEqual(['protected-ask', 'sdk-protected-ask', 'cli-protected-ask']);
 
                         if (workflowsEnabled) {
                             const check = await addPrivateCheck(guest.id, actionId, sharedSession);
@@ -611,7 +688,7 @@ it.each([
                             }, 'exact'));
                             expect(blocked).toMatchObject({ ok: false, errorCode: 'client_required',
                                 failureCause: { phase: 'action.automations.admission', nativeErrorReason: 'action_automation_private_content' } });
-                            expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask']);
+                            expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask', 'cli-protected-ask']);
                             expect(await db.sessionPendingMessage.count({ where: { sessionId: sharedSession, localId: blockedLocalId } })).toBe(0);
                             expect(await db.sessionMessage.count({ where: { sessionId: sharedSession, localId: blockedLocalId } })).toBe(0);
                             expect(await db.automationRun.count({ where: { automationId: check.id } })).toBe(0);
@@ -627,7 +704,7 @@ it.each([
                             .toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
                         const withdrawn = await post(next.path, next.token, next.body);
                         expect(withdrawn.status).toBeGreaterThanOrEqual(400);
-                        expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask']);
+                        expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask', 'cli-protected-ask']);
                     });
                     return;
                 }
@@ -660,13 +737,26 @@ it.each([
                 const describeSdk = connect({ endpoint: server.baseUrl, token: noSend.token });
                 try {
                     const sharedTarget = { kind: 'session' as const, sessionId: sharedSession };
+                    // The fixture answers as the Session's running Agent: its publisher registration (the live
+                    // daemon's path) keeps the Session active, so the input is delivered without a resume.
+                    const runningAgent = { data: {} };
+                    expect(await sessionPublisherPresence.registerPublisher({ socket: runningAgent,
+                        binding: { accountId: guest.id, machineId: shared.id, sessionId: sharedSession },
+                        completeActivitySnapshot: { state: 'active', activeCount: 1 },
+                    })).toMatchObject({ status: 'registered' });
+                    replyTurns.set('shared-sdk', { status: 'completed', text: 'Moved your plain work forward' });
                     const sdkAsked = await runWithServerHttpBaseUrl(server.baseUrl, () => plainSdk.actions.execute(actionId, {
-                        ...envelope(sharedSession, 'shared-sdk').input, reply: 'wait', timeoutSeconds: 1,
-                    }, { target: sharedTarget })).then(() => null, (error: unknown) => error);
+                        ...envelope(sharedSession, 'shared-sdk').input, reply: 'wait',
+                    }, { target: sharedTarget })).then(result => result, (error: unknown) => error);
+                    await Promise.all(turnsSettling);
                     expect(accepted, 'SDK Ask passed discovery: ' + String(sdkAsked)).toContain('shared-sdk');
+                    // Home holds the plain token's reply read until the turn's reply custody settles.
+                    expect(sdkAsked, String(sdkAsked)).toMatchObject({ status: 'replied', localId: 'shared-sdk',
+                        outcome: { kind: 'answer', text: 'Moved your plain work forward' } });
                     await expect(runWithServerHttpBaseUrl(server.baseUrl, () => describeSdk.actions.execute('action.spec.get',
                         { id: SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 }, { target: sharedTarget })))
                         .rejects.toMatchObject({ code: 'requester_account_context_unavailable' });
+                    expect(await sessionPublisherPresence.closePublisher({ socket: runningAgent })).toMatchObject({ status: 'closed' });
                 } finally {
                     await plainSdk.close();
                     await describeSdk.close();

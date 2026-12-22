@@ -36,6 +36,7 @@ import { classifyLiveSessionDelivery, projectSessionDeliveryForSocket, socketCon
 import { admitLiveSessionDelivery, withdrawSessionConsumption } from '@/app/api/socket/sessionConsumption';
 import { MACHINE_ACCESS_LOSS_EVENT, type MachineAccessLoss } from './machineAccessLoss';
 import { ACCOUNT_SIGN_IN_REVOKED_EVENT, SIGN_IN_POLICY_CHANGED_EVENT } from './signInPolicyChange';
+import { SESSION_INPUT_REPLY_CHANGED_EVENT, type SessionInputReplyChange } from '@/app/session/messages/sessionInputReplyWake';
 import { PRESENCE_DEADLINE_EVENT, type PresenceDeadlineNotification } from '@/app/presence/presenceDeadlineNotification';
 import { getDbProviderFromEnv } from '@/storage/db';
 import type { AccountChangeRowFacts } from '@/app/changes/readAccountChangesPage';
@@ -263,6 +264,24 @@ class EventRouter {
     announceSignInPolicyChange(): void {
         this.receiveSignInPolicyChange();
         this.broadcastServerSideEvent?.(SIGN_IN_POLICY_CHANGED_EVENT, { v: 1 });
+    }
+
+    private readonly sessionInputReplyChangeListeners = new Set<(change: SessionInputReplyChange | null) => void>();
+
+    /** Held reply waits re-read on a change; `null` asks every wait to re-read after a possibly lost cluster push. */
+    onSessionInputReplyChange(listener: (change: SessionInputReplyChange | null) => void): () => void {
+        this.sessionInputReplyChangeListeners.add(listener);
+        return () => { this.sessionInputReplyChangeListeners.delete(listener); };
+    }
+
+    receiveSessionInputReplyChange(change: SessionInputReplyChange | null): void {
+        for (const listener of [...this.sessionInputReplyChangeListeners]) listener(change);
+    }
+
+    /** Wakes this node's held reply waits and every peer node's. */
+    announceSessionInputReplyChange(change: SessionInputReplyChange): void {
+        this.receiveSessionInputReplyChange(change);
+        this.broadcastServerSideEvent?.(SESSION_INPUT_REPLY_CHANGED_EVENT, change);
     }
 
     private readonly accountSignInRevokedListeners = new Set<(accountId: string) => void>();

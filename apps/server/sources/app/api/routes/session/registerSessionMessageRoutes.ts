@@ -144,7 +144,9 @@ import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/proj
 import { readSessionMessageRepliesInTx, readSessionMessageReplyInTx, mutateSessionMessageReplyForAccountInTx, listSessionMessageRepliesPendingInTx } from '@/app/session/messages/sessionMessageReply';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingPageV1Schema, SessionMessageReplyCapabilityV1Schema, SessionMessageReplyAccountMutationV1Schema,
-    SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
+    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SessionMessageReplyWaitResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { waitForSessionMessageReplySettlement } from '@/app/session/messages/waitForSessionMessageReply';
 import { readSessionMessagePage } from './readSessionMessagePage';
 export { readSessionMessagePage } from './readSessionMessagePage';
 import { SessionTranscriptMessagePageResponseSchema, SessionTranscriptStoredContentUnavailableResponseSchema } from './sessionMessagePageProjection';
@@ -270,6 +272,9 @@ const sessionReactionFailureStatus = {
 } as const;
 
 export function registerSessionMessageRoutes(app: Fastify) {
+    // Held reply waits settle as `server_shutdown` before Home stops accepting their responses.
+    const shutdown = new AbortController();
+    app.addHook('preClose', async () => { shutdown.abort(); });
     const reactionFailureResponse = z.looseObject({ error: z.string() });
     app.put(SESSION_MESSAGE_REACTIONS_PATH, {
         preHandler: [app.authenticate, requirePresentUser, createServerFeatureGatePreHandler('sessions.reactions')],
@@ -414,12 +419,23 @@ export function registerSessionMessageRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: { restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' }, apiTokenSessionAction: 'session.transcript.get' },
         schema: { params: z.strictObject({ sessionId: z.string(), localId: z.string().check(z.minLength(1)) }),
-            response: { 200: SessionMessageReplyReadResultV1Schema } },
+            querystring: z.looseObject({ wait: z.optional(z.unknown()) }),
+            response: { 200: z.union([SessionMessageReplyReadResultV1Schema, SessionMessageReplyWaitResultV1Schema]) } },
     }, async (request, reply) => {
         const params = { accountId: request.userId, sessionId: request.params.sessionId, localId: request.params.localId,
             authentication: readSessionAccessAuthenticationFromRequest(request) };
-        const result = await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, params));
-        return reply.send(result);
+        if (request.query.wait !== SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1) {
+            return reply.send(await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, params)));
+        }
+        const left = new AbortController();
+        const leave = () => { if (!reply.raw.writableFinished) left.abort(); };
+        reply.raw.once('close', leave);
+        try {
+            const settled = await waitForSessionMessageReplySettlement({ ...params, signal: left.signal, shutdown: shutdown.signal });
+            return settled ? reply.send(settled) : reply;
+        } finally {
+            reply.raw.off('close', leave);
+        }
     });
 
     app.get('/v2/sessions/:sessionId/messages/by-local-id/:localId', {

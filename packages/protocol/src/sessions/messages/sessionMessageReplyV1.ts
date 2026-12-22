@@ -210,6 +210,18 @@ export const SessionMessageReplyReadResultV1Schema = lazyZodSchema(() => z.discr
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema), sidechainId: z.optional(z.string().check(z.minLength(1))) }),
 ]));
 export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReplyReadResultV1Schema>;
+/** `?wait=settled` on the original-input reply read: the read settled, or the wait ended with its Session or Home. */
+export const SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1 = 'settled' as const;
+export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  settled: z.enum(['reply', 'session_archived', 'server_shutdown']),
+  reply: SessionMessageReplyReadResultV1Schema,
+}));
+export type SessionMessageReplyWaitResultV1 = z.infer<typeof SessionMessageReplyWaitResultV1Schema>;
+/** A held reply wait returns once the read is no longer an unsettled available custody. */
+export function isSessionMessageReplyReadSettledV1(read: SessionMessageReplyReadResultV1): boolean {
+  return read.status !== 'available' || read.progress.outcome !== undefined;
+}
 /** Exact demand, never a receiver inventory. HTTP body limits own request size. */
 export const SessionMessageReplyReadBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
   requests: z.array(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema })),

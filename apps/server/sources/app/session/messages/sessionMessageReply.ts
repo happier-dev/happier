@@ -178,6 +178,8 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
         || progress.disposition === 'return_pending' && original.progress.disposition !== 'return_pending'
         || workflowPublicationChanged) {
         afterTx(tx, async () => {
+            // Held `?wait=settled` reads re-read this custody once its outcome settles.
+            if (outcomeChanged) eventRouter.announceSessionInputReplyChange({ sessionId: original.sessionId, localId: original.localId });
             try {
                 const session = await db.session.findUnique({ where: { id: original.sessionId }, select: { accountId: true } });
                 if (session) {
@@ -825,6 +827,16 @@ export async function readSessionMessageReplyInTx(tx: Tx, params: Readonly<{
     accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
 }>): Promise<SessionMessageReplyReadResultV1> {
     return (await readSessionMessageRepliesInTx(tx, { ...params, requests: [params] }))[0]!.reply;
+}
+
+/** A held `?wait=settled` read admits Session access once and re-reads custody with that admitted access. */
+export async function admitSessionMessageReplyReadInTx(tx: Tx, params: Readonly<{
+    accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
+}>): Promise<Readonly<{ reply: SessionMessageReplyReadResultV1; reread: (tx: Tx) => Promise<SessionMessageReplyReadResultV1> }>> {
+    const replyParams = { ...params, requests: [params] };
+    const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, { ...params, sessionIds: [params.sessionId] });
+    const read = async (reader: Tx) => (await readSessionMessageRepliesWithAccessInTx(reader, replyParams, access))[0]!.reply;
+    return { reply: await read(tx), reread: read };
 }
 
 type ReplyReadParams = Readonly<{

@@ -13458,6 +13458,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the original-input reply read accepts `?wait=settled` and
+answers the new `SessionMessageReplyWaitResultV1` (`settled: 'reply' |
+'session_archived' | 'server_shutdown'`). Only an API-token invocation's
+executor sends it. An earlier Home ignores the query and returns its immediate
+read; the executor parses that explicitly and settles an unsettled read once as
+`result_read_failed` with cause `reply_wait_unsupported`. The read without the
+query, stored reply custody and released 0.2 contracts are unchanged.
+
 In 0.3 development, the existing V1 Session open-URL action can carry
 `cursor_billing` in its optional presentation label. The runtime usage-limit
 details and open-URL action stay closed. The label is still a nonempty string,

@@ -1,5 +1,6 @@
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1,
+  type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -182,6 +183,8 @@ export type WaitForSessionInputResult =
         | Extract<SessionMessageReplyMutationResultV1, { ok: false }>['error']
         | 'result_read_failed';
       candidates?: string[];
+      /** The typed cause of an observation that could not be read, such as an ended Home reply wait. */
+      failureCause?: ActionFailureCauseV1;
     }>;
 
 export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, { ok: true }> | Readonly<{
@@ -221,6 +224,11 @@ export type WaitForSessionInputResultParams = Readonly<{
   scope?: 'user';
   recipient?: Extract<ParticipantRecipientV1, { kind: 'execution_run' }>;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
+  /**
+   * An API-token invocation's executor has no Session socket: Home holds the reply read
+   * (`?wait=settled`) and wakes it when this input's reply custody settles.
+   */
+  observeThroughHomeReplyWait?: boolean;
   /** Workflow custody may close while this exact input waits for host dispatch. */
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
@@ -1278,6 +1286,56 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
   }
 }
 
+/** Ends a Home-held reply wait with a typed cause the Send result carries unchanged. */
+function createHomeReplyWaitEndedError(errorCode: 'session_archived' | 'server_shutdown' | 'reply_wait_unsupported'): Error {
+  return Object.assign(new Error(`Session reply wait ended: ${errorCode}`), {
+    failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode, httpStatus: null },
+  });
+}
+
+/**
+ * Change source for an input observed through Home's held reply read. Each wait is one held
+ * request; the existing readers re-read and keep every decision. Once custody has settled there
+ * is no further change to wait for, so the source never re-requests an answered read.
+ */
+function openHomeReplyWaitEventSource(params: Readonly<{
+  credentials: StoredCredentials; sessionId: string; localId: string; onSessionDeleted: () => void;
+  resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
+}>): SessionEventSource {
+  let revision = 0;
+  let settled = false;
+  const closed = new AbortController();
+  return {
+    currentRevision: () => revision,
+    setWatch: () => {},
+    setHandlers: () => {},
+    waitForChange: async (observedRevision, wait) => {
+      if (revision !== observedRevision) return true;
+      if (settled || closed.signal.aborted || wait.signal?.aborted) return false;
+      if (wait.deadlineMs !== null && Date.now() >= wait.deadlineMs) return false;
+      const deadline = wait.deadlineMs === null ? undefined : AbortSignal.timeout(Math.max(1, wait.deadlineMs - Date.now()));
+      const signal = AbortSignal.any([closed.signal, ...(wait.signal ? [wait.signal] : []), ...(deadline ? [deadline] : [])]);
+      const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
+      let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
+      try {
+        held = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
+          localId: params.localId, signal,
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+      } catch (error) {
+        if (signal.aborted) return false;
+        throw error;
+      }
+      if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
+      if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
+      settled = true;
+      if (held.reply.status === 'unavailable') params.onSessionDeleted();
+      revision += 1;
+      return true;
+    },
+    close: async () => { closed.abort(); },
+  };
+}
+
 /**
  * Rejoins one durable input by its stable localId and waits only for that
  * input's terminal transcript evidence. It never enqueues or redispatches a
@@ -1323,13 +1381,17 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
-    events = openSessionEventSource({
-      token: params.credentials.token,
-      sessionId: sessionTarget.sessionId,
-      scope: params.scope,
-      onSessionDeleted: () => removed.abort(),
-      watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
-    });
+    events = params.observeThroughHomeReplyWait
+      ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
+          onSessionDeleted: () => removed.abort(),
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
+      : openSessionEventSource({
+          token: params.credentials.token,
+          sessionId: sessionTarget.sessionId,
+          scope: params.scope,
+          onSessionDeleted: () => removed.abort(),
+          watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
+        });
     const deliveryParams = {
       token: params.credentials.token,
       sessionId: sessionTarget.sessionId,
@@ -1454,7 +1516,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (parseActionExecuteFailure(error)) throw error;
-    return { ok: false, code: 'result_read_failed' };
+    return { ok: false, code: 'result_read_failed', failureCause: projectActionFailureCauseV1(error, 'session.message.send') };
   } finally {
     dispose();
     await events?.close();

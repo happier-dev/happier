@@ -1,0 +1,134 @@
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { eventRouter } from '@/app/events/eventRouter';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
+import { readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
+import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+
+const authentication = createPresentUserSessionAccessAuthentication();
+
+describe('held settled reply wait', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-reply-wait-', initAuth: true, env: {
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        } });
+        await getOrCreateServerIdentityId();
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    const openWaits = () => {
+        let open = 0;
+        const subscribe = eventRouter.onSessionInputReplyChange?.bind(eventRouter);
+        if (!subscribe) return () => open;
+        const spy = vi.spyOn(eventRouter, 'onSessionInputReplyChange').mockImplementation(listener => {
+            open += 1;
+            const unsubscribe = subscribe(listener);
+            return () => { open -= 1; unsubscribe(); };
+        });
+        onTestFinished(() => spy.mockRestore());
+        return () => open;
+    };
+    const expectHeld = async (response: PromiseLike<unknown>, open: () => number) => {
+        const first = await Promise.race([
+            Promise.resolve(response).then(() => 'answered'),
+            vi.waitFor(() => expect(open()).toBe(1)).then(() => 'holding'),
+        ]);
+        expect(first, 'the reply route answered before its original input settled').toBe('holding');
+    };
+    const waitingInput = async (localId: string) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        expect(await enqueuePendingMessage({ actorUserId: account.id, sessionId: session.id, localId, authentication,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wait for me' } } },
+            requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
+        return { account, session, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply` };
+    };
+
+    it('keeps the ordinary read unchanged without the opt-in', async () => {
+        const { account, session, url } = await waitingInput('unchanged-read');
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const response = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': account.id } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual(await inTx(tx => readSessionMessageReplyInTx(tx, {
+                accountId: account.id, sessionId: session.id, localId: 'unchanged-read', authentication })));
+            expect(response.json()).not.toHaveProperty('settled');
+        });
+    });
+
+    it('holds until the custody settles, then releases its wake', async () => {
+        const open = openWaits();
+        const localId = 'held-until-settled';
+        const { account, session, url } = await waitingInput(localId);
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const held = app.inject({ method: 'GET', url: `${url}?wait=settled`, headers: { 'x-test-user-id': account.id } });
+            await expectHeld(held, open);
+            expect(await discardPendingMessage({ actorUserId: account.id, sessionId: session.id, localId, authentication }))
+                .toMatchObject({ ok: true });
+            const response = await held;
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ v: 1, settled: 'reply',
+                reply: { status: 'available', progress: { mode: 'wait', outcome: { kind: 'cancelled' } } } });
+            expect(open()).toBe(0);
+            // A settled custody answers the held read at once.
+            expect((await app.inject({ method: 'GET', url: `${url}?wait=settled`, headers: { 'x-test-user-id': account.id } })).json())
+                .toMatchObject({ settled: 'reply', reply: { progress: { outcome: { kind: 'cancelled' } } } });
+            expect(open()).toBe(0);
+        });
+    });
+
+    it('settles when its Session is archived or Home shuts down', async () => {
+        const open = openWaits();
+        const archivedInput = await waitingInput('held-archived');
+        const shutdownInput = await waitingInput('held-shutdown');
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        await app.ready();
+        onTestFinished(() => app.close());
+        const hold = (input: typeof archivedInput) => app.inject({ method: 'GET', url: `${input.url}?wait=settled`,
+            headers: { 'x-test-user-id': input.account.id } });
+        const archived = hold(archivedInput);
+        await expectHeld(archived, open);
+        await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: archivedInput.session.id, wasArchived: false, archivedAt: new Date() }));
+        expect((await archived).json()).toMatchObject({ v: 1, settled: 'session_archived',
+            reply: { status: 'available', progress: { mode: 'wait' } } });
+        const shutdown = hold(shutdownInput);
+        await expectHeld(shutdown, open);
+        await app.close();
+        expect((await shutdown).json()).toMatchObject({ v: 1, settled: 'server_shutdown', reply: { status: 'available' } });
+        expect(open()).toBe(0);
+    });
+
+    it('releases its wake when the caller leaves', async () => {
+        const open = openWaits();
+        const { account, url } = await waitingInput('held-left');
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        const address = await app.listen({ host: '127.0.0.1', port: 0 });
+        onTestFinished(() => app.close());
+        const left = new AbortController();
+        const waiting = fetch(`${address}${url}?wait=settled`, { headers: { 'x-test-user-id': account.id }, signal: left.signal })
+            .then(() => 'answered', () => 'left');
+        await expectHeld(waiting, open);
+        left.abort();
+        expect(await waiting).toBe('left');
+        await vi.waitFor(() => expect(open()).toBe(0));
+    });
+
+    it('answers another Account at once with its unavailable read', async () => {
+        const { session, url } = await waitingInput('held-foreign');
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            expect((await app.inject({ method: 'GET', url: `${url}?wait=settled`, headers: { 'x-test-user-id': foreign.id } })).json())
+                .toEqual({ v: 1, settled: 'reply', reply: { v: 1, status: 'unavailable' } });
+        });
+        expect(session.accountId).not.toBe(foreign.id);
+    });
+});

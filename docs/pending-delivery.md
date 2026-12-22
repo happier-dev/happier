@@ -449,6 +449,24 @@ answer's exact committed message, not the latest assistant text. A strict
 message id; Pending ids, local ids, and turn ids are never message references.
 Normal current access and content-mode checks still precede disclosure.
 
+An API-token invocation's daemon executor holds Home's minted execution token,
+which Home's Session socket does not admit. In 0.3 development that executor
+observes the input through Home instead:
+`GET /v2/sessions/:sessionId/messages/by-local-id/:localId/reply?wait=settled`
+holds the reply read until the original custody has an outcome or is no longer
+`available`, then answers `SessionMessageReplyWaitResultV1` with
+`settled: 'reply'`. The held read also ends with `session_archived` when the
+Session is archived and `server_shutdown` when Home closes; a caller that leaves
+gets no answer. Access is admitted once when the read is held. The custody
+writer's outcome change, Session archive and delete announce
+`happier:session-input-reply-changed:v1` on the node and its cluster peers, and
+the cluster reconcile after a possibly lost push wakes every held read to
+re-read. The executor's existing readers still decide the result from the
+re-read custody and transcript; Home never decrypts content. Without
+`wait=settled` the read is unchanged. An older Home that ignores the opt-in
+answers an unsettled read at once, and the executor settles it once as
+`result_read_failed` with cause `reply_wait_unsupported` instead of polling.
+
 In 0.3 development, `session.input.result.get` with `projection: 'reply'`
 reads that same original reply custody for agents and CLI callers, including
 queued inputs before transcript materialization. Mounted plugins can read
