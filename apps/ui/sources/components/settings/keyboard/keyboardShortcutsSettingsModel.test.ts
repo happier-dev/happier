@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { KeybindingRule } from '@/keyboard/types';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SESSION_ACTION_MARK_UNREAD_ID } from '@happier-dev/protocol/sessions/actions/sessionActionIds';
@@ -185,6 +186,21 @@ describe('keyboardShortcutsSettingsModel', () => {
         // The full rule list stays addressable: an edit of the shown chord writes every effective rule back.
         expect(toggle(model('linux', 'web', 'desktop')).rules.length).toBe(3);
         expect(toggle(model('linux', 'web', 'desktop')).bindings[0]!.ruleIndex).toBe(0);
+    });
+
+    it('hides the other hosts’ default chords after the person edits or removes the one shown here', () => {
+        const row = (rules?: readonly KeybindingRule[]) => buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, ...(rules ? { keyboardShortcutOverridesV1: { 'appearance.theme.toggle': [...rules] } } : {}) },
+            platform: 'linux', surface: 'web', webHost: 'desktop',
+        }).commandRows.find((entry) => entry.commandId === 'appearance.theme.toggle')!;
+        const shown = row();
+        const index = shown.bindings[0]!.ruleIndex;
+        // An edit or a removal writes the command's other rules back into the override.
+        const edited = row(shown.rules.map((rule, at) => at === index ? { ...rule, binding: 'Mod+Alt+Y' } : rule));
+        expect(edited.bindings.map((b) => b.label)).toEqual(['Ctrl+Alt+Y']);
+        expect(row(shown.rules.filter((_, at) => at !== index)).bindings).toEqual([]);
+        // A rule the person wrote for another host stays listed, so it can still be removed.
+        expect(row([{ binding: 'Mod+Alt+Y', platforms: ['web'], webHost: 'browser' }]).bindings.map((b) => b.available)).toEqual([false]);
     });
 
     it('never lists one chord twice for any command on any platform', () => {

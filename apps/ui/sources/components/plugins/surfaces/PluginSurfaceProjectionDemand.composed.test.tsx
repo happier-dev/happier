@@ -464,10 +464,12 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                     ?.listExtensionsById[`listExtension:${pluginId}:session-branch`];
                 expect(readPluginUiContributionSupplies(extension)).toMatchObject([{ machineId: machine.id, occurrenceId: widget.occurrenceId }]);
             });
-            const pluginUiDigest = deferred.manifest.sections['familiesById.pluginUi'];
-            expect(requests.filter(request => request.sectionRead?.digest === pluginUiDigest)).toHaveLength(1);
+            // The Session list reads only the list extensions, never the whole plugin UI family.
+            const listExtensionsDigest = deferred.manifest.listExtensions;
+            expect(listExtensionsDigest).toBeDefined();
+            expect(requests.filter(request => request.sectionRead?.digest === listExtensionsDigest)).toHaveLength(1);
             const unrelated = new Set(Object.entries(deferred.manifest.sections)
-                .filter(([section]) => !['base', 'installedPackagesById', 'familiesById.pluginUi'].includes(section)).map(([, digest]) => digest));
+                .filter(([section]) => !['base', 'installedPackagesById'].includes(section)).map(([, digest]) => digest));
             expect(requests.filter(request => unrelated.has(request.sectionRead?.digest ?? ''))).toEqual([]);
             const settledReads = requests.length;
             await tree.update(<Presented visible={false} />);
@@ -481,10 +483,10 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             await waitForHomeGovernance(() => expect(row()?.props.accessibilityLabel).toEqual(expect.stringContaining('Anchored discussion')));
             await waitForHomeGovernance(() => expect(row()?.props.accessibilityLabel).toContain('Conversation length: 17 messages'));
             expect(tree.tree.root.findAll(node => node.children.includes('Conversation length: 17 messages')).length).toBeGreaterThan(0);
-            const pluginUiDigest = deferred.manifest.sections['familiesById.pluginUi'];
-            expect(pluginUiDigest).toBeDefined();
-            expect(requests.some(({ sectionRead }) => sectionRead?.digest === pluginUiDigest
-                || sectionRead?.includeDigests?.includes(pluginUiDigest!))).toBe(true);
+            const listExtensionsDigest = deferred.manifest.listExtensions;
+            expect(listExtensionsDigest).toBeDefined();
+            expect(requests.some(({ sectionRead }) => sectionRead?.digest === listExtensionsDigest
+                || sectionRead?.includeDigests?.includes(listExtensionsDigest!))).toBe(true);
             const settledReads = requests.length;
             await tree.update(<Presented visible={false} />);
             await flushHookEffects();

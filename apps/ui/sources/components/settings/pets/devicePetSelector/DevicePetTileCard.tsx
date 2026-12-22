@@ -87,8 +87,6 @@ export function DevicePetTileCard(props: Readonly<{
                         {tile.kind !== 'detected' ? (
                             <View
                                 testID={`settings-pets-selection-control-${tile.petId}`}
-                                accessibilityRole="checkbox"
-                                accessibilityState={{ checked: tile.selected }}
                                 style={styles.selectionControl}
                             >
                                 <Icon

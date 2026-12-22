@@ -156,6 +156,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         const source: KeyboardShortcutBindingSource = hasOverride ? 'custom'
             : command.id.startsWith('action:') && parseQualifiedPluginActionId(command.id.slice('action:'.length)) ? 'plugin' : 'default';
         const effectiveRules = getEffectiveKeyboardBindings(command.id, overrides);
+        const registryRules = hasOverride ? getEffectiveKeyboardBindings(command.id, {}) : effectiveRules;
         const bindings: KeyboardShortcutSettingsBinding[] = [];
         const shownLabels = new Set<string>();
         let firstAvailableRule: KeybindingRule | null = null;
@@ -174,8 +175,9 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             const available = failure === null;
             const label = formatKeybindingLabel(rule, params.platform);
             // The registry's rules for another platform or host are not shortcuts here, and a default chord shows once.
+            // An edit writes the command's other registry rules back into the override, so they are recognised there too.
             // A rule the person wrote stays listed, with its "not available here" note, so it can still be removed.
-            if (!hasOverride) {
+            if (!hasOverride || registryRules.some(({ binding, webHost }) => binding === rule.binding && webHost === rule.webHost)) {
                 if (failure === 'platform' || failure === 'host' || shownLabels.has(label)) continue;
                 shownLabels.add(label);
             }
@@ -235,7 +237,6 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         if (!hasOverride) {
             registryDefaultLabel = defaultLabel;
         } else {
-            const registryRules = getEffectiveKeyboardBindings(command.id, {});
             let registryBinding: KeybindingRule | null = null;
             for (let r = 0; r < registryRules.length; r += 1) {
                 const candidate = registryRules[r]!;
