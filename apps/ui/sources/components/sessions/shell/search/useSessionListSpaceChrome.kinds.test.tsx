@@ -71,6 +71,38 @@ describe('My work one-press kinds', () => {
         expect(screen.findByTestId('session-list-kinds:sessions')).toBeNull();
         expect(screen.findByTestId('session-list-kinds:runs')).toBeNull();
     });
+    it('fits the desktop column: words that no longer fit move behind More, whole and in order; a phone keeps them all in its scrolling track', async () => {
+        const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
+        // The band's row is as wide as the column; each word as wide as its letters (a 2× column holds about three).
+        const layOut = (screen: Awaited<ReturnType<typeof renderScreen>>, rowWidth: number) => act(() => {
+            const bar = screen.findAllByType(SegmentedTabBar)[0]!;
+            const measurers = bar.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+            for (const node of measurers) {
+                const label = node.findAll(child => String(child.type) === 'Text')
+                    .flatMap(child => child.children.filter((entry): entry is string => typeof entry === 'string')).join('');
+                node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: node === measurers[0] ? rowWidth : label.length * 8 + 22, height: 24 } } });
+            }
+        });
+        const desktop = await renderScreen(<Harness />);
+        layOut(desktop, 2000);
+        expect(desktop.findByTestId('session-list-kinds:more')).toBeNull();
+        layOut(desktop, 200);
+        const more = desktop.root.find(node => node.props.testID === 'session-list-kinds:more' && node.props.accessibilityRole === 'button');
+        expect(more.props.accessibilityLabel).toBe(t('common.more'));
+        const hidden = desktop.findAllByType(DropdownMenu)[0]!.props.items.map((item: { id: string }) => item.id);
+        // The selected word (All) stays in the row; More holds exactly the kinds the row no longer shows, in the band's order.
+        expect(desktop.findByTestId('session-list-kinds:all')).not.toBeNull();
+        expect(hidden.length).toBeGreaterThan(0);
+        expect(hidden).toEqual(['sessions', 'runs', 'discussions', 'reviews'].filter(kind => !desktop.findByTestId(`session-list-kinds:${kind}`)));
+        await desktop.unmount();
+
+        const phone = await renderScreen(<PhoneTabNavRowProvider leading="home-line" trailing="glyphs"><Harness /></PhoneTabNavRowProvider>);
+        layOut(phone, 200);
+        expect(phone.findByTestId('session-list-kinds:more')).toBeNull();
+        for (const kind of ['all', 'sessions', 'runs', 'discussions', 'reviews']) expect(phone.findByTestId(`session-list-kinds:${kind}`)).not.toBeNull();
+    });
 });
 
 

@@ -245,19 +245,20 @@ export function useSessionListSpaceChrome(
     }));
   }, [allKinds, controller.updateFilters]);
   const showKinds = (availableKinds?.length ?? 0) > 1;
-  // The desktop column's Kinds are its compact filter words, so all five stand in it (lab `.kinds`); a phone's keep the
-  // page tabs' size and scroll.
+  // The desktop column's Kinds are its compact filter words, so all five stand in it (lab `.kinds`); with larger text
+  // the ones that no longer fit move, whole, behind More (the bar's measured fit), so a pointer never scrolls sideways
+  // for a kind. A phone's keep the page tabs' size and scroll.
   const compactKinds = usePhoneTabNavRow() === null;
   const selectedKind = allKinds.every(kind => controller.filters.show.includes(kind))
     ? 'all' : controller.filters.show.length === 1 ? controller.filters.show[0] : null;
   // The words and the editor write the same in-memory draft for this space. Words on the column's plane with the ink
-  // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name: a band wider than the column scrolls.
+  // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name.
   const { identityConflictHomeIds } = controller;
   const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 && !identityConflictHomeIds?.length ? null : <>
     {identityConflictHomeIds?.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
       serverId={serverId} testID={`session-list-filter-home-identity:${serverId}`} />)}
     {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain" plainDensity={compactKinds ? 'compact' : 'default'}
-      overflow="scroll" testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
+      overflow={compactKinds ? { label: t('common.more') } : 'scroll'} testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
     {filter.activeCount === 0 ? null : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />}
   </>, [compactKinds, filter.activeCount, filter.build, identityConflictHomeIds, kinds, selectKind, selectedKind, showKinds]);
 
