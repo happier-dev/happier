@@ -2044,11 +2044,16 @@ export function useSessionListViewStateFromPaneState(
     }, [router]);
 
     const handleRenameSection = React.useCallback(async (item: Extract<SessionListIndexItem, { type: 'header' }>) => {
-        if (!item.folderId) return;
-        const name = await requestSessionSectionName(item.title);
-        if (!name) return;
-        writeSectionDefinition(item.serverId, 'session.folders.update', { folderId: item.folderId, name });
-    }, [writeSectionDefinition]);
+        const folderId = item.folderId;
+        if (!folderId) return;
+        await requestSessionSectionName(item.title, 'section', async (name) => {
+            await writeSessionSectionDefinition({
+                scope: await getAvailableOrganizationMutationScope(item.serverId),
+                actionId: 'session.folders.update',
+                input: { folderId, name },
+            });
+        });
+    }, [getAvailableOrganizationMutationScope]);
 
     const handleChangeSectionIcon = React.useCallback((item: Extract<SessionListIndexItem, { type: 'header' }>, icon: string) => {
         if (!item.folderId) return;

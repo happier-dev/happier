@@ -12,12 +12,14 @@ import {
 import { serverFetch } from '@/sync/http/client';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { HappyError } from '@/utils/errors/errors';
+import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationResponseSchema, SessionFolderAssignmentListResponseSchema, UpsertSessionOrganizationLabelResponseSchema, type SessionOrganizationFolderWriteRequest, type CreateOrUpdateSessionOrganizationFolderResponse, type CreateOrUpdateSessionOrganizationTagRequest, type CreateOrUpdateSessionOrganizationTagResponse, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationLabelResponse, type DeleteSessionOrganizationTagRequest, type DeleteSessionOrganizationTagResponse, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsRequest, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type ReorderSessionOrganizationResponse, type SessionFolderAssignmentListResponse, type UpsertSessionOrganizationLabelRequest, type UpsertSessionOrganizationLabelResponse } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS, SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/sessions/organization/constants';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, type SessionOrganizationSnapshotRequest, type SessionOrganizationSnapshotResponse } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema, readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchRequestV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import type { z } from 'zod/mini';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema, type SetSessionAppearanceRequest, type SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
 
 const SESSION_ORGANIZATION_ROUTE = '/v2/session-organization';
@@ -87,6 +89,15 @@ async function parseJsonResponse<T>(response: Response, schema: z.ZodMiniType<T>
             details: scopeDenial.details, failureCause: scopeDenial.failureCause, requestId: scopeDenial.requestId,
         });
         const message = readErrorMessage(raw, fallbackMessage);
+        const transient = readTransientAvailabilityFailure(message);
+        if (transient) {
+            const refusal = projectConfirmedActionHttpRefusal(
+                { ok: false, errorCode: transient.code, error: transient.code }, response.status, raw);
+            throw new HappyError(refusal.error, true, { ...refusal, code: refusal.errorCode, status: response.status });
+        }
+        if (response.status === 503) {
+            throw new HappyError(message, true, { code: 'service_unavailable', status: response.status });
+        }
         const refusal = response.status === 400 && message === typedBadRequest
             ? { code: typedBadRequest, status: response.status }
             : undefined;

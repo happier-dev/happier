@@ -135,9 +135,9 @@ export function useSessionSectionsOrganizer() {
       run(async (home) => {
         const row = latest.current.rows.find(candidate => candidate.sectionId === sectionId);
         if (!row || row.locked) return;
-        const name = await requestSessionSectionName(row.title);
-        if (name)
-          await write(home, 'session.folders.update', { folderId: sectionId, name });
+        await requestSessionSectionName(row.title, 'section', name =>
+          write(home, 'session.folders.update', { folderId: sectionId, name }),
+        );
       }),
     [run, write],
   );
