@@ -2694,7 +2694,7 @@ function exactGrantedWorkerLaunch({ remoteRepo, turnRef, commit, controllerTree,
 }
 
 /** Prepare only the worker and phase selected by the real admission grant. */
-export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt }, { phase, worker, connection, signal, env = process.env }) {
+export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt }, { phase, worker, connection, signal, env = process.env }) {
   const { exactTreePhases, readExactTreeCommand, staleLauncherError } = await import('../testing/lib/exactTreeInput.mjs');
   const selected = exactTreePhases(request).find(candidate => candidate.name === phase);
   if (!selected) throw new Error(`Unknown exact phase ${phase}`);
@@ -2710,7 +2710,7 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
     if ((!launcher || launcher.includes('const policy = await resolvePackageCommandPolicy(argv,'))
       && (request.tests.length || isDirectVitestCommand(readExactTreeCommand(request.command).argv, resolve(repo, request.component)))) {
       // A standalone baseline probe no longer contains both original trees.
-      const error = staleLauncherError({ id, repo, request, submittedAt }, { canRetainArrival: Boolean(request.red) });
+      const error = staleLauncherError({ id, repo, request, submittedAt, arrivedAt }, { canRetainArrival: Boolean(request.red) });
       console.error(`[exact-tree] ${error.message}`);
       throw error;
     }

@@ -171,10 +171,12 @@ function createExactPendingQueue(onIdle) {
   function unavailable(worker, { code, terminal }) {
     worker.available = false;
     worker.selecting?.capacityEvents?.clear();
-    if (!terminal) return;
-    worker.terminalCause = code ?? 'worker-unavailable';
+    if (terminal) worker.terminalCause = code ?? 'worker-unavailable';
     for (const call of worker.calls) {
-      const result = !call.attempt && allUnavailable(call);
+      // The broker's head leaves with its watch, even if an admitted sibling
+      // still needs the carrier to deliver its own result.
+      if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
+      const result = terminal && !call.attempt && allUnavailable(call);
       if (result) finish(call, { state: 'unavailable', result });
     }
   }
@@ -249,9 +251,6 @@ function createExactPendingQueue(onIdle) {
         // A terminal watch can still carry granted payloads. Its final
         // settlement has no authority over the next watch or its offers.
         if (worker.stop !== stop) return;
-        for (const call of worker.calls) {
-          if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
-        }
         worker.session = undefined;
         worker.available = false;
         if (!authorized.aborted || worker.terminalCause) break;

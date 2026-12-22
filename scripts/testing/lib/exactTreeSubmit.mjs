@@ -4,8 +4,6 @@ import { readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
-import { projectExactAdmission } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
-import { exactBaselineRequest, staleLauncherError } from './exactTreeInput.mjs';
 import { outputDiagnostic, recordExactOutput } from './exactTreeOutput.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
@@ -26,6 +24,7 @@ async function loadPlacementTooling(submission, signal, canRetry) {
     signal?.throwIfAborted();
     if (status !== 0) throw error;
 
+    const { staleLauncherError } = await import('./exactTreeInput.mjs');
     throw staleLauncherError(submission, { cause: error });
   }
 }
@@ -115,6 +114,10 @@ export async function runExactSubmission(submission, { signal, counts }) {
   if (green.status !== 0 || !redFailures) return green;
   if (request.baseline) {
     // The base is a single-tree observation carried by the existing GREEN offer.
+    const [{ exactBaselineRequest }, { projectExactAdmission }] = await Promise.all([
+      import('./exactTreeInput.mjs'),
+      import('../../../apps/stack/scripts/utils/proc/admission_client.mjs'),
+    ]);
     const baseline = exactBaselineRequest(request);
     const admission = await projectExactAdmission({ repoDir: submission.repo, request: baseline, phase: 'GREEN' });
     if (admission) {

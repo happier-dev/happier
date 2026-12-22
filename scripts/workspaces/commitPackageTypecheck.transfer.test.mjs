@@ -70,7 +70,8 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     let response;
     try {
       const reply = once(child, 'message', { signal: t.signal });
-      child.send({ submission: submission(second, first, queuedTooling), phase: 'GREEN', worker: 'linux1', connection });
+      child.send({ submission: { ...submission(second, first, queuedTooling), arrivedAt: submittedAt - 60_000 },
+        phase: 'GREEN', worker: 'linux1', connection });
       response = await Promise.race([reply.then(([message]) => message), exited.then(() => null)]);
     } finally {
       if (!response && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -82,7 +83,7 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     const original = { ...request(second, first), revisionInstalls: { [second]: { nodeAbi: '137' } } };
     assert.throws(() => takeStaleArrival(second, repo, { ...original, green: first }), /identical/);
     assert.throws(() => takeStaleArrival(second, repo, { ...original, tests: ['other.test.ts'] }), /identical/);
-    assert.equal(takeStaleArrival(second, repo, original), submittedAt);
+    assert.equal(takeStaleArrival(second, repo, original), submittedAt - 60_000);
     assert.throws(() => takeStaleArrival(second, repo, original), { code: 'ENOENT' });
     await assert.rejects(stage(first, second, null), { code: 'stale-launcher' });
     assert.equal(takeStaleArrival(first, repo, request(first, second)), submittedAt);

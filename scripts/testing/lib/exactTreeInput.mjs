@@ -31,16 +31,17 @@ function staleInput({ revisionInstalls, focusedTestTrees, literalTests, cliTestP
 }
 
 // Keep only the refused input. Never restore old placement, tooling or grants.
-export function retainStaleSubmission({ id, repo, request, submittedAt }) {
-  writeFileSync(staleFrame(id), JSON.stringify({ repo, request: staleInput(request), submittedAt }), { flag: 'wx', mode: 0o600 });
+export function retainStaleSubmission({ id, repo, request, submittedAt, arrivedAt }) {
+  const frame = { repo, request: staleInput(request), submittedAt, arrivedAt };
+  writeFileSync(staleFrame(id), JSON.stringify(frame), { flag: 'wx', mode: 0o600 });
 }
 
-export function staleLauncherError({ id, repo, request, submittedAt }, { cause, canRetainArrival = true } = {}) {
+export function staleLauncherError({ id, repo, request, submittedAt, arrivedAt }, { cause, canRetainArrival = true } = {}) {
   const reason = cause ? ` ${cause.message}.` : '';
   let message = `stale-launcher:${reason} resubmit once with the current primary runExactTree.mjs`;
   if (canRetainArrival && id && submittedAt && !request.queueFirst) {
     try {
-      retainStaleSubmission({ id, repo, request, submittedAt });
+      retainStaleSubmission({ id, repo, request, submittedAt, arrivedAt });
       message += ` --retry-stale=${id} followed by the identical original arguments`;
     } catch (error) {
       console.error(`[exact-tree] cannot retain arrival: ${error.message}`);
@@ -57,7 +58,7 @@ export function takeStaleArrival(id, repo, request) {
   }
   // Only the caller that removes the frame can carry its arrival.
   unlinkSync(file);
-  return admissionArrival({ HAPPIER_COMMIT_GATE_ARRIVED_AT: original.submittedAt });
+  return admissionArrival({ HAPPIER_COMMIT_GATE_ARRIVED_AT: original.arrivedAt ?? original.submittedAt });
 }
 
 const options = {
