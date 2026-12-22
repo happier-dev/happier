@@ -2595,6 +2595,16 @@ describe('workflow library summaries and filter', () => {
             result: { view: 'hunts', visibleKeys: expect.arrayContaining([ids[0], 'builtin:repository-review']) } });
         expect(screen.findHostByTestId(`workflows-home:row:${ids[0]}`)).not.toBeNull();
         expect(screen.findHostByTestId(`workflows-home:row:${ids[1]}`)).toBeNull();
+        expect(screen.findByTestId('workflows-home:huntsEmpty')).toBeNull();
+        expect(screen.findByTestId('workflows-home:new-hunt')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflows-home:new-hunt');
+        const opened = routerPush.mock.calls.at(-1)?.[0] as { pathname?: string; params?: { definitionDraftSeedId?: string } } | undefined;
+        expect(opened?.pathname).toBe('/workflows/new');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { REPOSITORY_REVIEW_WORKFLOW_V1 } = await import('@happier-dev/protocol/workflows/builtins/repositoryReview');
+        expect(readWorkflowDefinitionDraftSeed(opened?.params?.definitionDraftSeedId ?? '')).toEqual({
+            name: '', definition: REPOSITORY_REVIEW_WORKFLOW_V1,
+        });
         expect(execute.mock.calls.map(([id]) => id)).not.toContain('workflow.definition.get');
         await act(async () => {
             expect(await action.execute('workflow.library.view.set', { filters: { view: 'triggered' } }, context)).toEqual({ ok: true, result: { ok: true } });
