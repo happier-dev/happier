@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1, openExternalActionResponseV2,
     sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
@@ -37,10 +37,12 @@ vi.mock('@/persistence', async original => ({ ...await original<typeof import('@
 afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
 it.each([
-    { mode: 'plain', requesterId: 'resource-owner' },
-    { mode: 'e2ee', requesterId: 'resource-owner' },
-    { mode: 'e2ee', requesterId: 'link-only-guest' },
-] as const)('shares and closes signed $mode database demand for $requesterId', async ({ mode, requesterId }) => {
+    { mode: 'plain', requesterId: 'resource-owner', refusal: undefined },
+    { mode: 'e2ee', requesterId: 'resource-owner', refusal: undefined },
+    { mode: 'e2ee', requesterId: 'link-only-guest', refusal: undefined },
+    { mode: 'e2ee', requesterId: 'resource-owner', refusal: 'read_role_invalid' },
+    { mode: 'e2ee', requesterId: 'resource-owner', refusal: 'target_unavailable' },
+] as const)('shares and closes signed $mode database demand for $requesterId ($refusal)', async ({ mode, requesterId, refusal }) => {
     const ownerId = 'resource-owner';
     const foreign = requesterId !== ownerId;
     const secret = new Uint8Array(32).fill(18);
@@ -82,6 +84,10 @@ it.each([
                     return {
                         read: () => {
                             producerReads++;
+                            if (refusal) {
+                                throw new PluginError({ code: refusal, details: refusal === 'read_role_invalid'
+                                    ? { reason: 'provider_read_available' } : { reason: 'private-boundary-fixture' } });
+                            }
                             return JSON.stringify({ revision,
                                 selected: context.context.kind === 'surface' ? context.context.launchInput : null });
                         },
@@ -171,6 +177,23 @@ it.each([
             : result.response.v === 1 ? result.response.execution : null;
     };
     try {
+        if (refusal) {
+            const signal = new AbortController();
+            const frames: unknown[] = [];
+            const rejected = await run(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, resource, {
+                signal: signal.signal,
+                receive: value => frames.push(value),
+            });
+            expect(frames).toEqual([]);
+            if (refusal === 'read_role_invalid') {
+                expect(rejected).toMatchObject({ ok: false, errorCode: refusal,
+                    error: refusal, details: { reason: 'provider_read_available' } });
+            } else {
+                expect(rejected).toMatchObject({ ok: true, result: { ok: false, code: refusal, reason: 'unavailable' } });
+                expect(JSON.stringify(rejected)).not.toContain('private-boundary-fixture');
+            }
+            return;
+        }
         const opened = await run(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN);
         expect(opened).toEqual(expect.objectContaining({ ok: true,
             result: expect.objectContaining({ ok: true, subscriptionId: 'held-database' }) }));

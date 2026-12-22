@@ -631,7 +631,12 @@ For a linked Supabase database, Workbench can list schemas and run restricted
 reads before a read-only login is bound. To browse typed Structure and Rows,
 set up a read-only login using the selected branch's session pooler. If Workbench
 asks you to set up a login after a direct connection was already bound, use the
-same control to rebind it with a session-pooler login.
+same control to rebind it with a session-pooler login. If Workbench cannot verify
+that the saved login is read-only, an Environment manager can choose **Use
+provider read-only access**. This removes the selected database’s read-only
+login binding from the Environment and leaves the Saved Secret available.
+Console can run restricted reads through Supabase. Structure and Rows still
+require a verified read-only login.
 
 Open the database's **Backups** controls and choose **Set up backups** to open
 the Environment's backup settings, then **Set up**. Choose backup

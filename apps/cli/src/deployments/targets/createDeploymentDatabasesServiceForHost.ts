@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { DATABASE_PROVIDER_READ_RECOVERY_REASON_V1 } from '@happier-dev/database-protocol';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
@@ -814,9 +815,10 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const { target, admission, summary } = admitted;
             const selected = admitted.selected ?? refuse('target_mismatch');
             const bound = await bind(admission, selected, { access: operation, database: target.database });
+            const providerRead = operation === 'read' && bound.runtime.readFallbackWithoutDataRole === true;
+            const useReadFallback = providerRead
+                && !readManagedDataRoleBinding(admission.detail.content?.bindings ?? [], target.targetLinkId, 'readOnlyPassword');
             try {
-                const useReadFallback = operation === 'read' && bound.runtime.readFallbackWithoutDataRole
-                    && !readManagedDataRoleBinding(admission.detail.content?.bindings ?? [], target.targetLinkId, 'readOnlyPassword');
                 const resolved = (operation === 'read' || operation === 'write') && bound.runtime.readRoleEndpoint && !useReadFallback
                     ? await (operation === 'read' ? bindReadAccess(admitted, bound).openRead()
                         : bindReadAccess(admitted, bound).openWrite()).then(({ connection, reported }) => ({ connection, descriptor: {
@@ -833,7 +835,13 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                         ...('normalizeStatementShape' in resolved.connection && resolved.connection.normalizeStatementShape
                             ? { normalizeStatementShape: resolved.connection.normalizeStatementShape.bind(resolved.connection) } : {}),
                         execute: resolved.connection.execute.bind(resolved.connection), close } };
-            } catch (error) { bound.dispose(); throw error; }
+            } catch (error) {
+                bound.dispose();
+                if (providerRead && !useReadFallback && isPluginError(error) && error.code === 'read_role_invalid') {
+                    throw new PluginError({ ...error.data, details: { reason: DATABASE_PROVIDER_READ_RECOVERY_REASON_V1 } });
+                }
+                throw error;
+            }
         },
     });
 }

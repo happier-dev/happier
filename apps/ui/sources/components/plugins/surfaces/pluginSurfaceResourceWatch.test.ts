@@ -145,6 +145,27 @@ type FakeDaemon = Readonly<{
     setOpenResult: (result: MachinePluginUiResourceWatchOpenResult) => void;
 }>;
 
+it('preserves the managed read recovery in the failed signed connection stream', async () => {
+    const daemon = createFakeDaemon();
+    const client = createPluginContextualResourceWatchClient({ pluginId: DATABASE_PLUGIN_ID_V1,
+        resource: { machineId: 'machine', serverId: 'home', expectedCallerOccurrenceId: 'occurrence',
+            context: { kind: 'surface', mountInstanceKey: 'selected-surface', launchInput: { scope: 'rail' } } },
+        subscriptionIdPrefix: 'connection', transport: { ...daemon.transport,
+            async follow() {
+                const result = { ok: false, code: 'read_role_invalid', reason: 'unavailable' } as const;
+                return { supported: true, result, recovery: { reason: 'provider_read_available' } };
+            } } });
+    const launchInput = { operation: 'describe', target: { kind: 'managed_deployment',
+        environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+        targetLinkId: 'selected-link', contribution: { pluginId: 'happier.supabase', contributionId: 'database' },
+        platformProjectId: 'project', branchId: 'branch', database: 'selected' } };
+    const lifetime = new AbortController();
+    try {
+        await expect(client.watchResource(DATABASE_CONNECTION_RESOURCE_ID_V1, vi.fn(), { input: launchInput, signal: lifetime.signal }))
+            .rejects.toMatchObject({ code: 'read_role_invalid', details: { reason: 'provider_read_available' } });
+    } finally { lifetime.abort(); }
+});
+
 /**
  * The daemon machine RPC is a genuine process boundary, so it is the only thing
  * substituted here. It answers with the exact

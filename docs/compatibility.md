@@ -13475,6 +13475,13 @@ read; the executor parses that explicitly and settles an unsettled read once as
 `result_read_failed` with cause `reply_wait_unsupported`. The read without the
 query, stored reply custody and released 0.2 contracts are unchanged.
 
+In unreleased 0.3, a native database connection Resource can refuse its signed
+Action with `read_role_invalid` and the existing Action `details` field carrying
+`reason: provider_read_available`. The App offers recovery in the selected
+Environment. Older Apps keep their existing `read_role_invalid` presentation.
+The strict Resource watch response and its refusal codes are unchanged. The
+recovery reason carries no connection or credential data.
+
 In 0.3 development, the existing V1 Session open-URL action can carry
 `cursor_billing` in its optional presentation label. The runtime usage-limit
 details and open-URL action stay closed. The label is still a nonempty string,

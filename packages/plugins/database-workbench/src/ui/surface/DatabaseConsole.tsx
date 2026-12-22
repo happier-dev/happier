@@ -445,7 +445,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const folded = useHappierPageChrome()?.showsTitle === true;
   const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
     onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText(''), folded });
-  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
+  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error, () => {
     if (error) sql.dismissError(error);
   });
   const access = useDatabaseAccess(props.targetKey, false);

@@ -922,6 +922,49 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('guides a refused managed read through the selected Environment’s provider read recovery', async () => {
+    const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'preview', projectSourceId: 'source' },
+      targetLinkId: 'preview-link', contribution: { pluginId: 'happier.deploy.supabase', contributionId: 'postgresql' },
+      platformProjectId: 'production-ref', branchId: 'branch:preview-ref', database: 'postgres' } as const;
+    const connected = { ...descriptor, target };
+    const resources = connectionResourceHandlers(connected);
+    let configured = false;
+    const watchResource = vi.fn(async () => {
+      if (!configured) throw new PluginError({ code: 'read_role_invalid', details: { reason: 'provider_read_available' } });
+      return await resources.watchResource();
+    });
+    const databaseWorkbench = {
+      activityResource: () => { throw new Error('Unexpected Activity demand'); },
+      lastLook: () => { throw new Error('Unexpected Last Look demand'); },
+      renderProviderReadSetup: (input: { target: unknown; onConfigured(): void }) => {
+        expect(input.target).toEqual(target);
+        return <Button title="Use provider read-only access" onPress={() => {
+          configured = true;
+          input.onConfigured();
+        }} />;
+      },
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'managed-provider-read', mountNonce: 'managed-provider-read' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, databaseWorkbench }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath(target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resources, watchResource, executeAction: daemonAnswers([connected]) },
+    });
+    try {
+      await vi.waitFor(async () => expect(await fixture.queryByText('The saved login could not be verified as read-only.')).toBeTruthy());
+      expect(await fixture.queryByRole('button', { name: 'invoices' })).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Use provider read-only access' }));
+      await fixture.findByRole('button', { name: 'invoices' });
+    } finally { await fixture.dispose(); }
+  });
+
   it('retries a refused own-server read after the host finishes setting up the read login', async () => {
     const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
       deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;

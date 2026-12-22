@@ -53,6 +53,11 @@ export type HostDatabaseWorkbench = Readonly<{
     /** The subscribed Environment record now permits this person to edit. */
   }>): ReactNode;
   renderProductionBackup?(target: DeploymentDatabaseTarget): ReactNode;
+  /** Review the selected managed target’s switch from a refused native login to provider read access. */
+  renderProviderReadSetup?(input: Readonly<{
+    target: Extract<DeploymentDatabaseTarget, { kind: 'managed_deployment' }>;
+    onConfigured(): void;
+  }>): ReactNode;
   /** The host's Environment binding setup, including the native read role. */
   renderWriteSetup?(input: Readonly<{
     target: DeploymentDatabaseTarget;

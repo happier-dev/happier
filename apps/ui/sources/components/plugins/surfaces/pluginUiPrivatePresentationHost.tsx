@@ -180,6 +180,9 @@ const LazyWorkflowSubjectRuns = retryableLazy(async () => ({
 const LazyDeploymentWorkbenchProductionBackup = retryableLazy(async () => ({
     default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchProductionBackup,
 }));
+const LazyDeploymentWorkbenchProviderReadSetup = retryableLazy(async () => ({
+    default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchProviderReadSetup,
+}));
 const LazyDeploymentWorkbenchWriteSetup = retryableLazy(async () => ({
     default: (await import('@/components/projects/deployments/DeploymentWorkbenchReview')).DeploymentWorkbenchWriteSetup,
 }));
@@ -1027,6 +1030,9 @@ export function createPluginUiPrivatePresentationHost(
                 renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
                 renderProductionBackup: target => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />
+                </React.Suspense>,
+                renderProviderReadSetup: input => <React.Suspense fallback={null}>
+                    <LazyDeploymentWorkbenchProviderReadSetup {...input} scope={automations} />
                 </React.Suspense>,
                 renderWriteSetup: input => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchWriteSetup {...input} scope={automations} />

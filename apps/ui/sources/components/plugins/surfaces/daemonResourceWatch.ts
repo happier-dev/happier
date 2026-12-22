@@ -67,7 +67,7 @@ type WatchOpenResult =
     | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1;
         initialActionResult?: PluginUiJsonValueV1 }>
     | Readonly<{ ok: false; terminal: boolean; reason: string;
-        metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase'> }>;
+        metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'details'> }>;
 
 /**
  * A reconnect wait belongs to the watch lifetime just like its long poll. The
@@ -203,6 +203,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                 terminal: outcome.result.reason !== 'unavailable'
                     || classifyMachinePluginUiResourceRefusal(outcome.result.code) === 'denied',
                 reason: outcome.result.code,
+                ...(outcome.recovery ? { metadata: { details: outcome.recovery } } : {}),
             };
         }
         if (readAuthority || actionRead) return { ok: true };
@@ -464,7 +465,11 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                         const refusal = classifyMachinePluginUiResourceRefusal(code);
                         const terminal = refusal === 'denied' || unsupported?.retryable === false
                             || outcome.supported && !outcome.result.ok && outcome.result.reason !== 'unavailable';
-                        if (!opened) { resolve({ ok: false, terminal, reason: code }); break; }
+                        if (!opened) {
+                            const details = outcome.supported ? outcome.recovery : undefined;
+                            resolve({ ok: false, terminal, reason: code, ...(details ? { metadata: { details } } : {}) });
+                            break;
+                        }
                         if (settleRefusal(watch, code)) break;
                         if (terminal) { watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code)); break; }
                         await delay(RECONNECT_BACKOFF_MS[Math.min(failures++, RECONNECT_BACKOFF_MS.length - 1)]!, lifetime);

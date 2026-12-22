@@ -2,6 +2,7 @@ import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavaila
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { readDatabaseProviderReadRecoveryDetailsV1, type DatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
 import { PluginServiceListFieldResourceInputV1Schema } from '@happier-dev/protocol/collections/filter/pluginListFilterFieldV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -266,7 +267,7 @@ export type MachinePluginUiResourceReadResult =
     | Readonly<{ supported: false; reason: MachinePluginUiResourceTransportReason }>;
 
 export type MachinePluginUiResourceWatchOpenResult =
-    | Readonly<{ supported: true; result: DaemonPluginUiResourceWatchOpenResponse }>
+    | Readonly<{ supported: true; result: DaemonPluginUiResourceWatchOpenResponse; recovery?: DatabaseProviderReadRecoveryDetailsV1 }>
     | Readonly<{ supported: false; reason: MachinePluginUiResourceTransportReason }>;
 
 export type MachinePluginUiResourceWatchNextResult =
@@ -1630,17 +1631,19 @@ export type MachinePluginUiSelectedResourceInvocation = Readonly<{
     selectedActionInput: NonNullable<NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['invocation']>['selectedActionInput']>;
 }>;
 
+type HostResourceResponse = Readonly<{ payload: unknown; recovery?: DatabaseProviderReadRecoveryDetailsV1 }>;
+
 async function invokeOriginalAccountHostResource(
     continuation: NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['resourceContinuation']>,
     options: Readonly<{ serverId?: string | null; accountId?: string | null; signal?: AbortSignal;
         onHostResourceFrame?: (value: unknown) => void }> & Partial<MachinePluginUiSelectedResourceInvocation>,
-): Promise<unknown> {
+): Promise<HostResourceResponse> {
     const { resource, machineId } = continuation.params;
     const serverId = options.serverId ?? ('serverId' in resource.input && typeof resource.input.serverId === 'string' ? resource.input.serverId : undefined);
     const account = await captureLazyActionAccountContext(serverId, options.signal);
     try {
         if (options.accountId && account.accountId !== options.accountId) return {
-            ok: false, code: 'action_account_scope_changed', reason: 'unavailable',
+            payload: { ok: false, code: 'action_account_scope_changed', reason: 'unavailable' },
         };
         const actionId = resolvePluginUiHostReadActionIdV1(resource.hostRead);
         const mounted = options.pluginInvocation;
@@ -1680,7 +1683,10 @@ async function invokeOriginalAccountHostResource(
             return createActionConfirmationPresenter(account)(args);
         }, (input, reviewDigest) => issue(input, bindPresentUserActionConfirmation(actionId, input,
             { ...context, actionRequestId: randomUUID() }, reviewDigest), true));
-        return result.ok ? result.result : { ok: false, code: result.errorCode, reason: 'unavailable' };
+        if (result.ok) return { payload: result.result };
+        const recovery = resource.hostRead === 'database.connection' && continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
+            ? readDatabaseProviderReadRecoveryDetailsV1(result.errorCode, result.details) : undefined;
+        return { payload: { ok: false, code: result.errorCode, reason: 'unavailable' }, ...(recovery ? { recovery } : {}) };
     } finally { account.dispose(); }
 }
 
@@ -1759,7 +1765,7 @@ export async function machinePluginUiResourceRead(
             accountId: opts.accountId,
             ...(readAdmission ? { readAdmission } : {}),
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: payload }, opts);
+        }) : (await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, params: payload }, opts)).payload;
         if (packagedAsset && (opts.signal?.aborted || !packagedAsset.accountLifetime.isCurrent())) {
             return { supported: false, reason: 'aborted' };
         }
@@ -1800,22 +1806,30 @@ export async function machinePluginUiResourceWatchOpen(
                 callerPluginId: declared.callerPluginId, resource: declared.resource,
                 ...(declared.context === undefined ? {} : { context: declared.context }) }) : null;
         const payload = host ? { machineId, resource: host, subscriptionId: declared.subscriptionId } : declared;
-        const response = 'callerPluginId' in payload ? await machineRpcWithServerScope<unknown, typeof payload>({
+        if (!('callerPluginId' in payload)) {
+            return readHostResourceWatchOpenResult(await invokeOriginalAccountHostResource({
+                method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: payload,
+            }, opts));
+        }
+        const response = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId,
             serverId: opts.serverId,
             ...pluginRpcOperationOptions(opts),
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
             accountId: opts.accountId,
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, params: payload }, opts);
-        if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
-        const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response);
-        return parsed.success
-            ? { supported: true, result: parsed.data }
-            : { supported: false, reason: 'error' };
+        });
+        return readHostResourceWatchOpenResult({ payload: response });
     } catch (error) {
         return { supported: false, reason: classifyMachinePluginTransportError(error) };
     }
+}
+
+function readHostResourceWatchOpenResult(response: HostResourceResponse): MachinePluginUiResourceWatchOpenResult {
+    if (isRpcMethodNotFoundResult(response.payload)) return { supported: false, reason: 'not-supported' };
+    const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response.payload);
+    if (!parsed.success) return { supported: false, reason: 'error' };
+    return { supported: true, result: parsed.data, ...(response.recovery ? { recovery: response.recovery } : {}) };
 }
 
 /** A native host watch uses the originating Account's Action codec for the whole observation. */
@@ -1846,8 +1860,7 @@ export async function machinePluginUiHostResourceFollow(
             }
             opts.onEvent(next.data.event);
         } });
-        const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response);
-        return parsed.success ? { supported: true, result: parsed.data } : { supported: false, reason: 'error' };
+        return readHostResourceWatchOpenResult(response);
     } catch (error) {
         return { supported: false, reason: classifyMachinePluginTransportError(error) };
     }
@@ -1873,7 +1886,7 @@ export async function machinePluginUiResourceWatchNext(
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT,
             accountId: opts.accountId,
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params: payload }, opts);
+        }) : (await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, params: payload }, opts)).payload;
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
         const parsed = DaemonPluginUiResourceWatchNextResponseSchema.safeParse(response);
         return parsed.success
@@ -1903,7 +1916,7 @@ export async function machinePluginUiResourceWatchClose(
             method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE,
             accountId: opts.accountId,
             payload,
-        }) : await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, params: payload }, opts);
+        }) : (await invokeOriginalAccountHostResource({ method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, params: payload }, opts)).payload;
         DaemonPluginUiResourceWatchCloseResponseSchema.safeParse(response);
     } catch {
         // Local retirement stays authoritative when the daemon cleanup boundary

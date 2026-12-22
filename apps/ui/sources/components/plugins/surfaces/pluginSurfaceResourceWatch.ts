@@ -96,7 +96,7 @@ function resourceAbortPayload(isCurrent: (() => boolean) | undefined): PluginUiJ
 function resourceClientFailure(
     code: string,
     message: string,
-    options?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable'>,
+    options?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details'>,
 ): never {
     throw new PluginError(createPluginSurfaceHostApiPluginErrorData(code, [], message, options));
 }

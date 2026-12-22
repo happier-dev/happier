@@ -33,6 +33,10 @@ export function readDaemonHostResourceActionFailure(error: unknown): ActionExecu
     return failure.success && failure.data.errorCode === error.code ? failure.data : null;
 }
 
+export function createDaemonHostResourceActionFailure(result: ActionExecuteFailure): PluginError {
+    return new PluginError({ code: result.errorCode, message: result.error }, { cause: result });
+}
+
 /** Host references borrow Action admission; this adapter owns no log source or policy. */
 export function createDaemonHostResourceRead(input: Readonly<{
     resolveActionExecutor?: RegisterActionSpecRpcHandlersParams['resolveActionExecutor'];
@@ -128,7 +132,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
             } } : {}),
         });
         await current(context);
-        if (!result.ok) throw new PluginError({ code: result.errorCode, message: result.error }, { cause: result });
+        if (!result.ok) throw createDaemonHostResourceActionFailure(result);
         const deploymentLogs = reference.hostRead === 'deployments.logs' ? DeploymentActionOutputSchemasV1['deployments.logs.read'].parse(result.result) : null;
         if (deploymentLogs && !deploymentLogs.ok) throw new PluginError({ code: deploymentLogs.error });
         const edge = reference.hostRead === 'deployments.health.edge'

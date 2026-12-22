@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react';
+import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/database-protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { Stack, SurfaceState, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -7,12 +8,15 @@ import { ReadAccessSetup } from './ReadAccessSetup.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 
-export function workbenchReadRefusalCode(error: unknown): string | undefined {
-  return isPluginError(error) ? error.code : undefined;
+type ReadRefusal = Readonly<{ code?: string; details?: unknown }>;
+
+export function workbenchReadRefusal(error: unknown): ReadRefusal | undefined {
+  return isPluginError(error) ? error : undefined;
 }
 
 /** Present the same recovery when an initial read or a held connection's reopen is refused. */
-export function useWorkbenchReadRecovery(target: DatabaseTargetV1, code: string | undefined, retry: () => void) {
+export function useWorkbenchReadRecovery(target: DatabaseTargetV1, refusal: ReadRefusal | undefined, retry: () => void) {
+  const { code, details } = refusal ?? {};
   const host = useHostDatabaseWorkbench();
   const t = usePluginTranslation();
   const worktreeService = target.kind === 'worktree' && target.source.kind === 'service' ? target : null;
@@ -52,6 +56,14 @@ export function useWorkbenchReadRecovery(target: DatabaseTargetV1, code: string 
           : t('plugins.database.targetUnavailable.body', 'Check that it’s running and reachable, then try again.')}
         note={railNamesIt ? undefined : display?.label}
         action={{ label: retryLabel ?? t('plugins.database.retry', 'Try again'), onPress: retry }} />;
+    }
+    if (target.kind === 'managed_deployment' && readDatabaseProviderReadRecoveryDetailsV1(code, details)) {
+      const setup = host?.renderProviderReadSetup?.({ target, onConfigured: retry });
+      if (setup != null) return <SurfaceState kind="unavailable" icon="database" size={size}
+        title={t('plugins.database.readSetup.providerReadRefusal', 'The saved login could not be verified as read-only.')}
+        description={t('plugins.database.readSetup.providerReadNext', 'Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login.')}
+        note={railNamesIt ? undefined : display?.label}
+        body={<Stack align="center">{setup}</Stack>} />;
     }
     if (code === 'read_role_setup_required') {
       if (target.kind === 'managed_deployment') return <ReadAccessSetup target={target} display={display} onConfigured={retry} />;

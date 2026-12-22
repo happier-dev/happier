@@ -907,7 +907,7 @@ describe('managed database attachment at the deployment owner', () => {
             }
         } finally { await owners.dispose(); }
     });
-    it.for(['settings', 'binding', 'backup archive'] as const)(
+    it.for(['settings', 'binding', 'backup archive', 'refused native read'] as const)(
         'uses Supabase bound roles and protects a reviewed login across a concurrent %s change', async (changed, { skip }) => {
         if (changed !== 'backup archive' && (!nativePostgresqlAvailable || !existsSync('/usr/bin/openssl'))) skip();
         const root = await mkdtemp(join(tmpdir(), 'happier-supabase-direct-'));
@@ -1108,6 +1108,19 @@ describe('managed database attachment at the deployment owner', () => {
             retainedReader = true;
             await expect(service.resolve({ operation: 'describe', target }, 'read')).rejects.toMatchObject({ code: 'read_role_setup_required' });
             retainedReader = false;
+            if (changed === 'refused native read') {
+                await postgres.execute('GRANT UPDATE ON items TO "workbench_reader.branch-main"');
+                const beforeRefusal = httpPaths.length;
+                await expect(service.resolve({ operation: 'describe', target }, 'read')).rejects.toMatchObject({
+                    code: 'read_role_invalid', details: { reason: 'provider_read_available' },
+                });
+                expect(httpPaths.slice(beforeRefusal)).toEqual(['/v1/projects/branch-main/config/database/pooler']);
+                stored.state.environment.content.bindings.pop();
+                await expect(execute({ operation: 'statement.run', target, mode: 'read',
+                    statement: { sql: 'SELECT current_database() AS database', parameters: [] } })).resolves.toMatchObject({ ok: true });
+                expect(httpPaths.at(-1)).toBe('/v1/projects/branch-main/database/query/read-only');
+                return;
+            }
             const describeDirect = await service.resolve({ operation: 'describe', target }, 'read');
             try {
                 expect(describeDirect.descriptor.capabilities).toContainEqual({ operation: 'edits.apply', available: true });

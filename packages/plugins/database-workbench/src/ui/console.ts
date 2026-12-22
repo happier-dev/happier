@@ -46,6 +46,7 @@ export type ConsoleExecution = Readonly<{
     error?: Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
         cause?: DatabaseFailureCauseV1;
+        details?: unknown;
         range?: ConsoleSelection; positionedIn?: string; statementRange?: ConsoleSelection;
     }>;
 }>;
@@ -196,6 +197,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const phase = settled.failureCause?.phase ?? (typeof detailPhase === 'string' ? detailPhase : undefined);
                     execution.set('run', { mode, running: false, result: retainedPage, error: {
                         code: settled.code, message: settled.message,
+                        ...(details === undefined ? {} : { details }),
                         ...(phase ? { phase } : {}),
                         ...(settled.requestId ? { requestId: settled.requestId } : {}),
                         ...(settled.status === 'outcomeUnknown' ? { outcomeUnknown: true } : {}),

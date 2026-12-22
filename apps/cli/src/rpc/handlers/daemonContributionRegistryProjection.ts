@@ -25,7 +25,8 @@ import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectMachineRecipeReadTarget } from '@/machines/setup/machineRecipeActionDeps';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
-import { createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
+import { createDaemonHostResourceActionFailure, createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
+import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { openDaemonActionReadWatch } from './actionReadWatch';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -3277,6 +3278,10 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...opened });
         } catch (error) {
+            if (databaseReference && context?.originalActionEnvelope && isPluginError(error)) {
+                const details = readDatabaseProviderReadRecoveryDetailsV1(error.code, error.details);
+                if (details) throw createDaemonHostResourceActionFailure({ ok: false, errorCode: error.code, error: error.code, details });
+            }
             if (!('callerPluginId' in request.data) && context?.originalActionEnvelope
                 && readDaemonHostResourceActionFailure(error)) throw error;
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse(

@@ -65,7 +65,7 @@ import { RowFilters } from './RowFilters.js';
 import { RowsExportSelectionBar, RowsExportTrigger, useRowsExportController } from './RowsExport.js';
 import { countLabel, formatCount } from './sizes.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
-import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 
 type PageColumn = ReturnType<typeof useRelationPage>['columns'][number];
 type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
@@ -609,7 +609,7 @@ export function RelationData(
   const instance = useWorkbenchInstance();
   const location = useWorkbenchLocation();
   const page = useRelationPage(location);
-  const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusalCode(page.error), page.refresh);
+  const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusal(page.error), page.refresh);
   const [openKey, setOpenKey] = React.useState<string | null>(null);
   const [selectedCell, setSelectedCell] = React.useState<CollectionTableCell | null>(null);
   const [editCell, setEditCell] = React.useState<CollectionTableCell | null>(null);

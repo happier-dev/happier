@@ -28,7 +28,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { createDatabaseMigrationHandoffControl } from '../../insights/migration.js';
 import { useStructure, useWorkbenchInstance } from '../hooks.js';
-import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
+import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 
 type StructureColumn = ReturnType<typeof useStructure>['columns'][number];
 const structureColumnKey = (column: StructureColumn) => column.name;
@@ -164,7 +164,7 @@ export function RelationStructure(
   const navigate = useExecutePluginAction(databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
   const structure = useStructure(props.relation);
   const recovery = useWorkbenchReadRecovery(useWorkbenchInstance().target(structure.targetKey).target,
-    workbenchReadRefusalCode(structure.error), structure.refresh);
+    workbenchReadRefusal(structure.error), structure.refresh);
   const keyed = React.useMemo(() => new Set(structure.primaryKey), [structure.primaryKey]);
   const references = React.useMemo(() => new Map(
     structure.foreignKeys.flatMap((key) =>

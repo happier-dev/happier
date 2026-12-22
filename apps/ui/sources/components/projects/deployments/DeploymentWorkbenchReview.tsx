@@ -1,7 +1,7 @@
 import { deploymentBackupTargetOperands } from '@happier-dev/deployments';
 import * as React from 'react';
 import { View } from 'react-native';
-import { Button, ErrorState, Row, Stack, Text } from '@happier-dev/plugin-ui';
+import { Button, ErrorState, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { SAVED_SECRET_NAME_MAX_LENGTH } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -28,6 +28,7 @@ import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 
 type BackupTarget = Parameters<NonNullable<HostDatabaseWorkbench['renderProductionBackup']>>[0];
 type WriteSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderWriteSetup']>>[0];
+type ProviderReadSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderProviderReadSetup']>>[0];
 type ManagedWriteTarget = Pick<Extract<WriteSetup['target'], { kind: 'managed_deployment' }>, 'kind' | 'environment' | 'targetLinkId'>;
 type Binding = Extract<EnvironmentSecretBindingV1, { purpose: 'dataRole' }>;
 type SecretSource = NonNullable<Binding['source']>;
@@ -86,6 +87,32 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
         {operations.result ? <Text tone="secondary" variant="meta" value={operations.result} /> : null}
         {record.snapshot.status === 'unavailable' ? <ErrorState layout="line" kind="unavailable"
             title={unavailable} details={record.snapshot.failure?.code} /> : null}
+    </Stack>;
+}
+
+/** Switch only this target’s read binding. The Environment Action owns permission, approval and revision. */
+export function DeploymentWorkbenchProviderReadSetup({ target, scope, onConfigured }:
+    ProviderReadSetup & Readonly<{ scope: DeploymentWorkbenchPresentationScope }>) {
+    const translate = usePluginTranslation();
+    const { actions, detail, lifetime, record, review } = useReviewEnvironment(target, scope, onConfigured);
+    const change = useDeploymentChangePress(review, () => { onConfigured(); void record.refresh(); });
+    if (!detail) return record.snapshot.status === 'unavailable' ? <ErrorState layout="line" kind="unavailable"
+        title={t('plugins.database.readSetup.nativeUnavailable')}
+        details={record.snapshot.failure?.code} onRetry={record.refresh} retryLabel={t('common.retry')} />
+        : <Text tone="secondary" value={t('common.loading')} />;
+    const { environment } = detail;
+    if (!environment.capabilities.manageBindings) return <Text tone="secondary" value={t('plugins.database.readSetup.nativeManager')} />;
+    async function switchAccess() {
+        if (!actions || !lifetime?.isCurrent() || !scope.isCurrent()) return;
+        await change.press(() => actions.setBindings({ environmentId: environment.id, expectedRevision: environment.revision,
+            set: [], remove: [{ purpose: 'dataRole', targetLinkId: target.targetLinkId, role: 'readOnlyPassword' }] }));
+    }
+    return <Stack gap="small">
+        <Row><Button title={translate('plugins.database.readSetup.providerReadAction', 'Use provider read-only access')}
+            testID="database-workbench.read-setup.provider" variant="primary"
+            disabled={!actions || !lifetime || change.running || review.pendingId !== null} onPress={switchAccess} /></Row>
+        {review.pendingId && !change.banner.pending ? <Row><Button title={t('approvals.review')} onPress={review.open} /></Row> : null}
+        {change.outcome ? <DeployOutcomeBanner controller={change.banner} machine={environment.controllerMachineId} copy="setting" /> : null}
     </Stack>;
 }
 
