@@ -27,6 +27,13 @@ const TOTALS = ['requests', 'socketEvents', 'snapshotReads', 'commits', 'renders
 const transportRoute = /^(?:GET|POST) \/v1\/updates\/?$/u;
 const COUNT_GROUPS = ['routes', 'socket', 'repeatReadsAfterSocket'];
 const RESPONSE_BYTE_FIELDS = { httpEncoded: 'encoded', httpDecoded: 'decoded', httpBodyWire: 'bodyWire' };
+// Only observations projected by the recorder may enter detailed Session evidence.
+const sessionCensusEvidence = Symbol('session census evidence');
+const sessionReadBatchRoute = 'POST /v2/sessions/read-batch';
+const sessionUpdateIdFields = new Map([
+  ['new-session', 'id'], ['update-session', 'id'], ['delete-session', 'sid'],
+  ['new-message', 'sid'], ['message-updated', 'sid'], ['pending-changed', 'sid'],
+]);
 
 function responseByteField(metric) {
   if (!Object.hasOwn(RESPONSE_BYTE_FIELDS, metric)) throw new Error(`Unknown response-byte metric: ${metric}`);
@@ -103,6 +110,7 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
     repeatedResponses: 0, repeatedEncoded: 0 };
   const seenBodies = new Set();
+  const sessionUpdates = [];
   const missingBodyWire = new Set();
   const missingEncoded = new Set(), missingDecoded = new Set();
   let snapshotReads = 0, socketEvents = 0, firstSocketEventAt = Infinity;
@@ -179,7 +187,8 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
       // Frame sizes: the largest and how many reach the 1 KiB compression threshold.
       bytes.wsDownMaxFrame = Math.max(bytes.wsDownMaxFrame, size); if (size >= 1024) bytes.wsDownFramesOver1KiB++;
     }
-    const row = socketFrameClassification(frame.payload ?? '', frame.opcode ?? 1);
+    const evidence = frame[sessionCensusEvidence];
+    const row = evidence?.classification ?? socketFrameClassification(frame.payload ?? '', frame.opcode ?? 1);
     if (row.kind !== 'event') continue;
     socketEvents++;
     if (frame.direction === 'received' && Number.isFinite(frame.timestamp)) {
@@ -195,6 +204,10 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     if (row.type === 'account-change') {
       for (const kind of accountChangeKinds(frame.payload)) wakeKinds[kind] = (wakeKinds[kind] ?? 0) + 1;
     }
+    if (includeRequests && evidence?.update) {
+      sessionUpdates.push({ ...evidence.update, phase: captureCode(frame.phase),
+        ...(Number.isFinite(frame.timestamp) ? { timestamp: frame.timestamp } : {}) });
+    }
   }
   if (retainedEvidence) {
     // IDs stay in this capture. The registry gets only counts and exact-match failures.
@@ -207,7 +220,7 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
   const repeatReadsAfterSocket = repeatedReadsAfter(requests, firstSocketEventAt, routeKey);
   const { attribution, requestDetails } = summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWindows, usableAt,
     includeRequests, includeRequestIds, routeKey });
-  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, attribution, ...(usageEvidence ? { usageEvidence } : {}), ...(includeRequests ? { requestDetails } : {}), ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
+  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, attribution, ...(usageEvidence ? { usageEvidence } : {}), ...(includeRequests ? { requestDetails } : {}), ...(sessionUpdates.length ? { sessionUpdates } : {}), ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
 }
 
 const knownRpcMethods = new Set(Object.values(RPC_METHODS));
@@ -266,11 +279,13 @@ function summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWin
     if (includeRequests) {
       const sqlFingerprints = readSqlStatementFingerprints(request.sqlFingerprints);
       const requestId = includeRequestIds && readCaptureRequestId(request.requestId);
+      const sessionReadBatch = request[sessionCensusEvidence];
       requestDetails.push({ order: requestDetails.length + 1, endpoint, process, owner, purpose, callSite,
         ...(requestId ? { requestId } : {}),
         ...(Number.isFinite(request.timestamp) ? { timestamp: request.timestamp } : {}),
         phase: captureCode(request.phase), trigger: captureCode(request.trigger), initiator: captureCode(request.initiator),
         initiatorStack: Array.isArray(request.initiatorStack) ? request.initiatorStack.filter(frame => typeof frame === 'string').map(compactInitiatorFrame).filter(Boolean) : [],
+        ...(sessionReadBatch ? { sessionReadBatch } : {}),
         ...(sqlFingerprints && { sqlFingerprints }),
         ...Object.fromEntries(requestMeasurements.filter(metric => observedMetric(request, metric)).map(metric => [metric, request[metric]])) });
     }
@@ -554,6 +569,56 @@ const hashBody = async body => {
   return createHash('sha256').update(body).digest('hex').slice(0, 16);
 };
 
+function sessionOrdinal(window, id) {
+  const ordinals = window.sessionOrdinals;
+  if (!ordinals.has(id)) ordinals.set(id, ordinals.size + 1);
+  return ordinals.get(id);
+}
+
+const hasSessionId = value => typeof value === 'string' && value.length > 0;
+const isSequenceNumber = value => Number.isSafeInteger(value) && value >= 0;
+
+function projectSessionReadBatch(window, endpoint, postData) {
+  let input;
+  try { input = JSON.parse(postData); } catch { return {}; }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+
+  // These are observed request fields. Defaults and admission belong to Home.
+  const { sessionIds, messageAfterSeqs, underSessionId } = input;
+  const observed = {};
+  if (Array.isArray(sessionIds) && sessionIds.every(hasSessionId)) {
+    const hasFrontiers = Array.isArray(messageAfterSeqs) && messageAfterSeqs.length === sessionIds.length && messageAfterSeqs.every(isSequenceNumber);
+    observed.sessions = sessionIds.map((id, index) => ({ ordinal: sessionOrdinal(window, id),
+      ...(hasFrontiers ? { afterSeq: messageAfterSeqs[index] } : {}) }));
+  }
+  const projection = {};
+  const mode = endpoint.searchParams.get('projection');
+  if (mode === 'owner-metadata' || mode === 'runtime-snapshot') projection.mode = mode;
+  if (endpoint.searchParams.get('initialTranscript') === 'main') projection.initialTranscript = true;
+  if (typeof input.includeSnapshot === 'boolean') projection.snapshot = input.includeSnapshot;
+  if (typeof input.includeTurns === 'boolean') projection.turns = input.includeTurns;
+  if (typeof input.includeMessages === 'boolean') projection.messages = input.includeMessages;
+  if (input.latestMessageOnly === true) projection.latestMessageOnly = true;
+  if (input.accessProjectionVersion === 1) projection.accessProjectionVersion = 1;
+  if (hasSessionId(underSessionId)) projection.underSessionOrdinal = sessionOrdinal(window, underSessionId);
+  if (Object.keys(projection).length) observed.projection = projection;
+  return observed;
+}
+
+function projectSessionUpdate(window, payload, { event, type }) {
+  const idField = sessionUpdateIdFields.get(type);
+  if (event !== 'update' || !idField) return undefined;
+  // The Socket.IO classifier has already recognized and parsed this update event.
+  let update;
+  try { update = JSON.parse(payload.slice(payload.indexOf('[')))[1]; } catch { return undefined; }
+  const body = update?.body ?? update;
+  const id = body?.[idField];
+  if (!hasSessionId(id)) return undefined;
+  const messageSeq = type === 'new-message' || type === 'message-updated' ? body.message?.seq : undefined;
+  return { type, ordinal: sessionOrdinal(window, id), eventOrder: ++window.sessionEventOrder,
+    ...(isSequenceNumber(messageSeq) ? { messageSeq } : {}) };
+}
+
 export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includeRequests = false, sqlHeader, observedOrigins } = {}) {
   const mounted = Boolean(observedOrigins);
   let phase = 'action';
@@ -589,6 +654,12 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
   };
   // Engine.IO long-polling carries socket traffic; its bodies are not responses worth hashing.
   const isPolling = url => { try { return new URL(url).pathname.startsWith('/v1/updates'); } catch { return false; } };
+  const settleSessionReadBatch = (entry, outcome) => {
+    const batch = entry?.row[sessionCensusEvidence];
+    if (!batch || entry.window !== window) return;
+    batch.outcome = outcome;
+    batch.settledOrder = ++window.sessionEventOrder;
+  };
   cdp.on('Network.requestWillBeSent', event => {
     const { method, url, postData } = event.request;
     if (!window) return;
@@ -597,6 +668,7 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
       if (prior) {
         prior.row.status = event.redirectResponse.status;
         prior.row.durationMs = (event.timestamp - prior.row.timestamp) * 1000;
+        settleSessionReadBatch(prior, 'completed');
         inflight.delete(event.requestId);
       }
     }
@@ -623,12 +695,26 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
         .filter(([name]) => name !== REQUEST_ORIGIN_HEADER).sort(([a], [b]) => a.localeCompare(b));
       row.fingerprint = event.request.hasPostData && postData === undefined
         ? undefined : requestFingerprint(event.request, window.salt, identityHeaders);
-      row.readOnly = !isPolling(url) && (readOnlyMethods.has(method) || /^(?:POST \/v2\/sessions\/read-batch|POST \/v1\/(?:machines\/read-batch|artifacts\/read))$/u.test(censusRouteKey(method, url)));
-      if (window.flow === 'usageHowYouWork' && censusRouteKey(method, url) === howYouWorkEvidenceRoute) {
-        if (postData !== undefined) row.usageEvidence = summarizeHowYouWorkEvidenceRequest(postData);
+      const postRoute = method === 'POST' ? censusRouteKey(method, url) : undefined;
+      const isSessionReadBatch = postRoute === sessionReadBatchRoute;
+      row.readOnly = !isPolling(url) && (readOnlyMethods.has(method) || isSessionReadBatch ||
+        (postRoute !== undefined && /^POST \/v1\/(?:machines\/read-batch|artifacts\/read)$/u.test(postRoute)));
+      let projectPostData;
+      if (window.flow === 'usageHowYouWork' && postRoute === howYouWorkEvidenceRoute) {
+        projectPostData = body => { row.usageEvidence = summarizeHowYouWorkEvidenceRequest(body); };
+      } else if (includeRequests && isSessionReadBatch && !row.external) {
+        const endpoint = new URL(url);
+        if (endpoint.origin === serverOrigin) {
+          const capture = window;
+          const batch = row[sessionCensusEvidence] = { eventOrder: ++capture.sessionEventOrder, outcome: 'pending' };
+          projectPostData = body => Object.assign(batch, projectSessionReadBatch(capture, endpoint, body));
+        }
+      }
+      if (projectPostData) {
+        if (postData !== undefined) projectPostData(postData);
         else if (event.request.hasPostData) {
           window.pending.push(cdp.send('Network.getRequestPostData', { requestId: event.requestId })
-            .then(({ postData }) => { row.usageEvidence = summarizeHowYouWorkEvidenceRequest(postData); })
+            .then(({ postData }) => projectPostData(postData))
             .catch(() => {}));
         }
       }
@@ -673,6 +759,7 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
     const entry = inflight.get(event.requestId);
     if (!entry) return;
     inflight.delete(event.requestId);
+    settleSessionReadBatch(entry, 'completed');
     entry.row.encodedBytes = event.encodedDataLength;
     entry.row.durationMs = (event.timestamp - entry.row.timestamp) * 1000;
     const emptyBody = entry.row.method === 'HEAD' || [204, 304].includes(entry.row.status);
@@ -688,11 +775,18 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
       })
       .catch(() => {}));
   });
-  cdp.on('Network.loadingFailed', event => inflight.delete(event.requestId));
+  cdp.on('Network.loadingFailed', event => {
+    settleSessionReadBatch(inflight.get(event.requestId), event.canceled ? 'aborted' : 'failed');
+    inflight.delete(event.requestId);
+  });
   for (const [method, direction] of [['Network.webSocketFrameReceived', 'received'], ['Network.webSocketFrameSent', 'sent']]) {
     cdp.on(method, event => {
       if (!window || (mounted && push.get(event.requestId)?.openedAt === undefined)) return;
       const frame = { direction, timestamp: event.timestamp, phase, opcode: event.response.opcode, payload: event.response.payloadData };
+      if (includeRequests && direction === 'received' && push.has(event.requestId)) {
+        const classification = socketFrameClassification(frame.payload ?? '', frame.opcode ?? 1);
+        frame[sessionCensusEvidence] = { classification, update: projectSessionUpdate(window, frame.payload, classification) };
+      }
       if (shapes && frame.opcode === 1 && frame.payload.length >= 512) {
         try { frame.fieldWeights = jsonFieldWeights(JSON.parse(frame.payload.slice(frame.payload.indexOf('[')))[1]); } catch {}
       }
@@ -704,6 +798,10 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
       phase = 'action';
       window = { flow, salt: randomBytes(16), requests: [], preflights: [], assets: [], frames: [], pending: [],
         pushWindows: [...push.values()].filter(active => active.openedAt !== undefined), startMs: performance.now(), wallStartMs: Date.now() }; lastRequestAt = Date.now();
+      if (includeRequests) {
+        window.sessionOrdinals = new Map();
+        window.sessionEventOrder = 0;
+      }
       if (mounted) {
         window.originCounts = Object.fromEntries([...observedOrigins.values()].map(name => [name, { requests: 0, preflights: 0, assets: 0 }]));
       } else {
