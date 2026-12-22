@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -63,6 +64,10 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
       observe: () => ({ dispose() {} }),
     } },
   } });
+  // Runtime admission checks the packaged files the real manifest declares.
+  const viewAssets = Object.fromEntries(await Promise.all((analyticsViewsPlugin.manifest.contributes.resources ?? []).flatMap(
+    resource => 'path' in resource && typeof resource.path === 'string' ? [resource.path] : [],
+  ).map(async path => [path, await readFile(new URL(`../../../../../packages/plugins/analytics-views/${path}`, import.meta.url), 'utf8')] as const)));
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.fixture`;
   const home = fastify();
   home.all('/*', async (_request, reply) => reply.code(503).send({ error: 'unsupported_fixture_transport' }));
@@ -73,7 +78,7 @@ it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt f
     ...(entry === 'Board' ? [{ manifest: widget.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
       instantiateCommittedModule: () => ({ activate: widget.activate }) }] : []),
     ...(entry !== 'Statement' ? [{ manifest: analyticsViewsPlugin.manifest,
-      files: { [requireDaemonEntrypoint(analyticsViewsPlugin.manifest)]: 'export function activate() {}' },
+      files: { ...viewAssets, [requireDaemonEntrypoint(analyticsViewsPlugin.manifest)]: 'export function activate() {}' },
       instantiateCommittedModule: () => ({ activate: analyticsViewsPlugin.activate }) }] : [])],
     runtimeOptions: { resolveCurrentMachineId: () => machineId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),

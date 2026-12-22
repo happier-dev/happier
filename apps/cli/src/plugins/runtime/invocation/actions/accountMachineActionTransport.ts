@@ -119,11 +119,12 @@ export async function invokeAccountMachineSourceAction(input: AccountMachineTran
         request, signal: input.request.signal, observation: input.request.readObservation });
     const method = RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE;
     const actionContext: WorkflowActionApprovalContext | undefined = input.request.approvalContext;
-    const workflowCaller = actionContext?.actionCaller;
+    const workflowCaller = readInitiatingActionCallerV1(actionContext?.actionCaller);
     const workflowTransport = actionContext?.workflowActionMachineTransport;
     try {
         // The claimed Run can enter its installed Machine with its admitted requester and approval origin.
-        const response = workflowCaller?.kind === 'workflowRun' && workflowTransport?.workflowRunId === workflowCaller.runId
+        const response = (workflowCaller?.kind === 'workflowRun' || workflowCaller?.kind === 'automationRun')
+            && workflowTransport?.workflowRunId === workflowCaller.runId
             && workflowTransport.machineId === input.machineId ? await workflowTransport.invoke(method, request, {
             signal: input.request.signal,
             localActionContext: {

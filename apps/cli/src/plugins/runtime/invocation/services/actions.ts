@@ -65,6 +65,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema, isDesignWorkArtifactUploadV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -893,7 +894,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 return null;
             }
         };
-        const source: RpcActionExecutorContext | undefined = readApprovalContext();
+        const source: (RpcActionExecutorContext & Pick<WorkflowActionApprovalContext, 'workflowActionMachineTransport'>) | undefined
+            = readApprovalContext();
         const executionMachineId = source ? readActionAutomationExecutionMachineV1(source) : undefined;
         // A Discussion publication or an Event occurrence admission belongs to
         // this invocation through approval and native settlement, even without
@@ -961,6 +963,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.admittedReadOnlyContributedAction ? { admittedReadOnlyContributedAction: true as const } : {}),
             ...(source?.rpcSessionAuthorization ? { rpcSessionAuthorization: source.rpcSessionAuthorization } : {}),
             ...(source?.externalActionTarget ? { externalActionTarget: source.externalActionTarget } : {}),
+            ...(contributionRef && source?.workflowActionMachineTransport
+                ? { workflowActionMachineTransport: source.workflowActionMachineTransport } : {}),
             ...(contributionRef && source?.retainBoardDigestSourceUsage
                 ? { retainBoardDigestSourceUsage: source.retainBoardDigestSourceUsage } : {}),
             ...(source?.signExternalActionApprovalInput

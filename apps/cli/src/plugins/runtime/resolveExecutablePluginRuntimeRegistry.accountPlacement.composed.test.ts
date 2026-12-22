@@ -35,6 +35,9 @@ import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handl
 import { readCurrentAccountPluginExecutionSelection } from './accountPluginActivationSource';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 
 it('reads Growth placement through a mounted Account Action on its history Machine', async () => {
     const accountId = 'history-owner';
@@ -113,9 +116,34 @@ it('reads Growth placement through a mounted Account Action on its history Machi
             }, { surface: 'cli' });
             expect(await invoke()).toEqual({ ok: true, result: { value: machineId } });
 
+            // A Workflow's Account Action enters the installed Machine as its admitted Run, whose
+            // Automation cause decides whether the child returns an accepted bill after Stop.
+            const workflowRunId = 'history-run';
+            const childContexts: Array<RpcHandlerContext['localActionContext']> = [];
+            const workflow: WorkflowActionApprovalContext = { ...buildWorkflowActionContext({ runId: workflowRunId,
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+                source: { kind: 'automation', automationId: 'history-automation' },
+                automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'history-schedule',
+                    triggerRevision: 1, occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 } }),
+            }), runtimeAccountId: accountId, serverId: serverIdentityId, serverIdentityId,
+            workflowActionMachineTransport: { machineId, workflowRunId, invoke: async (method, request, options) => {
+                childContexts.push(options?.localActionContext);
+                return await runWithServerHttpBaseUrl(origin, async () => await handlers.get(method)!(request, {
+                    signal: options?.signal ?? new AbortController().signal, machineAdmission: admission,
+                    verifyMachineAdmissionCurrent: async () => true, localActionContext: options?.localActionContext,
+                }));
+            } } };
+            const workflowRead = await executor.execute('action.invoke', {
+                action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId },
+            }, workflow);
+            expect(workflowRead, JSON.stringify(workflowRead)).toEqual({ ok: true, result: { value: machineId } });
+            expect(childContexts).toEqual([expect.objectContaining({ actionCaller: expect.objectContaining({
+                runId: workflowRunId, cause: expect.objectContaining({ triggerKind: 'schedule' }),
+            }) })]);
+
             admission = { ...admission, actorAccountId: 'other-account' };
             expect(await invoke()).toMatchObject({ ok: false, errorCode: 'growth_placement_unavailable' });
-            expect(placementReads).toEqual([`Bearer ${token}`]);
+            expect(placementReads).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
         } finally { transport.mockRestore(); }
     } finally {
         fetch.mockRestore(); readCredentials.mockRestore(); restore(); await runtime?.dispose(); await app.close();
