@@ -97,6 +97,20 @@ access.**
 Declining creates nothing. Your draft stays where it is, and you can create a new
 package.
 
+### Connect through a certificate-protected Home gateway
+
+In current 0.3 development builds, set these environment variables on the
+computer that will run Happier Runner, then launch it from that environment.
+
+- `HAPPIER_RUNNER_HOME_API_URL` is the exact HTTPS API address for this Home, including any port and path prefix.
+- `HAPPIER_RUNNER_CLIENT_CERTIFICATE` is the local path to the PEM certificate chain.
+- `HAPPIER_RUNNER_CLIENT_KEY` is the local path to the matching PEM private key.
+
+Set all three together. The files must be readable by the operating-system user
+running Happier Runner. Keep the files on that computer and share the activation
+package as usual. The Runner uses its temporary profile to connect and verifies
+the Home's identity before it claims the activation.
+
 ## After they approve
 
 Happier Runner shows its progress — installing the selected agent, checking AI

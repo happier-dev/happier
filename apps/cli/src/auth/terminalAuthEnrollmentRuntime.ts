@@ -3,6 +3,7 @@ import {
   HomeCarrierPolicyError,
   resolveHomeCarrierPreferredTransport,
   readHomeApplicationCarrierEligibilityFromEnv,
+  type HomeApplicationCarrierEligibility,
   type HomeCarrierPreferredTransport,
 } from '@happier-dev/cli-common/homeEnrollment';
 import {
@@ -75,6 +76,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   preferredTransportOrDeps: HomeCarrierPreferredTransport | TerminalAuthEnrollmentRuntimeDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
   routeProfile?: Parameters<typeof resolveServerProfileApiUrl>[0],
+  applicationCarrierEligibility?: HomeApplicationCarrierEligibility,
 ): Promise<AcquiredTerminalAuthEnrollmentRuntime> {
   if ('descriptor' in descriptorOrTarget && !descriptorOrTarget.descriptor) {
     // Released URL-only profiles retain their explicitly selected HTTPS or
@@ -105,7 +107,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
     if (current) await current.shutdown();
   };
   const result = await acquireHomeCarrierByPolicy({
-    applicationCarrierEligibility: readHomeApplicationCarrierEligibilityFromEnv(process.env),
+    applicationCarrierEligibility: applicationCarrierEligibility ?? readHomeApplicationCarrierEligibilityFromEnv(process.env),
     descriptor,
     preferredTransport,
     acquireIroh: async ({ descriptor: requestedDescriptor, endpoint }) => {

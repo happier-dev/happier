@@ -41,6 +41,7 @@ import { openExactSessionTeamCredentialProviderBinding } from '@/providers/broke
 import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
 import { materializeRunnerMcpMaterial } from '@/mcp/servers/materializeRunnerMcpMaterial';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import type { ServerProfile } from '@/server/serverProfiles';
 
 import {
   createEphemeralRunnerHttpControlConnection,
@@ -297,6 +298,7 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
 export async function createProductionEphemeralRunnerApplication(input: Readonly<{
   activationFilePath: string;
   signal?: AbortSignal;
+  homeRouteProfile?: Pick<ServerProfile, 'serverUrl' | 'localServerUrl'>;
 }>) {
   const document = await readStrictEphemeralRunnerActivationDocument(input.activationFilePath);
   let activeConnection: ReturnType<typeof createEphemeralRunnerHttpControlConnection> | null = null;
@@ -307,6 +309,8 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         home,
         undefined,
         signal,
+        input.homeRouteProfile,
+        input.homeRouteProfile ? 'standard_only' : undefined,
       );
       if (!acquired.ok) throw new Error(`runner_home_${acquired.reason}`);
       const installationSecretKey = decodeBase64(installation.privateKey, 'base64url');

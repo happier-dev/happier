@@ -1,6 +1,12 @@
 import '../configureZodLocale';
 import { dirname, join } from 'node:path';
 
+import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
+
+import { HomeClientCertificateUnavailableError, prepareHomeClientCertificateFiles } from '@/server/homeClientCertificateFiles';
+import type { ServerProfile } from '@/server/serverProfiles';
+
 import packageJson from '../../package.json' with { type: 'json' };
 
 import {
@@ -33,6 +39,16 @@ export function formatEphemeralRunnerFatalError(_error: unknown): string {
   return resolveEphemeralRunnerSafeFatalError();
 }
 
+function readLocalHomeCertificateSelection(env: NodeJS.ProcessEnv) {
+  const { HAPPIER_RUNNER_HOME_API_URL: url, HAPPIER_RUNNER_CLIENT_CERTIFICATE: cert, HAPPIER_RUNNER_CLIENT_KEY: key } = env;
+  if (url === undefined && cert === undefined && key === undefined) return null;
+  const target = resolveHomeCertificateTarget({ selectedApplicationUrl: url });
+  if (target.status !== 'ready') throw new HomeClientCertificateUnavailableError('invalid_configuration');
+  const files = prepareHomeClientCertificateFiles(target.applicationUrl, cert, key);
+  if (!files) throw new HomeClientCertificateUnavailableError('invalid_configuration');
+  return { apiUrl: target.applicationUrl, files };
+}
+
 export async function runEphemeralRunnerMain(input: Readonly<{
   argv?: readonly string[];
   executablePath?: string;
@@ -61,6 +77,7 @@ export async function runEphemeralRunnerMain(input: Readonly<{
   // same canonical check repeated after full activation-key verification by
   // endpointApp; neither path interprets the artifact independently.
   assertRunnerArtifactMatchesCurrentExecutable(activationDocument.activation.artifact);
+  const certificateSelection = readLocalHomeCertificateSelection(process.env);
   const localState = await createEphemeralRunnerLocalState({
     activationId: activationDocument.activation.id,
     ...(input.localStateParentDirectory
@@ -73,27 +90,48 @@ export async function runEphemeralRunnerMain(input: Readonly<{
     // must not be evaluated until the activation-local storage authority is in
     // process.env; importing and then reloading configuration is too late for
     // other module-level owners that already captured its paths.
-    const createApplication = input.createApplication
-      ?? (await import('./runtimeIntegrations')).createProductionEphemeralRunnerApplication;
-    const runApplication = input.runApplication
-      ?? (await import('./endpointApp')).runEphemeralRunner;
-    for (;;) {
-      const application = await createApplication({
-        activationFilePath,
-        ...(input.signal ? { signal: input.signal } : {}),
-      });
-      const result = await runApplication({
-        activationFilePath,
-        artifact: application.artifact,
-        dependencies: application.dependencies,
-        ui: application.ui,
-        localState,
-        ...(input.signal ? { signal: input.signal } : {}),
-      });
-      if (result.status === 'retry_requested') continue;
-      if (result.status === 'failed') throw result.error;
-      return;
-    }
+    const run = async (homeRouteProfile?: Pick<ServerProfile, 'serverUrl' | 'localServerUrl'>) => {
+      const createApplication = input.createApplication
+        ?? (await import('./runtimeIntegrations')).createProductionEphemeralRunnerApplication;
+      const runApplication = input.runApplication
+        ?? (await import('./endpointApp')).runEphemeralRunner;
+      for (;;) {
+        const application = await createApplication({
+          activationFilePath,
+          ...(homeRouteProfile ? { homeRouteProfile } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const result = await runApplication({
+          activationFilePath,
+          artifact: application.artifact,
+          dependencies: application.dependencies,
+          ui: application.ui,
+          localState,
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        if (result.status === 'retry_requested') continue;
+        if (result.status === 'failed') throw result.error;
+        return;
+      }
+    };
+    if (!certificateSelection) return await run();
+
+    const { addServerProfile } = await import('@/server/serverProfiles');
+    const { runWithServerProfileSelection } = await import('@/server/serverSelection');
+    const serverUrl = activationDocument.home.canonicalServerUrl;
+    const profile = await addServerProfile({
+      name: 'Runner Home',
+      serverUrl,
+      localServerUrl: certificateSelection.apiUrl,
+      webappUrl: resolveDefaultWebappUrl(serverUrl),
+      clientCertificate: certificateSelection.files,
+    });
+    // Preserve the explicit API choice even when it matches the canonical URL
+    // and the profile writer therefore omits the redundant local URL.
+    await runWithServerProfileSelection(profile.id, () => run({
+      serverUrl: profile.serverUrl,
+      localServerUrl: certificateSelection.apiUrl,
+    }));
   } finally {
     restoreStorageEnvironment();
     await localState.dispose().catch(() => undefined);
