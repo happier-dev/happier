@@ -541,10 +541,17 @@ export function createDeepgramStt(options: SttOptions & { keyterms?: readonly st
     const finishOnCommit = config?.finishOnCommit === true;
     const endpoint = new URL(url);
     if (finishOnCommit) endpoint.searchParams.set('endpointing', 'false');
+    else if (detectTurns && !endpoint.searchParams.has('utterance_end_ms')) endpoint.searchParams.set('utterance_end_ms', '1000');
     return streamingStt(endpoint.href, 'Token ' + options.apiKey, finishOnCommit ? 'CloseStream' : 'Finalize', 'CloseStream', event => {
       if (event.type === 'SpeechStarted') return [{ type: 'start' }];
       if (event.type === 'Error') return [{ type: 'error' }];
       if (finishOnCommit && event.type === 'Metadata') return [{ type: 'final', text: final }];
+      if (!finishOnCommit && detectTurns && event.type === 'UtteranceEnd') {
+        if (!final) return [];
+        const text = final;
+        final = '';
+        return [{ type: 'final', text }];
+      }
       if (event.type !== 'Results') return [];
       const text = string(record(array(record(event.channel).alternatives)[0]).transcript);
       const combined = [final, text].filter(Boolean).join(' ');

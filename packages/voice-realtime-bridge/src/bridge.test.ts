@@ -136,7 +136,9 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     }
     stt.handleUpgrade(request, socket, head, client => stt.emit('connection', client, request));
   });
+  const sttUrls: string[] = [];
   stt.on('connection', (socket, request) => {
+    if (request.url && request.url !== '/cartesia') sttUrls.push(request.url);
     if (request.url === '/cartesia') {
       cartesia.upgrades++;
       cartesia.sockets.add(socket);
@@ -179,9 +181,17 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         const marker = (message as Buffer)[0];
         if (marker === 0) return; // A healthy provider can consume silence without emitting a result.
         socket.send(JSON.stringify({ type: 'SpeechStarted' }));
-        if (marker !== 2) socket.send(JSON.stringify({
-          type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: marker === 1 ? 'check vitest' : '' }] },
-        }));
+        if (marker === 4) {
+          socket.send(JSON.stringify({
+            type: 'Results', is_final: true, speech_final: false, channel: { alternatives: [{ transcript: 'approve order' }] },
+          }));
+          socket.send(JSON.stringify({ type: 'UtteranceEnd' }));
+        } else if (marker !== 2) {
+          socket.send(JSON.stringify({
+            type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: marker === 1 ? 'check vitest' : '' }] },
+          }));
+          if (marker === 1) socket.send(JSON.stringify({ type: 'UtteranceEnd' }));
+        }
       } else if (binary && !silence) {
         socket.send(JSON.stringify({ type: 'SpeechStarted' }));
         for (const transcript of ['check', 'check vite']) {
@@ -270,7 +280,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     };
   };
   return { connect, endpoint, exp, requests, synthesis, cartesia, closed, closedLeases,
-    audioFrames: () => audioFrames, mode: (value: typeof mode) => { mode = value; }, release: () => releaseText?.() };
+    audioFrames: () => audioFrames, sttUrls, mode: (value: typeof mode) => { mode = value; }, release: () => releaseText?.() };
 }
 
 const append = { type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') };
@@ -838,6 +848,26 @@ it('keeps processing multiple speech turns across a silent stretch longer than t
     event => event.item_id !== first.item_id && event.item_id !== empty.item_id);
   expect(second.transcript).toBe('check vitest');
   expect(f.audioFrames()).toBe(15);
+});
+
+it('finalizes Deepgram turns on UtteranceEnd when speech_final is absent and keeps draining silence', async () => {
+  const f = await fixture(10_000, false, { maxBufferedAudioBytes: 9600 }, false, undefined, undefined, false, {
+    streamTurns: true,
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { turn_detection: { create_response: false } } });
+  await client.event('session.updated');
+  client.send({ ...append, audio: Buffer.alloc(4800, 4).toString('base64') });
+  const completed = await client.event('conversation.item.input_audio_transcription.completed');
+  expect(completed.transcript).toBe('approve order');
+  expect(new URL(f.sttUrls[0]!, 'http://localhost').searchParams.get('utterance_end_ms')).toBe('1000');
+  for (let frame = f.audioFrames() + 1; frame <= 6; frame++) {
+    client.send(append);
+    await vi.waitFor(() => expect(f.audioFrames() === frame || client.events.some(event => event.type === 'error')).toBe(true));
+    expect(client.events.find(event => event.type === 'error')).toBeUndefined();
+  }
+  expect(client.events.filter(event => event.type === 'conversation.item.input_audio_transcription.completed')).toHaveLength(1);
 });
 
 it.each(['stalled STT upgrade', 'uncommitted speech'] as const)('caps an audio burst with %s', async (scenario) => {
