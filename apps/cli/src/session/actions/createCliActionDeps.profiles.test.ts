@@ -1,7 +1,8 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -207,7 +208,7 @@ describe('CLI Profile entity Action front door', () => {
   it('uses the captured Home row and binds a SavedSecret revision in the same CAS', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     const record = { v: 1, id: 'private', enabled: false, promptStack: [], secretBindings: { EXISTING: 'secret-kept' },
-      definition: { kind: 'inline', profile: { v: 2, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
         extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} } } };
     const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, phase: 'active',
       sourceSettingsVersion: 5, migratedLogicalRevision: 0, inventory: [] } } };
@@ -238,8 +239,17 @@ describe('CLI Profile entity Action front door', () => {
           storedContent: { t: 'plain', v: { v: 1, name: 'Selected', kind: 'token', value: 'selected-boundary-value' } }, recipientEnvelope: null }] }) };
       throw new Error(`unexpected_profile_get:${path}`);
     });
-    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200,
-      data: { status: 'updated', revision: 4, cursor: 4, referenceGuardRevision: 5 } });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+        expect(ProfileRowReadRequestV1Schema.parse(body)).toEqual({ id: record.id, includeTransferControl: true });
+        return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({
+          row: { status: 'present', revision: 3, content: { t: 'plain', v: record } }, transferControl,
+        }) };
+      }
+      expect(path).toBe(PROFILE_RECORDS_ROUTE_V1);
+      return { status: 200, data: { status: 'updated', revision: 4, cursor: 4, referenceGuardRevision: 5 } };
+    });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' }));
     const context = { serverId: 'profile-home', surface: 'cli' as const, bypassApprovals: true };
@@ -263,7 +273,7 @@ describe('CLI Profile entity Action front door', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     const record = { v: 1, id: 'private', enabled: false, secretBindings: {},
       promptStack: [{ id: 'private-stack', ref: { kind: 'doc', artifactId: 'private-doc' }, enabled: true, placement: 'system_append' }],
-      definition: { kind: 'inline', profile: { v: 2, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private', name: 'Private', createdAt: 1, updatedAt: 1,
         extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {} } } };
     const artifactRows = new Map<string, Readonly<Record<string, unknown>>>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {
