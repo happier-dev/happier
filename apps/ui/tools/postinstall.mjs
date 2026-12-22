@@ -10,6 +10,7 @@ import { buildAtmosphereRenderers, buildNativeGlyphTypeface } from './atmosphere
 import { runCommandBestEffort, runCommandOrExit } from './postinstall/runCommand.mjs';
 import { verifyNativePatchCompilation } from './postinstall/verifyNativePatchCompilation.mjs';
 import { findUiInstalledPackageDirs } from './postinstall/installedPackageDirs.mjs';
+import { vendorMonaco } from './postinstall/vendorMonaco.mjs';
 import {
     formatVendoredLegendPatchFailure,
     verifyVendoredLegendPatchMarkers,
@@ -273,23 +274,8 @@ if (wants('setup-skia-web')) {
     });
 }
 
-// Vendor Monaco static assets for web/desktop code editor. Metro can't bundle Monaco workers reliably, so we serve
-// the minified `vs/` directory as static files and load via AMD loader at runtime.
 if (wants('vendor-monaco')) {
-    try {
-        const monacoCandidateDirs = installedPackageDirs('monaco-editor');
-        const monacoDir = monacoCandidateDirs.find((p) => fs.existsSync(p));
-        if (monacoDir) {
-            const src = path.resolve(monacoDir, 'min', 'vs');
-            const dst = path.resolve(expoAppDir, 'public', 'monaco', 'vs');
-            if (fs.existsSync(src)) {
-                fs.mkdirSync(path.dirname(dst), { recursive: true });
-                fs.cpSync(src, dst, { recursive: true, force: true });
-            }
-        }
-    } catch (e) {
-        // Best-effort: Monaco is an experimental feature and should not break installs.
-    }
+    vendorMonaco({ expoAppDir, refresh: true });
 }
 
 if (wants('vendor-pdfjs')) {

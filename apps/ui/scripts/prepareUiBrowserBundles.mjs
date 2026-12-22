@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import { generateArtifactReadOnlyViewerLoaders } from './generateArtifactReadOnlyViewerLoaders.mjs';
 import { UI_BROWSER_BUNDLE_PATHS } from './sourceUiAssetPaths.mjs';
+import { resolveUiPostinstallTasks } from '../tools/resolveUiPostinstallTasks.mjs';
+import { vendorMonaco } from '../tools/postinstall/vendorMonaco.mjs';
 
 export async function prepareHostedHtmlGuest(uiPackageDir) {
   const repoRoot = resolve(uiPackageDir, '../..');
@@ -18,7 +20,12 @@ export async function prepareHostedHtmlGuest(uiPackageDir) {
 
 export async function prepareUiBrowserBundles({
   uiPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
+  env = process.env,
 } = {}) {
+  // A finite source checkout can borrow node_modules without running postinstall.
+  if (resolveUiPostinstallTasks({ env }).includes('vendor-monaco')) {
+    vendorMonaco({ expoAppDir: uiPackageDir });
+  }
   await prepareHostedHtmlGuest(uiPackageDir);
   const { buildStreamWebViewBundle } = await import('../tools/stream/buildStreamWebViewBundle.mjs');
   await buildStreamWebViewBundle({ expoAppDir: uiPackageDir });

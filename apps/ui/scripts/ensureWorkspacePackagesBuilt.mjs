@@ -382,7 +382,7 @@ export async function ensureUiWorkspacePackagesBuilt({
     buildMode: publicationMode === 'artifact' ? 'strict' : env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev',
   }) };
   verifyPatchedDependencies({ uiPackageDir });
-  await prepareUiBrowserBundles({ uiPackageDir });
+  await prepareUiBrowserBundles({ uiPackageDir, env });
   if (source) {
     if (publicationMode !== 'live') throw new Error('Source Expo preparation cannot publish package artifacts');
     // Source worker bundles and the atmosphere worklet are prepared with the

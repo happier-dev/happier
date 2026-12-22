@@ -14,6 +14,7 @@ import { runInNewContext } from 'node:vm';
 import { run } from '../utils/proc/proc.mjs';
 import { exportSourceWebUi, withSourceWebUiInputs } from './build_source_web_ui.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { findUiInstalledPackageDirs } from '../../../ui/tools/postinstall/installedPackageDirs.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
@@ -243,6 +244,29 @@ test('a clean source tree provides the installed portable Pierre worker to Expo 
     assert.deepEqual((await readdir(expoPublicDir)).filter(name => name.startsWith('pierre-diff-worker')), [worker]);
   });
   await assert.rejects(access(join(publicDir, worker)), { code: 'ENOENT' });
+});
+
+test('clean source web preparation serves the installed Monaco loader and editor', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-monaco-' });
+  const repoDir = fixture.path('repo');
+  await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
+  const uiDir = join(repoDir, 'apps/ui');
+  const [monacoPackage] = findUiInstalledPackageDirs('monaco-editor', { uiPackageDir: uiDir });
+  assert.ok(monacoPackage, 'the source UI must have its declared Monaco dependency');
+  const installed = join(monacoPackage, 'min', 'vs');
+  const publicAssets = join(uiDir, 'public', 'monaco');
+  await rm(publicAssets, { recursive: true, force: true });
+  const env = { ...process.env, HAPPIER_UI_VENDOR_WEB_ASSETS: '1' };
+
+  await withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'), env,
+    tree: { dir: repoDir, revision: { revision: 'a'.repeat(40) } } }, async ({ uiProjectDir }) => {
+    for (const asset of ['loader.js', 'editor/editor.main.js']) {
+      const expected = await readFile(join(installed, asset));
+      assert.ok(expected.length > 0);
+      assert.deepEqual(await readFile(join(uiProjectDir, 'public', 'monaco', 'vs', asset)), expected);
+    }
+  });
+  await assert.rejects(access(publicAssets), { code: 'ENOENT' });
 });
 
 test('dependency publication web export discards a spanned candidate and returns only the rebuild', async t => {

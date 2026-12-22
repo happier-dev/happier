@@ -643,7 +643,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
       const prepareBundles = join(captured.uiProjectDir, 'scripts/prepareUiBrowserBundles.mjs');
       if (existsSync(prepareBundles)) {
         const { prepareUiBrowserBundles } = await import(pathToFileURL(prepareBundles).href);
-        await prepareUiBrowserBundles({ uiPackageDir: captured.uiProjectDir });
+        await prepareUiBrowserBundles({ uiPackageDir: captured.uiProjectDir, env });
       }
       await prepareSourcePluginUiInventory({ repoDir, inputRepoDir: captured.repoDir,
         outputDir: contextDir, artifactStoreDir: join(contextDir, 'inputs/artifacts'), treesRoot, env, signal, stdoutStream });
