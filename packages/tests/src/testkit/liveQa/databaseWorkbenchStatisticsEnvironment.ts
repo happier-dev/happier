@@ -42,6 +42,13 @@ type StatisticsJourney = {
     kind: 'retained-preload';
 };
 
+export async function readRetainedStatisticsWitness(native: (sql: string) => Promise<string>): Promise<string> {
+    const relation = `dbw_preload_verification_${randomUUID().replaceAll('-', '')}`;
+    const read = `select amount from pg_temp.${relation}`;
+    assert.equal(await native(`create temporary table ${relation} (amount) as values (42); ${read};`), '42');
+    return await native(`select coalesce(sum(calls), 0) from pg_stat_statements where starts_with(query, '${read}')`);
+}
+
 export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: StatisticsFixture, journey: StatisticsJourney) {
     const { serverId, machineId, accountId, installationId, reviewed, report } = fixture;
     const warmPreload = journey.kind === 'retained-preload';
@@ -218,9 +225,7 @@ export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: Statis
                 if (warmPreload) {
                     assert(successorId);
                     assert.equal(await extension(), '1', 'The existing extension survives the successor deployment');
-                    const marker = `dbw_preload_verification_${randomUUID().replaceAll('-', '')}`;
-                    assert.equal(await native(`select 42 as ${marker}`), '42');
-                    assert.equal(await native(`select coalesce(sum(calls), 0) from pg_stat_statements where query like '%as ${marker}'`), '1');
+                    assert.equal(await readRetainedStatisticsWitness(native), '1');
                     report('statistics-preload-native-read', { initialDeploymentId: deploymentId, successorId, targetLinkId, nativeCalls: 1 });
                     return;
                 }
