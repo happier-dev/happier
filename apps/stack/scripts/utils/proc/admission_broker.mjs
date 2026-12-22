@@ -319,7 +319,12 @@ function resolveOldLockPath(root, legacyRoot) {
 const diskClassFor = request => request.resourceClass === 'gate-entry-loads' ? request.resourceClass : request.className;
 const requestsDiskWrite = request => Boolean(request.cacheBaseDir)
   && requiresAdmissionDiskWrite(diskClassFor(request), request.requiredAdditionalBytes, request.resourceClass);
-const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.recoveringDisk || slot.diskReservations?.length > 0);
+const canClaimFocusedSource = item => item.noWait && !item.capacityHeadWatch && item.focusedWorktree
+  && item.component === 'apps/cli' && item.resourceClass === 'focused-validation-cli'
+  && item.focusedSourceRepo && item.revisionInstall?.identity && item.diskScratch;
+// A conditional reader reserves bytes before READY but never the writer turn.
+const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.admitted || !slot.writerWait)
+  && (slot.recoveringDisk || slot.diskReservations?.length > 0);
 const releasesDiskSpaceWhenIdle = slot => slot.diskRequest?.resourceClass === 'gate-entry-loads';
 const heldDiskBytes = (slot, entry) => entry.bytes - (slot.diskIdle ? entry.installBytes ?? 0 : 0);
 
@@ -1837,9 +1842,7 @@ export function createAdmissionBroker({ root,
       writerWait = { admitted: false, waitingForReservations: true, reason, ioWait };
       // Only a live, single-phase source offer can claim a checkout at READY.
       // Capacity watches and protected turns never take it speculatively.
-      if (!allowClaim || ioWait.diskGate !== 'rotational-writer' || !item.noWait || !item.focusedWorktree
-        || item.component !== 'apps/cli' || item.resourceClass !== 'focused-validation-cli'
-        || !item.focusedSourceRepo || !item.revisionInstall?.identity || !item.diskScratch) return writerWait;
+      if (!allowClaim || ioWait.diskGate !== 'rotational-writer' || !canClaimFocusedSource(item)) return writerWait;
     }
     const reservations = new Map();
     const running = new Map();
@@ -2172,7 +2175,10 @@ export function createAdmissionBroker({ root,
     };
     const behindDiskTurn = item => {
       if (!firstDiskWaiter || !requestsDiskWrite(item)) return false;
-      const follows = waiter => waiter && serviceComparison(item, waiter) > 0;
+      // Protect the next write, not a read-only offer. The ordinary disk check
+      // still requires a published install and READY must claim the checkout.
+      const follows = waiter => waiter && serviceComparison(item, waiter) > 0
+        && (placement || waiter.waitReason?.diskGate !== 'rotational-writer' || !canClaimFocusedSource(item));
       return follows(unknownDiskWaiter) || (item.writeDevices?.length
         ? item.writeDevices.some(device => follows(diskWaiters?.get(device)))
         : follows(firstDiskWaiter));
@@ -2264,7 +2270,7 @@ export function createAdmissionBroker({ root,
       let disk;
       try {
         if (item.cacheBaseDir) observeFilesystem ??= createWorkerFilesystemSweep();
-        disk = await observeDiskAtOffer({ ...item, observeFilesystem }, ioWait, !ioWait && !item.capacityHeadWatch);
+        disk = await observeDiskAtOffer({ ...item, observeFilesystem }, ioWait, !ioWait);
       } catch (error) {
         recordFailure(error);
         refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
@@ -2471,6 +2477,9 @@ export function createAdmissionBroker({ root,
           device, bytes: additionalBytes ?? disk.requiredAdditionalBytes ?? 0, ...(installBytes ? { installBytes } : {}),
         }));
         slot.diskRequest = diskSlotRequest(item);
+        // The current writer may finish before READY. A conditional offer
+        // must never turn into a cold grant that takes the next writer's turn.
+        if (disk.writerWait) slot.writerWait = disk.writerWait.ioWait;
       }
       slots.set(address, slot);
       chargeOffer(item, slot, surplus);
@@ -2885,7 +2894,7 @@ export function createAdmissionBroker({ root,
         let disk;
         let hostMemoryFits = true;
         try {
-          disk = await observeDiskAtOffer(item, undefined, true);
+          disk = await observeDiskAtOffer(item, diskIoWait(item) ?? item.slot.writerWait, true);
           if (item.diskParent && !slots.has(item.diskParent.address)) {
             refuse(item, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED');
             await releaseDecision();

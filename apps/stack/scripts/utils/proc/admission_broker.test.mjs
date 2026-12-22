@@ -7097,16 +7097,29 @@ test('only a warm source CLI READY claims the checkout beside a rotational write
   assert.equal(missed.admitted.reason, 'HSTACK_DISK_UNAVAILABLE');
   await missed.release();
   await publish();
-  const holder = await (await offer()).admit(async () => assert.equal((await lstat(idle)).ino, inode));
+  const aged = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1,
+    arrivedAt: Date.now() - headReservationDelayMs - 1 });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
+  let nextWriter;
+  const holder = await (await offer()).admit(async () => {
+    await writer.release();
+    assert.equal((await requestAdmissionSample(root)).activeCount, 2, 'the provisional reader leaves the writer turn free');
+    nextWriter = await aged.admit();
+    assert.equal((await lstat(idle)).ino, inode);
+  });
   assert.equal(holder.admitted.focusedSourceClaimed, true);
   assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
   const other = join(root, 'other');
   await mkdir(other, { mode: 0o700 });
-  const lost = await (await offer({ diskScratch: other })).admit(undefined, 'refused');
+  // The writer can finish while this provisional client binds its socket.
+  // That cannot turn a warm offer into a cold grant ahead of a queued writer.
+  const lost = await (await offer({ diskScratch: other })).admit(async () => {
+    await nextWriter.release();
+    assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  }, 'refused');
   assert.equal(lost.admitted.waitingFor, 'disk');
   await lost.release();
   assert.equal(fs.existsSync(focusedSourceDirectory(other)), false);
-  await writer.release();
   await broker.close();
   const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
     ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
@@ -7121,7 +7134,7 @@ test('only a warm source CLI READY claims the checkout beside a rotational write
   await (await acquire(root, 10, t, { noWait: true })).admit();
 });
 
-test('a source CLI client receives only the checkout claimed for its compatible install', linux, async t => {
+test('a source CLI client uses its own warm checkout without taking an aged writer’s next turn', linux, async t => {
   const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
     readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
   const scratch = join(root, 'claim');
@@ -7132,7 +7145,10 @@ test('a source CLI client receives only the checkout claimed for its compatible 
   await mkdir(join(install, 'node_modules'), { recursive: true });
   await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: identity, binPaths: [] }));
   const inode = (await lstat(idle)).ino;
-  const writer = await (await acquire(root, 10, t)).admit();
+  const writer = await (await acquire(root, 10, t, { focusedWorktree: true, resourceClass: 'focused-validation-ui' })).admit();
+  const aged = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1,
+    arrivedAt: Date.now() - headReservationDelayMs - 1 });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
   const env = { HOME: root, HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root,
     HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
   const options = { root, className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', floorKiB: 10,
@@ -7146,8 +7162,10 @@ test('a source CLI client receives only the checkout claimed for its compatible 
   await assert.rejects(run({}), { code: 'HSTACK_DISK_UNAVAILABLE' });
   await assert.rejects(run({ focusedSourceRepo: 'store', revisionInstall: { ...revisionInstall, nodeAbi: 'old' } }),
     { code: 'HSTACK_DISK_UNAVAILABLE' });
-  await run({ focusedSourceRepo: 'store' });
+  await run({ focusedSourceRepo: 'store', requiredFocusedSourceRepo: 'store' });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
   await writer.release();
+  await (await aged.admit()).release();
 });
 
 test('an exact validation yields its rotational write turn while retaining checkout space and compute', linux, async t => {
