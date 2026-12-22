@@ -5662,6 +5662,48 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally { cleanupWarning.mockRestore(); }
   });
 
+  it.each([
+    { boundary: 'admission', cleanupFails: true },
+    { boundary: 'process start', cleanupFails: false },
+    { boundary: 'process start', cleanupFails: true },
+  ])('keeps the original $boundary refusal (retirement fails: $cleanupFails)', async ({ boundary, cleanupFails }) => {
+    installPlainLaunchHomeBoundary();
+    const cleanupWarning = vi.spyOn(logger, 'warn');
+    const attachDirectory = resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
+    const input = params('alpha', async () => {
+      if (cleanupFails) {
+        const [attach] = await readdir(attachDirectory);
+        const file = join(attachDirectory, attach!);
+        // Replace the real attach file so the retirement owner's unlink fails.
+        await rm(file);
+        await mkdir(file);
+      }
+      if (boundary === 'admission') return false;
+      const bootstrapDirectory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
+      const [bootstrap] = await readdir(bootstrapDirectory);
+      storage.runnerBootstrapPath = join(bootstrapDirectory, bootstrap!);
+      // The OS spawn call is the boundary. The daemon still classifies the errno
+      // and the actual retirement owner attempts cleanup.
+      storage.runnerSpawn = () => {
+        throw Object.assign(new Error('OS spawn refused'), { code: 'ENFILE', errno: -23 });
+      };
+      return true;
+    });
+    try {
+      const result = await executeSpawnSessionRequest(input);
+      if (result.type !== 'error') throw new Error('Expected the daemon launch refusal');
+      expect(SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(result))).toMatchObject(
+        boundary === 'admission'
+          ? { errorCode: 'DAEMON_RPC_UNAVAILABLE', errorDetail: { kind: 'launch_error', code: 'session_handoff_launch_custody_unavailable' } }
+          : { errorCode: 'SPAWN_FAILED', errorDetail: { kind: 'spawn_failure', reason: 'too_many_open_files', errno: 'ENFILE' } },
+      );
+      expect(await readdir(attachDirectory)).toHaveLength(cleanupFails ? 1 : 0);
+      expect(cleanupWarning.mock.calls.some(
+        ([label]) => label === '[DAEMON RUN] Session attach cleanup failed during startup retirement',
+      )).toBe(cleanupFails);
+    } finally { cleanupWarning.mockRestore(); }
+  });
+
   it('carries the managed Provider preparation Action cause into the launch refusal', async () => {
     installPlainLaunchHomeBoundary();
     const refusal = createManagedProviderAuthorityError('retained_hard_revocation');

@@ -11,7 +11,6 @@ import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/se
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { isSessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
@@ -796,16 +795,12 @@ export async function executeSpawnSessionRequest(
                 const incompleteRetirement = await retireLaunchResources();
                 if (!incompleteRetirement) return result;
 
-                // The launch owner already reported the timeout and its cancellation outcome.
-                if (result.type === 'error' && result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT) {
-                    return result;
-                }
-                const detail = result.type === 'error' ? result.errorDetail : undefined;
-                if (detail?.kind === 'provider_error') return result;
-                if (isSessionCreationTerminalSpawnErrorDetail(detail)) return result;
-                if (detail?.kind === 'launch_error' && detail.failureCause?.phase === 'workspace') {
-                    return result;
-                }
+                // Retirement reports its own failure. Keep the launch refusal;
+                // a retirement proof requires cleanup to have succeeded.
+                if (result.type === 'error' && (
+                    result.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+                    || (result.errorDetail && result.errorDetail.kind !== 'launch_retired')
+                )) return result;
                 return {
                     type: 'error',
                     errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
