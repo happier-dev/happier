@@ -1178,11 +1178,14 @@ export function createVoiceConversationController(
     if (!attempt.terminalSettled) {
       deps.machine.ending({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
     }
-    await closeAttempt(attempt, { code: 'user_stop' });
-    if (current === attempt) current = null;
-    if (!attempt.terminalSettled && sequence === attempt.id) {
-      attempt.terminalSettled = true;
-      deps.machine.disconnected({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
+    try {
+      await closeAttempt(attempt, { code: 'user_stop' });
+    } finally {
+      if (current === attempt) current = null;
+      if (!attempt.terminalSettled && sequence === attempt.id) {
+        attempt.terminalSettled = true;
+        deps.machine.disconnected({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
+      }
     }
   };
 

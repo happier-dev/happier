@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { createDeferred as deferred, waitForTestEvent } from '@/dev/testkit';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolCallV1 } from '@happier-dev/protocol/voice/realtime/events';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import type { PartialOptions as ElevenLabsSdkStartOptions } from '@elevenlabs/client';
 
 import type {
@@ -9,7 +11,7 @@ import type {
   VoiceRealtimeTransportEvent,
 } from '@/voice/runtime/connection/VoiceRealtimeConnection';
 import { createSdkHandleConnection, createWebRtcConnection, VOICE_WEBRTC_LIMITS, type VoiceConnectionDriver } from '@/voice/runtime/connection/VoiceRealtimeConnection';
-import { installVoiceWebRtcBrowserBoundary, TestVoiceWebRtcPeer } from '@/dev/testkit/harness/voiceWebRtcHarness';
+import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext, TestVoiceWebRtcPeer } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -25,7 +27,7 @@ import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVo
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSnapshotRecoveryAction } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
-import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
+import { readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
 import { createOpenAiRealtimeProtocolAdapter, encodeOpenAiRealtimeClientEvent } from '../../../../../../packages/plugins/openai/src/ui/voice/protocol';
 import { OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS } from '../../../../../../packages/plugins/openai/src/ui/voice/connection';
@@ -268,6 +270,61 @@ function createMachineFixture() {
 }
 
 describe('VoiceConversationController', () => {
+  it('disconnects Hosted Voice and releases media when Home refuses Complete', async () => {
+    const complete = vi.fn(() => Response.json({ error: 'unknown_lease' }, { status: 404 }));
+    const environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest(path) {
+      if (path === '/v1/voice/token') {
+        return Response.json({ allowed: true, token: 'test-token', leaseId: 'test-lease', bindingNonce: 'test-binding',
+          expiresAtMs: Date.now() + 55_000, endpointUrl: 'wss://hosted.example.test/v1/realtime',
+          reservedSeconds: 55, purpose: 'conversation' });
+      }
+      if (path === '/v1/voice/session/complete') return complete();
+      if (path === '/v1/voice/session/release') return Response.json({ ok: true });
+    } });
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    XaiVoiceWebSocket.instances.length = 0;
+    let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    try {
+      const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+      await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+      composed = await environment.createRuntime(browser);
+      const starting = composed.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const socket = await Promise.race([
+        waitForTestEvent(XaiVoiceWebSocket.subscribe, () => XaiVoiceWebSocket.instances.at(-1),
+          candidate => candidate?.readyState === XaiVoiceWebSocket.OPEN),
+        starting.then(() => XaiVoiceWebSocket.instances.at(-1)),
+      ]);
+      if (!socket) throw new Error('Hosted Voice did not open its realtime transport');
+      const sessionAnnounced = new Promise<void>(resolve => {
+        const received = () => {
+          socket.removeEventListener('message', received);
+          resolve();
+        };
+        socket.addEventListener('message', received);
+        socket.emit('message', { data: JSON.stringify({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted' } }) });
+      });
+      await Promise.all([starting, sessionAnnounced]);
+      expect(composed.adapter.getSnapshot()).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected' });
+      expect(browser.captures).toHaveLength(1);
+
+      await expect(composed.adapter.stop({ sessionId: composed.controlSessionId })).rejects.toThrow('Voice session complete failed (404)');
+      expect(complete).toHaveBeenCalledOnce();
+      expect(browser.captures[0]?.track.readyState).toBe('ended');
+      await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket.readyState,
+        state => state === XaiVoiceWebSocket.CLOSED);
+      expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'disconnected' });
+      expect(composed.controller?.getOwnedAttemptId()).toBeNull();
+    } finally {
+      complete.mockImplementation(() => Response.json({ ok: true }));
+      await composed?.runtime.dispose();
+      composed?.hostLease.revoke();
+      await environment.dispose();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('settles an actual OpenAI auth-refresh refusal without reconnecting or reminting', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const browser = installVoiceWebRtcBrowserBoundary();
