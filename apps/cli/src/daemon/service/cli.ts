@@ -110,9 +110,9 @@ import { resolveDarwinServiceStartMode } from './darwinStartMode';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
 
-async function evaluateCurrentDaemonOwner(): Promise<DaemonOwnerEvaluation> {
+async function evaluateCurrentDaemonOwner(expectedReleaseRing?: PublicReleaseRingId): Promise<DaemonOwnerEvaluation> {
   const ownership = await import('@/daemon/ownership/evaluateCurrentDaemonOwner');
-  return ownership.evaluateCurrentDaemonOwner();
+  return ownership.evaluateCurrentDaemonOwner(expectedReleaseRing);
 }
 
 export { resolveDaemonServicePaths } from './paths';
@@ -679,6 +679,7 @@ type ServiceStartupObservation = Omit<Parameters<typeof readBackgroundServiceSta
 async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
   platform: SupportedPlatform;
   expectedServiceLabel: string;
+  expectedServiceRing: PublicReleaseRingId;
   timeoutMs: number;
   pollMs: number;
   stableMs: number;
@@ -711,7 +712,7 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
     isStillStarting: async () => Boolean(params.deadlineMs === undefined && params.platform === 'linux'
       && params.healthCommand
       && runCommandCaptureBestEffort(params.healthCommand).ok
-      && (await evaluateCurrentDaemonOwner()).kind === 'none'),
+      && (await evaluateCurrentDaemonOwner(params.expectedServiceRing)).kind === 'none'),
     isRunning: async () => {
       if (params.deadlineMs !== undefined) {
         if (Date.now() >= params.deadlineMs) return false;
@@ -726,7 +727,7 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
           return false;
         }
       }
-      const ownership = await evaluateCurrentDaemonOwner();
+      const ownership = await evaluateCurrentDaemonOwner(params.expectedServiceRing);
       if (ownership.kind === 'none') {
         const waitingForInitialAuth = await isExpectedDaemonServiceWaitingForInitialAuth({
           platform: params.platform,
@@ -829,6 +830,7 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
   platform: SupportedPlatform;
   commandPath: string;
   expectedServiceLabel: string;
+  expectedServiceRing: PublicReleaseRingId;
   deadlineMs?: number;
   startupObservation?: ServiceStartupObservation;
   expectedInstalledServiceContents?: string | null;
@@ -866,6 +868,7 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
   const expectedOwnerObserved = timeoutMs > 0 ? await waitForExpectedDaemonServiceOwnership({
     platform: params.platform,
     expectedServiceLabel: params.expectedServiceLabel,
+    expectedServiceRing: params.expectedServiceRing,
     timeoutMs,
     deadlineMs: params.deadlineMs,
     startupObservation: params.startupObservation,
@@ -888,6 +891,7 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
     const expectedOwnerObservedDuringGrace = await waitForExpectedDaemonServiceOwnership({
       platform: params.platform,
       expectedServiceLabel: params.expectedServiceLabel,
+      expectedServiceRing: params.expectedServiceRing,
       timeoutMs: activeGraceTimeoutMs,
       pollMs,
       stableMs,
@@ -1720,7 +1724,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       nodePath: installRuntimeTarget.nodePath,
       entryPath: installRuntimeTarget.entryPath,
     };
-    const ownership = await evaluateCurrentDaemonOwner();
+    const ownership = await evaluateCurrentDaemonOwner(installRuntime.channel);
     // RV3-C1: a default-following service whose selected Home has its own running pinned service
     // stands by (its daemon yields at startup), so that Home's lock owner is no conflict and its
     // daemon never becomes this service's; the lifecycle reports the stand-by instead.
@@ -1943,6 +1947,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             platform: installRuntime.platform,
             commandPath,
             expectedServiceLabel: paths.label,
+            expectedServiceRing: installRuntime.channel,
             expectedInstalledServiceContents: plan.files[0]?.content ?? null,
             installedServicePath: paths.installedPath,
             healthCommand: resolveDaemonServiceOwnershipHealthCommand({
@@ -2210,7 +2215,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       return;
     }
 
-    const ownership = await evaluateCurrentDaemonOwner();
+    const ownership = await evaluateCurrentDaemonOwner(runtime.channel);
     const stopOwnershipNote = action === 'stop'
       ? renderDaemonServiceStopOwnershipNote({
         ownership,
@@ -2429,6 +2434,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             platform: runtime.platform,
             commandPath,
             expectedServiceLabel: paths.label,
+            expectedServiceRing: runtime.channel,
             healthCommand: ownershipHealthCommand,
             windowsLaunchDiagnostics: runtime.platform === 'win32'
               ? {

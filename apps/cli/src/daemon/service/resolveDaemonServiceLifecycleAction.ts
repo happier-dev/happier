@@ -15,8 +15,8 @@ export function isRunningDaemonOwnedByService(params: Readonly<{
 }
 
 /**
- * This service's own daemon is running but is not compatible with the invoking CLI (it runs an
- * older/other version or channel). Starting an already-active unit is a no-op on systemd, so the
+ * This service's own daemon is running on a different CLI version or release ring than expected.
+ * Starting an already-active unit is a no-op on systemd, so the
  * caller must replace it rather than wait for an ownership change that never happens.
  */
 export function isRunningServiceDaemonStale(params: Readonly<{
