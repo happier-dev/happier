@@ -3291,7 +3291,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
     const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
         <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
         <UsageOutcomesWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_outcomes" testID="outcomes" />
       </UsageWidgetBatchProvider>
@@ -3318,7 +3318,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
     const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
         <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
       </UsageWidgetBatchProvider>
     </InjectedAuthProvider>);
@@ -3331,7 +3331,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
     const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
         <WidgetPresentationProvider value={{ size: 'large',
           footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
           <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />

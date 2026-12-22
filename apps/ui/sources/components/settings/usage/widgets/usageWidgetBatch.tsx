@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { UsageWidgetBodyBatchContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
+import { UsageWidgetBodyBatchContext, UsageWidgetPageHeaderContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { isUsageCoachGlance } from './usageWidgetFirstRead';
 export { isUsageCoachGlance, useUsageWidgetPageHasCoverageDetail };
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -135,9 +135,11 @@ const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
 export function UsageWidgetBatchBoundary(props: Readonly<{ children: React.ReactNode }>) {
   return <UsageWidgetBatchContext.Provider value={null}>
     <UsageWidgetBodyBatchContext.Provider value={null}>
-      <UsageWidgetBodyResourceContext.Provider value={null}>
-        <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
-      </UsageWidgetBodyResourceContext.Provider>
+      <UsageWidgetPageHeaderContext.Provider value={false}>
+        <UsageWidgetBodyResourceContext.Provider value={null}>
+          <UsageWidgetQueryDemandHostContext.Provider value={null}>{props.children}</UsageWidgetQueryDemandHostContext.Provider>
+        </UsageWidgetBodyResourceContext.Provider>
+      </UsageWidgetPageHeaderContext.Provider>
     </UsageWidgetBodyBatchContext.Provider>
   </UsageWidgetBatchContext.Provider>;
 }
@@ -182,6 +184,8 @@ export function UsageWidgetBatchProvider(
     queryWidgetIds?: readonly string[];
     /** A dependency-only frame can leave the grid while its admitted query remains a source of evidence. */
     retainedWidgetIds?: ReadonlySet<string>;
+    /** The Usage page: its header says the period's page-wide facts once, so its bodies don't repeat them. */
+    page?: boolean;
     children: React.ReactNode;
   }>,
 ) {
@@ -291,15 +295,17 @@ export function UsageWidgetBatchProvider(
   return (
     <UsageWidgetBatchContext.Provider value={value}>
       <UsageWidgetBodyBatchContext.Provider value={bodyBatch}>
-        <WidgetFrameDemandContext.Provider value={demand}>
-          <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
-            <UsageWidgetBodyPresentationReadyContext.Provider value={presentationReady}>
-              <UsageWidgetBodyResourceContext.Provider value={bodyResource}>
-                {props.children}
-              </UsageWidgetBodyResourceContext.Provider>
-            </UsageWidgetBodyPresentationReadyContext.Provider>
-          </UsageWidgetQueryDemandHostContext.Provider>
-        </WidgetFrameDemandContext.Provider>
+        <UsageWidgetPageHeaderContext.Provider value={props.page === true}>
+          <WidgetFrameDemandContext.Provider value={demand}>
+            <UsageWidgetQueryDemandHostContext.Provider value={UsageWidgetPageDemandHost}>
+              <UsageWidgetBodyPresentationReadyContext.Provider value={presentationReady}>
+                <UsageWidgetBodyResourceContext.Provider value={bodyResource}>
+                  {props.children}
+                </UsageWidgetBodyResourceContext.Provider>
+              </UsageWidgetBodyPresentationReadyContext.Provider>
+            </UsageWidgetQueryDemandHostContext.Provider>
+          </WidgetFrameDemandContext.Provider>
+        </UsageWidgetPageHeaderContext.Provider>
       </UsageWidgetBodyBatchContext.Provider>
     </UsageWidgetBatchContext.Provider>
   );
@@ -819,7 +825,7 @@ export function readUsagePageNothingRecorded(slices: readonly UsageQueryResultSl
 
 /** On the Usage page only: elsewhere (Home, a Project) a body keeps saying its own empty state. */
 export function useUsageWidgetPageNothingRecorded(): boolean {
-    const batch = React.useContext(UsageWidgetBatchContext);
+    const page = React.useContext(UsageWidgetPageHeaderContext);
     const nothing = useUsageWidgetBatchSelection(readUsagePageNothingRecorded, Object.is);
-    return batch !== null && nothing;
+    return page && nothing;
 }

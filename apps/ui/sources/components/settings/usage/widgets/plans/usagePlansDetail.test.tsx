@@ -1682,7 +1682,7 @@ it.each([
   );
   for (const onUsagePage of [false, true]) {
     const screen = await renderPlanAccessibility(onUsagePage
-      ? <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>{widgets}</UsageWidgetBatchProvider>
+      ? <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>{widgets}</UsageWidgetBatchProvider>
       : widgets);
     expect(screen.findHostByTestId('proj.window.work.weekly') !== null).toBe(observed);
     expect(screen.findHostByTestId('fit.plan.work') !== null).toBe(observed);
@@ -2475,7 +2475,7 @@ it('on the Usage page, Limits keeps the ownership refusal as a failure line with
   const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const body = { model, slice, query, serverId: mountedHome!.homes.mounted!.id };
-  const screen = await renderScreen(wrap(<UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+  const screen = await renderScreen(wrap(<UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
     <UsageCapacityWidget {...body} id="usage_capacity" testID="cap" />
     <UsageProjectionsWidget {...body} id="usage_projections" testID="proj" />
     <UsagePlanFitWidget {...body} id="usage_plan_fit" testID="fit" />
@@ -2501,7 +2501,7 @@ it('on the Usage page, Limits keeps the ownership refusal as a failure line with
         weather: [], modelHeadroom: [], pricePerReset: [] }],
     } satisfies NonNullable<typeof slice.planInsights>,
   };
-  await screen.update(wrap(<UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+  await screen.update(wrap(<UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
     <UsagePlanFitWidget {...body} slice={caveat} id="usage_plan_fit" testID="fit" />
   </UsageWidgetBatchProvider>));
   expect(screen.getTextContent()).toContain(t('usage.board.plans.attributionNote'));
@@ -2520,7 +2520,7 @@ it('uses the no-upcoming-resets line when the last reading has no reset and its 
     queries: [query], nowMs: now, quota: { status: 'partial', value: [read],
       sources: [{ source: `quota:${createCanonicalJsonSigningInput(read.source)}`, status: 'error' }] },
   }, bundledUsageModelPriceCatalog).results[0]!;
-  const screen = await renderScreen(wrap(<UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+  const screen = await renderScreen(wrap(<UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
     <UsageResetPlannerWidget {...props} slice={slice} id="usage_resets" testID="resets" />
   </UsageWidgetBatchProvider>));
   expect(screen.findByTestId('resets.noResets')).toBeTruthy();

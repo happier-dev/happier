@@ -8,9 +8,14 @@ import type { UsageWidgetBodyBatch } from './usageWidgetBatch';
 export const UsageWidgetBodyBatchContext =
   React.createContext<UsageWidgetBodyBatch | null>(null);
 
+/**
+ * Whether the batch is the Usage page's, whose header says the period's page-wide facts once (coverage, nothing
+ * recorded). Home and a public profile batch their reads too; there each body says its own.
+ */
+export const UsageWidgetPageHeaderContext = React.createContext(false);
+
 export function useUsageWidgetPageHasCoverageDetail(): boolean {
-  const batch = React.useContext(UsageWidgetBodyBatchContext);
   // Coverage belongs to the page from its first frame, including the time
   // before its inventory responds. Loading does not transfer it to a body.
-  return batch !== null;
+  return React.useContext(UsageWidgetPageHeaderContext);
 }

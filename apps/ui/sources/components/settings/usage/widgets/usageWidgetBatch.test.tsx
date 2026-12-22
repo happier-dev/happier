@@ -59,6 +59,7 @@ import type { ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/pr
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { t } from '@/text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 
 // Real Socket.IO serialization with the canonical cold external transport.
@@ -1964,13 +1965,43 @@ describe('Usage page batch', () => {
     const seen: boolean[] = [];
     function CoverageProbe() { seen.push(useUsageWidgetPageHasCoverageDetail()); return null; }
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={clauses}><CoverageProbe /></UsageWidgetBatchProvider>
+      <UsageWidgetBatchProvider clauses={clauses} page><CoverageProbe /></UsageWidgetBatchProvider>
     </InjectedAuthProvider>);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(Boolean)).toBe(true);
     await screen.update(<CoverageProbe />);
     expect(seen.at(-1)).toBe(false);
+    // Home and a public profile batch their reads too, but no page header says coverage there: the body does.
+    await screen.update(<InjectedAuthProvider credentials={null}>
+      <UsageWidgetBatchProvider clauses={clauses}><CoverageProbe /></UsageWidgetBatchProvider>
+    </InjectedAuthProvider>);
+    expect(seen.at(-1)).toBe(false);
   });
+  it.each([false, true])(
+    'says an empty period in the Daily body itself off the Usage page and quietly on it (page: %s)', async (page) => {
+      const nothing: UsageAnalyticsQueryResponse = { ...accounting,
+        totals: { ...accounting.totals, eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },
+        activity: { calendarDays: [], weekdayHourBuckets: [] } };
+      home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: `https://usage-empty-${page}.test`, accountId: 'account-a' }],
+        route: request => request.path === '/v2/usage/query' ? Response.json(nothing) : undefined });
+      publishAppliedActiveServerSnapshot({ serverId: home.homes.a!.id, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
+      storage.setState({ profileScope: { serverId: home.homes.a!.id, accountId: 'account-a' }, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
+      const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><CoreCollectionScope>
+        <UsageWidgetBatchProvider clauses={clauses} page={page}>
+          <UsageWidgetBody id="usage_daily" input={{ ...scope, period: { startMs: 0, endMs: 172_800_000 } }} serverId={home.homes.a!.id} testID="usage_daily" />
+        </UsageWidgetBatchProvider></CoreCollectionScope></InjectedAuthProvider>);
+      try {
+        const states = () => screen.findAllByType(SurfaceStateCard).map(card => String(card.props.testID));
+        // Settled: the body says something other than that it is still reading.
+        await expect.poll(() => states().some(id => id.startsWith('usage_daily.') && !id.endsWith('.loading'))).toBe(true);
+        // On the Usage page the header says "nothing recorded" once; elsewhere (Home) the body says its own empty state.
+        if (page) expect(states()).toContain('usage_daily.nothingYet');
+        else expect(states()).not.toContain('usage_daily.nothingYet');
+      } finally { await screen.unmount(); }
+    });
   it.each(['usage_daily', 'usage_outcomes', 'usage_footprint', 'usage_source_coverage', 'usage_unpriced'] as const)('admits private evidence through the real %s body only when its projection consumes it', async narrowId => {
     home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-widget-demand.test', accountId: 'account-a' }],
       route: request => {

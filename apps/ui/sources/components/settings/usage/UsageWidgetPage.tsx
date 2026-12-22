@@ -269,7 +269,7 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   const { visitMetric } = props.page;
   const clauses = React.useMemo(() => visitMetric === undefined ? queryOverrides : { ...queryOverrides, metric: visitMetric },
     [queryOverrides, visitMetric]);
-  return <UsageWidgetBatchProvider authority={props.qualifiedAuthority} enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
+  return <UsageWidgetBatchProvider page authority={props.qualifiedAuthority} enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
     queryWidgetIds={queryWidgetIds} retainedWidgetIds={omissions?.retained}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
     <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}

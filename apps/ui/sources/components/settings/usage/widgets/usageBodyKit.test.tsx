@@ -274,7 +274,7 @@ describe('shared Usage identity and dependent coverage', () => {
         await own.unmount();
         // The Usage page says the failed read once in its header; its bodies only say they were not read.
         const page = await renderScreen(<InjectedAuthProvider credentials={null}>
-            <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)}>{bodies}</UsageWidgetBatchProvider>
+            <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)}>{bodies}</UsageWidgetBatchProvider>
         </InjectedAuthProvider>);
         const text = page.getTextContent();
         expect.soft(text).not.toContain(t('usage.board.howYouWork.rhythmEmptyTitle'));
@@ -292,7 +292,7 @@ describe('shared Usage identity and dependent coverage', () => {
         const model: UsageWidgetBodyModel = { requestedQuery: null, shownQuery: null, slice: refused, pending: false, error: null,
             freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
         const page = await renderScreen(<InjectedAuthProvider credentials={null}>
-            <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)}>
+            <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)}>
                 <UsageDailyWidget query={query} slice={refused} model={model} serverId="home" id="usage_daily" testID="hourly" />
                 <UsagePeriodSummaryWidget query={query} slice={refused} model={model} serverId="home" id="usage_period_summary" testID="summary" />
             </UsageWidgetBatchProvider>

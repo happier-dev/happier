@@ -301,7 +301,7 @@ describe('Daily period chart', () => {
     const home = await minHeightOf(<UsageBodyReading testID="daily.loading" shape={shape} />);
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const page = <InjectedAuthProvider credentials={null}>
-      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
+      <UsageWidgetBatchProvider page clauses={readUsageWidgetQueryOverrides(query)} enabled={false}>
         <UsageBodyReading testID="daily.loading" shape={shape} />
       </UsageWidgetBatchProvider>
     </InjectedAuthProvider>;
