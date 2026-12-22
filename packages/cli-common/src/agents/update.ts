@@ -98,8 +98,8 @@ export function resolveAgentCliNpmPackageName(runtimeSpec: AgentCliRuntimeDescri
 }
 
 /**
- * Where "latest" comes from: a proven external package, otherwise the declared managed source
- * or vendor npm package. `null` means the manifest declares no verified latest source.
+ * Where "latest" comes from: a proven external package, otherwise the declared managed source,
+ * vendor npm package, vendor release endpoint or vendor GitHub releases.
  */
 export function resolveAgentCliLatestVersionSource(
   runtimeSpec: AgentCliRuntimeDescriptor,
@@ -118,7 +118,7 @@ export function resolveAgentCliLatestVersionSource(
   const packageName = resolveAgentCliNpmPackageName(runtimeSpec);
   if (packageName) return { kind: 'npm', packageName };
   if (runtimeSpec.stableVersionEndpoint) return { kind: 'vendor_endpoint', ...runtimeSpec.stableVersionEndpoint };
-  return null;
+  return runtimeSpec.githubReleaseRepo ? { kind: 'github_release', githubRepo: runtimeSpec.githubReleaseRepo } : null;
 }
 
 /**

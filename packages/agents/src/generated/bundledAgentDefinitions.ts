@@ -73,6 +73,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     },
     "install": {
       "docsUrl": "https://antigravity.google/docs/cli-install",
+      "githubReleaseRepo": "google-antigravity/antigravity-cli",
       "guideUrl": "https://antigravity.google/docs/cli-install",
       "managed": null,
       "manual": {

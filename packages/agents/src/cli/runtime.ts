@@ -97,6 +97,8 @@ export type AgentCliRuntimeSpec = Readonly<{
   docsUrl?: string | null;
   /** The vendor's npm package when it is not already the managed package (manifest `cli.install.npmPackageName`). */
   npmPackageName?: string | null;
+  /** The vendor's GitHub release repository (manifest `cli.install.githubReleaseRepo`). */
+  githubReleaseRepo?: string | null;
   stableVersionEndpoint?: Readonly<NonNullable<PluginAgentCliInstallMetadata['stableVersionEndpoint']>>;
   nativeUpdate?: AgentCliNativeUpdateSpec | null;
 }>;
@@ -135,6 +137,7 @@ export function projectAgentCliRuntimeSpec(
     ...(install.guideUrl !== undefined ? { installGuideUrl: install.guideUrl } : {}),
     ...(install.docsUrl !== undefined ? { docsUrl: install.docsUrl } : {}),
     ...(install.npmPackageName !== undefined ? { npmPackageName: install.npmPackageName } : {}),
+    ...(install.githubReleaseRepo !== undefined ? { githubReleaseRepo: install.githubReleaseRepo } : {}),
     ...(install.stableVersionEndpoint !== undefined ? { stableVersionEndpoint: install.stableVersionEndpoint } : {}),
     ...(install.nativeUpdate !== undefined ? { nativeUpdate: install.nativeUpdate } : {}),
   });

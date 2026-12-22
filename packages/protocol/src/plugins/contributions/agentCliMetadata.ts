@@ -123,6 +123,11 @@ export const PluginAgentCliInstallMetadataSchema = lazyZodSchema(() => z.strictO
    * managed package. It attributes an npm/pnpm/bun install and names the latest-version source.
    */
   npmPackageName: z.optional(z.nullable(NonEmptyStringSchema)),
+  /**
+   * The vendor's GitHub repository (`owner/name`) whose latest release tag is the CLI version,
+   * when neither the managed install nor an npm package names the latest-version source.
+   */
+  githubReleaseRepo: z.optional(z.nullable(z.string().check(z.regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u)))),
   /** Plain vendor release version, or a single version captured from the vendor's installer. */
   stableVersionEndpoint: z.optional(z.strictObject({
     url: z.url(),
