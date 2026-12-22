@@ -187,9 +187,9 @@ fn suspend_overlay_state(state: &DesktopPetOverlayState) {
         guard.element_metrics = None;
         guard.active_pointer_id = None;
         guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
+        #[cfg(target_os = "macos")]
+        state.2.set_enabled(false);
     }
-    #[cfg(target_os = "macos")]
-    state.2.set_enabled(false);
 }
 
 fn resume_overlay_state(state: &DesktopPetOverlayState) {
@@ -209,14 +209,14 @@ fn commit_applied_overlay_or_cleanup<R: Runtime>(
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
         if guard.suspended {
+            #[cfg(target_os = "macos")]
+            state.2.set_enabled(false);
             None
         } else {
             Some(apply_runtime_overlay_payload_result(app, &mut guard, applied))
         }
     };
     if window_state.is_none() {
-        #[cfg(target_os = "macos")]
-        state.2.set_enabled(false);
         if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
             let _ = window.destroy();
         }
@@ -230,8 +230,18 @@ fn configure_pet_overlay_native_mouse_polling<R: Runtime + 'static>(
     state: &DesktopPetOverlayState,
     enabled: bool,
 ) {
-    state.2.set_enabled(enabled);
-    if enabled {
+    let effective = match state.0.lock() {
+        Ok(guard) => {
+            let effective = !guard.suspended && enabled;
+            state.2.set_enabled(effective);
+            effective
+        }
+        Err(_) => {
+            state.2.set_enabled(false);
+            false
+        }
+    };
+    if effective {
         start_pet_overlay_native_mouse_poll_loop(app, state.clone());
     }
 }
@@ -691,16 +701,7 @@ pub async fn desktop_pet_overlay_set_input_locked<R: Runtime>(
         let _ =
             window.set_ignore_cursor_events(resolve_pet_overlay_ignore_cursor_events(input.locked));
     }
-    let suspended = state
-        .0
-        .lock()
-        .map(|guard| guard.suspended)
-        .unwrap_or(true);
-    configure_pet_overlay_native_mouse_polling(
-        app,
-        state.inner(),
-        !suspended && native_mouse_polling_enabled,
-    );
+    configure_pet_overlay_native_mouse_polling(app, state.inner(), native_mouse_polling_enabled);
     Ok(())
 }
 
