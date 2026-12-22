@@ -1,4 +1,6 @@
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
@@ -1824,6 +1826,26 @@ export function createAccountServerActionDeps(input: Readonly<{
     homeDomainAction: async ({ actionId, input: actionInput, preparedRequest, context: actionContext, signal, archiveSession }) => {
       const mismatch = await accountServerTargetMismatch(actionContext);
       if (mismatch) return mismatch;
+      if (isCommunityIndexPublisherActionIdV1(actionId)) {
+        const connected = splitCommunityIndexPublisherRequestV1(actionInput);
+        if (connected) {
+          if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+            return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+          }
+          const { executeCliConnectedCommunityIndexPublisher } = await import('@/api/communityIndexPublisher');
+          const result = await executeCliConnectedCommunityIndexPublisher({
+            destination: connected.destination, request: bindHomeDomainActionHttpRequestV1(actionId, connected.payload),
+            happyHomeDir: configuration.happyHomeDir,
+            requesterAccountId: actionContext.externalActionExecutionAuthorization?.binding.accountId
+              ?? actionContext.externalActionCredential?.accountId ?? actionContext.runtimeAccountId,
+            home: { endpoint: serverHttpBaseUrl, ...(serverIdentityId ? { serverIdentityId } : {}), token: input.token },
+            ...(signal ? { signal } : {}),
+          });
+          if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
+          return settleAccountServerActionHttpOutput({ data: result,
+            outputSchema: homeDomainActionOutputSchemaV1(actionId), sideEffectClass: getActionSpec(actionId).sideEffectClass });
+        }
+      }
       let certificateGateway: string | null = null;
       if (actionId === 'home.mtls.test') {
         const unavailable = { status: 'unavailable', reason: 'connection_required' };

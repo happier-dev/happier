@@ -105,6 +105,16 @@ export type CommunityIndexOperatorActionIdV1 = Extract<
   (typeof COMMUNITY_INDEX_ACTION_IDS_V1)[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1],
   `operator.community_index.${string}`
 >;
+
+export const COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1 = [
+  COMMUNITY_INDEX_ACTION_IDS_V1.publish, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion,
+  COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw,
+  COMMUNITY_INDEX_ACTION_IDS_V1.appeal,
+] as const;
+const communityIndexPublisherActionIds: ReadonlySet<string> = new Set(COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1);
+export function isCommunityIndexPublisherActionIdV1(actionId: string): actionId is typeof COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1[number] {
+  return communityIndexPublisherActionIds.has(actionId);
+}
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
 export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
 export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;

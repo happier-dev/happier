@@ -1,6 +1,6 @@
-import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { bindHomeDomainActionHttpRequestV1, type CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import type { HomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMMUNITY_INDEX_ACTION_IDS_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ArtifactQuotaExceededV1Schema,
@@ -30,12 +30,14 @@ import { z } from 'zod/mini';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureAccountDirectoryCredentialCustody } from '@/auth/storage/tokenStorage';
-import { createAccountDirectoryClient } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { AccountDirectoryRequestError, createAccountDirectoryClient, readHomeDirectoryLinkSubject } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { AccountDirectoryErrorCodeV1Schema, readMatchingDirectoryRequesterSubjectV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { parseToken } from '@/utils/auth/parseToken';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure, type HomeDomainActionExecutor } from '@/sync/api/home/homeDomainActions';
 import { classifyHomeDomainHttpFailure, type HomeDomainResult } from '@/sync/api/home/homeServerActionTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { captureActionAccountTransport, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -196,9 +198,8 @@ async function executeCommunityIndexAction<T>(
   input: unknown,
   schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
-  homeDomainAction?: HomeDomainActionExecutor,
 ): Promise<CommunityIndexPublisherResult<T>> {
-  const result = await scopedHomeActionExecutor(scope, homeDomainAction ? { homeDomainAction } : undefined).confirmed(actionId, input, {
+  const result = await scopedHomeActionExecutor(scope).confirmed(actionId, input, {
     surface: 'ui', authority: 'present_user', ...(signal ? { signal } : {}),
   });
   if (result.ok) {
@@ -210,9 +211,9 @@ async function executeCommunityIndexAction<T>(
 }
 
 function bindAccountServiceCommunityIndex(
-  target: Extract<StorePublishDestination, { kind: 'account_service' }>,
+  target: Pick<CommunityIndexPublisherDestinationV1, 'endpoint' | 'serverIdentityId'>,
+  custody = captureAccountDirectoryCredentialCustody(target),
 ): (request: HomeDomainHttpRequestV1, signal?: AbortSignal) => Promise<HomeDomainResult<unknown, string>> {
-  const custody = captureAccountDirectoryCredentialCustody(target);
   const directory = createAccountDirectoryClient(target, undefined, custody);
   const fetchAtEndpoint = createServerFetchAtEndpoint({
     endpointUrl: target.endpoint,
@@ -244,6 +245,9 @@ function bindAccountServiceCommunityIndex(
       }
       return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
     } catch (error) {
+      if (error instanceof AccountDirectoryRequestError) {
+        return classifyHomeDomainHttpFailure(error.status, { error: error.code }, AccountDirectoryErrorCodeV1Schema);
+      }
       const disposition = classifyHttpMutationRequestFailure({ error, issued, ...(signal ? { signal } : {}) });
       if (disposition === 'cancelled') return { ok: false, failure: { kind: 'unknown', code: 'cancelled', retryable: false } };
       if (request.method !== 'GET' && disposition === 'outcome_unknown') {
@@ -254,21 +258,60 @@ function bindAccountServiceCommunityIndex(
   };
 }
 
-function executePublisherMutation<T>(
+async function readPublisherSubject(custody: ReturnType<typeof captureAccountDirectoryCredentialCustody>): Promise<string | null> {
+  const credentials = await custody.read();
+  if (!credentials) return null;
+  try { return parseToken(credentials.token); } catch { return null; }
+}
+
+/** Deliver a reviewed connected-Index Action with the requester's own linked Directory identity. */
+export async function executeConnectedCommunityIndexPublisherAction(
+  account: LazyActionAccountContext,
+  target: CommunityIndexPublisherDestinationV1,
+  { actionId, input, signal }: Parameters<HomeDomainActionExecutor>[0],
+) {
+  if (!isCommunityIndexPublisherActionIdV1(actionId)) throw new TypeError('Expected a Community Index publisher Action');
+  const custody = captureAccountDirectoryCredentialCustody(target);
+  const custodySubjectId = await readPublisherSubject(custody);
+  if (custodySubjectId !== target.accountId) {
+    return { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+  }
+  try {
+    const linked = await readMatchingDirectoryRequesterSubjectV1({
+      requesterAccountId: account.accountId,
+      custodySubjectId,
+      sameService: account.serverIdentityId === target.serverIdentityId,
+      readLinkedSubject: () => readHomeDirectoryLinkSubject(account.request, target.serverIdentityId, signal),
+    });
+    if (!linked) {
+      return { ok: false as const, errorCode: 'directory_identity_not_linked', error: 'directory_identity_not_linked' };
+    }
+  } catch (error) {
+    if (!(error instanceof AccountDirectoryRequestError)) throw error;
+    const code = error.code ?? 'home_request_failed';
+    return { ok: false as const, errorCode: code, error: code, details: { httpStatus: error.status } };
+  }
+  account.assertCurrent();
+  const request = bindAccountServiceCommunityIndex(target, custody);
+  const result = await request(bindHomeDomainActionHttpRequestV1(actionId, input), signal);
+  return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
+}
+
+async function executePublisherMutation<T>(
   destination: StorePublishDestination,
   actionId: CommunityIndexActionId,
-  input: unknown,
+  input: Readonly<Record<string, unknown>>,
   schema: z.ZodMiniType<T>,
   signal?: AbortSignal,
 ): Promise<CommunityIndexPublisherResult<T>> {
-  if (destination.kind === 'home') {
-    return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal);
+  if (destination.kind === 'home') return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal);
+  const { kind, endpoint, serverIdentityId } = destination;
+  const custody = captureAccountDirectoryCredentialCustody({ endpoint, serverIdentityId });
+  const accountId = await readPublisherSubject(custody);
+  if (!accountId) {
+    return { ok: false, code: 'action', failure: { ok: false, errorCode: 'account_service_sign_in_required', error: 'account_service_sign_in_required' } };
   }
-  const request = bindAccountServiceCommunityIndex(destination);
-  return executeCommunityIndexAction(destination.scope, actionId, input, schema, signal, async ({ actionId, input, signal }) => {
-    const result = await request(bindHomeDomainActionHttpRequestV1(actionId, input), signal);
-    return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
-  });
+  return executeCommunityIndexAction(destination.scope, actionId, { ...input, destination: { kind, endpoint, serverIdentityId, accountId } }, schema, signal);
 }
 
 export function publishCommunityListingToDestination(

@@ -195,6 +195,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/codeIntelligenceActionFamily': () => import('../../actions/codeIntelligenceActionFamily.js'),
     '@happier-dev/protocol/actions/codeIntelligenceActionIdsV1': () => import('../../actions/codeIntelligenceActionIdsV1.js'),
     '@happier-dev/protocol/actions/commandPaletteActionSpecs': () => import('../../actions/commandPaletteActionSpecs.js'),
+    '@happier-dev/protocol/actions/communityIndexPublisher': () => import('../../actions/communityIndexPublisher.js'),
     '@happier-dev/protocol/actions/composerIngressAction': () => import('../../actions/composerIngressAction.js'),
     '@happier-dev/protocol/actions/contextualDefaults': () => import('../../actions/contextualDefaults.js'),
     '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1': () => import('../../actions/contributedActionMachineAdmissionV1.js'),

@@ -27,6 +27,17 @@ import {
   CommunityIndexRepublishInputV1Schema,
 } from '../../registries/communityIndexV1.js';
 
+import type { PreNormalizedActionSpec } from '../actionSpecs.js';
+import type { ActionSurfaces } from '../metadata.js';
+import {
+  CommunityIndexAppealActionInputV1Schema,
+  CommunityIndexMetadataActionInputV1Schema,
+  CommunityIndexPublishActionInputV1Schema,
+  CommunityIndexRepublishActionInputV1Schema,
+  CommunityIndexWithdrawActionInputV1Schema,
+  splitCommunityIndexPublisherRequestV1,
+} from '../communityIndexPublisher.js';
+
 const root = COMMUNITY_INDEX_HTTP_PATH_V1;
 const listing = `${root}/listings/:slug`;
 const operator = `${root}/operator`;
@@ -53,34 +64,42 @@ const presentUserReport = {
   outputSchema: CommunityIndexReportReceiptV1Schema,
 } as const;
 
+function publisherActionRow<T extends PreNormalizedActionSpec>(row: T, inputSchema: z.ZodMiniType) {
+  return { ...row, inputSchema, serverTransport: { ...row.serverTransport!, inputSchema: row.inputSchema },
+    executionPlacements: ['account', 'machine'] as const,
+    executionPlacementForInput: (input: unknown, _caller: unknown, surface: keyof ActionSurfaces) =>
+      splitCommunityIndexPublisherRequestV1(input) && surface !== 'ui' && surface !== 'cli' ? 'machine' as const : 'account' as const,
+  };
+}
+
 export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
-  { ...homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
     description: 'Publish the reviewed plaintext payload and public byline to the selected Community Index.',
     inputHints: { description: 'Publish the reviewed content and public byline to the selected Community Index. The public copy is not encrypted.', fields: [], },
     cliPath: ['store', 'publish'], path: `${root}/listings`,
-    inputSchema: CommunityIndexPublishInputV1Schema, outputSchema: CommunityIndexPublishReceiptV1Schema }),
+    inputSchema: CommunityIndexPublishInputV1Schema, outputSchema: CommunityIndexPublishReceiptV1Schema }), CommunityIndexPublishActionInputV1Schema),
     bindings: { mcpToolName: 'store_publish' } },
-  { ...homeDomainActionRow({ ...publication, id: ids.publishVersion, title: 'Publish Store listing version',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.publishVersion, title: 'Publish Store listing version',
     description: 'Publish new reviewed plaintext for an existing Community listing.',
     inputHints: { description: 'Publish the reviewed new version of a Community listing in plaintext.', fields: [], },
     cliPath: ['store', 'listing', 'publish-version'], path: `${listing}/versions`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRepublishInputV1Schema.shape,
-    })), outputSchema: CommunityIndexPublishReceiptV1Schema }),
+    })), outputSchema: CommunityIndexPublishReceiptV1Schema }), CommunityIndexRepublishActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_publish_version' } },
-  { ...homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.updateMetadata, title: 'Edit Store listing',
     description: 'Update the public metadata of an existing listing.',
     inputHints: { description: 'Update the public metadata of an existing listing.', fields: [], },
     cliPath: ['store', 'listing', 'update-metadata'], path: listing, method: 'PATCH',
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexMetadataPatchV1Schema.shape,
     }).check(z.refine(({ slug: _slug, ...patch }) => CommunityIndexMetadataPatchV1Schema.safeParse(patch).success))),
-    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }),
+    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }), CommunityIndexMetadataActionInputV1Schema),
     bindings: { mcpToolName: 'store_listing_update_metadata' } },
-  { ...homeDomainActionRow({ ...publication, id: ids.withdraw, title: 'Withdraw Store listing',
+  { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.withdraw, title: 'Withdraw Store listing',
     description: 'Withdraw an existing Community listing from discovery.', inputHints: { description: 'Withdraw an existing Community listing from discovery.', fields: [], }, cliPath: ['store', 'withdraw'],
     path: `${listing}/withdraw`, method: 'DELETE', inputSchema: CommunityIndexSlugParamsV1Schema,
-    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }),
+    outputSchema: CommunityIndexListingUpdateReceiptV1Schema }), CommunityIndexWithdrawActionInputV1Schema),
     bindings: { mcpToolName: 'store_withdraw' } },
   homeDomainActionRow({ ...adoption, id: ids.use, title: 'Record Store use',
     description: 'Record adoption of a Community listing after the copy succeeds.', inputHints: { description: 'Record adoption of a Community listing after the copy succeeds.', fields: [], }, cliPath: ['store', 'use'],
@@ -106,13 +125,13 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexPresentUserReportInputV1Schema.shape,
     })) }), requiredAuthority: 'present_user' as const },
-  homeDomainActionRow({ ...presentUserReport, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
+  publisherActionRow(homeDomainActionRow({ ...presentUserReport, id: ids.appeal, mcp: true, title: 'Appeal Store listing restriction',
     description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.',
     inputHints: { description: 'Send the publisher’s appeal or counter-notice to the Community Index operator.', fields: [], },
     cliPath: ['store', 'listing', 'appeal'], path: `${listing}/appeal`,
     inputSchema: lazyZodSchema(() => z.strictObject({
       ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexReportDetailsInputV1Schema.shape,
-    })) }),
+    })) }), CommunityIndexAppealActionInputV1Schema),
   homeDomainActionRow({ id: ids.reports, title: 'List Community Index reports',
     description: 'Read open Community Index reports as a Home operator.', inputHints: { description: 'Read open Community Index reports as a Home operator.', fields: [], }, cliPath: ['operator', 'community-index', 'reports', 'list'],
     approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'read', agent: false, mcp: true,

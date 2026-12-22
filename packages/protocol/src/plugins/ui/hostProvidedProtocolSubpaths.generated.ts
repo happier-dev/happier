@@ -193,6 +193,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/codeIntelligenceActionFamily',
     '@happier-dev/protocol/actions/codeIntelligenceActionIdsV1',
     '@happier-dev/protocol/actions/commandPaletteActionSpecs',
+    '@happier-dev/protocol/actions/communityIndexPublisher',
     '@happier-dev/protocol/actions/composerIngressAction',
     '@happier-dev/protocol/actions/contextualDefaults',
     '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1',

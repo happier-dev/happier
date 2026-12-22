@@ -1,3 +1,5 @@
+import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
@@ -6862,6 +6864,13 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     homeDomainAction: async (args) => {
       account.assertCurrent();
       if (isSessionOrganizationResourceAction(args.actionId)) return await organizationResourceAction(args);
+      if (isCommunityIndexPublisherActionIdV1(args.actionId)) {
+        const connected = splitCommunityIndexPublisherRequestV1(args.input);
+        if (connected) {
+          const { executeConnectedCommunityIndexPublisherAction } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+          return await executeConnectedCommunityIndexPublisherAction(account, connected.destination, { ...args, input: connected.payload });
+        }
+      }
       if (args.actionId === HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 && args.context?.surface === 'ui' && args.context.authority === 'present_user') {
         const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
         const { viewArtifactId } = HostedDataViewRemoveInputV1Schema.parse(args.input);

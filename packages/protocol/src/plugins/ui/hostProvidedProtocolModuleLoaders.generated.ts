@@ -194,6 +194,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/codeIntelligenceActionFamily': () => require('@happier-dev/protocol/actions/codeIntelligenceActionFamily'),
     '@happier-dev/protocol/actions/codeIntelligenceActionIdsV1': () => require('@happier-dev/protocol/actions/codeIntelligenceActionIdsV1'),
     '@happier-dev/protocol/actions/commandPaletteActionSpecs': () => require('@happier-dev/protocol/actions/commandPaletteActionSpecs'),
+    '@happier-dev/protocol/actions/communityIndexPublisher': () => require('@happier-dev/protocol/actions/communityIndexPublisher'),
     '@happier-dev/protocol/actions/composerIngressAction': () => require('@happier-dev/protocol/actions/composerIngressAction'),
     '@happier-dev/protocol/actions/contextualDefaults': () => require('@happier-dev/protocol/actions/contextualDefaults'),
     '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1': () => require('@happier-dev/protocol/actions/contributedActionMachineAdmissionV1'),

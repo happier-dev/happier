@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '../actionIds.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { bindHomeDomainActionHttpRequestV1 } from '../homeDomainActionFamily.js';
 import { RegistryItemSummaryV1Schema } from '../../registries/registryItemsV1.js';
 
 describe('Community Index Follow & Following producer contract (B7)', () => {
@@ -33,6 +34,17 @@ describe('Community Index Follow & Following producer contract (B7)', () => {
     expect(spec?.serverTransport).toMatchObject({
       method: 'GET',
       path: '/v1/community-index/following',
+    });
+  });
+
+  it('requires the connected publisher host before binding a publication to the HTTP effect', () => {
+    const id = COMMUNITY_INDEX_ACTION_IDS_V1.withdraw;
+    const destination = { kind: 'account_service', endpoint: 'https://directory.example.test',
+      serverIdentityId: 'directory-service', accountId: 'connected-publisher' };
+    expect(getActionSpec(id).inputSchema.safeParse({ slug: 'release-notes', destination }).success).toBe(true);
+    expect(() => bindHomeDomainActionHttpRequestV1(id, { slug: 'release-notes', destination })).toThrow();
+    expect(bindHomeDomainActionHttpRequestV1(id, { slug: 'release-notes' })).toMatchObject({
+      method: 'DELETE', path: '/v1/community-index/listings/release-notes/withdraw',
     });
   });
 

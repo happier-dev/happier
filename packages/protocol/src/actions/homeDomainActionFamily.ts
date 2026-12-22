@@ -1,3 +1,4 @@
+export { splitCommunityIndexPublisherRequestV1, type CommunityIndexPublisherDestinationV1 } from './communityIndexPublisher.js';
 import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';

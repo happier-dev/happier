@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { CommunityIndexPublishInputV1 } from '@happier-dev/protocol/registries';
 
 import {
+  createServedHomeAccountToken,
   serveActionHomes,
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -143,6 +147,83 @@ describe('Community Index publisher client', () => {
       expect(cloudRequests).toEqual([]);
     } finally {
       storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
+    }
+  });
+
+  it('replays the reviewed Index through the linked Directory subject and refuses a replacement subject', async () => {
+    const endpoint = 'https://connected-index.example.test';
+    const serverIdentityId = 'srv_connected_index';
+    const directoryAccountId = 'directory-publisher';
+    const otherAccountId = 'directory-replacement';
+    const linkPath = buildAccountDirectoryLinkHttpPathV1(serverIdentityId);
+    const publishPath = '/v1/community-index/listings';
+    const publisherCredentialPath = '/v1/account-directory/community-index/publisher-credential';
+    const seen: ServedHomeRequest[] = [];
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    served = await serveActionHomes({
+      homes: [
+        { key: 'index', serverUrl: endpoint, serverIdentityId, accountId: directoryAccountId, currentAccount: true },
+        { key: 'home', serverUrl: 'https://requester-home.example.test', accountId, currentAccount: true },
+      ],
+      route: async request => {
+        if (request.home === 'home') {
+          const artifact = await artifacts.handle(request.url.pathname + request.url.search, {
+            method: request.method, headers: request.headers,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+          });
+          if (artifact) return artifact;
+        }
+        if (request.path === linkPath) {
+          expect(request).toMatchObject({ home: 'home', accountId });
+          return Response.json({ v: 1, issuerSubjectId: directoryAccountId });
+        }
+        if (request.path === publisherCredentialPath || request.path === publishPath) seen.push(request);
+        if (request.path === publisherCredentialPath) return Response.json({ token: 'linked-publisher-credential' });
+        if (request.path === publishPath) return Response.json({ slug: pack.slug, version: pack.version }, { status: 201 });
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const credentialTarget = { endpoint, serverIdentityId };
+    const retainedIntent = { ...pack, destination: { kind: 'account_service', ...credentialTarget, accountId: directoryAccountId } };
+    const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId } as const;
+    const createRequest = async () => {
+      const created = await createDefaultActionExecutor().execute('approval.request.create', {
+        actionId: COMMUNITY_INDEX_ACTION_IDS_V1.publish, actionArgs: retainedIntent,
+        summary: 'Publish Line icons to the connected Index', createdBy: { surface: 'system' },
+      }, context);
+      if (!created.ok) throw new Error(created.error);
+      const { artifactId } = created.result as { artifactId: string };
+      expect(ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!))).toMatchObject({
+        status: 'open', actionArgs: retainedIntent,
+      });
+      return artifactId;
+    };
+    const approve = async (artifactId: string) => {
+      // A fresh executor reads the stored intent through the normal approval path.
+      await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
+      return ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!));
+    };
+    await TokenStorage.accountDirectoryAuthCredentials.set(credentialTarget, { token: createServedHomeAccountToken(directoryAccountId) });
+    try {
+      const first = await createRequest();
+      expect(seen).toHaveLength(0);
+      await expect(approve(first)).resolves.toMatchObject({
+        status: 'executed', execution: { ok: true, result: { slug: pack.slug, version: pack.version } },
+      });
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatchObject({ home: 'index', path: publisherCredentialPath, accountId: directoryAccountId });
+      expect(seen[1]).toMatchObject({ home: 'index', path: publishPath, body: pack });
+      expect(seen[1]!.headers.get('Authorization')).toBe('Bearer linked-publisher-credential');
+
+      const replacement = await createRequest();
+      await TokenStorage.accountDirectoryAuthCredentials.set(credentialTarget, { token: createServedHomeAccountToken(otherAccountId) });
+      await expect(approve(replacement)).resolves.toMatchObject({ execution: { ok: false, errorCode: 'action_account_scope_changed' } });
+      expect(seen).toHaveLength(2);
+    } finally {
+      await TokenStorage.accountDirectoryAuthCredentials.remove(credentialTarget);
     }
   });
 
