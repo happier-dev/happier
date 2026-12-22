@@ -697,7 +697,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
     <div className="dce-libmodal dce-improve" role="dialog" aria-modal="true" aria-labelledby={`${ids}-title`}
       onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <form className="dce-libsave" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+      <DesignForm className="dce-libsave" onSubmit={submit}>
         <div className="dce-libsave-head">
           <h2 id={`${ids}-title`}>Keep improving {setup.name}?</h2>
           <p>Each round redraws the best version so far, and the review compares the two. Every round stays in the card.</p>
@@ -736,7 +736,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
             {starting ? <i className="dce-spin" /> : <DesignIcon name="improve" />}{start}
           </button>
         </div>
-      </form>
+      </DesignForm>
     </div>
   );
 }

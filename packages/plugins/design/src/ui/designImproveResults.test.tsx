@@ -272,6 +272,12 @@ it('only a committed action saves a rejected round: Details shows its draft and 
     // Start is the commitment: the round is saved once and the next run goes on from what that save returned.
     await act(async () => keep()!.click());
     await vi.waitFor(() => expect(button('Start 3 rounds')?.disabled).toBe(false));
+    // Hosted frames disallow native form submission before the event reaches React.
+    // The person's button press still has to start the real mounted Improve action.
+    dialog()!.addEventListener('submit', event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    }, { capture: true });
     await act(async () => button('Start 3 rounds')!.click());
     await vi.waitFor(() => expect(starts).toHaveLength(1));
     expect(saves).toHaveLength(1);
