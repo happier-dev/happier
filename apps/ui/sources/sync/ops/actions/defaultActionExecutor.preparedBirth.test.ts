@@ -24,7 +24,7 @@ import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -476,6 +476,9 @@ it.each([
         if (mode === 'e2ee' && 'secret' in credentials) {
             expect(requesterCredentials.encryption?.machineKey === encodeBase64(resolveAccountContentSecretKey({ type: 'legacy',
                 secret: decodeBase64(credentials.secret, 'base64url') }), 'base64')).toBe(true);
+            // The other Machine seals this person's Ask only to their own Account key, which it can't derive.
+            const ownAccountKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url')));
+            expect(requesterCredentials.encryption?.accountXWingPublicKey === encodeBase64(ownAccountKey, 'base64')).toBe(true);
         }
     }
     expect(homes.requests.some(request => request.path.includes('/rpc'))).toBe(false);

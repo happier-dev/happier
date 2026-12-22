@@ -6,6 +6,7 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { deriveRecoveryContentKey, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { encodeBase64 } from '@/encryption/base64';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
@@ -64,18 +65,32 @@ export type RequesterCredentialDestination = Parameters<typeof projectRequesterC
 
 /**
  * The private credential codec follows Account mode, not stale local key presence.
- * The Machine receives the predecessor content key pair. The recovery secret never
- * leaves; the destination-owner rule keeps the content root on Bob's own installations.
+ * The Machine receives the predecessor content key pair and this Account's own X-Wing
+ * public key, which it seals the requester's new records (an Ask) to once the Home's signed
+ * proof names it. The recovery secret never leaves; the destination-owner rule keeps the
+ * content root on Bob's own installations.
  */
 export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials,
-    destination: RequesterCredentialDestination) {
+    destination: RequesterCredentialDestination, ownAccountXWingPublicKey: Uint8Array | undefined) {
     const material = accountMode === 'e2ee' && 'encryption' in credentials ? credentials.encryption : undefined;
+    const contentKey = accountMode === 'e2ee' && 'secret' in credentials ? deriveRecoveryContentKey(credentials.secret)
+        : material ? { publicKey: material.publicKey, machineKey: material.machineKey } : undefined;
     return SessionRequesterBootstrapCredentialsV1Schema.parse(projectRequesterCredentialsForDestinationV1({
         token: credentials.token,
-        ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
-        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
+        ...(contentKey ? { encryption: { ...contentKey,
+            ...(ownAccountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(ownAccountXWingPublicKey, 'base64') } : {}) } } : {}),
         ...(accountMode === 'e2ee' && isRotatedContentAuthCredentials(credentials) ? { rotatedContent: credentials.rotatedContent } : {}),
     }, destination));
+}
+
+/** This Account's current X-Wing public key, read only when its credentials carry a predecessor content key. */
+export async function readRequesterAccountXWingPublicKey(
+    account: Pick<LazyActionAccountContext, 'credentials' | 'resolveAccountEncryption'>,
+    signal?: AbortSignal,
+): Promise<Uint8Array | undefined> {
+    if (!('secret' in account.credentials) && !('encryption' in account.credentials)) return undefined;
+    const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+    return accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
 }
 
 /** The private spawn wire shape follows the shared requester Account credential codec. */
@@ -83,10 +98,11 @@ export function buildRequesterSessionCreationContext(
     accountMode: 'plain' | 'e2ee',
     credentials: AuthCredentials,
     destination: RequesterCredentialDestination,
+    ownAccountXWingPublicKey: Uint8Array | undefined,
 ): SessionRequesterCreationContextV1 {
     return SessionRequesterCreationContextV1Schema.parse({
         v: 1, disposition: 'ordinary_requester',
-        credentials: serializeRequesterAccountCredentials(accountMode, credentials, destination),
+        credentials: serializeRequesterAccountCredentials(accountMode, credentials, destination, ownAccountXWingPublicKey),
     });
 }
 
@@ -98,7 +114,8 @@ export async function prepareRequesterSessionForSpawn(params: Readonly<{
     const context = params.accountContext;
     context.assertCurrent();
     const { accountMode } = await context.resolveAccountEncryption();
+    const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(context);
     context.assertCurrent();
     return buildRequesterSessionCreationContext(accountMode, context.credentials,
-        { requesterAccountId: context.accountId, destinationOwnerAccountId: params.destinationOwnerAccountId });
+        { requesterAccountId: context.accountId, destinationOwnerAccountId: params.destinationOwnerAccountId }, ownAccountXWingPublicKey);
 }

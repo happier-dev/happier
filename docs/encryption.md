@@ -1131,7 +1131,8 @@ The Home-supplied locator plays no part in that decision.
 A Machine acting for another person's Account holds that requester's predecessor
 content key but never its content root. So the requester's own device derives its
 Account X-Wing public key and puts it in the installation-sealed requester credentials
-as `accountXWingPublicKey` (`encodeRequesterCredentials`). On the receiving Machine,
+as `accountXWingPublicKey` (`encodeRequesterCredentials` in the CLI,
+`serializeRequesterAccountCredentials` in the App). On the receiving Machine,
 `readOwnAccountXWingPublicKey` returns that carried key, and the same
 `requireOwnAccountSealRecipientV1` check applies: an Ask the Machine creates in the
 requester's Account is sealed only when the Home's signed proof names that exact key.

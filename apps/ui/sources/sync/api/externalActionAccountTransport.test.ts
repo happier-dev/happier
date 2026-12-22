@@ -944,7 +944,10 @@ describe('captured Account Action response decoding', () => {
         }
         expect(Boolean(guest.credentials?.encryption), JSON.stringify(dispatched)).toBe(true);
         expect(Object.hasOwn(guest.credentials?.encryption ?? {}, 'contentRoot')).toBe(false);
-        expect(guest.credentials?.encryption).toEqual(predecessor);
+        // The guest Machine can seal this person's Ask only to their own Account key, which it can't derive.
+        const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(secret)));
+        expect(guest.credentials?.encryption).toEqual({ ...predecessor, accountXWingPublicKey });
         expect(dispatched, JSON.stringify(dispatched)).toEqual({ ok: true, result });
     });
 

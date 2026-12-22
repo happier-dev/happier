@@ -42,7 +42,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { buildRequesterSessionCreationContext } from './requesterSessionSpawnPreparation';
+import { buildRequesterSessionCreationContext, readRequesterAccountXWingPublicKey } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
@@ -293,6 +293,8 @@ export async function createUiPreparedSessionBirthV1(
                 tag: sessionEncryption.deriveInputEqualityTagV1(serializeSessionInputRequestEqualityIntentV1({
                     requestEnvelope: { v: 1, kind: 'sessionInputRequest', localId, content: { t: 'plain', v: record } }, requestedAction,
                 })) } : undefined;
+            const ownAccountXWingPublicKey = usesOwnRoot ? undefined : await readRequesterAccountXWingPublicKey(account, args.signal);
+            account.assertCurrent();
             const requesterBootstrap = usesOwnRoot
                 ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
                 : (() => {
@@ -300,7 +302,8 @@ export async function createUiPreparedSessionBirthV1(
                     return sealSessionRequesterBootstrapRpcRequestV1({ request: {
                         kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
                         requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials,
-                            { requesterAccountId: account.accountId, destinationOwnerAccountId: machine?.access?.custodian.accountId }),
+                            { requesterAccountId: account.accountId, destinationOwnerAccountId: machine?.access?.custodian.accountId },
+                            ownAccountXWingPublicKey),
                             sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
                     }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
                 })();

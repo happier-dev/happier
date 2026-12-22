@@ -87,7 +87,7 @@ import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
-import { serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
+import { readRequesterAccountXWingPublicKey, serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1142,10 +1142,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         } else if (deploymentReadCarrier
             && (buildLogInstallationId === undefined || params.invocation || root.custodianAccountId !== account.accountId)) {
             if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
+            const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(account, params.signal);
             account.assertCurrent();
             params.signal?.throwIfAborted();
             const credentials = serializeRequesterAccountCredentials(params.deploymentReadCarrier!.accountMode, account.credentials,
-                { requesterAccountId: account.accountId, destinationOwnerAccountId: root.custodianAccountId });
+                { requesterAccountId: account.accountId, destinationOwnerAccountId: root.custodianAccountId }, ownAccountXWingPublicKey);
             try {
                 executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                     credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
@@ -1192,10 +1193,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 throw error;
             }
         } else if (!foreignSessionSpawn && custody && (foreignGuest || wake || params.invocation)) {
+            const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(account, params.signal);
             account.assertCurrent();
             params.signal?.throwIfAborted();
             const credentials = serializeRequesterAccountCredentials(custody.accountMode, account.credentials,
-                { requesterAccountId: account.accountId, destinationOwnerAccountId: custody.custodian.accountId });
+                { requesterAccountId: account.accountId, destinationOwnerAccountId: custody.custodian.accountId }, ownAccountXWingPublicKey);
             if ((foreignGuest || params.invocation) && !custody.installationPublicKey) return failure('content_unavailable');
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
