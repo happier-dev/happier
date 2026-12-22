@@ -934,7 +934,7 @@ export async function renderBundledManifestPublication({ repo, base, tree, paths
     });
     return { inputs, files: [...files, ...retired.map(path => [path, null])] };
   } catch (error) {
-    if (error instanceof BundledManifestPublicationValidationError) return { findings: error.findings };
+    if (error instanceof BundledManifestPublicationValidationError) return { findings: error.findings, inputs };
     throw error;
   }
 }
@@ -1094,11 +1094,20 @@ const bundledProductEntries = new Set([
 ]));
 const BUNDLED_REMOVED_PRODUCT = /^(?:apps\/cli\/src\/prompts\/assets\/generated\/pluginDescriptors|packages\/agents\/src\/(?:agentSettings\/generated\/bundledAgentSettings|generated\/sessionControlAdapters)|packages\/protocol\/src\/agents\/generated\/runtime\/(?:descriptorContributionsV1|descriptors\/[^/]+))\.ts$/u;
 const isBundledProductEntry = path => bundledProductEntries.has(path) || BUNDLED_REMOVED_PRODUCT.test(path);
-const isPluginTranslationOutput = path => path === PLUGIN_TRANSLATION_KEYS || path.startsWith(PLUGIN_TRANSLATION_DIR + '/');
+const isPluginTranslationOutput = path => path === PLUGIN_TRANSLATION_KEYS
+  || (path.startsWith(PLUGIN_TRANSLATION_DIR + '/') && /^[a-zA-Z0-9-]+\.generated\.ts$/u.test(path.slice(PLUGIN_TRANSLATION_DIR.length + 1)));
 const isPluginProductOutput = path => BUNDLED_MANIFEST_ASSET.test(path)
   || isBundledProductEntry(path) || isPluginTranslationOutput(path);
+export const PROTOCOL_EXPORTS_MANIFEST = 'packages/protocol/package.json';
 const isHostModuleProjection = path => /^packages\/protocol\/src\/plugins\/ui\/hostProvidedProtocol(?:ModuleLoaders|Modules|Subpaths)\.generated\.ts$/u.test(path);
 const isStandaloneProductOutput = path => standaloneProductProjections.some(({ outputs }) => outputs.includes(path));
+
+/** Paths whose whole contents belong to one of the registered writers. */
+export function isRegisteredGeneratedOutput(path) {
+  return isRollingGeneratedOutput(path) || isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
+    || isPluginProductOutput(path) || isHostModuleProjection(path) || isStandaloneProductOutput(path)
+    || isWebsiteSliceOutput(path);
+}
 
 export function isProductGeneratedOutput(path) {
   return !isRollingGeneratedOutput(path) && (isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
@@ -1370,6 +1379,8 @@ const websiteI18n = 'apps/website/src/i18n';
 const websiteSliceRoot = `${websiteI18n}/generated/slices/`;
 const websiteOverlayRoot = `${websiteI18n}/messages/overlays/`;
 const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
+export const isWebsiteSliceOutput = path => path.startsWith(websiteSliceRoot)
+  && /^[a-z]{2,3}(?:-[A-Za-z0-9]+)*\/(?!_routes\.json$)[\w-]+\.json$/u.test(path.slice(websiteSliceRoot.length));
 
 const standaloneProductProjections = [
   { entry: 'apps/website/scripts/generate-plugin-manifest-schema.mjs', args: [],
@@ -1424,7 +1435,7 @@ export function registeredPackageCoherenceOutputs(repo, tree, root, inputs, path
   const outputs = new Set(paths.filter(path => BUNDLED_MANIFEST_ASSET.test(path)
     && selectBundledManifestChecks([root + '/src/manifest.ts', path]).selected.size === 1
     && root.startsWith('packages/plugins/')));
-  const projections = selectStandaloneProductProjections(git, undefined, tree, inputs);
+  const projections = selectStandaloneProductProjections(git, tree, inputs);
   for (const projection of projections) for (const path of projection.outputs) outputs.add(path);
   if (outputs.size && registeredGeneratedOutputChecks(git, tree, [...outputs]).website) {
     for (const path of WEBSITE_REPLAY_OUTPUTS) outputs.add(path);
@@ -1432,16 +1443,20 @@ export function registeredPackageCoherenceOutputs(repo, tree, root, inputs, path
   return outputs;
 }
 
-function selectWebsiteSliceContent(git, base, tree, paths) {
+function selectWebsiteSliceContent(git, tree, paths) {
   const locales = new Set(paths.map(path => {
     if (path.startsWith(websiteOverlayRoot)) return overlayLocale.exec(path.slice(websiteOverlayRoot.length))?.[1];
     if (path.startsWith(websiteSliceRoot)) return path.slice(websiteSliceRoot.length).split('/')[0];
   }).filter(Boolean));
-  if (!locales.size || !git(['ls-tree', '--name-only', tree, '--', websiteSliceEntry]).length) return;
-  const outputs = git(['ls-tree', '-r', '--name-only', '-z', base, '--',
-    ...[...locales].map(locale => websiteSliceRoot + locale + '/')]).toString().split('\0')
-    .filter(path => path.endsWith('.json') && !path.endsWith('/_routes.json'));
+  const writerChanged = paths.includes(websiteSliceEntry) || paths.includes(websiteWriteChangedFile);
+  if (!(locales.size || writerChanged) || !git(['ls-tree', '--name-only', tree, '--', websiteSliceEntry]).length) return;
+  // The SSR writer owns slice membership. This copy writer refreshes the
+  // tracked bodies from the rendered tree, including newly authored topology.
+  const roots = writerChanged ? [websiteSliceRoot] : [...locales].map(locale => websiteSliceRoot + locale + '/');
+  const outputs = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...roots]).toString().split('\0')
+    .filter(isWebsiteSliceOutput);
   if (!outputs.length) return;
+  for (const path of outputs) locales.add(path.slice(websiteSliceRoot.length).split('/')[0]);
   return {
     entry: websiteSliceEntry,
     args: ['--refresh-content', ...outputs.map(path => path.slice(websiteSliceRoot.length))],
@@ -1452,7 +1467,7 @@ function selectWebsiteSliceContent(git, base, tree, paths) {
   };
 }
 
-function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths) {
+function selectStandaloneProductProjections(git, tree, paths, inlinePaths) {
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));
   if (!sources.length) return [];
   const selected = standaloneProductProjections.flatMap(projection => {
@@ -1471,7 +1486,7 @@ function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths)
     }
     return [{ ...projection, inputs: projectionInputs }];
   });
-  const sliceContent = selectWebsiteSliceContent(git, base, tree, paths);
+  const sliceContent = selectWebsiteSliceContent(git, tree, paths);
   if (sliceContent) selected.push(sliceContent);
   return selected;
 }
@@ -1530,7 +1545,7 @@ function runtimeInputScope({ repo, base, tree, paths, inputs = [], git = gitAt(r
   if (inlinePaths && selected.translations) {
     selected.translations = runtimeGeneratedSelection(repo, git, base, tree, inlinePaths, true).translations;
   }
-  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, base, tree, paths, inlinePaths), paths);
+  return runtimeGenerationScope(selected, selectStandaloneProductProjections(git, tree, paths, inlinePaths), paths);
 }
 
 export function runtimeGeneratedInputsChanged(options) {
@@ -1541,7 +1556,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(repo, git, base, tree, paths);
   if (!translations) selected.translations = false;
-  const standalone = selectStandaloneProductProjections(git, base, tree, paths);
+  const standalone = selectStandaloneProductProjections(git, tree, paths);
   const scope = runtimeGenerationScope(selected, standalone, paths);
   if (scope === 'none') return { files: [], inputs: [], verified: () => false };
   if (scopedOnly && scope === 'full') return { requiresFullPreparation: true };
@@ -1556,6 +1571,9 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     paths: selected.translations ? bundledProjectionCapturePaths(git, tree, archivePaths) : archivePaths,
   }, async ({ dir }) => {
     const generated = [];
+    const recordProcessRefusal = (result, observed) => {
+      if (result.exitCode === 1 && !result.signal) recordRefusedInputs?.(observed());
+    };
     if (selected.routes || selected.metadata || selected.translations || standalone.some(({ requiresFeaturePolicies }) => requiresFeaturePolicies)) {
       await prepareGeneratedOutputInputs(dir, env);
     }
@@ -1566,8 +1584,11 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args: ['--write-commit-translations'], cwd: dir, env: treeEnvironment(dir, env),
       });
-      if (result.status !== 'passed') throw new Error('Bundled plugin translation projection failed: '
-        + (result.loadError?.message.replaceAll(dir + '/', '') ?? result.signal ?? result.exitCode));
+      if (result.status !== 'passed') {
+        recordProcessRefusal(result, () => generatedOutputInputs(git, tree, { translations: true }));
+        throw new Error('Bundled plugin translation projection failed: '
+          + (result.loadError?.message.replaceAll(dir + '/', '') ?? result.signal ?? result.exitCode));
+      }
       const localeDir = join(dir, PLUGIN_TRANSLATION_DIR);
       const locales = existsSync(localeDir) ? readdirSync(localeDir) : [];
       for (const path of [PLUGIN_TRANSLATION_KEYS, ...locales
@@ -1578,7 +1599,13 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     if (selected.routes) {
       const { renderCatalogOutputs } = await import(pathToFileURL(join(dir, ACTION_ROUTING_ENTRY)).href);
       const start = performance.now();
-      const outputs = renderCatalogOutputs();
+      let outputs;
+      try {
+        outputs = renderCatalogOutputs();
+      } catch (error) {
+        if (!error?.code) recordRefusedInputs?.(generatedOutputInputs(git, tree, {}));
+        throw error;
+      }
       timings.actionRoutingMs = Math.round(performance.now() - start);
       for (const path of ACTION_ROUTING_OUTPUTS) {
         const file = join(dir, path);
@@ -1590,8 +1617,13 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     }
     if (selected.metadata) {
       const { projectCatalogMetadata } = await import(pathToFileURL(join(dir, CATALOG_METADATA_ENTRY)).href);
-      const { outputs } = await projectCatalogMetadata({ repoRoot: dir });
-      generated.push([AUTO_APPROVAL_OUTPUT, outputs.get(join(dir, AUTO_APPROVAL_OUTPUT))]);
+      try {
+        const { outputs } = await projectCatalogMetadata({ repoRoot: dir });
+        generated.push([AUTO_APPROVAL_OUTPUT, outputs.get(join(dir, AUTO_APPROVAL_OUTPUT))]);
+      } catch (error) {
+        if (!error?.code) recordRefusedInputs?.(generatedOutputInputs(git, tree, { metadata: true }));
+        throw error;
+      }
     }
     if (selected.api) {
       const { projectTrackedBrowserSource } = await import(pathToFileURL(join(dir, SDK_API_SURFACE_ENTRY)).href);
@@ -1609,17 +1641,21 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args: ['--write-source-output'], cwd: dir, env: treeEnvironment(dir, env),
       });
-      if (result.status !== 'passed') throw new Error('SDK public toolchain projection failed: '
-        + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      if (result.status !== 'passed') {
+        recordProcessRefusal(result, () => generatedOutputInputs(git, tree, { toolchain: true }));
+        throw new Error('SDK public toolchain projection failed: ' + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      }
       generated.push([SDK_TOOLCHAIN_OUTPUT, readFileSync(join(dir, SDK_TOOLCHAIN_OUTPUT), 'utf8')]);
     }
-    for (const { entry, args, outputs } of standalone) {
+    for (const { entry, args, inputs, outputs, capture = [] } of standalone) {
       const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args, cwd: dir, env: treeEnvironment(dir, env),
       });
-      if (result.status !== 'passed') throw new Error(`${outputs.join(', ')}: `
-        + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      if (result.status !== 'passed') {
+        recordProcessRefusal(result, () => [entry, ...inputs, ...outputs, ...capture]);
+        throw new Error(`${outputs.join(', ')}: ` + (result.loadError?.message ?? result.signal ?? result.exitCode));
+      }
       for (const path of outputs) generated.push([path, readFileSync(join(dir, path), 'utf8')]);
     }
     for (const [path, content] of generated) {
@@ -1644,10 +1680,17 @@ export function recordedGeneratedInputsChanged(inputs, paths) {
       && (input !== 'scripts/workspaces' || !workspaceToolTest(path)))));
 }
 
-export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs, git = gitAt(repo) }) {
-  if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(isRollingGeneratedOutput)) return true;
-  const { website, workflowStarters, api, dto } = registeredGeneratedOutputChecks(git, tree, paths);
-  return website || workflowStarters || api || dto;
+export async function rollingGeneratedInputsChanged({ repo, base, tree, paths, inputs, publishFirst, conservative, git = gitAt(repo) }) {
+  if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(publishFirst ? isRegisteredGeneratedOutput : isRollingGeneratedOutput)) return true;
+  const { website, workflowStarters, api, dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
+  if (website || workflowStarters || api || dto) return true;
+  if (!publishFirst) return false;
+  if (!base || protocolExports || runtimeGeneratedInputsChanged({ repo, git, base, tree, paths, conservative })) return true;
+  if (conservative) {
+    const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths);
+    return selected.size > 0 || sharedRoots.size > 0 || generatorChanged;
+  }
+  return Boolean(await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true }));
 }
 
 // Other writers share the capture but do not contribute to the SDK census.
@@ -1949,23 +1992,38 @@ export async function renderRegisteredProductOutputs(options, previous) {
   return { entries, verified, generatedModuleTables, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
 }
 
-export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, onIsolation, ...options }) {
-  const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths);
-  const { api, website, workflowStarters, dto } = pending;
-  const informational = { dto, api, website, workflowStarters };
+export async function renderRollingRuntimeGeneratedOutputs({ applyOutputs, recordInputs, ...options }) {
+  const { tree, paths } = options;
+  const bundled = await renderBundledProductOutputs(options);
+  if (bundled?.findings?.length) {
+    options.recordRefusedInputs?.(bundled.inputs ?? []);
+    throw new Error(bundled.findings.join('\n'));
+  }
+  recordInputs(bundled?.inputs ?? []);
+  const bundledEntries = (bundled?.files ?? []).map(([path, content]) => [path, content === null ? null : { mode: '100644', content }]);
+  const bundledTree = applyOutputs(tree, bundledEntries);
+  const inline = await renderRuntimeGeneratedOutputs({ ...options, tree: bundledTree, translations: !bundled?.translations,
+    paths: [...new Set([...paths, ...bundledEntries.map(([path]) => path)])] });
+  recordInputs(inline.inputs);
+  return applyOutputs(bundledTree, inline.files.map(([path, content]) => [path,
+    { mode: '100644', content: Buffer.from(content).toString('base64') }]));
+}
+
+export async function renderRollingGeneratedOutputs({ catalogOnly, publishFirst, skipApi, onFailure, onIsolation, onWriterRefusal, ...options }) {
+  const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths, publishFirst ? options.base : undefined);
+  const { api, website, workflowStarters, dto, protocolExports } = pending;
+  const informational = { dto, api: api && !skipApi, website, workflowStarters, protocolExports: publishFirst && protocolExports };
   const families = Object.keys(informational).filter(family => informational[family]
     && (catalogOnly === undefined || (family === 'website') === catalogOnly));
   if (!families.length) return null;
   try {
     return await renderSelectedGeneratedOutputs({
-      ...options, rollingFamilies: families,
-      // A grouped refusal triggers isolation. Only a single family identifies the refused inputs.
-      recordRefusedInputs: families.length === 1 ? options.recordRefusedInputs : undefined,
+      ...options, publishFirst, rollingFamilies: families, onWriterRefusal,
     });
   } catch (error) {
     if (!onFailure || error?.code === COMMIT_GATE_DISK_LOW) throw error;
     if (families.length === 1) {
-      onFailure(error);
+      await onFailure(error);
       return [];
     }
     // A failed writer may have left partial bytes in its capture. Retry each
@@ -1974,9 +2032,9 @@ export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, on
     const outputs = [];
     for (const family of families) {
       try {
-        outputs.push(...await renderSelectedGeneratedOutputs({ ...options, rollingFamilies: [family] }));
+        outputs.push(...await renderSelectedGeneratedOutputs({ ...options, publishFirst, rollingFamilies: [family], onWriterRefusal }));
       } catch (failure) {
-        onFailure(failure);
+        await onFailure(failure);
       }
     }
     return outputs;
@@ -1998,7 +2056,7 @@ async function renderSelectedGeneratedOutputs(options) {
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict, recordRefusedInputs,
-  protocolParity, protocolOnly = false, skipProtocolExports = false, render = false, rollingFamilies, productFamilies }) {
+  protocolParity, protocolOnly = false, skipProtocolExports = false, render = false, rollingFamilies, productFamilies, publishFirst, onWriterRefusal }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
     if (skipProtocolExports && path === PROTOCOL_EXPORTS_ENTRY) return false;
@@ -2028,14 +2086,19 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       recordGeneratorVerdict?.({ check, paths });
       findings.push(...paths);
     };
-    const write = async (entry, args, owns, options) => {
+    const write = async (family, entry, args, owns, options) => {
       const before = sourceSnapshot(dir);
       const result = await run(entry, args, options);
       if (result.status !== 'passed') {
-        // Compare normal writer refusals across captures, never a signal or failed spawn.
-        if (result.exitCode === 1 && !result.signal) recordRefusedInputs?.(capturePaths);
         const detail = (result.loadError?.message ?? result.status).replaceAll(dir + '/', '');
-        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${detail}`);
+        const error = new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${detail}`);
+        // Only a writer refusal identifies source inputs. Report the failed
+        // family before isolating and retrying the other writers.
+        if (result.exitCode === 1 && !result.signal) {
+          recordRefusedInputs?.(rollingFamilies ? generatedOutputInputs(git, tree, { [family]: true }) : capturePaths);
+          await onWriterRefusal?.(error);
+        }
+        throw error;
       }
       const after = sourceSnapshot(dir);
       const ownsOutput = await owns(after);
@@ -2046,8 +2109,8 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         rendered.set(path, mode ? { mode, content: readFileSync(join(dir, path)).toString('base64') } : null);
       }
     };
-    const generated = async ({ name, entry, checkArgs = ['--check'], writeArgs, owns, parseDrift }) => {
-      if (render) return await write(entry, writeArgs, owns);
+    const generated = async ({ family, name, entry, checkArgs = ['--check'], writeArgs, owns, parseDrift }) => {
+      if (render) return await write(family, entry, writeArgs, owns);
       const result = await run(entry, checkArgs);
       if (result.status === 'passed') { drift(name, []); return; }
       const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
@@ -2064,7 +2127,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         owner.HOST_PROVIDED_MODULE_LOADERS_FILE].map(path => 'packages/protocol/' + path);
     };
     if (protocolExports) {
-      await generated({ name: 'Protocol check:exports', entry: PROTOCOL_EXPORTS_ENTRY, writeArgs: ['--write'],
+      await generated({ family: 'protocolExports', name: 'Protocol check:exports', entry: PROTOCOL_EXPORTS_ENTRY, writeArgs: ['--write'],
         owns: async () => {
           const paths = await protocolOutputPaths();
           return path => paths.includes(path);
@@ -2077,7 +2140,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (workflowStarters) {
-      await generated({ name: 'Website workflow starters', entry: WORKFLOW_STARTERS_ENTRY, writeArgs: [],
+      await generated({ family: 'workflowStarters', name: 'Website workflow starters', entry: WORKFLOW_STARTERS_ENTRY, writeArgs: [],
         owns: () => path => WORKFLOW_STARTERS_OUTPUTS.includes(path),
         parseDrift(detail) {
           const stale = /^Stale generated workflow starter files: (.+)\. Re-run the generator\.$/u.exec(detail)?.[1];
@@ -2087,7 +2150,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (website) {
-      await generated({ name: 'Website actions catalog', entry: WEBSITE_ACTION_CATALOG_ENTRY, writeArgs: [],
+      await generated({ family: 'website', name: 'Website actions catalog', entry: WEBSITE_ACTION_CATALOG_ENTRY, writeArgs: [],
         owns: () => path => WEBSITE_REPLAY_OUTPUTS.has(path),
         parseDrift(detail) {
           const stale = /^Stale generated website data: (.+)\. Run `pnpm run generate:actions`\.$/mu.exec(detail)?.[1];
@@ -2124,7 +2187,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
       const dtoOptions = { cwd: join(dir, graph.cwd), env: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) };
       if (render) {
-        await write(graph.entry, ['--write'], after => {
+        await write('dto', graph.entry, ['--write'], after => {
           const declared = readActionDtoOutputInventory(dir);
           return path => declared.has(path) || (!after.has(path) && isActionDtoOutput(path));
         }, dtoOptions);
@@ -2141,7 +2204,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       }
     }
     if (api) {
-      await generated({ name: 'Plugin SDK API projections', entry: `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`,
+      await generated({ family: 'api', name: 'Plugin SDK API projections', entry: `${SDK_ROOT}/scripts/apiSurfaceCli.mjs`,
         checkArgs: ['--check-source-projections'],
         writeArgs: ['--write-source-api'],
         owns: () => path => path === SDK_API_CENSUS,
@@ -2149,7 +2212,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (toolchain) {
-      await generated({ name: 'Plugin SDK toolchain projection', entry: SDK_TOOLCHAIN_ENTRY,
+      await generated({ family: 'toolchain', name: 'Plugin SDK toolchain projection', entry: SDK_TOOLCHAIN_ENTRY,
         checkArgs: ['--check-source-output'],
         parseDrift: (_, result) => sdkGeneratedOutputFindings(result, dir),
       });
@@ -2169,8 +2232,12 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
         drift(pendingProtocolDrift.check, pendingProtocolDrift.paths);
       }
     }
-    return render ? [...rendered].filter(([path]) => !rollingFamilies || isRollingGeneratedOutput(path)
-      || (dto && isRollingDeferredProductOutput(path))) : findings;
+    if (!render) return findings;
+    if (!rollingFamilies) return [...rendered];
+    const owns = publishFirst
+      ? path => path === PROTOCOL_EXPORTS_MANIFEST || isRegisteredGeneratedOutput(path)
+      : path => isRollingGeneratedOutput(path) || (dto && isRollingDeferredProductOutput(path));
+    return [...rendered].filter(([path]) => owns(path));
   };
   return { context, run };
 }

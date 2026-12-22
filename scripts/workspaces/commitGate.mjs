@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane, commitSecurityReview } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
@@ -22,6 +22,7 @@ import { COMMIT_RENDERER_STALLED } from './workerRowsProgress.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
+export const supportsPublishFirstGeneratedOutputs = true;
 
 const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy === true;
 
@@ -120,7 +121,8 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining, git = gitIn(repo) }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining,
+  registeredOutput, rollingOwnsProtocolExports = false, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -169,6 +171,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     }
     let observe = prior?.observe;
     let findings = prior?.importFindings;
+    let generatedImports = prior?.generatedImports;
     // An import refusal did not reach replay.checked. Compare it against
     // its own revisions, even if an earlier parent passed the whole gate.
     if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
@@ -179,11 +182,11 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
       observe = replay && { files: sourcePaths, missingDirectories: new Set(),
         reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
       const started = performance.now();
-      ({ findings } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables }));
+      ({ findings, generatedImports } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables, registeredOutput }));
       onCheck?.('local import closure', Math.round(performance.now() - started));
     }
     if (findings.length) {
-      if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings };
+      if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings, generatedImports };
       return refusal('local import closure', findings);
     }
     if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
@@ -202,7 +205,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
     if (lockfile.findings.length) return refusal('lockfile', lockfile.findings);
   }
   // Path status uses --no-renames, so a rename is a deletion and an addition.
-  if (!intervening && changesProtocolSourceShape(paths)) {
+  if (!rollingOwnsProtocolExports && !intervening && changesProtocolSourceShape(paths)) {
     const { checkCommitGeneratedOutputFreshness, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
     if (!sameSlice(path => path.startsWith('packages/protocol/src/')) || !replay?.protocolInputs
       || recordedGeneratedInputsChanged(replay.protocolInputs, treeChanges.map(({ path }) => path))) {
@@ -475,31 +478,80 @@ async function publishFrozenCommit({
     }
   }
   const originalTree = git(['rev-parse', `${candidate}^{tree}`]).trim();
-  const changedRows = commitChangedPaths({ repo, base, tree: originalTree });
-  const changedPaths = changedRows.map(({ path }) => path);
+  const changed = commitChangedPaths({ repo, base, tree: originalTree });
+  const changedPaths = changed.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
-    isRollingDeferredProductOutput, isCommitRegenerableOutput, publicationRenderScope,
-    isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs,
+    PROTOCOL_EXPORTS_MANIFEST, isRegisteredGeneratedOutput, isWebsiteSliceOutput, publicationRenderScope,
+    renderRegisteredProductOutputs, renderBundledProductOutputs,
     canReuseObservedBundledOutputs } = await import('./commitTreeEntryLoads.mjs');
-  const rollingOutput = path => isRollingGeneratedOutput(path)
-    || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
-  if (rollingGeneratedOutputs && (mergeParents.length || !changedPaths.length
-    || !changedPaths.every(rollingOutput))) {
+  const usesRollingWriter = targetRef === 'refs/heads/v0.3';
+  const sourcePublisher = usesRollingWriter && !rollingGeneratedOutputs;
+  const protocolManifest = PROTOCOL_EXPORTS_MANIFEST;
+  const protocolRoot = posix.dirname(protocolManifest);
+  const registeredOutput = sourcePublisher ? {
+    owns: path => !isWebsiteSliceOutput(path) && isRegisteredGeneratedOutput(path),
+    packageOutput({ root, subpath, read }) {
+      if (root !== protocolRoot) return;
+      try {
+        const aliases = JSON.parse(read(`${protocolRoot}/export-aliases.json`) ?? '{}');
+        if (aliases && Object.hasOwn(aliases, subpath)) return protocolManifest;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    },
+  } : undefined;
+  const protocolFile = revision => {
+    const mode = git(['ls-tree', revision, '--', protocolManifest]).split(' ', 1)[0];
+    if (!mode) return;
+    if (mode !== '100644' && mode !== '100755') throw new SyntaxError('not a regular file');
+    const manifest = JSON.parse(git(['show', `${revision}:${protocolManifest}`]));
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new SyntaxError('not a JSON object');
+    const { exports, ...source } = manifest;
+    return { mode, manifest, exports, source };
+  };
+  let beforeManifest;
+  let afterManifest;
+  if (usesRollingWriter && changedPaths.includes(protocolManifest)) {
+    try {
+      beforeManifest = protocolFile(base);
+      afterManifest = protocolFile(originalTree);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return { gate: refusal('Protocol package manifest', [protocolManifest + ': expected a regular file containing a JSON object']) };
+    }
+  }
+  const exportsChanged = JSON.stringify(beforeManifest?.exports) !== JSON.stringify(afterManifest?.exports);
+  const onlyProtocolExports = beforeManifest && afterManifest && beforeManifest.mode === afterManifest.mode
+    && exportsChanged && Object.hasOwn(afterManifest.manifest, 'exports')
+    && JSON.stringify(beforeManifest.source) === JSON.stringify(afterManifest.source);
+  // The Website capture owns slice membership. The rolling writer updates existing bodies.
+  const copiedOutput = ({ path, status }) => isRegisteredGeneratedOutput(path)
+    && (!isWebsiteSliceOutput(path) || status === 'M');
+  const rollingOutput = change => isRollingGeneratedOutput(change.path)
+    || (rollingGeneratedInputs?.length > 0 && (change.path === protocolManifest ? onlyProtocolExports : copiedOutput(change)));
+  if (rollingGeneratedOutputs && (mergeParents.length || !changed.length || !changed.every(rollingOutput))) {
     return { gate: refusal('rolling generated outputs', ['The rolling writer may publish only registered outputs from its renderer.',
-      ...changedPaths.filter(path => !rollingOutput(path)).map(path => `${path}: requires the source publication gate`),
+      ...changed.filter(change => !rollingOutput(change)).map(({ path }) => `${path}: requires the source publication gate`),
     ]) };
   }
-  const usesRollingWriter = targetRef === 'refs/heads/v0.3';
-  const excludedOutputs = usesRollingWriter && !rollingGeneratedOutputs
-    ? changedPaths.filter(isRollingGeneratedOutput) : [];
-  const suppliedProducts = usesRollingWriter && !rollingGeneratedOutputs
-    ? changedPaths.filter(isProductGeneratedOutput) : [];
+  const excludedOutputs = sourcePublisher ? changed.filter(copiedOutput).map(({ path }) => path) : [];
+  const sourcePaths = sourcePublisher ? changed.filter(change => !copiedOutput(change)).map(({ path }) => path) : changedPaths;
+  let authoredManifest;
+  if (sourcePublisher && afterManifest && exportsChanged) {
+    const source = { ...afterManifest.manifest };
+    if (beforeManifest && Object.hasOwn(beforeManifest.manifest, 'exports')) source.exports = beforeManifest.exports;
+    else delete source.exports;
+    authoredManifest = {
+      mode: afterManifest.mode,
+      blob: git(['hash-object', '-w', '--stdin'], { input: JSON.stringify(source, null, 2) + '\n' }).trim(),
+    };
+  }
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
-  const scope = usesRollingWriter && !rollingGeneratedOutputs
-    ? await publicationRenderScope({ repo, base, tree: originalTree, paths: changedPaths }) : 'none';
-  const render = scope !== 'none';
-  const authoredGeneratedOutputs = suppliedProducts.length || excludedOutputs.length;
+  let selectedOutputs = [];
+  let scope = 'none';
+  let render = false;
+  const authoredGeneratedOutputs = excludedOutputs.length || Boolean(authoredManifest);
   let scopedOnly;
   let scratch;
   let syncIndex = false;
@@ -553,18 +605,10 @@ async function publishFrozenCommit({
     releaseReplay = undefined;
     renderProtection = undefined;
   };
-  const regenerable = changedRows.filter(({ status, path }) => status === 'M'
-    && isCommitRegenerableOutput(path)
-    && suppliedProducts.includes(path)).map(({ path }) => path);
-  const replayCandidate = (head, retainedOutputs, env) => {
-    let tree = originalTree;
-    const exclude = excludedOutputs.filter(path => !retainedOutputs.includes(path));
-    // Merge the authors' sources, then let the registered writer regenerate
-    // overlapping outputs. Adds and deletes still require ordinary reconciliation.
-    const regenerate = head !== base && regenerable.length
-      ? git(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=M', base, head, '--', ...regenerable])
-        .split('\0').filter(Boolean) : [];
-    exclude.push(...regenerate);
+  let authoredTree;
+  const replayCandidate = (head, env) => {
+    authoredTree ??= authoredManifest ? replaceOutputs(originalTree, [[protocolManifest, authoredManifest]], env) : originalTree;
+    let tree = authoredTree;
     if (head !== base) {
       if (mergeParents.length) return { gate: refusal('merge_base_moved', [`Expected ${base}; found ${head}.`]) };
       try {
@@ -574,10 +618,10 @@ async function publishFrozenCommit({
         return stale(`Packet base ${base} is no longer an ancestor of ${head}.`);
       }
     }
-    if (head !== base || exclude.length) {
+    if (head !== base || excludedOutputs.length) {
       const delta = git(['diff', '--binary', '--full-index', '--no-renames',
-        '--no-ext-diff', '--no-textconv', '-U3', base, candidate, '--',
-        ...exclude.map(path => `:(exclude,literal)${path}`)], { encoding: 'buffer' });
+        '--no-ext-diff', '--no-textconv', '-U3', base, authoredTree, '--',
+        ...excludedOutputs.map(path => `:(exclude,literal)${path}`)], { encoding: 'buffer' });
       git(['read-tree', head], { env });
       try {
         if (delta.length) git(['-c', 'apply.ignoreWhitespace=false', 'apply', '--3way', '--cached', '--whitespace=nowarn', '-'],
@@ -590,13 +634,13 @@ async function publishFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
     }
-    return { head, tree, regenerate };
+    return { head, tree };
   };
   let preflight;
   const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
     .some(({ path }) => packetPaths.has(path));
   let syntaxHead;
-  const generated = path => isProductGeneratedOutput(path) || isRollingGeneratedOutput(path);
+  const generated = isRegisteredGeneratedOutput;
   const checkAuthoredSource = async (head, tree) => {
     const started = performance.now();
     const syntax = await commitSourceSyntax({ repo, base: head, tree });
@@ -624,33 +668,31 @@ async function publishFrozenCommit({
     if (findings.length) return { gate: refusal('local import closure', findings) };
     syntaxHead = head;
   };
-  const prepare = async (head, retainedOutputs = [], intervening, preparedRuntime, preparedBundle, previousRuntime) => {
+  const prepare = async (head, intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
-      if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, tree: head, paths: moved,
-        inputs: rollingGeneratedInputs })) return stale('HEAD changed inputs since the generated files were rendered.');
+      if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, base, tree: head, paths: moved,
+        inputs: rollingGeneratedInputs, publishFirst: true })) return stale('HEAD changed inputs since the generated files were rendered.');
     }
     const staleTooling = checkTooling(head, 'prepare');
     if (staleTooling) return staleTooling;
     let commit = candidate;
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
-    const applied = preflight?.head === head && !retainedOutputs.length
-      ? preflight : replayCandidate(head, retainedOutputs, env);
+    const applied = preflight?.head === head ? preflight : replayCandidate(head, env);
     if (applied.gate) return applied;
-    const { regenerate } = applied;
     let { tree } = applied;
     // Reject invalid merged source before the first expensive render. Only the
     // renderer's delta still needs parsing on this pass. Replays use the normal gate.
     let syntaxBase = head;
     if (render && !replay.checked && !preparedRuntime && !intervening) {
-      if (!syntaxHead || retainedOutputs.length || packetMoved(syntaxHead, head)) {
+      if (!syntaxHead || packetMoved(syntaxHead, head)) {
         const failure = await checkAuthoredSource(head, tree);
         if (failure) return failure;
       }
       syntaxBase = tree;
     }
     let runtime = preparedRuntime;
-    if (usesRollingWriter && !rollingGeneratedOutputs) {
+    if (render) {
       if (!runtime) {
         const bundle = previousBundle ?? publication?.previousBundle;
         // Scoped admission can take a full render seat, including through --queue-first.
@@ -665,7 +707,7 @@ async function publishFrozenCommit({
               releaseReplay ??= reserveRenderReplay(repo);
               return false;
             }
-            const paths = [...new Set([...inputs, ...changedPaths, ...bundle.inputs.filter(path => bundle.verified(path))])];
+            const paths = [...new Set([...inputs, ...sourcePaths, ...bundle.inputs.filter(path => bundle.verified(path))])];
             const protection = { ref: targetRef, candidate, paths, selected: selected ? [...selected] : null };
             return withPublicationLock({ repo, lane }, ({ exclusive } = {}) => {
               const currentHead = readHead();
@@ -689,7 +731,8 @@ async function publishFrozenCommit({
         const started = performance.now();
         let refusedInputs;
         try {
-          const options = { repo, base: head, tree, paths: changedPaths, env: process.env,
+          const pathsToRender = [...new Set([...sourcePaths, ...selectedOutputs])];
+          const options = { repo, base: head, tree, paths: pathsToRender, env: process.env,
             recordRefusedInputs: inputs => { refusedInputs = inputs; } };
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
             ...options, scopedOnly, previous: bundle, beforeBundledRender,
@@ -705,7 +748,7 @@ async function publishFrozenCommit({
             content === null ? null : decodeOutput({ mode: '100644', content })]);
           const bundledTree = replaceOutputs(tree, bundleEntries, env);
           const bundledMs = Math.round(performance.now() - started);
-          const paths = new Set([...changedPaths, ...bundleEntries.map(([path]) => path)]);
+          const paths = new Set([...pathsToRender, ...bundleEntries.map(([path]) => path)]);
           const translations = !bundled?.translations;
           let inline;
           let actionRoutingMs;
@@ -735,7 +778,7 @@ async function publishFrozenCommit({
           const inlineMs = Math.round(performance.now() - started) - bundledMs;
           const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
           const projections = await renderRegisteredProductOutputs({
-            ...options, tree: inlineTree, rollingOwnsOutputs: true, scopedOnly,
+            ...options, tree: inlineTree, rollingOwnsOutputs: false, scopedOnly,
             recordRefusedInputs: inputs => { refusedInputs = [...bundledInputs, ...inputs, ...inline.inputs]; },
           }, previousRuntime?.projections);
           if (projections.requiresFullPreparation) return projections;
@@ -743,13 +786,8 @@ async function publishFrozenCommit({
             path, output === null ? null : decodeOutput(output),
           ]);
           const entries = [...bundleEntries, ...inline.entries, ...projectedEntries];
-          const unverifiable = suppliedProducts.filter(path => !inline.verified(path)
-            && !projections.verified(path) && !bundled?.verified(path));
-          if (unverifiable.length) return { gate: refusal('runtime generated outputs',
-            unverifiable.map(path => `${path}: no owning renderer verified this change`)) };
           const repaired = replaceOutputs(inlineTree, projectedEntries, env);
           const changed = new Set(commitChangedPaths({ repo, base: tree, tree: repaired }).map(({ path }) => path));
-          const staleProducts = suppliedProducts.filter(path => changed.has(path) && !regenerate.includes(path));
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);
@@ -757,7 +795,7 @@ async function publishFrozenCommit({
           // candidate. A source-only packet has no generated entries to carry.
           const sourceOnly = !authoredGeneratedOutputs && repaired === tree;
           runtime = { entries: sourceOnly ? [] : entries, bundled, bundledInputs, inline, projections,
-            renderedPaths: changed, staleProducts, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
+            renderedPaths: changed, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
           if (entries.length || runtime.inputs.length) {
             const elapsedMs = Math.round(performance.now() - started);
@@ -790,7 +828,7 @@ async function publishFrozenCommit({
           if (staleTooling) return staleTooling;
           if (dependencyRefreshWriterBusy(error) || (!dry && error?.code === COMMIT_GATE_DISK_LOW)) throw error;
           return { refusedInputs, gate: refusal('runtime generated outputs', [
-            error.message, ...suppliedProducts.map(path => `${path}: not verified`),
+            error.message,
           ]) };
         }
       } else tree = replaceOutputs(tree, runtime.entries, env);
@@ -798,26 +836,19 @@ async function publishFrozenCommit({
     // A later refusal cannot undo the renderer's successful work. Keep it
     // for the existing input comparison if the parent moves during checks.
     if (!intervening && runtime) previous = { head, runtime };
-    // Reuse the renderer's work, never an approval of mismatched packet bytes.
-    if (runtime?.staleProducts.length) return { runtime, gate: refusal('runtime generated outputs',
-      runtime.staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
     const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, git,
       namesRemaining: scope === 'full' && syntaxBase !== head ? generated : undefined,
       generatedModuleTables: runtime?.projections.generatedModuleTables,
+      registeredOutput: !render ? registeredOutput : undefined,
+      rollingOwnsProtocolExports: usesRollingWriter,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
       }) });
     if (replayGate.verdict !== 'pass') {
       const changedTooling = currentTooling('replay-check');
       if (changedTooling) return changedTooling;
-      const failedImports = replay.failedImports?.observe;
-      if (!intervening && failedImports && !retainedOutputs.length) {
-        // A source rename can require the lane's exact generated module until the
-        // rolling writer derives its authoritative bytes on the published source.
-        const required = excludedOutputs.filter(path => COMMIT_SOURCE_PATH.test(path)
-          && (failedImports.files.has(path)
-            || [...failedImports.missingDirectories].some(dir => path.startsWith(dir + '/'))));
-        if (required.length) return await prepare(head, required, undefined, runtime);
+      if (!intervening && sourcePublisher && !render && replay.failedImports?.generatedImports?.size) {
+        return { strictOutputs: [...replay.failedImports.generatedImports], head, tree };
       }
       return { gate: replayGate, runtime };
     }
@@ -842,13 +873,13 @@ async function publishFrozenCommit({
         env: { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date },
       }).trim();
     }
-    return { commit, head, tree, retainedOutputs, runtime };
+    return { commit, head, tree, runtime };
   };
   const workerFree = !sign && !mergeParents.length
     && (rollingGeneratedOutputs ? Boolean(rollingGeneratedInputs)
       : usesRollingWriter || changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path)));
-  const packetPaths = new Set(changedPaths);
-  const rebaseWithoutWorker = async (head, currentHead, { retainedOutputs, runtime, refusedInputs, gate }) => {
+  const packetPaths = new Set(sourcePaths);
+  const rebaseWithoutWorker = async (head, currentHead, { runtime, refusedInputs, gate }) => {
     const intervening = commitChangedPaths({ repo, base: head, tree: currentHead, git });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
     // Preparation already checked supplied manifests against their renderer and
@@ -856,11 +887,11 @@ async function publishFrozenCommit({
     if (intervening.some(({ path }) => path === INDEXED_DECLARATION_READER
       || replay.passed?.observe.compilerInputs?.has(path))) return;
     // The frozen lockfile check materializes dependency inputs with git archive.
-    if (changedPaths.some(path => DEPENDENCY_INPUT.test(path))
+    if (sourcePaths.some(path => DEPENDENCY_INPUT.test(path))
       && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
     const movedPaths = intervening.map(({ path }) => path);
     if (rollingGeneratedOutputs && await rollingGeneratedInputsChanged({
-      repo, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, git,
+      repo, base: head, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, publishFirst: true, conservative: true, git,
     })) return;
     if (await protocolProjectionChanged({ repo }, runtime?.projections, movedPaths)) return;
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
@@ -890,7 +921,7 @@ async function publishFrozenCommit({
     // A refusal can only be returned, never applied or published.
     if (gate) return checkTooling(currentHead, 'repeated-refusal') ?? { gate };
     reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'apply checked packet' });
-    return await prepare(currentHead, retainedOutputs, intervening, runtime);
+    return await prepare(currentHead, intervening, runtime);
   };
   const publish = prepared => {
     if (prepared.gate) return { gate: prepared.gate };
@@ -966,7 +997,7 @@ async function publishFrozenCommit({
       let bundled;
       if (previous?.runtime) {
         const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
-        if (!moved.some(path => suppliedProducts.includes(path)) && !runtimeGeneratedInputsChanged({
+        if (!runtimeGeneratedInputsChanged({
           repo, base: previous.head, tree: head, paths: moved, inputs: previous.runtime.inputs,
         }) && !await protocolProjectionChanged({ repo }, previous.runtime.projections, moved)) {
           runtime = previous.runtime;
@@ -977,7 +1008,7 @@ async function publishFrozenCommit({
           reportCommitPublicationSegment('bundled-runtime-reused', { candidate, head, checkedHead: previous.head });
         }
       }
-      const prepared = await prepare(head, [], undefined, runtime, bundled, previous?.runtime)
+      const prepared = await prepare(head, undefined, runtime, bundled, previous?.runtime)
         .then(value => ({ value }), error => ({ error }));
       return prepared;
     };
@@ -1010,7 +1041,7 @@ async function publishFrozenCommit({
         result = { retryOrigin: true };
         continue;
       }
-      if (prepared.value?.requiresFullPreparation) return prepared.value;
+      if (prepared.value?.requiresFullPreparation || prepared.value?.strictOutputs) return prepared.value;
       if (prepared.value?.retryOrigin) {
         result = prepared.value;
         continue;
@@ -1081,19 +1112,19 @@ async function publishFrozenCommit({
   };
 
   if (usesRollingWriter && !dry && !publication?.releasePreparation) {
-    const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths, render });
+    const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths: sourcePaths, render });
     if (blocked) return blocked;
   }
   const checkAuthoredBeforeQueue = async () => {
     if (!render) return;
     // Full renders need the current producers even for disjoint edits. Only a Git tree survives
-    // the wait. A different parent or retained output requires a fresh replay.
+    // the wait. A different parent requires a fresh replay.
     const head = readHead();
-    if (excludedOutputs.length || (scope === 'full' ? head !== base : packetMoved(base, head))) {
+    if (authoredGeneratedOutputs || (scope === 'full' ? head !== base : packetMoved(base, head))) {
       const dir = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
       const cleanup = registerCommitIndexScratch(dir);
       try {
-        preflight = replayCandidate(head, [], { ...process.env, GIT_INDEX_FILE: join(dir, 'index') });
+        preflight = replayCandidate(head, { ...process.env, GIT_INDEX_FILE: join(dir, 'index') });
         if (preflight.gate) return head === readHead() ? checkTooling(head, 'preflight') ?? preflight : undefined;
       } finally {
         cleanup();
@@ -1104,13 +1135,11 @@ async function publishFrozenCommit({
   };
   try {
     if (!usesRollingWriter) return await run();
-    const scoped = scope === 'scoped';
-    const pluginEdit = scoped && selectBundledManifestChecks(changedPaths).selected.size > 0;
     const packet = !dry && !rollingGeneratedOutputs && {
-      lane, subject: git(['show', '-s', '--format=%s', candidate]).trim(), paths: changedPaths, revision: `${base}:${originalTree}`,
+      lane, subject: git(['show', '-s', '--format=%s', candidate]).trim(), paths: sourcePaths, revision: `${base}:${originalTree}`,
     };
     const admission = {
-      repo, render, scoped, pluginEdit, queueFirst, packet,
+      repo, render, scoped: false, queueFirst, packet,
       async beforeQueue() {
         const refusal = await checkAuthoredBeforeQueue();
         // Authored checks can span a tooling rollout. Reload before allocating a
@@ -1118,11 +1147,22 @@ async function publishFrozenCommit({
         if (!refusal && scope === 'full') return currentTooling('preparation-queue');
         return refusal;
       },
-      onWait: () => reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped }),
+      onWait: () => reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped: admission.scoped }),
       onRetryRank: (segment, ordinal) => reportCommitPublicationSegment(segment, { candidate, ordinal }),
     };
     for (;;) {
       const result = await withCommitPreparation(admission, run, preparation);
+      if (result.strictOutputs) {
+        releasePreparation();
+        selectedOutputs = result.strictOutputs;
+        const paths = [...new Set([...sourcePaths, ...selectedOutputs])];
+        scope = await publicationRenderScope({ repo, base: result.head, tree: result.tree, paths });
+        if (scope === 'none') scope = 'full';
+        render = admission.render = true;
+        admission.scoped = scope === 'scoped';
+        admission.pluginEdit = admission.scoped && selectBundledManifestChecks(paths).selected.size > 0;
+        continue;
+      }
       if (!result.waitForReplay && !result.retryAfterProtection) {
         finishReplay(result.commit ? 'published' : result.gate?.reason?.code ?? result.gate?.verdict);
         return result;

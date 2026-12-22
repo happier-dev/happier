@@ -412,9 +412,10 @@ function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk,
   };
   // true, false, or undefined when an unparsed module could supply it. A file whose text never
   // spells the name and has no star re-export cannot export it, so most barrel members are never parsed.
-  const findExportName = (file, name, seen) => {
+  const findExportName = (file, name, seen, visit) => {
     if (seen.has(file)) return false;
     seen.add(file);
+    visit?.(file);
     if (deferExports?.(file) || !EXPORT_PARSED.test(file)) return undefined;
     const text = read(file);
     if (!text.includes(name) && !/export\s*\*/u.test(text)) return false;
@@ -423,11 +424,35 @@ function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk,
     let result = own.unknown ? undefined : false;
     if (name === 'default') return result;
     for (const star of own.stars) {
-      const inner = findExportName(star, name, seen);
+      const inner = findExportName(star, name, seen, visit);
       if (inner === true) return true;
       if (inner === undefined) result = undefined;
     }
     return result;
+  };
+  const generatedImportTargets = (file, specifier, name, { owns, packageOutput }) => {
+    const target = resolveImport(file, specifier);
+    if (target.kind === 'file') {
+      const generated = [];
+      if (name) findExportName(target.path, name, new Set(), path => {
+        if (owns(path)) generated.push(path);
+      });
+      return generated;
+    }
+    if (target.kind !== 'missing') return [];
+    const workspace = packageName(specifier);
+    const root = workspaces.get(workspace);
+    const projected = root && packageOutput?.({ root, subpath: '.' + specifier.slice(workspace.length), read });
+    if (projected) return [projected];
+    // A missing module has no target in this revision. Let the same resolver
+    // consider registered output paths without treating them as real imports.
+    const generated = ts.resolveModuleName(specifier, resolve(repo, file), optionsFor(file), {
+      ...host,
+      fileExists: value => host.fileExists(value) || owns(repoPath(value)),
+      directoryExists: () => true,
+    }).resolvedModule;
+    const path = generated && repoPath(generated.resolvedFileName);
+    return path && owns(path) ? [path] : [];
   };
   // The committed tree is immutable for this view. Only memoize complete
   // traversals, since a nested lookup may have skipped a barrel on a cycle.
@@ -941,7 +966,7 @@ function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk,
     if (runtimeOnly) runtimeTargets.set(file, targets);
     return targets;
   };
-  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings, importsOf, importTargets, sourceExports, configPaths };
+  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, generatedImportTargets, moduleSearchTerms, findings, importsOf, importTargets, sourceExports, configPaths };
 }
 
 export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
@@ -986,10 +1011,23 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
 }
 
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */
-export function commitLocalImportClosure({ repo, base, tree, observe, roots, generatedModuleTables, checkUncommitted = true,
+export function commitLocalImportClosure({ repo, base, tree, observe, roots, generatedModuleTables, registeredOutput, checkUncommitted = true,
   readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const paths = commitChangedPaths({ repo, base, tree });
   const faults = localImportFaults({ repo, base, tree, readView, paths, roots, generatedModuleTables, checkUncommitted });
+  const generatedImports = new Set();
+  if (registeredOutput && faults.keys.size) {
+    const before = readView(base);
+    const after = readView(tree);
+    const sourceImports = new Map();
+    for (const key of faults.keys.keys()) {
+      const [file, specifier, name, detail] = key.split('\0');
+      if (name === undefined || detail !== undefined || !faults.options.changed.has(file)) continue;
+      if (!sourceImports.has(file)) sourceImports.set(file, before.blobs.has(file) ? before.importsOf(file).imports : []);
+      if (sourceImports.get(file).some(edge => edge.specifier === specifier && (!name || edge.names.includes(name)))) continue;
+      for (const path of after.generatedImportTargets(file, specifier, name, registeredOutput)) generatedImports.add(path);
+    }
+  }
   const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
   if (sources.length) {
     const warned = new Set();
@@ -1005,7 +1043,7 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, gen
     for (const [key, finding] of after.findings(roots, { reverse: { ...reverse, before, warn } }))
       faults.keys.set(key, finding);
   }
-  return { findings: [...faults.keys.values()].sort() };
+  return { findings: [...faults.keys.values()].sort(), generatedImports };
 }
 
 export const observedRevisionInputChanged = (observe, { path, status }) => observe.files.has(path)

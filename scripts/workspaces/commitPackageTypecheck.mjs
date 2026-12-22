@@ -56,8 +56,9 @@ import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { generatedOutputDriftRepair, affectsBundledPluginCompile, readCommitTreeWorkspacePackages,
   selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT,
-  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, isRollingGeneratedOutput,
-  isRollingDeferredProductOutput, rollingApiInputsChanged } from './commitTreeEntryLoads.mjs';
+  reportRollingEntryLoadDiskRefusal, renderRollingGeneratedOutputs, renderRollingRuntimeGeneratedOutputs,
+  isRollingGeneratedOutput, isRollingDeferredProductOutput, isRegisteredGeneratedOutput,
+  PROTOCOL_EXPORTS_MANIFEST, rollingApiInputsChanged } from './commitTreeEntryLoads.mjs';
 import { SDK_API_CENSUS } from './actionDtoCommitInputs.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, waitForCommitGateDisk } from './commitGateScratch.mjs';
@@ -4081,14 +4082,19 @@ async function withRollingLane(state, lane, run) {
 }
 
 const ROLLING_GENERATED_COMMIT = 'chore(generated): refresh Action and plugin outputs\n\nLane: P03-COMMIT-CHECKS';
+const GENERATED_CURRENT_REF = 'refs/p03/generated-current';
 
-function treeWithGeneratedOutputs(git, tree, outputs) {
+function treeWithGeneratedOutputs(git, tree, outputs, publishFirst) {
+  if (!outputs?.length) return tree;
+  const allowed = publishFirst
+    ? path => path === PROTOCOL_EXPORTS_MANIFEST || isRegisteredGeneratedOutput(path)
+    : path => isRollingGeneratedOutput(path) || isRollingDeferredProductOutput(path);
   const dir = mkdtempSync(join(tmpdir(), 'happier-rolling-generated-'));
   try {
     const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
     git(['read-tree', tree], { env });
     const updates = outputs.map(([path, output]) => {
-      if (!isRollingGeneratedOutput(path) && !isRollingDeferredProductOutput(path)) throw new Error(`Unexpected rolling output: ${path}`);
+      if (!allowed(path)) throw new Error(`Unexpected rolling output: ${path}`);
       if (output === null) return `0 ${'0'.repeat(tree.length)}\t${path}\0`;
       const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
       return `${output.mode} ${blob}\t${path}\0`;
@@ -4108,13 +4114,64 @@ function generatedFollowupCommit(git, head, tree) {
   return git(['commit-tree', tree, '-p', head, '-m', ROLLING_GENERATED_COMMIT], { env: identityEnv }).trim();
 }
 
+function publishGeneratedCurrent(git, { branch, checked, recorded, isAncestor }) {
+  let published = checked;
+  if (git(['remote']).split('\n').includes('origin')) {
+    const originRefs = () => new Map(git(['ls-remote', '--refs', 'origin', branch, GENERATED_CURRENT_REF])
+      .trim().split('\n').filter(Boolean).map(row => {
+        const [hash, name] = row.split('\t');
+        return [name, hash];
+      }));
+    const fetchIfUnknown = revision => {
+      try {
+        git(['cat-file', '-e', revision + '^{commit}'], { stdio: 'ignore' });
+      } catch {
+        git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--refmap=', 'origin', revision]);
+      }
+    };
+    let refs = originRefs();
+    const source = refs.get(branch);
+    if (!source) throw new Error(`Origin does not publish ${branch}`);
+    if (source !== checked) fetchIfUnknown(source);
+    if (!isAncestor(checked, source)) throw new Error(`Generated-output proof ${checked} is outside origin ${branch}`);
+    const originProof = () => {
+      const current = refs.get(GENERATED_CURRENT_REF);
+      const source = refs.get(branch);
+      if (!current || !source) return;
+      if (current !== checked) fetchIfUnknown(current);
+      if (current !== source) fetchIfUnknown(source);
+      if (isAncestor(checked, current) && isAncestor(current, source)) return current;
+    };
+    published = originProof();
+    if (!published) {
+      try {
+        git(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${checked}:${GENERATED_CURRENT_REF}`]);
+        published = checked;
+      } catch (error) {
+        // A newer fast-forward or a lost transport acknowledgement can win the push.
+        refs = originRefs();
+        published = originProof();
+        if (!published) throw error;
+      }
+    }
+  }
+  if (recorded && !isAncestor(recorded, published)) throw new Error('Generated-output proof would move the local ref backwards');
+  if (recorded !== published) git(['update-ref', '-m', 'rolling generated-output proof', GENERATED_CURRENT_REF,
+    published, recorded || '0'.repeat(published.length)]);
+}
+
 export async function rollingGenerated(repo, { env = process.env, post, log = console.error } = {}) {
   const git = gitAt(repo);
   const ref = 'refs/heads/v0.3';
   if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() !== ref) return 0;
   const state = commitPackageTypecheckStateDir(repo, env);
-  const checkpoint = rollingHeadPath(state, 'generated-outputs');
   const head = () => git(['rev-parse', ref]).trim();
+  const checkpoint = rollingHeadPath(state, 'generated-outputs');
+  const recordedHead = publishProof => publishProof
+    ? git(['for-each-ref', '--format=%(objectname)', GENERATED_CURRENT_REF]).trim()
+    : existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
+  const isAncestor = (base, tip) => base === tip || spawnSync('git', ['merge-base', '--is-ancestor', base, tip],
+    { cwd: repo, env: gitEnv(), stdio: 'ignore' }).status === 0;
   const pathsBetween = (base, tip) => nulList(git(['diff', '--no-renames', '--name-only', '-z', base, tip]));
   const ledger = join(state, 'verdicts.log');
   const lastGeneratedVerdict = () => existsSync(ledger)
@@ -4127,16 +4184,46 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   const run = async () => {
     for (;;) {
       const revision = attempted = head();
-      const recorded = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8').trim() : '';
-      if (recorded === revision) return 0;
+      const publishFirst = await withCommittedCommitGate({ repo, ref }, gate => gate.supportsPublishFirstGeneratedOutputs === true);
+      const recorded = recordedHead(publishFirst);
+      if (recorded && isAncestor(revision, recorded)) return 0;
       let unresolvedImportsFrom = / importsFrom=([a-f0-9]+) /u.exec(lastGeneratedVerdict() ?? '')?.[1];
       let hasBaseline;
       const refusedInputs = new Set();
+      let firstNotice;
+      const importBaseline = () => unresolvedImportsFrom ? ` importsFrom=${unresolvedImportsFrom}` : '';
+      const reportRefusal = async error => {
+        const diagnostic = redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').trim();
+        const detail = diagnostic.slice(0, 1000);
+        const failure = createHash('sha256').update(diagnostic).digest('hex');
+        const summary = `ROLLING-GENERATED-RED head=${revision} failure=${failure}`;
+        log(`[rolling-generated] ${summary}${importBaseline()} ${detail}`);
+        // A failed board write is not a delivery. Retry on the next ordinary pass.
+        let delivered = lastGeneratedVerdict()?.includes(` failure=${failure} notified `);
+        if (!delivered) {
+          try {
+            const window = hasBaseline && refusedInputs.size && !unresolvedImportsFrom
+              ? commitLanesSince(git, recorded, revision, refusedInputs) : [];
+            const lanes = new Set(window.map(({ lane }) => lane));
+            const commits = window.map(({ commit, lane }) => `- ${commit.slice(0, 12)} ${lane ?? 'no unique lane'}`);
+            await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED',
+              priority: 'URGENT', rows: [failure],
+              lane: lanes.size === 1 && !lanes.has('P03-COMMIT-CHECKS') ? [...lanes][0] : undefined,
+              subject: `Rolling generated outputs RED at ${revision.slice(0, 11)}`,
+              body: [detail, '', ...(commits.length ? ['Changes to generator inputs since the last successful check', ...commits]
+                : ['The failing input is unconfirmed. Please route this failure.']), '', 'Lane: P03-COMMIT-CHECKS'].join('\n'), post });
+            delivered = true;
+          } catch (postError) {
+            log(`[rolling-generated] board post failed: ${postError.message}`);
+          }
+        }
+        return { summary, delivered, detail };
+      };
+      const onWriterRefusal = error => firstNotice ??= reportRefusal(error);
       try {
-        hasBaseline = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, revision],
-          { cwd: repo, env: gitEnv() }).status === 0;
-        const paths = pathsBetween(hasBaseline ? recorded : EMPTY_TREE, revision)
-          .filter(path => revision !== publishedApi || path !== SDK_API_CENSUS);
+        hasBaseline = recorded && isAncestor(recorded, revision);
+        const base = hasBaseline ? recorded : EMPTY_TREE;
+        const paths = pathsBetween(base, revision);
         const sourceTree = git(['rev-parse', `${revision}^{tree}`]).trim();
         let tree = sourceTree;
         const failures = [];
@@ -4146,13 +4233,18 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         const onFailure = error => {
           if (error?.code === COMMIT_GATE_DISK_LOW) throw error;
           failures.push(error.message);
+          return onWriterRefusal(error);
         };
-        const renderOptions = { repo, env, onFailure, recordInputs,
+        const renderOptions = { repo, env, base, onFailure, onWriterRefusal, recordInputs, publishFirst, skipApi: revision === publishedApi,
           recordRefusedInputs: paths => paths.forEach(path => refusedInputs.add(path)),
           onIsolation: error => log(`[rolling-generated] isolating output families: ${redactFailureDiagnostic(error.message, env)}`),
         };
-        const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths });
-        if (sdk?.length) tree = treeWithGeneratedOutputs(git, tree, sdk);
+        const applyOutputs = (tree, outputs) => treeWithGeneratedOutputs(git, tree, outputs, publishFirst);
+        if (publishFirst) tree = await renderRollingRuntimeGeneratedOutputs({ ...renderOptions, tree, paths, applyOutputs });
+        const runtimeChanged = tree !== sourceTree;
+        const producerPaths = runtimeChanged ? [...new Set([...paths, ...pathsBetween(sourceTree, tree)])] : paths;
+        const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths: producerPaths });
+        tree = applyOutputs(tree, sdk);
         let parent = revision;
         if (tree !== sourceTree && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length) {
           const current = head();
@@ -4161,19 +4253,22 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
             // Carry the census before rendering the catalog. That writer must
             // read the new keyboard and manifest inputs, even with pending edits.
             parent = current;
-            tree = treeWithGeneratedOutputs(git, current, sdk.filter(([path]) => path === SDK_API_CENSUS));
+            tree = applyOutputs(current, sdk.filter(([path]) => path === SDK_API_CENSUS));
           }
         }
-        const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths });
-        const renderedTree = catalog?.length ? treeWithGeneratedOutputs(git, tree, catalog) : tree;
+        const catalogPaths = parent !== revision || tree !== sourceTree
+          ? [...new Set([...producerPaths, ...pathsBetween(sourceTree, tree)])] : producerPaths;
+        const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths: catalogPaths });
+        const renderedTree = applyOutputs(tree, catalog);
+        const parentTree = parent === revision ? sourceTree : git(['rev-parse', `${parent}^{tree}`]).trim();
         let landed;
         let checked = revision;
-        if (renderedTree !== sourceTree) {
+        if (renderedTree !== parentTree) {
           const candidate = generatedFollowupCommit(git, parent, renderedTree);
           let gate;
           const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling, publication) => {
             gate = loaded;
-            if (!loaded.supportsRollingGeneratedOutputs) return;
+            if (!loaded.supportsRollingGeneratedOutputs || (publishFirst && !loaded.supportsPublishFirstGeneratedOutputs)) return;
             return loaded.finalizeFrozenCommit({
               repo, candidate, ref, verifyTooling, publication, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
               label: 'rolling-generated',
@@ -4191,8 +4286,10 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           landed = result.commit;
           // A partial publication of our own outputs is not a new source revision.
           if (result.head === revision) attempted = landed;
-          if (parent !== revision) publishedApi = landed;
-          else checked = landed;
+          if (parent !== revision) {
+            publishedApi = landed;
+            checked = publishFirst ? undefined : revision;
+          } else checked = landed;
           generatedImportFindings.push(...(result.importFindings ?? []));
           try {
             await reconcileExactTreeCheckout({ repo, commit: landed, rollingGeneratedOutputs: true });
@@ -4210,10 +4307,15 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           if (landed) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-PARTIAL head=${revision} commit=${landed}\n`);
           throw new Error([...new Set([...generatedImportFindings, ...failures])].join('\n'));
         }
-        writeFileSync(`${checkpoint}.tmp`, checked);
-        renameSync(`${checkpoint}.tmp`, checkpoint);
+        if (checked) {
+          if (publishFirst) publishGeneratedCurrent(git, { branch: ref, checked, recorded, isAncestor });
+          else {
+            writeFileSync(`${checkpoint}.tmp`, checked);
+            renameSync(`${checkpoint}.tmp`, checkpoint);
+          }
+        }
         const status = landed ? `LANDED head=${revision} commit=${landed}` : `GREEN head=${revision}`;
-        if (sdk || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
+        if (runtimeChanged || sdk || catalog) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-${status}\n`);
         else if (lastGeneratedVerdict()?.includes(' ROLLING-GENERATED-RED ')) {
           appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-RECOVERED head=${revision}\n`);
         }
@@ -4226,33 +4328,9 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           await waitForCommitGateDisk(env, error.path);
           continue;
         }
-        const failure = createHash('sha256').update(diagnostic).digest('hex');
-        const detail = diagnostic.slice(0, 1000);
-        const importBaseline = unresolvedImportsFrom ? ` importsFrom=${unresolvedImportsFrom}` : '';
-        const summary = `ROLLING-GENERATED-RED head=${revision} failure=${failure}`;
-        log(`[rolling-generated] ${summary}${importBaseline} ${detail}`);
-        // A failed board write is not a delivery. Retry on the next ordinary pass.
-        let delivered = lastGeneratedVerdict()?.includes(` failure=${failure} notified `);
-        if (!delivered) {
-          try {
-            const window = hasBaseline && refusedInputs.size && !unresolvedImportsFrom
-              ? commitLanesSince(git, recorded, revision, refusedInputs) : [];
-            const lanes = new Set(window.map(({ lane }) => lane));
-            const commits = window.map(({ commit, lane }) => `- ${commit.slice(0, 12)} ${lane ?? 'no unique lane'}`);
-            // This failure still blocks the checkpoint regardless of the commit's age.
-            // Key the actionable notice by the same full failure as the ledger, not the clipped preview.
-            await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED',
-              priority: 'URGENT', rows: [failure],
-              lane: lanes.size === 1 && !lanes.has('P03-COMMIT-CHECKS') ? [...lanes][0] : undefined,
-              subject: `Rolling generated outputs RED at ${revision.slice(0, 11)}`,
-              body: [detail, '', ...(commits.length ? ['Changes to generator inputs since the last successful check', ...commits]
-                : ['The failing input is unconfirmed. Please route this failure.']), '', 'Lane: P03-COMMIT-CHECKS'].join('\n'), post });
-            delivered = true;
-          } catch (postError) {
-            log(`[rolling-generated] board post failed: ${postError.message}`);
-          }
-        }
-        appendFileSync(ledger, `${new Date().toISOString()} ${summary}${delivered ? ' notified' : ''}${importBaseline} ${detail}\n`);
+        const { summary, delivered, detail } = await (firstNotice ?? reportRefusal(error));
+        if (firstNotice) log(`[rolling-generated] unfinished head=${revision} ${diagnostic}`);
+        appendFileSync(ledger, `${new Date().toISOString()} ${summary}${delivered ? ' notified' : ''}${importBaseline()} ${detail}\n`);
         return COMMIT_GATE_EXIT.unavailable;
       }
     }
