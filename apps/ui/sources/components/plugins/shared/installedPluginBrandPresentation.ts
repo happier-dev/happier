@@ -470,6 +470,8 @@ type SharedBrandRequest = Readonly<{
 type AccountBrandRequests = Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
     requests: Map<string, SharedBrandRequest>;
+    /** The artwork last shown per package and declared mark, kept while its surface is away (Machine offline). */
+    shown: Map<string, InstalledPluginBrandPresentation>;
 }>;
 const accountBrandRequests = new Map<ActiveServerAccountScopeLifetime | string, AccountBrandRequests>();
 
@@ -517,10 +519,11 @@ function readAccountBrandRequests(input: InstalledPluginBrandPresentationInput, 
         const accountLifetime = lifetime;
         subscribeRetirement = (retire) => { accountLifetime.onRetire(retire); };
     }
-    const owned = { lifetime, requests: new Map<string, SharedBrandRequest>() };
+    const owned = { lifetime, requests: new Map<string, SharedBrandRequest>(), shown: new Map<string, InstalledPluginBrandPresentation>() };
     accountBrandRequests.set(key, owned);
     subscribeRetirement(() => {
         owned.requests.clear();
+        owned.shown.clear();
         accountBrandRequests.delete(key);
     });
     return owned;
@@ -729,17 +732,39 @@ export function useInstalledPluginBrandPresentation(
         && state.signal === effectiveInput.signal
         && state.packageAssets?.reader === effectiveInput.packageAssets?.reader
         && state.packageAssets?.source === effectiveInput.packageAssets?.source
-        && isCurrent(effectiveInput)) return state.presentation;
+        && isCurrent(effectiveInput)) {
+        const shownIdentity = shownMarkIdentity(key);
+        const presentation = state.presentation;
+        if (shownIdentity !== null && presentation && !presentation.resolving
+            && (presentation.bytes || presentation.light || presentation.dark)) {
+            readAccountBrandRequests(effectiveInput, false)?.shown.set(shownIdentity, presentation);
+        }
+        return presentation;
+    }
     // The icon this view already shows stays while its surface is away (a Machine gone offline leaves it not
     // current, possibly under another occurrence): same Account, same package, same declared artwork. Another
     // package, another icon, a live replacement source or Account retirement (which clears the state) draws what
     // is current.
-    const shown = state.presentation;
-    const shownIdentity = shownMarkIdentity(state.key);
-    if (shown && !shown.resolving && (shown.bytes || shown.light || shown.dark) && !isCurrent(effectiveInput)
-        && state.accountLifetime === effectiveInput.accountLifetime
-        && shownIdentity !== null && shownIdentity === shownMarkIdentity(key)) return shown;
+    const shownIdentity = shownMarkIdentity(key);
+    if (shownIdentity !== null && isSurfaceAway(effectiveInput)) {
+        // A view that mounts while its surface is away (the offline snapshot redraws) reads the Account's record.
+        const shown = readAccountBrandRequests(effectiveInput, false)?.shown.get(shownIdentity);
+        if (shown) return shown;
+    }
     return fallback;
+}
+
+/**
+ * Only the surface is gone (its Machine went offline): the view and its Account are still current. A withdrawn
+ * view (its signal aborted) or a retired Account shows nothing it held.
+ */
+function isSurfaceAway(input: InstalledPluginBrandPresentationInput): boolean {
+    if (input.signal.aborted || !input.accountLifetime?.isCurrent()) return false;
+    try {
+        return !input.isCurrent();
+    } catch {
+        return false;
+    }
 }
 
 /** The package and declared artwork a presentation key names, or null when it declares none. */

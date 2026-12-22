@@ -532,6 +532,11 @@ describe('installed package brand presentation', () => {
         });
         expect((await hook.rerender())?.bytes).toEqual(createValidPluginBrandPngFixture());
         expect(rpc.read).toHaveBeenCalledTimes(1);
+        // The offline snapshot redraws its marks: a view mounted while away shows the same icon too.
+        const remounted = await renderHook(() => useInstalledPluginBrandPresentation(input));
+        expect(remounted.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture());
+        await remounted.unmount();
+        expect(rpc.read).toHaveBeenCalledTimes(1);
 
         // A new version whose icon differs is another mark: the text identity until it is read.
         input = readInput({
