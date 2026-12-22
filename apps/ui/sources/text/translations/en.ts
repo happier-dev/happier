@@ -3741,7 +3741,7 @@ const enConnect = {
   lostAccessBody:
     'If you no longer have any device linked to this account and you lost your recovery key, you can reset your account using your identity provider. This creates a new Happier account. Your old encrypted history cannot be recovered.',
   lostAccessNoResetBody:
-      "This Home doesn't offer an account reset. You can still get back in from a device that's signed in to this account, or with your recovery key.",
+      'This Home doesn’t offer an account reset. You can still get back in from a device that’s signed in to this account, or with your recovery key.',
   lostAccessContinue: ({ provider }: { provider: string }) =>
     `Continue with ${provider}`,
   lostAccessConfirmTitle: 'Reset account?',
