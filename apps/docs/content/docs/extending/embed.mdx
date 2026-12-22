@@ -40,10 +40,10 @@ short-lived child credentials; a conversation child is limited to the selected
 Session. Authenticate the host user and check their right to open that Session
 before minting. Possession of a Session id is not authorization.
 
-The backend parent key can apply its granted Actions to every Session the Account
-can access. Configured folder and tags are listing defaults, not restrictions on
-that key. Your backend's user authorization and the Session child's target limit
-which conversation each user receives.
+The parent grant can cover every Session the Account can access or name specific
+Sessions and Machines. For a scoped parent, new chat requires the bound computer
+in the same grant. Configured folder and tags set listing defaults. Your backend
+authorizes the signed-in user before requesting a child for a conversation.
 
 The host package's `mountHappierSession` and React `HappierSession` surface accept
 the Happier UI URL, a Session id and a `getCredential` callback. That callback

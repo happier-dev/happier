@@ -341,7 +341,10 @@ describe('SDK embed helpers', () => {
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'create_not_granted' });
       currentSelf = { ...self, embedConfig: { ...config, newChat: { enabled: false } } };
       await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'new_chat_disabled' });
-      expect(fetchBoundary.mock.calls).toHaveLength(3);
+      currentSelf = { ...self, grant: { ...grant, targets: { sessions: ['existing-session'], machines: [] } } };
+      await expect(client.embed.createSession({})).rejects.toMatchObject({ code: 'create_not_granted' });
+      await expect(client.embed.createCredential(input)).rejects.toMatchObject({ code: 'create_not_granted' });
+      expect(fetchBoundary.mock.calls).toHaveLength(5);
     } finally { await client.close(); }
   });
 

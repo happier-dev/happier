@@ -1,6 +1,7 @@
 import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
   ApiTokenGrantOriginV1Schema, isApiTokenDeploymentGrantV1,
-  readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
+  readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
+  isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
@@ -164,14 +165,6 @@ export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId:
   return actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition, surface);
 }
 
-export function isApiTokenGrantTargetMemberV1(grant: ApiTokenGrantV1, target?: ExternalActionTargetV1 | null, targetMachineId?: string | null): boolean {
-  if (grant.targets === null) return true;
-  if (!target) return false;
-  return target.kind === 'machine'
-    ? grant.targets.machines.includes(target.machineId)
-    : grant.targets.sessions.includes(target.sessionId) || (!!targetMachineId && grant.targets.machines.includes(targetMachineId));
-}
-
 function placementsEqual(a: SessionOrganizationPlacementV1, b: SessionOrganizationPlacementV1): boolean {
   if (a.folderId !== b.folderId) return false;
   const aTags = new Set(a.tagIds);
@@ -259,7 +252,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   }
   if (actionId === 'session.spawn_new' && grant.create !== null) {
     const binding = grant.create;
-    if (target?.kind !== 'machine' || target.machineId !== binding.machineId) return { ok: false, reason: 'create_not_granted' };
+    if (target?.kind !== 'machine' || target.machineId !== binding.machineId || !isApiTokenGrantCreationMachineCoveredV1(grant)) {
+      return { ok: false, reason: 'create_not_granted' };
+    }
     if (input.spawnInput !== undefined) {
       const raw = input.spawnInput;
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'create_not_granted' };

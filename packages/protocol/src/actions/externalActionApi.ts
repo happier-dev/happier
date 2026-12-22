@@ -51,7 +51,7 @@ import { DeploymentPreparationAdmissionV1Schema, isDeploymentPreparationActionId
 export { DeploymentPreparationAdmissionV1Schema, isDeploymentPreparationActionIdV1, projectDeploymentPreparationAdmissionV1, deploymentPreparationOperationForActionV1,
   type DeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from '../auth/apiTokenActionIdsV1.js';
-import { ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, hasApiTokenUsageAppCallsScopeV1 } from '../auth/apiTokenGrantSchemaV1.js';
+import { ApiTokenGrantReadV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, hasApiTokenUsageAppCallsScopeV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { DatabaseAgentLevelV1Schema } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { DatabaseAccessSummaryV1Schema } from '../databases/databaseAccessSummaryV1.js';
@@ -1675,7 +1675,7 @@ export const ExternalActionApiTokenServerPrincipalV1Schema = lazyZodSchema(() =>
   authority: z.literal('account_automation'),
   /** Home-admitted policy surface, also retained in the execution binding. */
   patSurface: z.optional(ExternalActionPatSurfaceV1Schema),
-  grant: ApiTokenGrantV1Schema,
+  grant: ApiTokenGrantReadV1Schema,
   workflowActionOrigin: z.optional(z.lazy((): typeof ExternalActionWorkflowOriginV1Schema => ExternalActionWorkflowOriginV1Schema)),
 }));
 export const ExternalActionAccountAuthenticationV1Schema = lazyZodSchema(() => z.strictObject({

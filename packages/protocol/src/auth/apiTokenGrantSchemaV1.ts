@@ -3,6 +3,7 @@ import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionIdFamilyV1Schema } from '../actions/actionIds.js';
+import type { ExternalActionTargetV1 } from '../actions/externalActionApi.js';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
@@ -62,7 +63,8 @@ export function isApiTokenDeploymentGrantV1(grant: Readonly<{
 export const AccountApiTokenLabelSourceV1Schema = z.enum(['app', 'person']);
 export type AccountApiTokenLabelSourceV1 = z.infer<typeof AccountApiTokenLabelSourceV1Schema>;
 
-export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
+/** Preserve every restriction when carrying a previously stored grant. */
+export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   actions: z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })),
   approvalProfile: z.optional(z.union([
@@ -134,18 +136,34 @@ export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
   }
   if (value.actions && !named && !value.actions.families.length && !value.actions.ids.length) context.addIssue({ code: 'custom', path: ['actions'], message: 'A restricted action grant must be nonempty.' });
   if (value.targets && !value.targets.sessions.length && !value.targets.machines.length && !value.targets.environments?.length) context.addIssue({ code: 'custom', path: ['targets'], message: 'A restricted target grant must be nonempty.' });
-  if (value.create && value.targets && !value.targets.machines.includes(value.create.machineId)) {
-    context.addIssue({ code: 'custom', path: ['create', 'machineId'], message: 'The creation machine must belong to the grant targets.' });
-  }
   if (value.deployApproval === 'automatic' && !isApiTokenDeploymentGrantV1(value)) {
     context.addIssue({ code: 'custom', path: ['deployApproval'], message: 'Automatic deployment requires an exact single-Environment deployment grant.' });
   }
 })));
-export type ApiTokenGrantV1 = z.infer<typeof ApiTokenGrantV1Schema>;
+export type ApiTokenGrantV1 = z.infer<typeof ApiTokenGrantReadV1Schema>;
+
+export function isApiTokenGrantTargetMemberV1(grant: Pick<ApiTokenGrantV1, 'targets'>, target?: ExternalActionTargetV1 | null, targetMachineId?: string | null): boolean {
+  if (grant.targets === null) return true;
+  if (!target) return false;
+  return target.kind === 'machine'
+    ? grant.targets.machines.includes(target.machineId)
+    : grant.targets.sessions.includes(target.sessionId) || (!!targetMachineId && grant.targets.machines.includes(targetMachineId));
+}
+
+/** A bound create Machine must cover the Sessions it will create. */
+export function isApiTokenGrantCreationMachineCoveredV1(grant: Pick<ApiTokenGrantV1, 'create' | 'targets'>): boolean {
+  return grant.create !== null && isApiTokenGrantTargetMemberV1(grant, { kind: 'machine', machineId: grant.create.machineId });
+}
+
+export const ApiTokenGrantV1Schema = lazyZodSchema(() => ApiTokenGrantReadV1Schema.check(z.superRefine((value, context) => {
+  if (value.create && !isApiTokenGrantCreationMachineCoveredV1(value)) {
+    context.addIssue({ code: 'custom', path: ['create', 'machineId'], message: 'The creation machine must belong to the grant targets.' });
+  }
+})));
 
 // Grants carry authority: stored reads must not erase an unknown restriction.
-defineStoredReadProjection(ApiTokenGrantV1Schema, () => ApiTokenGrantV1Schema);
-export const StoredApiTokenGrantV1Schema = createStoredReadSchema(ApiTokenGrantV1Schema);
+defineStoredReadProjection(ApiTokenGrantReadV1Schema, () => ApiTokenGrantReadV1Schema);
+export const StoredApiTokenGrantV1Schema = createStoredReadSchema(ApiTokenGrantReadV1Schema);
 
 export const API_TOKEN_FULL_GRANT_V1: ApiTokenGrantV1 = Object.freeze({
   v: 1, actions: null, targets: null, approve: false, origins: [], models: null, permissionModes: null, create: null,

@@ -545,8 +545,9 @@ const sessions = await client.embed.listSessions({}, {
 The carrier must be admitted by the parent grant. Plain Accounts can list without
 a target.
 
-Omitting `sessionId` mints a spawn-only child when new chats are enabled. Record
-its returned `tokenId` against the signed-in user until that child expires. On
+Omitting `sessionId` mints a spawn-only child when new chats are enabled and the
+parent grant covers the configured creation Machine. Record its returned
+`tokenId` against the signed-in user until that child expires. On
 the frame's `reason: 'created'` request, verify that mapping and pass
 `requireCreatedBy: request.createdByTokenId`: the server verifies creation
 attribution while minting the Session child. The helper does not revoke the

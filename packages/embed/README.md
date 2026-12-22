@@ -32,8 +32,9 @@ chat.update({ style: { v: 1, radius: 'soft' } });
 chat.destroy();
 ```
 
-Give the container an explicit height. Omit `sessionId` to open a new chat when the
-embed's grant and configuration permit it; `open(null)` starts a fresh new chat.
+Give the container an explicit height. Omit `sessionId` or call `open(null)` to
+open a new chat when the saved configuration enables it and the parent grant
+covers the configured creation Machine.
 The backend must authorize the signed-in user's access before minting credentials,
 including creation attribution for requests with `reason: 'created'`.
 `getCredential` may return the exact SDK-issued result including `tokenId`; that

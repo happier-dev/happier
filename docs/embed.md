@@ -33,10 +33,11 @@ Send includes answering Agent questions. The grant owner also admits the exact
 `session.user_action.answer` id independently; that id never grants
 `session.message.send`, and a child cannot widen its parent's Actions.
 
-The backend parent has Account-wide Session targets for its granted Actions.
-Configured folder and tags are listing defaults, not access restrictions on that
-key. The backend's per-user authorization and the explicit Session child provide
-the conversation boundary.
+The parent grant covers all Sessions when its targets are unset. When it names
+Sessions or Machines, child credentials stay within those targets. For a scoped
+parent, new chat requires the bound Machine in the same grant. Configured folder
+and tags are listing defaults. The backend authorizes each host user before
+requesting a Session child.
 
 For a new chat, keep the issued child-to-host-user association until the backend
 has checked the credential request. Pass the child's id as `requireCreatedBy`

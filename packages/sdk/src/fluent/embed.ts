@@ -82,7 +82,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       const { grant } = await readParent(options);
       if (grant.create === null) refuse('create_not_granted');
       const [
-        { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 },
+        { isApiTokenGrantCreationMachineCoveredV1, isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 },
         permissionModes,
       ] = await Promise.all([
         import('@happier-dev/protocol/auth/apiTokenGrant'),
@@ -90,6 +90,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
           ? Promise.resolve(null)
           : import('@happier-dev/protocol/sessions/metadata/permission-modes'),
       ]);
+      if (!isApiTokenGrantCreationMachineCoveredV1(grant)) refuse('create_not_granted');
       const requested = input.permissionMode === undefined ? null : permissionModes!.parseSessionPermissionModeAlias(input.permissionMode);
       const permissionMode = resolveEffectiveApiTokenPermissionModeV1(grant, requested ?? undefined);
       if (permissionMode === null) refuse('permission_mode_not_granted');
@@ -142,7 +143,8 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       const sessionId = input.sessionId === undefined ? undefined : params.requireSessionId(input.sessionId);
       let childGrant: ApiTokenGrantV1;
       if (sessionId === undefined) {
-        if (grant.create === null) refuse('create_not_granted');
+        const { isApiTokenGrantCreationMachineCoveredV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        if (grant.create === null || !isApiTokenGrantCreationMachineCoveredV1(grant)) refuse('create_not_granted');
         if (!config.newChat?.enabled) refuse('new_chat_disabled');
         if (input.requireCreatedBy !== undefined) throw new TypeError('requireCreatedBy requires sessionId');
         childGrant = { ...grant, actions: { families: [], ids: ['session.spawn_new'] }, approve: false,

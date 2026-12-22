@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { z } from '../zodRuntimePolicy.js';
-import { AccountApiTokenLabelSourceV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
+import { AccountApiTokenLabelSourceV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';
@@ -64,7 +64,7 @@ export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject
   expiresAt: z.nullable(AccountApiTokenInstantV1Schema),
   hasEncryptionAccess: z.boolean(),
   hasUnattendedTeamAccess: z.boolean(),
-  grant: ApiTokenGrantV1Schema,
+  grant: ApiTokenGrantReadV1Schema,
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   activeChildCount: z.number().check(z.int(), z.nonnegative()),
   embedConfig: z.nullable(EmbedConfigV1Schema),
@@ -161,7 +161,7 @@ export const AccountApiTokenSelfV1Schema = lazyZodSchema(() => z.strictObject({
   credentialId: AccountApiTokenIdV1Schema,
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   expiresAt: z.nullable(AccountApiTokenInstantV1Schema),
-  grant: ApiTokenGrantV1Schema,
+  grant: ApiTokenGrantReadV1Schema,
   embedConfig: z.nullable(EmbedConfigV1Schema),
 }));
 export type AccountApiTokenSelfV1 = z.infer<typeof AccountApiTokenSelfV1Schema>;
@@ -277,7 +277,7 @@ export const AccountApiTokenIntrospectionSuccessV1Schema = lazyZodSchema(() => z
   credentialId: AccountApiTokenIdV1Schema,
   expiresAt: z.nullable(AccountApiTokenInstantV1Schema),
   authority: z.literal('account_automation'),
-  grant: ApiTokenGrantV1Schema,
+  grant: ApiTokenGrantReadV1Schema,
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   embedConfig: z.nullable(EmbedConfigV1Schema),
 }).check(z.superRefine((value, context) => {

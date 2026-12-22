@@ -1,8 +1,7 @@
 import type {
     ApiTokenSettingsToken,
     ApiTokenSettingsUpdateInput} from '@/components/settings/apiTokens/apiTokenSettingsController';
-import type {
-    ApiTokenGrantV1} from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantCreationMachineCoveredV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type {
     ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type {
@@ -44,6 +43,7 @@ export const DEFAULT_EMBED_DRAFT: EmbedDraft = Object.freeze({
         models: null,
         permissionModes: ['default'],
         sites: [],
+        targets: null,
         create: null,
     }),
     config: Object.freeze({
@@ -108,9 +108,11 @@ export function setEmbedNewChat(draft: EmbedDraft, enabled: boolean): EmbedDraft
     return { ...draft, config: { ...draft.config, newChat } };
 }
 
-/** A draft that cannot become a grant yet: "only these models" with none chosen. */
-export function readEmbedDraftIssue(draft: EmbedDraft): 'models_required' | null {
-    return draft.access.models !== null && draft.access.models.length === 0 ? 'models_required' : null;
+/** A draft that cannot yet become a grant. */
+export function readEmbedDraftIssue(draft: EmbedDraft): 'models_required' | 'create_not_granted' | null {
+    const { create, models, targets } = draft.access;
+    if (create !== null && !isApiTokenGrantCreationMachineCoveredV1({ create, targets: targets ?? null })) return 'create_not_granted';
+    return models !== null && models.length === 0 ? 'models_required' : null;
 }
 
 export function buildEmbedGrant(draft: EmbedDraft): ApiTokenGrantV1 {
