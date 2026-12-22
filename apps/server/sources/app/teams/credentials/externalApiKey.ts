@@ -118,20 +118,18 @@ async function captureExternalApiKeyListAuthReadsInTx(
 ): Promise<ReadonlyMap<string, TeamAuthenticationReadCapture>> {
     const accountIds = [...new Set(input.accountIds)];
     if (accountIds.length === 0) return new Map();
-    const [home, providers, connections] = await Promise.all([
-        readHomeGovernancePolicyInTx(tx),
-        tx.identityProviderInstance.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
-        tx.teamIdentityConnection.findMany({
-            where: {
-                OR: [
-                    { teamId: null },
-                    { teamId: input.teamId },
-                    { providerInstance: { kind: "workos_sso" } },
-                ],
-            },
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        }),
-    ]);
+    const home = await readHomeGovernancePolicyInTx(tx);
+    const providers = await tx.identityProviderInstance.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+    const connections = await tx.teamIdentityConnection.findMany({
+        where: {
+            OR: [
+                { teamId: null },
+                { teamId: input.teamId },
+                { providerInstance: { kind: "workos_sso" } },
+            ],
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
     const installationIds = [...new Set(providers.flatMap(provider =>
         provider.githubAppInstallationId ? [provider.githubAppInstallationId] : [],
     ))];
@@ -147,20 +145,18 @@ async function captureExternalApiKeyListAuthReadsInTx(
     const passwordAccountIds = new Set<string>();
     const identitiesByAccountId = new Map<string, TeamAuthenticationReadCapture["identities"][number][]>();
     for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const [accounts, passwords, identities] = await Promise.all([
-            tx.account.findMany({
-                where: { id: { in: [...chunk] } },
-                select: { id: true, status: true, publicKey: true, encryptionMode: true },
-            }),
-            tx.accountPasswordCredential.findMany({
-                where: { accountId: { in: [...chunk] } },
-                select: { accountId: true },
-            }),
-            tx.accountIdentity.findMany({
-                where: { accountId: { in: [...chunk] } },
-                select: { id: true, accountId: true, provider: true, eligibilityStatus: true },
-            }),
-        ]);
+        const accounts = await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, status: true, publicKey: true, encryptionMode: true },
+        });
+        const passwords = await tx.accountPasswordCredential.findMany({
+            where: { accountId: { in: [...chunk] } },
+            select: { accountId: true },
+        });
+        const identities = await tx.accountIdentity.findMany({
+            where: { accountId: { in: [...chunk] } },
+            select: { id: true, accountId: true, provider: true, eligibilityStatus: true },
+        });
         for (const account of accounts) accountsById.set(account.id, account);
         for (const password of passwords) passwordAccountIds.add(password.accountId);
         for (const identity of identities) {
@@ -417,14 +413,17 @@ export async function listTeamCredentialExternalApiKeysInTx(
             accountIds: rows.map(row => row.membership.accountId),
         })
         : null;
-    const keys = await Promise.all(rows.map(row => project(
-        tx,
-        row,
-        input.actorAccountId,
-        entitlement,
-        input.authentication.env,
-        readCaptureByAccountId?.get(row.membership.accountId),
-    )));
+    const keys: Array<TeamCredentialExternalApiKeySummaryV1 | null> = [];
+    for (const row of rows) {
+        keys.push(await project(
+            tx,
+            row,
+            input.actorAccountId,
+            entitlement,
+            input.authentication.env,
+            readCaptureByAccountId?.get(row.membership.accountId),
+        ));
+    }
     return keys.some((key) => key === null)
         ? { ok: false, error: 'resource_corrupt' }
         : { ok: true, keys: keys.filter((key): key is TeamCredentialExternalApiKeySummaryV1 => key !== null) };

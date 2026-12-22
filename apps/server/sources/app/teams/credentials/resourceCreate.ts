@@ -41,11 +41,9 @@ async function existingMatchesDraft(tx: Tx, existing: NonNullable<Awaited<Return
     const storedSourceRead = readTeamCredentialSourceBinding(existing.sourceBindingJson);
     if (!storedSourceRead.success) return false;
     const storedSource = storedSourceRead.data;
-    const [groups, members, limits] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({ where: { resourceId: existing.id }, select: { teamGroupId: true, deliveryMode: true } }),
-        tx.teamCredentialMemberGrant.findMany({ where: { resourceId: existing.id }, select: { teamMembershipId: true, deliveryMode: true } }),
-        tx.teamCredentialUsageLimit.findMany({ where: { resourceId: existing.id }, select: { subjectKind: true, subjectId: true, period: true, metric: true, maximum: true, enabled: true } }),
-    ]);
+    const groups = await tx.teamCredentialGroupGrant.findMany({ where: { resourceId: existing.id }, select: { teamGroupId: true, deliveryMode: true } });
+    const members = await tx.teamCredentialMemberGrant.findMany({ where: { resourceId: existing.id }, select: { teamMembershipId: true, deliveryMode: true } });
+    const limits = await tx.teamCredentialUsageLimit.findMany({ where: { resourceId: existing.id }, select: { subjectKind: true, subjectId: true, period: true, metric: true, maximum: true, enabled: true } });
     const placement = readTeamCredentialBrokerPlacement(existing);
     if (!placement.ok) return false;
     const storedAudience = readTeamCredentialAudience({ allMembersDeliveryMode: existing.allMembersDeliveryMode,

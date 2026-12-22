@@ -260,68 +260,54 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
     const foundResourceIds = rows.map(row => row.id);
     const custodianAccountIds = [...new Set(rows.map(row => row.custodianAccountId))];
 
-    const [groupGrantsRows, memberGrantsRows, machines, pools] = await Promise.all([
-        (async () => {
-            const out: Array<{ resourceId: string; teamGroupId: string; deliveryMode: string }> = [];
-            for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
-                out.push(...await tx.teamCredentialGroupGrant.findMany({
-                    where: { resourceId: { in: [...chunk] } },
-                    select: { resourceId: true, teamGroupId: true, deliveryMode: true },
-                    orderBy: { teamGroupId: "asc" },
-                }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: Array<{ resourceId: string; teamMembershipId: string; deliveryMode: string }> = [];
-            for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
-                out.push(...await tx.teamCredentialMemberGrant.findMany({
-                    where: { resourceId: { in: [...chunk] } },
-                    select: { resourceId: true, teamMembershipId: true, deliveryMode: true },
-                    orderBy: { teamMembershipId: "asc" },
-                }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: Array<{
-                id: string;
-                accountId: string;
-                kind: "personal" | "managed";
-                revokedAt: Date | null;
-                replacedByMachineId: string | null;
-                operationProtocolCapabilities: unknown;
-                operationProtocolCapabilitiesRevision: number | null;
-            }> = [];
-            for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                out.push(...await tx.machine.findMany({
-                    where: { accountId: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
-                    select: {
-                        id: true,
-                        accountId: true,
-                        kind: true,
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                        operationProtocolCapabilities: true,
-                        operationProtocolCapabilitiesRevision: true,
-                    },
-                    orderBy: [{ accountId: "asc" }, { id: "asc" }],
-                }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: Array<{ id: string; accountId: string; name: string }> = [];
-            for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1 })) {
-                out.push(...await tx.machinePool.findMany({
-                    where: { accountId: { in: [...chunk] } },
-                    select: { id: true, accountId: true, name: true },
-                    orderBy: [{ accountId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-                }));
-            }
-            return out;
-        })(),
-    ]);
+    const groupGrantsRows: Array<{ resourceId: string; teamGroupId: string; deliveryMode: string }> = [];
+    for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
+        groupGrantsRows.push(...await tx.teamCredentialGroupGrant.findMany({
+            where: { resourceId: { in: [...chunk] } },
+            select: { resourceId: true, teamGroupId: true, deliveryMode: true },
+            orderBy: { teamGroupId: "asc" },
+        }));
+    }
+    const memberGrantsRows: Array<{ resourceId: string; teamMembershipId: string; deliveryMode: string }> = [];
+    for (const chunk of portableQueryChunks({ values: foundResourceIds, bindingsPerValue: 1 })) {
+        memberGrantsRows.push(...await tx.teamCredentialMemberGrant.findMany({
+            where: { resourceId: { in: [...chunk] } },
+            select: { resourceId: true, teamMembershipId: true, deliveryMode: true },
+            orderBy: { teamMembershipId: "asc" },
+        }));
+    }
+    const machines: Array<{
+        id: string;
+        accountId: string;
+        kind: "personal" | "managed";
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+        operationProtocolCapabilities: unknown;
+        operationProtocolCapabilitiesRevision: number | null;
+    }> = [];
+    for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        machines.push(...await tx.machine.findMany({
+            where: { accountId: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
+            select: {
+                id: true,
+                accountId: true,
+                kind: true,
+                revokedAt: true,
+                replacedByMachineId: true,
+                operationProtocolCapabilities: true,
+                operationProtocolCapabilitiesRevision: true,
+            },
+            orderBy: [{ accountId: "asc" }, { id: "asc" }],
+        }));
+    }
+    const pools: Array<{ id: string; accountId: string; name: string }> = [];
+    for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1 })) {
+        pools.push(...await tx.machinePool.findMany({
+            where: { accountId: { in: [...chunk] } },
+            select: { id: true, accountId: true, name: true },
+            orderBy: [{ accountId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        }));
+    }
 
     const groupGrantsByResourceId = new Map<string, Array<{ teamGroupId: string; deliveryMode: string }>>();
     for (const grant of groupGrantsRows) {

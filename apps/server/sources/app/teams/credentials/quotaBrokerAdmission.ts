@@ -53,9 +53,14 @@ const QUOTA_RESOURCE_SELECT = {
 
 /** Load the addressed shares and decide the recipient's current entitlement to each. */
 async function readEntitledQuotaResourcesInTx(tx: Tx, actorAccountId: string, resourceIds: readonly string[]) {
-    const resources = (await Promise.all(portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 }).map(ids =>
-        tx.teamCredentialResource.findMany({ where: { id: { in: [...ids] } }, select: QUOTA_RESOURCE_SELECT }),
-    ))).flat();
+    const readResourceChunk = (ids: readonly string[]) => tx.teamCredentialResource.findMany({
+        where: { id: { in: [...ids] } },
+        select: QUOTA_RESOURCE_SELECT,
+    });
+    const resources: Awaited<ReturnType<typeof readResourceChunk>> = [];
+    for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 })) {
+        resources.push(...await readResourceChunk(ids));
+    }
     const decisions = await resolveTeamCredentialEntitlementsForResourcesInTx(tx,
         resources.map(resource => ({ resource, accountId: actorAccountId })));
     const byId = new Map(resources.map((resource, index) => [resource.id, projectEntitledQuotaResource(resource, decisions[index]!)]));
@@ -183,9 +188,10 @@ async function readPlainContributions(
         refsByCustodian.set(custodianAccountId, group);
         return { custodianAccountId, start, end: group.length };
     });
-    const byCustodian = new Map(await Promise.all(Array.from(refsByCustodian, async ([accountId, refs]) =>
-        [accountId, await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId, refs }, tx)] as const,
-    )));
+    const byCustodian = new Map<string, Awaited<ReturnType<typeof readQualifiedConnectedAccountUsageRecordsWithSources>>>();
+    for (const [accountId, refs] of refsByCustodian) {
+        byCustodian.set(accountId, await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId, refs }, tx));
+    }
     return ranges.map(({ custodianAccountId, start, end }) => {
         const snapshots = byCustodian.get(custodianAccountId)!.slice(start, end).flatMap(result => {
             if (result.status === 'rejected') throw result.reason;
@@ -316,10 +322,13 @@ export async function openTeamCredentialQuotaBroker(
             return { ok: false, reasonCode: 'quota_unavailable', reason: 'no_online_machine' };
         }
         const brokerage = await inReadSnapshot(async tx => {
-            const placements = await Promise.all(placementGroups.map(({ resource }) => resolveTeamCredentialBrokerPlacementInTx(tx, {
-                resource, presence: presence.brokerPresence, requestKey: input.grantId,
-                poolInitiator: initiator, requiredProtocolVersion: 4,
-            })));
+            const placements: Array<Awaited<ReturnType<typeof resolveTeamCredentialBrokerPlacementInTx>>> = [];
+            for (const { resource } of placementGroups) {
+                placements.push(await resolveTeamCredentialBrokerPlacementInTx(tx, {
+                    resource, presence: presence.brokerPresence, requestKey: input.grantId,
+                    poolInitiator: initiator, requiredProtocolVersion: 4,
+                }));
+            }
             const candidates: Set<string>[] = [];
             for (const placement of placements) {
                 if (!placement.ok) return { ok: false, reasonCode: placement.error === 'update_required'

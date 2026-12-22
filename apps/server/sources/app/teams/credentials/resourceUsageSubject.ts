@@ -142,16 +142,14 @@ export async function authorizeTeamCredentialUsageSubjectInTx(tx: Tx, accountId:
             || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { kind: 'home' });
         return { ok: true as const, resource: null, manager: true as const, resourceIds: null, directUsePossible };
     }
-    const [resources, retained] = await Promise.all([
-        tx.teamCredentialResource.findMany({
-            where: { teamId: subject.teamId }, select: usageResourceSelect,
-        }),
-        // Activity already retains the Team identity after resource deletion.
-        tx.teamCredentialActivityEvent.findMany({
-            where: { subjectKind: 'team_credential', teamId: subject.teamId },
-            select: { resourceId: true }, distinct: ['resourceId'],
-        }),
-    ]);
+    const resources = await tx.teamCredentialResource.findMany({
+        where: { teamId: subject.teamId }, select: usageResourceSelect,
+    });
+    // Activity already retains the Team identity after resource deletion.
+    const retained = await tx.teamCredentialActivityEvent.findMany({
+        where: { subjectKind: 'team_credential', teamId: subject.teamId },
+        select: { resourceId: true }, distinct: ['resourceId'],
+    });
     return { ok: true as const, resource: null, manager: true as const,
         resourceIds: [...new Set([
             ...resources.map(resource => resource.id), ...retained.map(event => event.resourceId),

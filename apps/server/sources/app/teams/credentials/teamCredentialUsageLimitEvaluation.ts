@@ -419,28 +419,23 @@ export async function evaluateResourcesFromDatabaseInTx(
         : [];
     const replayRowsById = new Map(resourceRowsById);
     const groupRows: Array<{ usageEventId: string; teamGroupId: string }> = [];
-    await Promise.all([
-        (async () => {
-            for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-                const rows = await tx.usageEvent.findMany({
-                    where: { sessionId: { in: [...ids] }, observedAt: { lte: sourceEnd } },
-                    select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
-                });
-                for (const row of rows) replayRowsById.set(row.id, row);
-            }
-        })(),
-        (async () => {
-            if (!needsGroupAttributions) return;
-            for (const ids of portableQueryChunks({
-                values: [...resourceRowsById.keys()], bindingsPerValue: 1, fixedBindings: 2,
-            })) {
-                groupRows.push(...await tx.usageEventTeamCredentialGroupAttribution.findMany({
-                    where: { usageEventId: { in: [...ids] } },
-                    select: { usageEventId: true, teamGroupId: true },
-                }));
-            }
-        })(),
-    ]);
+    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await tx.usageEvent.findMany({
+            where: { sessionId: { in: [...ids] }, observedAt: { lte: sourceEnd } },
+            select: SCOPED_USAGE_EVENT_DB_ROW_SELECT,
+        });
+        for (const row of rows) replayRowsById.set(row.id, row);
+    }
+    if (needsGroupAttributions) {
+        for (const ids of portableQueryChunks({
+            values: [...resourceRowsById.keys()], bindingsPerValue: 1, fixedBindings: 2,
+        })) {
+            groupRows.push(...await tx.usageEventTeamCredentialGroupAttribution.findMany({
+                where: { usageEventId: { in: [...ids] } },
+                select: { usageEventId: true, teamGroupId: true },
+            }));
+        }
+    }
     if (input.onMaxObservedAtMs) {
         let maxObservedAtMs = -Infinity;
         for (const row of replayRowsById.values()) {
@@ -597,30 +592,22 @@ export async function loadTeamCredentialUsageAdmissionRequestsInTx(
     const resourceIds = [...new Set(input.resourceIds)];
     const budgetGroupIdsByResourceId = new Map<string, readonly string[]>();
     if (resourceIds.length === 0) return { requests: [], budgetGroupIdsByResourceId };
-    const [resources, limitRows] = await Promise.all([
-        (async () => {
-            const rows: Array<{ id: string; teamId: string; custodianAccountId: string }> = [];
-            for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-                rows.push(...await tx.teamCredentialResource.findMany({
-                    where: { id: { in: [...ids] } },
-                    select: { id: true, teamId: true, custodianAccountId: true },
-                }));
-            }
-            return rows;
-        })(),
-        (async () => {
-            const rows: TeamCredentialUsageLimitInputRow[] = [];
-            for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-                rows.push(...await tx.teamCredentialUsageLimit.findMany({
-                    where: { resourceId: { in: [...ids] }, enabled: true },
-                    select: TEAM_CREDENTIAL_USAGE_LIMIT_SELECT,
-                    orderBy: { createdAt: 'asc' },
-                }));
-            }
-            rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
-            return rows;
-        })(),
-    ]);
+    const resources: Array<{ id: string; teamId: string; custodianAccountId: string }> = [];
+    for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        resources.push(...await tx.teamCredentialResource.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, teamId: true, custodianAccountId: true },
+        }));
+    }
+    const limitRows: TeamCredentialUsageLimitInputRow[] = [];
+    for (const ids of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        limitRows.push(...await tx.teamCredentialUsageLimit.findMany({
+            where: { resourceId: { in: [...ids] }, enabled: true },
+            select: TEAM_CREDENTIAL_USAGE_LIMIT_SELECT,
+            orderBy: { createdAt: 'asc' },
+        }));
+    }
+    limitRows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
     const resourceById = new Map(resources.map((resource) => [resource.id, resource]));
     const limitsByResourceId = new Map<string, typeof limitRows>();
     for (const limit of limitRows) {
