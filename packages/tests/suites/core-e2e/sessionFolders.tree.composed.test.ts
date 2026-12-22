@@ -285,8 +285,9 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(await native('session.folders.update', { folderId: neighbor.folderId, parentId: child.folderId }))
       .toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
     expect(await list(person)).toEqual(beforeCycle);
+    // Section, Trunk and Ready hold depths 1-3; fill the tree to the maximum depth.
     let parentId = child.folderId;
-    for (let depth = 2; depth < SESSION_FOLDER_MAX_DEPTH; depth++) {
+    for (let depth = 3; depth < SESSION_FOLDER_MAX_DEPTH; depth++) {
       parentId = (await createFolder(person, `Depth ${depth + 1}`, parentId)).folderId;
     }
     const beforeTooDeep = await list(person);
