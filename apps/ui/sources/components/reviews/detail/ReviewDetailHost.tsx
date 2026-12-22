@@ -620,8 +620,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   [comments.comments, record, roster, round]);
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
   const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
-  const stopTargetKey = canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
-    : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun]) : null;
+  const stopTargetKey = presented ? (
+    canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
+      : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun]) : null
+  ) : null;
   const [stopControl, setStopControl] = React.useState<Readonly<{ key: string; action: PageHeaderPrimaryAction }> | null>(null);
   const setStopAction = React.useCallback((action: PageHeaderPrimaryAction | null) => {
     if (stopTargetKey === null) return;
