@@ -41,7 +41,7 @@ describe('host plugin page route generation', () => {
         const target = { kind: 'app' as const, context: { kind: 'review' as const, reviewId: 'review/one' } };
         expect(buildPluginPageRoutePath({ ...target, pluginId: 'acme.notes', localId: 'overview',
             subPath: 'findings/one two', view: 'detail' }))
-            .toBe('/artifacts/review%2Fone?pluginId=acme.notes&localId=overview&pluginPath=findings%2Fone+two&view=detail');
+            .toBe('/reviews/review%2Fone?pluginId=acme.notes&localId=overview&pluginPath=findings%2Fone+two&view=detail');
         expect(pluginPageTargetKey(target)).not.toBe(pluginPageTargetKey({ kind: 'app' }));
         expect(pluginPageTargetKey(target)).not.toBe(pluginPageTargetKey({ ...target,
             context: { kind: 'review', reviewId: 'review/two' } }));
