@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import * as pool from './focused_worktree_pool.mjs';
+import { prepareExactGateWorktree } from '../../../../../scripts/workspaces/commitPackageTypecheck.mjs';
 
 const linux = { skip: process.platform !== 'linux' };
 const scope = 'happier-jobs-12-34.scope';
@@ -61,4 +62,30 @@ test('a direct run hands its prepared UI assets to the next direct run', linux, 
   mkdirSync(next, { mode: 0o700 });
   assert.equal(pool.claimFocusedWorktree(next, repo, { dedicated: true }), true);
   assert.equal(readFileSync(join(pool.focusedUiAssetPreparation(next).previousDirectory, 'browser-module'), 'utf8'), 'published bytes');
+});
+
+test('a warm checkout survives line-ending rules that write the same bytes', linux, async t => {
+  const { root, repo, checkout, publish } = await fixture(t);
+  const author = join(root, 'author');
+  const git = (...args) => execFileSync('git', args, { cwd: author, encoding: 'utf8' }).trim();
+  const commit = rule => {
+    writeFileSync(join(author, '.gitattributes'), rule);
+    git('add', '.gitattributes');
+    git('-c', 'user.name=Focused Fixture', '-c', 'user.email=focused@example.invalid', 'commit', '-qm', rule);
+    git('push', '-q', repo, `HEAD:refs/heads/${rule.length}`);
+    return { ref: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+  };
+  const lf = commit('witness text eol=lf\n');
+  const crlf = commit('witness text eol=crlf\n');
+  checkout(join(root, 'first'));
+  assert.equal(publish(join(root, 'first'), { dedicated: true }), true);
+  for (const [name, target, reused] of [['same-bytes', lf, true], ['converted', crlf, false]]) {
+    const scratch = join(root, name);
+    mkdirSync(scratch, { mode: 0o700 });
+    const state = pool.focusedSourceDirectory(scratch);
+    const prepared = await prepareExactGateWorktree({ repo, state, ...target, focusedScratch: scratch, dedicated: true });
+    assert.equal(prepared.reused, reused, name);
+    copyFileSync(join(state, '.git', 'index'), pool.focusedSourceIndexFile(scratch));
+    assert.equal(publish(scratch, { dedicated: true }), true);
+  }
 });

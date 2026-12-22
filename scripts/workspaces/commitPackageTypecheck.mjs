@@ -3349,9 +3349,15 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
           '-c', 'core.fsmonitor=false', '-c', 'core.sparseCheckout=false', '-c', 'core.trustctime=true'];
         // A changed conversion rule can alter the materialized bytes of an
         // unchanged blob. A fresh checkout re-evaluates all conversion rules.
-        const attributes = await gitCommand(state, [...sourceGit, 'diff', '--cached', '--name-only', '-z', ref,
+        // LF rules write the stored bytes here, so compare what CRLF rules select.
+        const attributes = await gitCommand(state, [...sourceGit, 'diff', '--cached', '-U0', ref,
           '--', ':(glob)**/.gitattributes']);
-        if (attributes) throw new Error('Tracked checkout attributes changed');
+        const crlfPaths = async tree => await gitCommand(state, [`--attr-source=${tree}`, ...sourceGit, 'ls-files', '-z',
+          '--', ':(attr:eol=crlf)', ':(exclude,attr:-text)']);
+        if (attributes && (/^[-+].*\b(?:filter|ident|working-tree-encoding)\b/mu.test(attributes)
+          || await crlfPaths((await gitCommand(state, [...sourceGit, 'write-tree'])).trim()) !== await crlfPaths(ref))) {
+          throw new Error('Tracked checkout attributes changed');
+        }
         // Git consults untracked worktree attributes when the index has none.
         await gitStep(state, [...sourceGit, 'clean', '-qffdx']);
         await checkout(sourceGit, ['--force']);
