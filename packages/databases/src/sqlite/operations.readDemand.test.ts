@@ -146,6 +146,36 @@ it('skips the primary-index read for a keyless page and observes an externally a
     } finally { db.close(); }
 });
 
+it('projects only the cell and composite key columns on repeated SQLite reads', () => {
+    const db = openSqliteDatabaseSync(':memory:');
+    try {
+        const extraColumns = Array.from({ length: 64 }, (_, index) => `extra_${index} TEXT`).join(',');
+        db.exec(`CREATE TABLE items (id TEXT COLLATE NOCASE, tenant TEXT, body TEXT, ${extraColumns},
+            PRIMARY KEY (id, tenant)) WITHOUT ROWID;
+            INSERT INTO items (id, tenant, body) VALUES ('Example', 'a', 'hello');`);
+        const catalogRows: number[] = [];
+        const query: SqliteQuery = statement => {
+            const prepared = db.prepare(statement.text, statement);
+            const rows = prepared.values(...statement.values) as SqliteNativeValue[][];
+            if (statement.text.includes('pragma_table_xinfo')) catalogRows.push(rows.length);
+            return { columns: prepared.columns(), rows, changes: null };
+        };
+        const input = { operation: 'cell.read', target: createDatabaseDescriptorV1Fixture().target,
+            relation: { schema: 'main', name: 'items' }, column: 'body', key: [
+                { column: 'id', value: { type: 'text', value: 'EXAMPLE' } },
+                { column: 'tenant', value: { type: 'text', value: 'a' } },
+            ], range: { offset: 0, length: 2, unit: 'utf8_bytes' } } as const;
+        const first = executeSqliteOperation(input, query);
+        expect(first).toMatchObject({ ok: true, operation: 'cell.read', value: { type: 'partial', valueType: 'text', value: 'he' } });
+        expect(executeSqliteOperation(input, query)).toEqual(first);
+
+        db.exec(`UPDATE items SET body = X'686579' WHERE id = 'Example' AND tenant = 'a';`);
+        const changed = executeSqliteOperation({ ...input, range: { ...input.range, unit: 'bytes' } }, query);
+        expect(changed).toMatchObject({ ok: true, operation: 'cell.read', value: { type: 'partial', valueType: 'binary', value: 'aGU=' } });
+        expect(catalogRows).toEqual([3, 3, 3]);
+    } finally { db.close(); }
+});
+
 it('pages a Unicode case-insensitive cross-schema catalog with one native statement per page, including duplicate names', () => {
     const db = openSqliteDatabaseSync(':memory:');
     try {

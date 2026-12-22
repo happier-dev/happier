@@ -159,12 +159,14 @@ function indexDefinition(sql: string): { expressions: string[]; predicate?: stri
     }
     return { expressions };
 }
-function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, primaryOnly = false) {
+function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, primaryOnly = false, cellColumn?: string) {
     const master = `${quoteSqliteIdentifier(relation.schema)}.sqlite_schema`;
     const identity = catalog(query, `SELECT type,sql FROM ${master} WHERE name=? AND type IN ('table','view')`, [relation.name])[0];
     if (!identity) unavailable('relation_missing');
     const kind: DatabaseRelationStructureV1['kind'] = identity[0] === 'view' ? 'view' : 'table';
-    const columns = catalog(query, 'SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,?) ORDER BY cid', [relation.name, relation.schema]);
+    const columns = catalog(query, `SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,?)
+        ${cellColumn === undefined ? '' : 'WHERE pk > 0 OR name=?'} ORDER BY cid`,
+        cellColumn === undefined ? [relation.name, relation.schema] : [relation.name, relation.schema, cellColumn]);
     const primaryKey = columns.filter(row => Number(row[5]) > 0).sort((a, b) => Number(a[5]) - Number(b[5])).map(row => text(row, 1));
     const indexes = primaryOnly && primaryKey.length === 0
         ? []
@@ -398,7 +400,7 @@ function readCell(
     input: DatabaseCellReadInputV1,
     utf16Encoding: SqliteExecutionOptions['utf16Encoding'],
 ): DatabaseOperationResultV1 {
-    const metadata = readRelationMetadata(query, input.relation, true);
+    const metadata = readRelationMetadata(query, input.relation, true, input.column);
     if (!metadata.stableKey.length || input.key.length !== metadata.stableKey.length || metadata.stableKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
