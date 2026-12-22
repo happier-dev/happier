@@ -63,7 +63,7 @@ list_seats() {
     if [[ $entry =~ ^([0-9]+)\. ]]; then age="$(( $(date +%s) - BASH_REMATCH[1] ))s"; fi
     home_url=- app_url=-
     if [[ -f "${metadata%/owner}/urls" ]]; then
-      read -r home_url app_url < "${metadata%/owner}/urls"
+      read -r home_url app_url _ < "${metadata%/owner}/urls"
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$mode" "${status:-unknown}" "$age" "$home_url" "$app_url"
   done
@@ -91,6 +91,51 @@ require_inactive_seat_units() {
   done
 }
 
+require_unused_seat_resources() {
+  local seat=$1 label=$2 action=${3-}
+  [[ -d "$seat/checkout" || -f "$seat/urls" ]] || return 0
+  local process_source=${HAPPIER_QA_CHECKOUT_PATHNAMES-} consumer_source=${HAPPIER_QA_SEAT_CONSUMERS-}
+  if [[ -z $process_source || -z $consumer_source ]]; then
+    local here
+    here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    process_source=$(<"$here/../utils/proc/process_pathnames.mjs")
+    consumer_source=$(<"$here/app-seat-consumers.mjs")
+  fi
+  local program='
+    const [processSource, consumerSource, seat, ownerUid, procRoot, ...ownUnits] = process.argv.slice(1);
+    const load = source => import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+    try {
+      const { findSeatConsumer } = await load(consumerSource);
+      const consumer = findSeatConsumer({
+        seat, ownerUid: ownerUid === "-" ? undefined : Number(ownerUid), ownUnits, procRoot,
+      }, await load(processSource));
+      if (consumer) {
+        const unit = consumer.unit ? " (" + consumer.unit + ")" : "";
+        console.error("HSTACK_SEAT_IN_USE: PID " + consumer.pid + unit + " uses seat " + consumer.resource);
+        process.exitCode = 1;
+      }
+    } catch (error) {
+      console.error("HSTACK_SEAT_OBSERVATION_UNAVAILABLE: " + error.message);
+      process.exitCode = ["EACCES", "EPERM"].includes(error.code) ? 3 : 1;
+    }
+  '
+  local uid=$EUID result observation
+  if [[ $action == --retire-legacy ]]; then uid=-; fi
+  local -a observer=("$(command -v node)" --input-type=module -e "$program" --
+    "$process_source" "$consumer_source" "$seat" "$uid" "${HAPPIER_QA_SEAT_PROC_ROOT:-/proc}"
+    "$(seat_unit "$label" home)" "$(seat_unit "$label" app)" "app-seat-$label-install.service")
+  # The legacy administrative path also checks borrowers under other accounts.
+  if [[ $action != --retire-legacy ]]; then
+    observation=$("${observer[@]}" 2>&1) && return 0
+    result=$?
+    if [[ $result != 3 ]]; then
+      printf '%s\n' "$observation" >&2
+      return "$result"
+    fi
+  fi
+  sudo -n -- "${observer[@]}"
+}
+
 retire_legacy_checkout() (
   local state=$1 seat=$2 label=$3 checkout="$2/checkout"
   flock 8 || fail "Could not lock legacy seat $label"
@@ -98,12 +143,7 @@ retire_legacy_checkout() (
     fail "Seat $label must be stopped and have a legacy checkout"
   [[ -d "$checkout" && ! -L "$checkout" ]] || fail "No legacy checkout for $label"
   require_inactive_seat_units "$label"
-  # A legacy borrower can lack the current checkout lock. Observe the host's
-  # pathnames with privilege, then remove the Git worktree as the seat user.
-  sudo -n -- "$(command -v node)" --input-type=module -e "${HAPPIER_QA_CHECKOUT_PATHNAMES:?Missing checkout pathname observer}
-    try { assertCheckoutPathnamesUnused(...process.argv.slice(1)); }
-    catch (error) { console.error(error.message); process.exitCode = 1; }
-  " -- "$checkout" || return "$?"
+  require_unused_seat_resources "$seat" "$label" --retire-legacy || return "$?"
   git -C "$state/source.git" worktree remove --force "$checkout" || return "$?"
   printf 'Retired legacy checkout %s\n' "$label"
 ) 8>>"$2/operation.lock"
@@ -228,6 +268,7 @@ stop_seat() {
   unit=$(seat_unit "$label" "$mode")
   (
     flock 8 || fail "Could not lock seat $label"
+    require_unused_seat_resources "$seat" "$label" || exit "$?"
     touch "$seat/stopped" || fail "Could not mark seat $label stopped"
     if systemctl --user is-active --quiet "app-seat-$label-install.service"; then
       systemctl --user stop "app-seat-$label-install.service" || fail "Could not stop the $label installer"
@@ -427,6 +468,9 @@ launch() {
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   printf '%s %s\n' "$https_port" "$backend" > "$seat/ports"
   if [[ $mode == both ]]; then printf '%s %s\n' "$app_https" "$app_backend" >> "$seat/ports"; fi
+  # Attach the configured peer to the existing seat record. A consumer is
+  # considered live only if its actual service cgroup still holds a process.
+  printf '%s %s %s\n' - - "$peer_origin" > "$seat/urls"
   if [[ $mode != app ]]; then
     home_url=$url
     local public_url=$url pair
@@ -474,7 +518,7 @@ launch() {
 
   flock 8
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
-  printf '%s %s\n' "$home_url" "$app_url" > "$seat/urls"
+  printf '%s %s %s\n' "$home_url" "$app_url" "$peer_origin" > "$seat/urls"
   printf '%s\n%s\n%s\n' "$url" "$backend" "$warning"
   if [[ $mode == both ]]; then printf '%s\n%s\n' "$app_url" "$app_backend"; fi
 }

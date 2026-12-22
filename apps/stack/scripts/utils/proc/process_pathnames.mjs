@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { basename, join, sep } from 'node:path';
+import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 export function visitLinuxProcessPathnames(processRoot, visit, { allowMissingCwd } = {}) {
   const cwd = join(processRoot, 'cwd');
@@ -54,24 +54,44 @@ function exitingTaskReleasedFilesystem(processRoot, individualThread) {
     && (!individualThread || missingProcLink(join(processRoot, 'ns', 'mnt')));
 }
 
-function processUnit(processRoot) {
+export function linuxProcessUnits(processRoot) {
   try {
     return readFileSync(join(processRoot, 'cgroup'), 'utf8').split(/[\/\n]/)
-      .findLast(component => /\.(?:service|scope)$/.test(component)) ?? 'unmanaged';
-  } catch {
-    return 'unavailable';
+      .filter(component => /\.(?:service|scope)$/.test(component));
+  } catch (error) {
+    if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
+    return [];
   }
 }
 
-function refuseIncompleteTask(processRoot, pid, error) {
+function processUnit(processRoot) {
+  try { return linuxProcessUnits(processRoot).at(-1) ?? 'unmanaged'; }
+  catch { return 'unavailable'; }
+}
+
+export function* linuxProcesses(procRoot, ownerUid) {
+  for (const pid of readdirSync(procRoot).filter(name => /^\d+$/.test(name))) {
+    const root = join(procRoot, pid);
+    try {
+      const status = readFileSync(join(root, 'status'), 'utf8');
+      const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)/m.exec(status);
+      if (ownerUid !== undefined && uids && !uids.slice(1).some(uid => Number(uid) === ownerUid)) continue;
+      yield { pid, root, status };
+    } catch (error) {
+      refuseIncompleteTask(root, pid, error);
+    }
+  }
+}
+
+export function refuseIncompleteTask(processRoot, pid, error) {
   if (error.code === 'ESRCH') return;
   try {
     statSync(processRoot);
   } catch (statError) {
     if (statError.code === 'ENOENT' || statError.code === 'ESRCH') return;
   }
-  throw new Error('PID ' + pid + ' unit ' + processUnit(processRoot)
-    + ' pathname census unavailable (' + (error.code ?? error.message) + ')');
+  throw Object.assign(new Error('PID ' + pid + ' unit ' + processUnit(processRoot)
+    + ' pathname census unavailable (' + (error.code ?? error.message) + ')'), { code: error.code });
 }
 
 export function linuxProcessPathnameTasks(processRoot, pid, status) {
@@ -89,34 +109,4 @@ export function visitLinuxProcessPathnameTask(taskRoot, visit, individualThread)
   return visitLinuxProcessPathnames(taskRoot, visit, {
     allowMissingCwd: path => exitingTaskReleasedFilesystem(path, individualThread),
   });
-}
-
-export function assertCheckoutPathnamesUnused(checkout, procRoot = '/proc') {
-  const canonical = realpathSync(checkout);
-  const matchesPath = rawPath => {
-    const path = rawPath.replace(/ \(deleted\)$/, '');
-    return path === canonical || path.startsWith(canonical + sep);
-  };
-  for (const pid of readdirSync(procRoot).filter(name => /^\d+$/.test(name))) {
-    const processRoot = join(procRoot, pid);
-    let tasks;
-    try {
-      const status = readFileSync(join(processRoot, 'status'), 'utf8');
-      tasks = linuxProcessPathnameTasks(processRoot, pid, status);
-    } catch (error) {
-      refuseIncompleteTask(processRoot, pid, error);
-      continue;
-    }
-    for (const taskRoot of tasks) {
-      const taskId = basename(taskRoot);
-      let held;
-      try {
-        held = visitLinuxProcessPathnameTask(taskRoot, matchesPath, taskRoot !== processRoot);
-      } catch (error) {
-        refuseIncompleteTask(taskRoot, taskId, error);
-        continue;
-      }
-      if (held) throw new Error('Checkout is in use by PID ' + taskId + ' unit ' + processUnit(taskRoot));
-    }
-  }
 }

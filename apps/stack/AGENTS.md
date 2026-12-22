@@ -130,11 +130,15 @@ Home server or Metro journal entry, or `unknown` when neither has an entry.
 Use journal age as a review cue and verify ownership before deciding to stop a seat.
 Stop finds the lane's label across the default
 workers and requires `--target` if a label is ambiguous or a worker is unreachable.
-Stop checks the recorded lane, removes the seat's own routes and units, and
-releases its Stack port reservation even after the checkout is gone. It removes the disposable Git worktree
-and keeps its install log and Stack storage. Use `stop --keep-checkout` if you
-plan to reuse the installation. If another unit or launch is still using the
-checkout, retry the same stop when it exits. For a stopped checkout that predates
+Stop checks the recorded lane and looks for live consumers on the seat's worker.
+`HSTACK_SEAT_IN_USE` names the PID and available unit of an outside process using
+the checkout, a linked runtime bundle, or a published origin. The seat stays
+running on refusal. A seat unit counts as a peer consumer while it uses the
+origin recorded at its launch. Retry stop after the consumer exits.
+Stop removes the seat's own routes and units, releases its Stack port
+reservation even after the checkout is gone, and removes its disposable Git
+worktree. It keeps the install log and Stack storage. Use `stop --keep-checkout`
+if you plan to reuse the installation. For a stopped checkout that predates
 lifecycle locking, use `stop --retire-legacy` with the recorded owner. The worker
 requires all three seat units to have exited and refuses on a live process
 reference or incomplete pathname census. The census inspects the remaining

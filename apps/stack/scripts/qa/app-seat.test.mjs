@@ -213,6 +213,59 @@ test('seat list and stop are scoped to the recorded owner and exact unit', t => 
   assert.match(execFileSync('cat', [join(root, 'stops')], { encoding: 'utf8' }), /^app-seat-mine-metro\.service\n$/);
 });
 
+test('seat stop preserves its checkout and ingress while an outside process uses them', { skip: process.platform !== 'linux' }, t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-stop-consumers-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const seat = join(root, 'app-seats', 'mine');
+  const checkout = join(seat, 'checkout');
+  const peer = join(root, 'app-seats', 'peer');
+  const bundle = join(root, 'independent-stack-state', 'source-bundles', 'runtime-old');
+  const proc = join(root, 'proc');
+  const bin = join(root, 'bin');
+  for (const dir of [join(checkout, 'node_modules'), join(bundle, 'apps/server/node_modules'), peer, proc, bin]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  symlinkSync(join(checkout, 'node_modules'), join(bundle, 'apps/server/node_modules/@scope'));
+  writeFileSync(join(seat, 'owner'), 'lane-a\napp\n');
+  writeFileSync(join(seat, 'urls'), '- https://worker.test:9480\n');
+  writeFileSync(join(peer, 'urls'), '- - https://worker.test:9480\n');
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\ncase "$2 $3" in "is-active --quiet") case "$4" in *-install.service) exit 3;; esac;; stop*) echo "$3" >> "$TEST_STOPS";; esac\n', { mode: 0o755 });
+  const addProcess = (pid, unit, args) => {
+    const processDir = join(proc, pid);
+    mkdirSync(join(processDir, 'fd'), { recursive: true });
+    writeFileSync(join(processDir, 'status'), 'State:\tS\n');
+    writeFileSync(join(processDir, 'cgroup'), '0::/user.slice/' + unit + '\n');
+    writeFileSync(join(processDir, 'cmdline'), args.join('\0') + '\0');
+    writeFileSync(join(processDir, 'maps'), '');
+    symlinkSync(root, join(processDir, 'cwd'));
+    return () => rmSync(processDir, { recursive: true });
+  };
+  addProcess('12345', 'app-seat-mine-metro.service', ['node', join(checkout, 'metro.mjs'), 'https://worker.test:9480']);
+  const stop = () => spawnSync('bash', [worker, 'stop', root, 'lane-a', 'mine'], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_STOPS: join(root, 'stops'), HAPPIER_QA_SEAT_PROC_ROOT: proc },
+    encoding: 'utf8',
+  });
+  for (const [unit, args, resource] of [
+    ['independent-home.service', ['node', join(bundle, 'apps/server/index.mjs')], 'checkout'],
+    ['app-seat-peer-server.service', ['node', '/elsewhere/index.mjs'], 'endpoint'],
+    ['independent-browser.service', ['chrome', 'https://worker.test:9480/session/one'], 'endpoint'],
+  ]) {
+    const exit = addProcess('22345', unit, args);
+    const blocked = stop();
+    assert.notEqual(blocked.status, 0, 'stop must refuse ' + unit);
+    assert.match(blocked.stderr, new RegExp('HSTACK_SEAT_IN_USE.*' + unit + '.*' + resource));
+    assert.equal(existsSync(join(seat, 'stopped')), false);
+    assert.equal(existsSync(join(root, 'stops')), false);
+    assert.equal(existsSync(checkout), true);
+    assert.equal(readFileSync(join(seat, 'urls'), 'utf8'), '- https://worker.test:9480\n');
+    exit();
+  }
+  const result = stop();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(root, 'stops'), 'utf8'), 'app-seat-mine-metro.service\n');
+  assert.equal(existsSync(join(seat, 'urls')), false);
+});
+
 test('seat list reports the newest journal activity across the seat’s service roles', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-list-activity-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -349,7 +402,8 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   const theirs = join(state, 'theirs');
   const repo = join(state, 'source.git');
   const checkout = join(mine, 'checkout');
-  for (const dir of [bin, mine, theirs, join(root, 'stack-state')]) mkdirSync(dir, { recursive: true });
+  const proc = join(root, 'proc');
+  for (const dir of [bin, mine, theirs, proc, join(root, 'stack-state')]) mkdirSync(dir, { recursive: true });
   execFileSync('git', ['init', '--quiet', source]);
   execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'fixture']);
   execFileSync('git', ['clone', '--quiet', '--bare', source, repo]);
@@ -363,7 +417,7 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   writeFileSync(join(checkout, 'install-output'), 'disposable');
   writeFileSync(join(root, 'stack-state', 'retained.sqlite'), 'retained Home state');
   writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
-  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH }, encoding: 'utf8' };
+  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_PROC_ROOT: proc }, encoding: 'utf8' };
   const stop = ['bash', worker, 'stop', root, 'lane-a', 'mine'];
   let result = spawnSync(stop[0], [...stop.slice(1), '--keep-checkout'], opts);
   assert.equal(result.status, 0, result.stderr);
@@ -428,12 +482,10 @@ test('legacy retirement preserves worktrees with live units or pathname holders 
       '  *) exit 99;;',
       'esac',
     ].join('\n'),
-    sudo: 'shift 2; exec "$@" "$TEST_PROC_ROOT"',
+    sudo: 'shift 2; exec "$@"',
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
-  const observer = new URL('../utils/proc/process_pathnames.mjs', import.meta.url);
   const run = (activeUnit = '') => spawnSync('bash', [worker, 'stop', root, 'lane-a', 'legacy', '--retire-legacy'], {
-    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_PROC_ROOT: proc, TEST_ACTIVE_UNIT: activeUnit,
-      HAPPIER_QA_CHECKOUT_PATHNAMES: existsSync(observer) ? readFileSync(observer, 'utf8') : '' },
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_PROC_ROOT: proc, TEST_ACTIVE_UNIT: activeUnit },
     encoding: 'utf8',
   });
   const refusal = result => {
@@ -484,7 +536,7 @@ test('legacy retirement preserves worktrees with live units or pathname holders 
     writeFileSync(join(holder, 'maps'), kind === 'mapped file' ? '1-2 r--p 00000000 00:01 123 ' + tracked + '\n' : '');
     const result = run();
     refusal(result);
-    assert.match(result.stderr, /Checkout is in use by PID 12345 unit borrowed-metro\.service/);
+    assert.match(result.stderr, /HSTACK_SEAT_IN_USE.*12345.*borrowed-metro\.service.*checkout/);
     if (kind === 'open file') rmSync(fd);
   }
   writeFileSync(stat, taskStat(pid, 4, 2));
@@ -521,7 +573,7 @@ test('legacy retirement preserves worktrees with live units or pathname holders 
   symlinkSync(tracked, join(thread, 'fd', '7'));
   const inherited = run();
   assert.notEqual(inherited.status, 0);
-  assert.match(inherited.stderr, /Checkout is in use by PID 23457 unit containerd\.service/);
+  assert.match(inherited.stderr, /HSTACK_SEAT_IN_USE.*23457.*containerd\.service.*checkout/);
   assert.equal(existsSync(checkout), true);
   rmSync(join(thread, 'fd', '7'));
 

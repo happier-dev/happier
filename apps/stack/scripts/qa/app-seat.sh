@@ -77,22 +77,24 @@ shell_quote() {
 remote() {
   local -a ssh_args=(-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none)
   if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
-  local command arg
+  local command arg program=$worker
+  if [[ $1 == start || $1 == stop ]]; then
+    printf -v program 'HAPPIER_QA_CHECKOUT_PATHNAMES=%s\nHAPPIER_QA_SEAT_CONSUMERS=%s\n%s' \
+      "$(shell_quote "$(<"$here/../utils/proc/process_pathnames.mjs")")" \
+      "$(shell_quote "$(<"$here/app-seat-consumers.mjs")")" "$worker"
+  fi
   if [[ $1 == start ]]; then
     local arrival_env=
     if [[ -n ${HAPPIER_COMMIT_GATE_ARRIVED_AT-} ]]; then
       arrival_env="HAPPIER_COMMIT_GATE_ARRIVED_AT=$(shell_quote "$HAPPIER_COMMIT_GATE_ARRIVED_AT") "
     fi
-    command="${queue_first}${arrival_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$worker")"
+    command="${queue_first}${arrival_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$program")"
     shift
   else
     ssh_args+=(-n)
-    command="bash -c $(shell_quote "$worker") app-seat"
+    command="bash -c $(shell_quote "$program") app-seat"
     if [[ $1 == stop || $1 == reclaim-ports ]]; then
       command="HAPPIER_QA_SEAT_STACK_REPO=$(shell_quote "$executor_dir") $command"
-    fi
-    if [[ $1 == stop && $checkout_action == --retire-legacy ]]; then
-      command="HAPPIER_QA_CHECKOUT_PATHNAMES=$(shell_quote "$(<"$here/../utils/proc/process_pathnames.mjs")") $command"
     fi
   fi
   for arg; do command+=" $(shell_quote "$arg")"; done
