@@ -714,8 +714,13 @@ it.each(['missing', 'unreadable'] as const)('falls back to full owner documents 
     expect(storage.getState().sessions[id]).toBeUndefined();
 });
 
-function createHistoricalDisplayQueryFixture(options: Readonly<{ failBatch?: boolean; onBatchRead?: () => void }> = {}) {
-    const serverId = 'historical-display-query-home';
+function createHistoricalDisplayFixture(options: Readonly<{
+    source?: 'query' | 'ordinary';
+    failBatch?: boolean;
+    onBatchRead?: () => void;
+}> = {}) {
+    const source = options.source ?? 'query';
+    const serverId = `historical-display-${source}-home`;
     const regular = createPlainSessionCurrentProjectionRecordFixture({ id: 'historical', metadataVersion: 3,
         metadata: { name: 'Historical title', host: 'home', path: '/historical' } });
     const hidden = createPlainSessionCurrentProjectionRecordFixture({ id: 'hidden', metadataVersion: 3,
@@ -738,11 +743,17 @@ function createHistoricalDisplayQueryFixture(options: Readonly<{ failBatch?: boo
         serverId, credentials: { token: 'historical-display-query' }, encryption: null, sessionDataKeys: new Map(),
         signal,
         accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), sessionListBackgroundHydrationMaxRows: 0,
-        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true,
-            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
+        source: source === 'query' ? { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work',
+            includeInactive: true, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } } : undefined,
         request: async (path, init) => {
             if (path === '/v2/sessions/query') return Response.json(wire);
             const url = new URL(path, 'https://historical-display-query.test');
+            if (source === 'ordinary') {
+                if (url.pathname === '/v2/sessions/active') return Response.json({ sessions: [] });
+                if (url.pathname === '/v2/sessions') {
+                    return Response.json(V2SessionListResponseSchema.parse({ sessions: wire.sessions }));
+                }
+            }
             if (url.pathname !== '/v2/sessions/read-batch' || options.failBatch) {
                 return Response.json({ error: 'unavailable' }, { status: 503 });
             }
@@ -754,16 +765,16 @@ function createHistoricalDisplayQueryFixture(options: Readonly<{ failBatch?: boo
             })) });
         },
         getCurrentSessionListRenderable: id => readRows()[id],
-        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'query', mode: 'replace' }),
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source, mode: 'replace' }),
         applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
         applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
     });
 
-    return { regular, hidden, inline, openedBatches, readRows, refresh };
+    return { serverId, regular, hidden, inline, openedBatches, readRows, refresh };
 }
 
 it('opens missing layout-one display data through the owner projection without prefetching full Sessions', async () => {
-    const { regular, hidden, openedBatches, readRows, refresh } = createHistoricalDisplayQueryFixture();
+    const { regular, hidden, openedBatches, readRows, refresh } = createHistoricalDisplayFixture();
     const result = await refresh();
     const visibleTitles = () => result.sessionIds.map(id => readRows()[id]!)
         .filter(isUserFacingSession).map(row => row.metadata?.name);
@@ -785,8 +796,27 @@ it('opens missing layout-one display data through the owner projection without p
     expect(openedBatches).toHaveLength(1);
 });
 
+it('lists inactive historical owner Sessions through the ordinary Home index without exposing a hidden carrier', async () => {
+    const { serverId, regular, hidden, inline, openedBatches, readRows, refresh } = createHistoricalDisplayFixture({ source: 'ordinary' });
+    const result = await refresh();
+    const state = storage.getState();
+
+    expect(state.ordinarySessionListMembershipByServerId[serverId]).toEqual([regular.id, hidden.id, inline.id]);
+    expect(state.sessionListIndexByServerId[serverId]?.flatMap(item => item.type === 'session' ? [item.sessionId] : []).sort())
+        .toEqual([regular.id, inline.id].sort());
+    expect(readRows()[regular.id]?.metadata?.name).toBe('Historical title');
+    expect(readRows()[hidden.id]?.metadata?.hiddenSystemSession).toBe(true);
+    expect(state.sessions[regular.id]).toBeUndefined();
+    expect(result.prefetchedFullSessionReads.size).toBe(0);
+    expect(openedBatches).toEqual([{
+        ids: [regular.id, hidden.id],
+        projection: SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
+        accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE,
+    }]);
+});
+
 it('publishes the inline historical-page sibling when the owner batch is unavailable', async () => {
-    const { regular, inline, readRows, refresh } = createHistoricalDisplayQueryFixture({ failBatch: true });
+    const { regular, inline, readRows, refresh } = createHistoricalDisplayFixture({ failBatch: true });
 
     const result = await refresh();
 
@@ -800,7 +830,7 @@ it('publishes the inline historical-page sibling when the owner batch is unavail
 
 it('propagates cancellation of an in-flight historical owner batch', async () => {
     const controller = new AbortController();
-    const { openedBatches, refresh } = createHistoricalDisplayQueryFixture({ onBatchRead: () => controller.abort() });
+    const { openedBatches, refresh } = createHistoricalDisplayFixture({ onBatchRead: () => controller.abort() });
 
     await expect(refresh(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(openedBatches[0]?.projection).toBe(SESSION_READ_BATCH_OWNER_METADATA_PROJECTION);

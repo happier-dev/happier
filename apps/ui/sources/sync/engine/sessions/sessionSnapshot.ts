@@ -2183,20 +2183,20 @@ async function fetchAndApplySessionsWithOwnerContent(
         publishRenderablePage(renderables);
     }
     const displayDemand: CompactSessionListRow[] = [];
-    const queryOwnerVisibilityDemand: CompactSessionListRow[] = [];
+    const ownerVisibilityDemand: CompactSessionListRow[] = [];
     if (!inlineDisplayOnly && shouldApplyRenderables) {
         for (const row of sessions) {
             if (!isCompactSessionListRow(row) || !isSessionCurrent(row.id)) continue;
             const current = readCurrentDisplay(row.id);
             if (hasDisplayDemand(row.id)) {
                 if (needsDisplayHydration(row, current)) displayDemand.push(row);
-            } else if (isQuerySource && row.metadataLayoutVersion === 1
+            } else if (row.metadataLayoutVersion === 1
                 && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
                 && (current?.metadataVersion !== row.metadataVersion
                     || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner')
                 && needsDisplayHydration(row, current)) {
                 // The historical row needs Account-owned visibility before it can enter the viewport.
-                queryOwnerVisibilityDemand.push(row);
+                ownerVisibilityDemand.push(row);
             }
         }
     }
@@ -2208,7 +2208,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 currentRenderable: readCurrentDisplay(row.id),
                 isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
                 fullDocumentDemand: !isListProjectionDemand, admissionScope, precomputedAdmission: readRowAdmission(row), ownerMetadataDemand }))));
-    const accessProjectionVersion = compactDemand.length || queryOwnerVisibilityDemand.length
+    const accessProjectionVersion = compactDemand.length || ownerVisibilityDemand.length
         ? readSessionDetailAccessProjectionVersion(params.serverId) : undefined;
     const snapshotRead = {
         request: (path: string, init: RequestInit) => request(path, { ...init,
@@ -2232,10 +2232,10 @@ async function fetchAndApplySessionsWithOwnerContent(
         }
     }
     const ownerVisibilityRows = new Map<string, V2SessionRecord>();
-    if (queryOwnerVisibilityDemand.length) {
+    if (ownerVisibilityDemand.length) {
         try {
             const parts = await readSessionParts({ ...snapshotRead, ownerMetadataOnly: true,
-                sessionIds: queryOwnerVisibilityDemand.map(row => row.id) });
+                sessionIds: ownerVisibilityDemand.map(row => row.id) });
             for (const [id, part] of parts) {
                 if (part.detail?.status === 200 && isSessionCurrent(id)) ownerVisibilityRows.set(id, part.detail.body.session);
             }
@@ -2266,7 +2266,7 @@ async function fetchAndApplySessionsWithOwnerContent(
 
     // Historical rows and encrypted rows whose display demand ended can show
     // their Account-owned name without opening a Session key.
-    for (const row of [...queryOwnerVisibilityDemand, ...displayDemand]) {
+    for (const row of [...ownerVisibilityDemand, ...displayDemand]) {
         const visibilityRow = ownerVisibilityRows.get(row.id)
             ?? (row.encryptionMode !== 'plain' && !hasDisplayDemand(row.id) ? fullRows.get(row.id) : undefined);
         if (!visibilityRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
