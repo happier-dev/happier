@@ -26,10 +26,11 @@ function isDesignReview(message: DiscussionOpenedMessageV1): boolean {
 }
 
 function authorName(message: DiscussionOpenedMessageV1): string {
-    if (isDesignReview(message)) return 'Design review';
     const agent = message.producerV1?.kind === 'agent';
     const actor = agent ? message.requesterAccountActor : message.accountActor;
     const label = actor ? classifyAccountActorLabelV1(actor, false) : null;
+    // On a shared Work the review names whose run wrote it, so its words never read as Happier's own verdict.
+    if (isDesignReview(message)) return label?.kind === 'profile' ? `Design review · ${label.label}` : 'Design review';
     if (label?.kind === 'profile') return agent ? `${label.label}’s agent` : label.label;
     return agent ? 'Agent' : message.producerV1?.kind === 'workflow' ? 'Workflow' : 'Someone';
 }
