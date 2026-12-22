@@ -3,6 +3,7 @@ import type { RawJSONLines } from '@/backends/claude/types';
 import type { ACPMessageData, ACPProvider, SessionEventMessage } from './sessionMessageTypes';
 import type { AgentState, Metadata } from '../types';
 import type { AgentStateWriteOptions } from './sessionWritesBestEffort';
+import type { AgentStateRequestSettlementOptions } from './agentStateRequestSettlement';
 import type { TurnAssistantTextSnapshot } from './turnAssistantTextSnapshot';
 import type { CommittedUserMessageSeqWaitOptions } from './committedUserMessageSeqTracker';
 import type { SessionTurnLifecycleController } from '@/agent/runtime/session/turn/types';
@@ -87,7 +88,10 @@ export type ClaudeTranscriptObservation = Readonly<{ message: RawJSONLines; meta
 
 export interface SessionClientPort {
   sessionId: string;
-  updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void>;
+  updateAgentStateRequestSettlement(
+    updater: (state: AgentState) => AgentState,
+    options?: AgentStateRequestSettlementOptions,
+  ): Promise<void>;
   rpcHandlerManager: RpcHandlerManagerLike;
   getOrCreatePermissionRpcRouter?(): SessionPermissionRpcRouter;
 

@@ -26,11 +26,16 @@ export const AgentStateRequestSettlementSchema = lazySchema(() => z.object({
 
 export type AgentStateRequestSettlement = z.infer<typeof AgentStateRequestSettlementSchema>;
 
+export type AgentStateRequestSettlementOptions = Readonly<{
+    automaticHistory?: boolean;
+    replaceExistingCompletion?: boolean;
+}>;
+
 /** Capture exact completions, never a stale session snapshot or an executable updater. */
 export function buildAgentStateRequestSettlement(
     current: AgentState,
     updated: AgentState,
-    options?: Readonly<{ automaticHistory?: boolean; replaceExistingCompletion?: boolean }>,
+    options?: AgentStateRequestSettlementOptions,
 ): AgentStateRequestSettlement {
     return AgentStateRequestSettlementSchema.parse({
         v: 1,

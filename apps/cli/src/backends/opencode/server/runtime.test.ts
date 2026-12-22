@@ -16870,10 +16870,11 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
         // 3b. If the user tightens the session to `read-only` while an earlier explicit `approved_for_session`
-        //     approval has not yet reached OpenCode, recovery honors the stricter current mode, sends `reject`,
-        //     records `denied` in completed history, and revokes the in-memory session allowlist & cached decision —
-        //     even if OpenCode accepts the rejection while its HTTP ACK is lost and the next inventory is empty.
+        //     approval has not yet reached OpenCode, durable denial admission failure MUST block `reject`
+        //     dispatch and retain conversion metadata for retry; once admission succeeds, recovery dispatches
+        //     `reject` even if OpenCode accepts it while its HTTP ACK is lost and the next inventory is empty.
         let releaseExplicitTightenList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        let releaseAfterAdmissionFailList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
         let releaseLostAckInventoryList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
         client.permissionReply
           .mockResolvedValueOnce(false)
@@ -16881,6 +16882,9 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         client.permissionList
           .mockImplementationOnce(() => new Promise((resolve) => {
             releaseExplicitTightenList = resolve;
+          }))
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseAfterAdmissionFailList = resolve;
           }))
           .mockImplementationOnce(() => new Promise((resolve) => {
             releaseLostAckInventoryList = resolve;
@@ -16901,22 +16905,34 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(runtime.canSteerPrompt()).toBe(false);
 
         let releaseDenialStateWrite: (() => void) | null = null;
-        const originalUpdateAgentState = permissionSession.updateAgentState.bind(permissionSession);
-        const denialWriteSpy = vi.spyOn(permissionSession, 'updateAgentState').mockImplementationOnce((updater, options) => (
-          new Promise<void>((resolve) => {
-            releaseDenialStateWrite = () => {
-              void Promise.resolve(originalUpdateAgentState(updater, options)).then(() => resolve());
-            };
-          })
-        ));
+        const originalSettle = permissionSession.updateAgentStateRequestSettlement.bind(permissionSession);
+        const denialWriteSpy = vi.spyOn(permissionSession, 'updateAgentStateRequestSettlement')
+          .mockRejectedValueOnce(Object.assign(new Error('journal disk full'), { code: 'ENOSPC' }))
+          .mockImplementationOnce((updater, options) => (
+            new Promise<void>((resolve) => {
+              releaseDenialStateWrite = () => {
+                void Promise.resolve(originalSettle(updater, options)).then(() => resolve());
+              };
+            })
+          ));
         try {
           currentPermissionMode = 'read-only';
           releaseExplicitTightenList!([
             { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
           ]);
+          // First durable denial admission fails (`ENOSPC`): `reject` MUST NOT dispatch yet, and recovery
+          // must schedule backoff retry while retaining conversion metadata.
+          await expect.poll(() => typeof releaseAfterAdmissionFailList, { timeout: 3000 }).toBe('function');
+          expect(client.permissionReply.mock.calls.length).toBe(6);
+          expect(agentState.completedRequests?.['perm_explicit_tighten']?.status).toBe('approved');
+          expect(runtime.canSteerPrompt()).toBe(false);
+
+          // Recovery retry re-attempts durable denial admission and STILL holds `reject` until admitted.
+          releaseAfterAdmissionFailList!([
+            { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
+          ]);
           await expect.poll(() => typeof releaseDenialStateWrite).toBe('function');
           await flushTranscriptCommitMicrotasks();
-          // Converted `reject` MUST await durable AgentState denial write/admission before dispatching.
           expect(client.permissionReply.mock.calls.length).toBe(6);
           releaseDenialStateWrite!();
         } finally {
@@ -16926,7 +16942,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => typeof releaseLostAckInventoryList, { timeout: 3000 }).toBe('function');
         expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_explicit_tighten', reply: 'reject' });
         expect(handleToolCallSpy.mock.calls.length).toBe(handleToolCallCountBeforeTightenRetry);
-        // Even though the `reject` HTTP ACK was lost (`false`), the locked denial override already
+        // Even though the `reject` HTTP ACK was lost (`false`), durable denial admission already
         // recorded `denied` and revoked the `approved_for_session` allowlist grant.
         await expect.poll(() => agentState.completedRequests?.['perm_explicit_tighten']?.status).toBe('denied');
         expect(agentState.completedRequests?.['perm_explicit_tighten']?.decision).toBe('denied');

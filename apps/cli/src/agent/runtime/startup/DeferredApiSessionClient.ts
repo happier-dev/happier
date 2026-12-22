@@ -1,4 +1,5 @@
 import type { AgentStateWriteOptions } from '@/api/session/sessionWritesBestEffort';
+import type { AgentStateRequestSettlementOptions } from '@/api/session/agentStateRequestSettlement';
 import type {
   DeferredSessionBufferEntry,
   DeferredSessionBufferDropReason,
@@ -71,7 +72,10 @@ export type DeferredApiSessionTarget = Readonly<{
   }>) => Promise<SessionUserMessageEnqueueResult>;
   updateMetadata: (updater: (metadata: Metadata) => Metadata) => void | Promise<void>;
   updateAgentState: (updater: (state: AgentState) => AgentState, options?: AgentStateWriteOptions) => void | Promise<void>;
-  updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
+  updateAgentStateRequestSettlement: (
+    updater: (state: AgentState) => AgentState,
+    options?: AgentStateRequestSettlementOptions,
+  ) => Promise<void>;
   getRuntimeActivitySnapshotPublisher?: () => SessionRuntimeActivitySnapshotPublisher | null;
   readRuntimeActivitySnapshotTail?: SessionClientPort['readRuntimeActivitySnapshotTail'];
   waitForRuntimeActivitySnapshotTailChange?: SessionClientPort['waitForRuntimeActivitySnapshotTailChange'];
@@ -546,9 +550,12 @@ export class DeferredApiSessionClient {
     return deferred.promise;
   }
 
-  updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void> {
+  updateAgentStateRequestSettlement(
+    updater: (state: AgentState) => AgentState,
+    options?: AgentStateRequestSettlementOptions,
+  ): Promise<void> {
     const target = this.target;
-    if (target && !this.flushInFlight) return target.updateAgentStateRequestSettlement(updater);
+    if (target && !this.flushInFlight) return target.updateAgentStateRequestSettlement(updater, options);
     const deferred = createDeferredPromise<void>();
     const dropped = () => deferred.reject(new Error('Request settlement was canceled before durable session attachment'));
     if (this.cancelled) {
@@ -556,7 +563,7 @@ export class DeferredApiSessionClient {
       return deferred.promise;
     }
     this.pushBufferedCall(async (attached) => {
-      await attached.updateAgentStateRequestSettlement(updater);
+      await attached.updateAgentStateRequestSettlement(updater, options);
       deferred.resolve();
     }, { hint: 'updateAgentStateRequestSettlement' }, {
       onDrop: dropped,

@@ -848,4 +848,51 @@ describe('BasePermissionHandler allowlist', () => {
     await rpc!({ id: 'perm-mode-deny', approved: true, decision: 'approved' });
     await expect(secondAttempt).resolves.toEqual({ decision: 'approved' });
   });
+
+  it('retains unsettled revocation guards across reset() so subsequent rebuilds cannot restore a denied grant', async () => {
+    const session = new FakeSession();
+    const handler = new TestPermissionHandler(session as any);
+    const rpc = session.rpcHandlerManager.handlers.get('permission');
+    expect(rpc).toBeDefined();
+
+    const deniedInput = { path: '/tmp/reset-revoked.txt' };
+    const keptInput = { path: '/tmp/reset-kept.txt' };
+    const p1 = handler.request('perm-reset-revoked', 'Edit', deniedInput);
+    await rpc!({ id: 'perm-reset-revoked', approved: true, decision: 'approved_for_session' });
+    await p1;
+    const p2 = handler.request('perm-reset-kept', 'Read', keptInput);
+    await rpc!({ id: 'perm-reset-kept', approved: true, decision: 'approved_for_session' });
+    await p2;
+    expect(handler.isAllowed('Edit', deniedInput)).toBe(true);
+    expect(handler.isAllowed('Read', keptInput)).toBe(true);
+
+    let flushPendingDenial!: () => void;
+    const originalUpdateAgentState = session.updateAgentState.bind(session);
+    const updateSpy = vi.spyOn(session, 'updateAgentState').mockImplementationOnce((updater: (state: any) => any) => {
+      return new Promise<void>((resolve) => {
+        flushPendingDenial = () => {
+          originalUpdateAgentState(updater);
+          resolve();
+        };
+      }) as unknown as void;
+    });
+
+    const denialPromise = handler.recordCompletedDenial('perm-reset-revoked', 'Edit', deniedInput, 'mode tightened');
+    expect(handler.isAllowed('Edit', deniedInput)).toBe(false);
+
+    // Reset the handler while the denial write is still pending (snapshot still holds `approved_for_session`).
+    handler.reset();
+    // Rebuilding via same-session updateSession MUST keep `perm-reset-revoked` excluded while restoring `perm-reset-kept`.
+    handler.updateSession(session as any);
+    expect(handler.isAllowed('Edit', deniedInput)).toBe(false);
+    expect(handler.isAllowed('Read', keptInput)).toBe(true);
+
+    // Even after the pending denial settles, the denied grant stays excluded and persisted as denied.
+    flushPendingDenial();
+    await denialPromise;
+    updateSpy.mockRestore();
+    expect(session.agentState.completedRequests['perm-reset-revoked']).toMatchObject({ status: 'denied', decision: 'denied' });
+    expect(handler.isAllowed('Edit', deniedInput)).toBe(false);
+    expect(handler.isAllowed('Read', keptInput)).toBe(true);
+  });
 });

@@ -163,7 +163,8 @@ export abstract class BasePermissionHandler {
     updateSession(newSession: ApiSessionClient): void {
         const pendingContexts = [...this.pendingRequests.keys()]
             .map((id) => this.requestCoordinator.getResponseContext(id));
-        const sameSessionId = Boolean(this.session?.sessionId && newSession?.sessionId && this.session.sessionId === newSession.sessionId);
+        const sameSession = newSession === this.session
+            || Boolean(this.session?.sessionId && newSession?.sessionId && this.session.sessionId === newSession.sessionId);
         logger.debug(`${this.getLogPrefix()} Session reference updated`);
         this.session = newSession;
         // Re-setup RPC handler with new session
@@ -172,7 +173,7 @@ export abstract class BasePermissionHandler {
         // Prevent per-session allowlists from leaking across session references.
         // The new session snapshot will re-seed any persisted per-session approvals.
         this.allowedToolIdentifiers.clear();
-        if (!sameSessionId) {
+        if (!sameSession) {
             this.revokedAllowlistRequestTokens.clear();
         }
         this.requestStore.updateSession(newSession);
@@ -542,6 +543,7 @@ export abstract class BasePermissionHandler {
             status: 'denied',
             decision: 'denied',
             replaceExistingCompletion: true,
+            requireDurableAdmission: true,
             ...(typeof reason === 'string' && reason.length > 0 ? { reason } : {}),
         }).then(() => {
             if (this.revokedAllowlistRequestTokens.get(toolCallId) !== revocationToken) return;
@@ -775,7 +777,9 @@ export abstract class BasePermissionHandler {
             this.allowedToolIdentifiers.clear();
             this.requestsRetainedPastTurn.clear();
             this.explicitlyDecidedRequestIds.clear();
-            this.revokedAllowlistRequestTokens.clear();
+            // Retain unsettled/unpersisted allowlist revocations across turn resets on the same session
+            // so a subsequent rebuild cannot restore a revoked grant from a stale snapshot before its
+            // denial write persists. Cross-session swaps clear this map in updateSession().
             // A turn reset can be followed by another request on this handler.
             // Keep its session RPC subscription; updateSession moves it when the session swaps.
             this.requestStore.dispose();

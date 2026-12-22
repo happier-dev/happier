@@ -1,5 +1,6 @@
 import type { AgentState } from '@/api/types';
 import { updateAgentStateBestEffort, type AgentStateWriteOptions } from '@/api/session/sessionWritesBestEffort';
+import type { AgentStateRequestSettlementOptions } from '@/api/session/agentStateRequestSettlement';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
 import {
     applyAgentStateRequestPushNotifiedAt,
@@ -127,7 +128,10 @@ export type AgentStateOutstandingRequest = Readonly<{
 type SessionLike = Readonly<{
     sessionId: string;
     updateAgentState: (updater: (state: AgentState) => AgentState, options?: AgentStateWriteOptions) => Promise<void> | void;
-    updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
+    updateAgentStateRequestSettlement: (
+        updater: (state: AgentState) => AgentState,
+        options?: AgentStateRequestSettlementOptions,
+    ) => Promise<void>;
     getAgentStateSnapshot?: () => AgentState | null | undefined;
     getMetadataSnapshot?: () => unknown;
     subscribeToSessionConnectionState?: (listener: (state: ManagedConnectionState) => void) => () => void;
@@ -515,52 +519,64 @@ export class AgentStateRequestStore {
         source?: string;
         reason?: string;
         replaceExistingCompletion?: boolean;
+        requireDurableAdmission?: boolean;
     }>): Promise<void> {
         let recordedCompletion = false;
+        const updater = (currentState: AgentState): AgentState => {
+            // Automatic history has no outstanding request authority. Existing requests settle
+            // through completeRequest's exact occurrence and claim checks instead.
+            if (currentState.requests?.[params.requestId] !== undefined) {
+                return currentState;
+            }
+            const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
+            const previousCompleted = completedRequests[params.requestId];
+            const now = Date.now();
+            const entry = Object.create(null) as AgentStateCompletedEntry & { source?: string; reason?: string };
+            entry.tool = params.toolName;
+            entry.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
+            entry.arguments = params.toolInput;
+            entry.createdAt = typeof params.createdAt === 'number'
+                ? params.createdAt
+                : (params.replaceExistingCompletion && typeof previousCompleted?.createdAt === 'number'
+                    ? previousCompleted.createdAt
+                    : now);
+            entry.completedAt = params.replaceExistingCompletion && typeof previousCompleted?.completedAt === 'number'
+                ? Math.max(now, previousCompleted.completedAt)
+                : now;
+            entry.status = params.status as AgentStateCompletedEntry['status'];
+            if (typeof params.decision === 'string') entry.decision = params.decision as AgentStateCompletedEntry['decision'];
+            if (typeof params.source === 'string') entry.source = params.source;
+            if (typeof params.reason === 'string' && params.reason.length > 0) entry.reason = params.reason;
+            if (Array.isArray(params.allowedTools) && params.allowedTools.length > 0) {
+                entry.allowedTools = [...params.allowedTools];
+            }
+            if (typeof params.updatedPermissions !== 'undefined') {
+                entry.updatedPermissions = params.updatedPermissions;
+            }
+            if (params.extraCompletedFields && typeof params.extraCompletedFields === 'object' && !Array.isArray(params.extraCompletedFields)) {
+                const extra = clonePlainObjectToNullProto(params.extraCompletedFields) ?? Object.create(null);
+                const mutableEntry = entry as Record<string, unknown>;
+                for (const [key, value] of Object.entries(extra)) {
+                    if (!key) continue;
+                    mutableEntry[key] = value;
+                }
+            }
+            completedRequests[params.requestId] = entry;
+            recordedCompletion = true;
+            return { ...currentState, completedRequests } satisfies AgentState;
+        };
+        if (params.requireDurableAdmission) {
+            return this.settleRequests(updater, {
+                automaticHistory: true,
+                ...(params.replaceExistingCompletion ? { replaceExistingCompletion: true } : {}),
+            }).then(() => {
+                if (recordedCompletion) {
+                    this.markPermissionRequestCompletedBestEffort(params.requestId);
+                }
+            });
+        }
         return Promise.resolve(this.session.updateAgentState(
-            (currentState) => {
-                // Automatic history has no outstanding request authority. Existing requests settle
-                // through completeRequest's exact occurrence and claim checks instead.
-                if (currentState.requests?.[params.requestId] !== undefined) {
-                    return currentState;
-                }
-                const completedRequests = cloneStringKeyedRecordToNullProto<AgentStateCompletedEntry>(currentState.completedRequests);
-                const previousCompleted = completedRequests[params.requestId];
-                const now = Date.now();
-                const entry = Object.create(null) as AgentStateCompletedEntry & { source?: string; reason?: string };
-                entry.tool = params.toolName;
-                entry.kind = params.kind ?? resolveAgentRequestKind(params.toolName);
-                entry.arguments = params.toolInput;
-                entry.createdAt = typeof params.createdAt === 'number'
-                    ? params.createdAt
-                    : (params.replaceExistingCompletion && typeof previousCompleted?.createdAt === 'number'
-                        ? previousCompleted.createdAt
-                        : now);
-                entry.completedAt = params.replaceExistingCompletion && typeof previousCompleted?.completedAt === 'number'
-                    ? Math.max(now, previousCompleted.completedAt)
-                    : now;
-                entry.status = params.status as AgentStateCompletedEntry['status'];
-                if (typeof params.decision === 'string') entry.decision = params.decision as AgentStateCompletedEntry['decision'];
-                if (typeof params.source === 'string') entry.source = params.source;
-                if (typeof params.reason === 'string' && params.reason.length > 0) entry.reason = params.reason;
-                if (Array.isArray(params.allowedTools) && params.allowedTools.length > 0) {
-                    entry.allowedTools = [...params.allowedTools];
-                }
-                if (typeof params.updatedPermissions !== 'undefined') {
-                    entry.updatedPermissions = params.updatedPermissions;
-                }
-                if (params.extraCompletedFields && typeof params.extraCompletedFields === 'object' && !Array.isArray(params.extraCompletedFields)) {
-                    const extra = clonePlainObjectToNullProto(params.extraCompletedFields) ?? Object.create(null);
-                    const mutableEntry = entry as Record<string, unknown>;
-                    for (const [key, value] of Object.entries(extra)) {
-                        if (!key) continue;
-                        mutableEntry[key] = value;
-                    }
-                }
-                completedRequests[params.requestId] = entry;
-                recordedCompletion = true;
-                return { ...currentState, completedRequests } satisfies AgentState;
-            },
+            updater,
             {
                 retainPermissionCompletionsOnFailure: true,
                 ...(params.replaceExistingCompletion ? { replacePermissionCompletionsOnFailure: true } : {}),
@@ -618,9 +634,14 @@ export class AgentStateRequestStore {
         );
     }
 
-    private settleRequests(updater: (state: AgentState) => AgentState): Promise<void> {
+    private settleRequests(
+        updater: (state: AgentState) => AgentState,
+        options?: AgentStateRequestSettlementOptions,
+    ): Promise<void> {
         try {
-            const result = this.session.updateAgentStateRequestSettlement(updater);
+            const result = options
+                ? this.session.updateAgentStateRequestSettlement(updater, options)
+                : this.session.updateAgentStateRequestSettlement(updater);
             return Promise.resolve(result).catch((error) => {
                 logger.infoFile(`${this.logPrefix} Request settlement failed; provider completion was not admitted`);
                 throw error;

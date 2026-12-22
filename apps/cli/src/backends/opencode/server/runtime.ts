@@ -4588,10 +4588,10 @@ export function createOpenCodeServerRuntime(params: {
       const hasDenialOverride = Boolean(
         entry.reply === 'reject' && entry.approvedRequestMeta && entry.denialOverrideReason,
       );
-      const persistedEntry: PendingPermissionReply = hasDenialOverride ? { reply: 'reject' } : entry;
-      setPendingPermissionReply(persistedEntry);
       if (hasDenialOverride && entry.approvedRequestMeta && entry.denialOverrideReason) {
-        clearApprovedPermissionRequestMeta();
+        // Retain conversion metadata until durable denial admission succeeds so recovery retries
+        // durable admission before dispatching `reject` to OpenCode.
+        setPendingPermissionReply(entry);
         await params.permissionHandler.recordCompletedDenial?.(
           entry.approvedRequestMeta.requestId,
           entry.approvedRequestMeta.toolName,
@@ -4599,9 +4599,13 @@ export function createOpenCodeServerRuntime(params: {
           entry.denialOverrideReason,
         );
         if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
+        setPendingPermissionReply({ reply: 'reject' });
+        clearApprovedPermissionRequestMeta();
+      } else {
+        setPendingPermissionReply(entry);
       }
       assertProviderRequestReplyAcknowledged(
-        await clientToUse.permissionReply({ requestId: req.id, reply: persistedEntry.reply }),
+        await clientToUse.permissionReply({ requestId: req.id, reply: entry.reply }),
         'permissionReply',
         req.id,
       );
