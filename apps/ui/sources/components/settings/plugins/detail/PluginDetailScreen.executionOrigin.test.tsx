@@ -194,7 +194,10 @@ vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', ()
 
 vi.mock('./PluginDetailActionsSection', () => ({ PluginDetailActionsSection: 'PluginDetailActionsSection' }));
 vi.mock('./PluginDetailContributionsSection', () => ({ PluginDetailContributionsSection: 'PluginDetailContributionsSection' }));
-vi.mock('./PluginDetailDiagnosticsSection', () => ({ PluginDetailDiagnosticsSection: 'PluginDetailDiagnosticsSection' }));
+vi.mock('./PluginDetailDiagnosticsSection', () => ({
+    PluginDetailDiagnosticsSection: 'PluginDetailDiagnosticsSection',
+    PluginDetailTechnicalDetails: 'PluginDetailTechnicalDetails',
+}));
 vi.mock('./PluginDetailGenericSettingsSection', () => ({ PluginDetailGenericSettingsSection: 'PluginDetailGenericSettingsSection' }));
 vi.mock('./PluginDetailHeader', () => ({
     PluginDetailHeader: 'PluginDetailHeader',
