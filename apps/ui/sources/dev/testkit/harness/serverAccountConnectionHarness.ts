@@ -380,8 +380,9 @@ export async function restoreServerAccountForTest(params: Readonly<{
         await setActiveServer({ serverId: home.id });
         if (params.activation !== 'switch') {
             // Cold restore consumes the selected Home's prepared vault credential, as at app boot.
+            const { Platform } = await import('react-native');
             const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
-            const prepared = await resolveBootCredentials('web');
+            const prepared = await resolveBootCredentials(Platform.OS);
             if (!prepared) throw new Error('Test Home has no prepared boot credentials');
             restoredCredentials = prepared;
         }
