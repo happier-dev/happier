@@ -10,6 +10,14 @@ const TABLE_SEPARATOR_RE = /^[|\s\-:=]*$/;
 const NUMBERED_LIST_RE = /^(\s*)(\d+)\.\s+(.*)$/;
 const BULLET_LIST_RE = /^(\s*)-\s+(.*)$/;
 
+/** A line that carries on the list item above it: indented, and not another list line, fence, table row or option. */
+function isListItemContinuation(line: string): boolean {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || !/^\s{2,}\S/.test(line)) return false;
+    if (NUMBERED_LIST_RE.test(line) || BULLET_LIST_RE.test(line)) return false;
+    return !trimmed.startsWith('```') && !trimmed.startsWith('<') && !trimmed.includes('|');
+}
+
 type CodeFenceMarker = '`' | '~';
 
 type OpeningCodeFence = {
@@ -459,7 +467,13 @@ export function parseMarkdownBlockContent(
                 while (index < lines.length) {
                     const nextLine = lines[index]!;
                     const nextMatch = NUMBERED_LIST_RE.exec(nextLine);
-                    if (!nextMatch) break;
+                    if (!nextMatch) {
+                        if (!isListItemContinuation(nextLine)) break;
+                        const last = allLines[allLines.length - 1]!;
+                        last.content = `${last.content} ${nextLine.trim()}`;
+                        index++;
+                        continue;
+                    }
                     allLines.push({
                         depth: Math.floor(nextMatch[1]!.length / 2),
                         number: parseInt(nextMatch[2]!, 10),
@@ -483,7 +497,13 @@ export function parseMarkdownBlockContent(
                 while (index < lines.length) {
                     const nextLine = lines[index]!;
                     const nextMatch = BULLET_LIST_RE.exec(nextLine);
-                    if (!nextMatch) break;
+                    if (!nextMatch) {
+                        if (!isListItemContinuation(nextLine)) break;
+                        const last = allLines[allLines.length - 1]!;
+                        last.content = `${last.content} ${nextLine.trim()}`;
+                        index++;
+                        continue;
+                    }
                     allLines.push({ depth: Math.floor(nextMatch[1]!.length / 2), content: nextMatch[2]! });
                     index++;
                 }

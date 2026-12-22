@@ -46,4 +46,33 @@ describe('parseMarkdownBlock (lists)', () => {
       },
     ]);
   });
+  it('joins an indented continuation line onto the list item it wraps', () => {
+    const markdown = [
+      '- **Workspace-aware handoff** — choose a finite copy,',
+      '  or no workspace move. **Keep updated** preserves files;',
+      '  **Mirror exactly** asks first.',
+      '- Second item',
+      '',
+      '1. Numbered item that wraps',
+      '   onto a second line',
+      '2. Next',
+    ].join('\n');
+
+    const blocks = parseMarkdownBlock(markdown);
+    expect(blocks).toHaveLength(2);
+    const [list, numbered] = blocks as Array<{ items: Array<{ spans: Array<{ text: string }> }> }>;
+    expect(list.items).toHaveLength(2);
+    expect(list.items[0]!.spans.map((span) => span.text).join('')).toBe(
+      'Workspace-aware handoff — choose a finite copy, or no workspace move. Keep updated preserves files; Mirror exactly asks first.',
+    );
+    expect(numbered.items.map((item) => item.spans.map((span) => span.text).join(''))).toEqual([
+      'Numbered item that wraps onto a second line',
+      'Next',
+    ]);
+  });
+
+  it('keeps an indented code fence after a list item as its own block', () => {
+    const blocks = parseMarkdownBlock(['- Run it', '  ```sh', '  pnpm test', '  ```'].join('\n'));
+    expect(blocks.map((block) => block.type)).toEqual(['list', 'code-block']);
+  });
 });
