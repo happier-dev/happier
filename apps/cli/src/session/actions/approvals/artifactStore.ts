@@ -71,6 +71,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   approvalAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
   /** This store belongs to one deciding invocation and will consume its own preview basis. */
   retainTargetDecisionBasis?: true;
+  /** The deciding requester's App carried this one Ask's key; the store opens nothing else with it. */
+  openedAsk?: NonNullable<Parameters<typeof createAccountArtifactStore>[0]['reviewKey']>;
 }>): Readonly<{
   approvalsList: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsList']>;
   approvalsCreate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsCreate']>;
@@ -113,6 +115,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   });
   const rawAccountArtifactStore = createAccountArtifactStore({
     credentials: params.credentials,
+    ...(params.openedAsk ? { reviewKey: params.openedAsk } : {}),
     serverIdentityId: params.serverIdentityId,
     readOnlyAccountEncryptionMode,
     resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot

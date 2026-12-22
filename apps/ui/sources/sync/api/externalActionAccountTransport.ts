@@ -1453,6 +1453,11 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
     authority?: ActionRequiredAuthority;
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
     actionCaller?: ActionExecutorContext['actionCaller'];
+    /**
+     * The full input when only another person's Machine needs more than `input`: asked for once custody is
+     * known to be foreign, so that extra travels only in the box sealed to that Machine's installation.
+     */
+    foreignCustodyInput?: (signal?: AbortSignal) => Promise<Readonly<{ input: unknown }> | ActionExecuteFailure | null>;
     /** The current mounted host retained this binding on the contributed dispatch. */
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     signal?: AbortSignal;
@@ -1674,10 +1679,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const restrictedSpawn = foreignCustody && custody.sessionStart === 'scoped' && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     if (!restrictedSpawn && !telemetryRead && !deploymentCarrierDispatch
         && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
+    const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal) : null;
+    if (foreignInput && 'ok' in foreignInput) return foreignInput;
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
     const transport: OriginalAccountActionTransportParams = {
-        account, accountMode, input: preparedSpawnInput ?? projectPortableActionHomeInput(params.input, account), authority: params.authority,
+        account, accountMode, input: preparedSpawnInput ?? projectPortableActionHomeInput(foreignInput ? foreignInput.input : params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),

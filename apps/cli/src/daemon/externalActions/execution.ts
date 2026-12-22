@@ -102,6 +102,7 @@ import { createMachineSharedProviderGatewayResolver } from "@/providers/lifecycl
 import type { QualifiedConnectedAccountV4Support } from "@/daemon/connectedServices/qualifiedConnectedAccountV4Support";
 import { acquireWorkflowApprovalRequester, createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
 import { deliverAdmittedExternalActionRoot } from '@/api/externalActionExecutionAuthorization';
+import { OpenedTargetActionAskV1Schema } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { isAxiosError } from 'axios';
 
 type DaemonExternalActionExecutor = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>,
@@ -123,6 +124,17 @@ export function projectAdmittedExternalActionMachineContext(context: RpcActionEx
 
 export { createRequesterAccountOperationContext, requiresPortableSessionSpawnServerIdentity } from './executionAdmission';
 import type { createRequesterAccountOperationContext } from './executionAdmission';
+
+/** One decide call's carried Ask key, held in memory for that call only; the store refuses any other row. */
+function readCarriedOpenedAsk(input: unknown) {
+  if (!input || typeof input !== 'object' || !('openedAsk' in input) || !('artifactId' in input)
+    || typeof input.artifactId !== 'string') return undefined;
+  const opened = OpenedTargetActionAskV1Schema.safeParse(input.openedAsk);
+  if (!opened.success) return undefined;
+  const { dataKey, dataEncryptionKey, headerVersion, bodyVersion, bodySha256 } = opened.data;
+  return { dataKey: decodeBase64(dataKey, 'base64'), dataEncryptionKey,
+    expected: { artifactId: input.artifactId, headerVersion, bodyVersion, bodySha256 } };
+}
 
 export type DaemonExternalActionExecutorFactory = (credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials'], getCurrentTurnWorkDepth?: Parameters<
       typeof createCliActionExecutorFromCredentials
@@ -909,9 +921,13 @@ resolveServerFeaturesSnapshot?: () =>
         const prepared = await prepareRequesterApprovalExecutionAuthorization(request);
         return prepared ? { ...prepared, authorization: decorateRequesterAuthorization(prepared.authorization) } : null;
       };
+      // The deciding requester's own App carried this one Ask's key inside the call sealed to this installation.
+      const openedAsk = actionId === 'approval.request.decide' && requesterAccountContext?.accountEncryptionCurrentness.mode === 'e2ee'
+        ? readCarriedOpenedAsk(input) : undefined;
       const decisionApprovalStore = actionId === 'approval.request.decide'
         && (requesterAccountContext || externalActionContributedApprovalReplay)
         ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
+            ...(openedAsk ? { openedAsk } : {}),
             serverIdentityId: requesterAccountContext?.authorization.binding.serverIdentityId ?? observedServerIdentityId ?? undefined,
             serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
             operationContext: requesterAccountContext?.savedSecretOperationContext,

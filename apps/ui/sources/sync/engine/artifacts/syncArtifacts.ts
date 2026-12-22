@@ -1341,6 +1341,34 @@ export async function fetchArtifactDetailFromApi(params: ArtifactBodyReadParams)
     return result.value;
 }
 
+/**
+ * The requester's own App opens its Ask once more, exactly as Home serves it, so it can carry that one Ask's
+ * content key to another person's Machine. It returns the stored ciphertext the key and revision belong to.
+ */
+export async function openArtifactForCarriedAskFromApi(params: ArtifactBodyReadParams): Promise<Readonly<{
+    artifact: DecryptedArtifact; dataKey: Uint8Array; dataEncryptionKey: string;
+    headerVersion: number; bodyVersion: number; storedBody: string;
+}> | null> {
+    throwIfAborted(params.signal);
+    let artifact: Artifact;
+    try { artifact = await fetchArtifactApi(params.credentials, params.artifactId, { ...params, fresh: true }); }
+    catch (error) {
+        if (error instanceof HappyError && error.status === 404) return null;
+        throw error;
+    }
+    if (artifact.access !== 'owner' || artifact.encryptionMode !== 'e2ee' || typeof artifact.body !== 'string'
+        || artifact.bodyVersion === undefined) return null;
+    const dataKey = await resolveArtifactDataKey({ artifact, encryption: params.encryption,
+        artifactDataKeys: params.artifactDataKeys, workClass: 'interactive' });
+    throwIfAborted(params.signal);
+    if (!dataKey) return null;
+    const opened = await openArtifactWithRecipientKeyPreparation({ ...params, artifact, prepareRecipientKeys: false,
+        resolvedDataKey: dataKey, workClass: 'interactive' });
+    if (!opened?.isDecrypted) return null;
+    return { artifact: opened, dataKey, dataEncryptionKey: artifact.dataEncryptionKey,
+        headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion, storedBody: artifact.body };
+}
+
 /** Both authenticated read forms open content and prepare keys through the same owner. */
 async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     projectSourceId?: string;

@@ -2,6 +2,9 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { computeOpenedTargetActionAskBodyDigestV1, type OpenedTargetActionAskV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
+import { encodeBase64 } from '@/encryption/base64';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -9,6 +12,29 @@ import { resolveApprovalReplayRoute } from './approvalReplayRoute';
 import { replayLiveCliApproval } from './liveCliApprovalReplay';
 
 type DecisionDeps = Parameters<typeof createTargetActionApprovalDecision>[0];
+
+function readErrorCode(error: unknown): string {
+    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
+        ? error.code.trim()
+        : null;
+    return rawCode ?? 'approval_context_unavailable';
+}
+
+/**
+ * An encrypted Account's own Ask, opened exactly as stored, so the Machine that
+ * runs it can open this one Ask without the Account's root material. Only an Ask
+ * this Account requested is carried; anything else is sent without a key.
+ */
+async function openCarriedAsk(account: LazyActionAccountContext, artifactId: string,
+    signal: AbortSignal | undefined): Promise<OpenedTargetActionAskV1 | null> {
+    const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
+    if (!opened) return null;
+    const parsed = approvalArtifactBodyMatchesHeaderV1(opened.artifact.header ?? {}, opened.artifact.body);
+    if (parsed?.family !== 'target_action' || parsed.request.executionOriginV1?.accountId !== account.accountId) return null;
+    return { dataKey: encodeBase64(opened.dataKey, 'base64'), dataEncryptionKey: opened.dataEncryptionKey,
+        headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion,
+        bodySha256: computeOpenedTargetActionAskBodyDigestV1(opened.storedBody) };
+}
 
 /** Deliver a target decision to its canonical executor; only a retained local invocation spends local input. */
 export function createUiTargetActionApprovalReplay(params: Readonly<{
@@ -26,10 +52,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             if (args.context?.signal?.aborted) {
                 return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             }
-            const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.trim()
-                ? error.code.trim()
-                : null;
-            const code = rawCode ?? 'approval_context_unavailable';
+            const code = readErrorCode(error);
             return { ok: false, errorCode: code, error: code };
         }
         if (!request) return null;
@@ -62,11 +85,21 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
         }
         account.assertCurrent();
+        const input = { artifactId: args.artifactId, decision: args.decision,
+            ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
+            serverIdentityId: route.serverIdentityId, originServerId: route.originServerId };
         const result = await executeOriginalAccountMachineAction({ account, machineId,
-            actionId: 'approval.request.decide', requestId: context.actionRequestId ?? randomUUID(),
-            input: { artifactId: args.artifactId, decision: args.decision,
-                ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
-                serverIdentityId: route.serverIdentityId, originServerId: route.originServerId },
+            actionId: 'approval.request.decide', requestId: context.actionRequestId ?? randomUUID(), input,
+            // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
+            foreignCustodyInput: async signal => {
+                try {
+                    const openedAsk = await openCarriedAsk(account, args.artifactId, signal);
+                    return openedAsk ? { input: { ...input, openedAsk } } : null;
+                } catch (error) {
+                    const code = signal?.aborted ? 'cancelled' : readErrorCode(error);
+                    return { ok: false, errorCode: code, error: code };
+                }
+            },
             ...(args.signal ? { signal: args.signal } : {}),
         });
         account.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);

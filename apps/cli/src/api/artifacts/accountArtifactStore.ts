@@ -80,6 +80,7 @@ import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol
 import { artifactKindCarriesApprovalSessionHintV1, deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SessionAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 
@@ -568,8 +569,10 @@ const homeReadKinds: ReadonlySet<unknown> = new Set([APPROVAL_PROFILE_ARTIFACT_K
   SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1]);
 
 export function createAccountArtifactStore(params: Readonly<{
-  /** One admitted Review's data key, already wrapped by its requester. Never an Account key. */
-  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
+  /** One admitted Review's or carried Ask's data key, already wrapped by its requester. Never an Account key. */
+  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string;
+    /** A carried Ask opens only at the revision and ciphertext its requester's App showed, then at this store's own writes. */
+    expected?: Readonly<{ artifactId: string; headerVersion: number; bodyVersion: number; bodySha256: string }> }>;
   getAccountEncryptionMode: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   readOnlyAccountEncryptionMode?: (signal?: AbortSignal) => Promise<ConnectedServiceAccountEncryptionMode>;
   savedBy?: ArtifactSavedByV1;
@@ -908,8 +911,9 @@ export function createAccountArtifactStore(params: Readonly<{
       }
     }
   };
+  let carriedAskExpectation = params.reviewKey?.expected;
   const openStored = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode' | 'dataEncryptionKey'>
-    & Partial<Pick<StoredArtifactHeader, 'header' | 'kindHint'>>,
+    & Partial<Pick<StoredArtifact, 'header' | 'kindHint' | 'id' | 'headerVersion' | 'bodyVersion' | 'body'>>,
     timing?: { accountModeMs: number; codecMs: number },
     options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal; allowHostedDeploymentRead?: boolean }>,
     admittedMode?: Promise<ConnectedServiceAccountEncryptionMode>, history?: ResourceDataKeyHistory) => {
@@ -919,6 +923,13 @@ export function createAccountArtifactStore(params: Readonly<{
       if (params.reviewKey) {
         if (stored.encryptionMode !== 'e2ee' || stored.dataEncryptionKey !== params.reviewKey.dataEncryptionKey)
           throw new ArtifactEncryptionMaterialUnavailableError();
+        const expected = carriedAskExpectation;
+        // Hash the stored ciphertext before opening it: Home could serve an older body under the shown revision.
+        if (expected && (stored.id !== expected.artifactId || stored.headerVersion !== expected.headerVersion
+          || stored.bodyVersion !== expected.bodyVersion || typeof stored.body !== 'string'
+          || computeOpenedTargetActionAskBodyDigestV1(stored.body) !== expected.bodySha256)) {
+          throw Object.assign(new Error('approval_stale'), { code: 'approval_stale' });
+        }
         return codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey);
       }
       return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint), history);
@@ -1631,6 +1642,10 @@ export function createAccountArtifactStore(params: Readonly<{
         if (!res.ok) return res;
         const { provenance } = res.prepared;
         if (!provenance) throw new Error('Artifact revision update had no body');
+        if (carriedAskExpectation?.artifactId === stored.id) {
+          carriedAskExpectation = { artifactId: stored.id, headerVersion: res.revision.headerVersion,
+            bodyVersion: res.revision.bodyVersion, bodySha256: computeOpenedTargetActionAskBodyDigestV1(res.prepared.body) };
+        }
         const nextStored: StoredArtifact = {
           ...stored,
           header: res.prepared.header,

@@ -8,6 +8,7 @@ import { PluginInvocableActionIdSchema } from '../pluginActionSurface.js';
 import { ApprovalRequestCreatedBySchema, ApprovalRequestOriginV1Schema, ApprovalRequestV2StatusSchema } from '../../approvals/approvalRequestV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { ActionAutomationConsentV1Schema } from '../../approvals/approvalAutomaticChecks.js';
+import { OpenedTargetActionAskV1Schema } from '../../approvals/openedTargetActionAskV1.js';
 
 
 export const ApprovalRequestCreateInputSchema = lazyZodSchema(() => z.looseObject({
@@ -58,6 +59,8 @@ export const ApprovalRequestDecideInputSchema = lazyZodSchema(() => z.strictObje
   originServerId: z.optional(z.string().check(z.minLength(1))),
   /** Stable Home identity selected by the current device before exact-daemon routing. */
   serverIdentityId: z.optional(z.string().check(z.minLength(1))),
+  /** The requester's own App carries its opened Ask to another person's Machine, sealed to that installation. */
+  openedAsk: z.optional(OpenedTargetActionAskV1Schema),
 }).check(z.refine(value => value.triggerConsent === undefined
   || value.decision === 'approve' && value.narrowedInput === undefined, {
   message: 'Trigger consent requires an approve decision without narrowed input', path: ['triggerConsent'],
