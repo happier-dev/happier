@@ -481,7 +481,10 @@ describe('buildCommandPaletteCommands', () => {
       ...params, compactAppDestinations: [{ ...destination, searchText: 'historique' }],
     });
     const updatedSections = buildCommandPaletteSelectionListSections(relocalized, sections);
-    expect(matchingIds(updatedSections, 'historique')).toContain(`command:${commandId}`);
+    const aliasMatch = filterSelectionListSections(updatedSections, 'historique').flatMap(section =>
+      section.kind === 'static' ? section.options : []).find(option => option.id === `command:${commandId}`);
+    expect(aliasMatch?.label).toBe(destination.title);
+    expect(aliasMatch?.subtitle).toBeUndefined();
     expect(matchingIds(updatedSections, 'import')).not.toContain(`command:${commandId}`);
     const unavailable = resolveCompactAppDestinations({
       pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },

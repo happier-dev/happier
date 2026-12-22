@@ -159,8 +159,8 @@ export type ResolvedSettingsPageNode = Readonly<{
 export type SettingsPageSearchResult = Readonly<{
     id: SettingsPageId;
     route: string;
-    /** The matching description or explicit keyword, when the title/location does not explain the hit. */
-    matchText?: string;
+    /** Authored description of the matching page or setting. */
+    description?: string;
     /** Present when the result is an individual setting on page `id` rather than the page itself. */
     setting?: Readonly<{
         anchor: string;

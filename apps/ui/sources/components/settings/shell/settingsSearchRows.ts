@@ -5,17 +5,15 @@ import type { ResolvedSettingsPageNode, SettingsPageIconFactory, SettingsPageSea
 /**
  * The one row projection of a settings-search result, shared by every surface that lists settings
  * results (the settings rail, the phone Settings page and Search / ⌘K), so a page or a setting reads
- * the same everywhere: its title, matching words when needed, and where it lives ("Appearance › Terminal").
+ * the same everywhere: its title and its authored description or location ("Appearance › Terminal").
  */
 export type SettingsSearchRow = Readonly<{
     kind: 'page' | 'setting';
     /** The page id, or the setting's anchor. */
     id: string;
     title: string;
-    /** Matching words when needed, followed by the page/section path joined with " › ". */
+    /** Authored description, or the page/section path when it has none. */
     subtitle?: string;
-    /** The matching words alone, for a surface that names the path as the row's group (Settings results). */
-    matchText?: string;
     /** Where it lives ("Appearance › Background"), for a surface that groups rows by it. */
     pathLabel?: string;
     /** The mark of the page it opens (its own, else the nearest page above it that has one). */
@@ -63,20 +61,19 @@ export function buildSettingsSearchRows(
         const icon = page?.icon;
         if (result.setting) {
             const pathLabel = result.setting.path.join(PATH_SEPARATOR);
-            const subtitle = [result.matchText, pathLabel].filter(Boolean).join(' · ');
+            const subtitle = result.description || pathLabel;
             settingRows.push({
                 kind: 'setting',
                 id: result.setting.anchor,
                 title: result.setting.title,
                 ...(subtitle ? { subtitle } : {}),
-                ...(result.matchText ? { matchText: result.matchText } : {}),
                 ...(pathLabel ? { pathLabel } : {}),
                 ...(icon ? { icon } : {}),
                 route: result.route,
             });
             continue;
         }
-        const subtitle = [result.matchText, page?.path.join(PATH_SEPARATOR)].filter(Boolean).join(' · ');
+        const subtitle = result.description || page?.path.join(PATH_SEPARATOR);
         pageRows.push({
             kind: 'page',
             id: result.id,

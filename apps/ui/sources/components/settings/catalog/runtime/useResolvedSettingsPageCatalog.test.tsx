@@ -251,7 +251,7 @@ describe('useResolvedSettingsPageCatalog', () => {
         try {
             expect(flattenIds(hook.getCurrent().tree)).toContain('secrets');
             expect(flattenIds(hook.getCurrent().tree)).not.toContain('profiles');
-            expect(hook.getCurrent().search('secrets')).toContainEqual({ id: 'secrets', route: '/settings/connected-services/secrets' });
+            expect(hook.getCurrent().search('secrets')).toContainEqual({ id: 'secrets', route: '/settings/connected-services/secrets', description: 'settings.secretsSubtitle' });
             expect(hook.getCurrent().activePageId).toBe('secrets');
             await act(async () => {
                 storage.setState(state => ({ settings: { ...state.settings, useProfiles: true } }));
@@ -426,7 +426,7 @@ describe('useResolvedSettingsPageCatalog', () => {
             await vi.waitFor(() => expect(hook.getCurrent().catalog.presentationStatus).toBe('ready'));
             await vi.waitFor(() => expect(hook.getCurrent().admission.capableServerIds).toEqual([homeB.id]));
             expect(flattenIds(hook.getCurrent().catalog.tree)).toContain('teams');
-            expect(hook.getCurrent().catalog.search('teams')).toContainEqual({ id: 'teams', route: '/settings/teams' });
+            expect(hook.getCurrent().catalog.search('teams')).toContainEqual({ id: 'teams', route: '/settings/teams', description: 'teams.entrySubtitle' });
             expect(hook.getCurrent().catalog.activePageId).toBe('teams');
 
             routeParamsState.value = { serverId: homeB.id, teamId: 'team-one', connectionId: 'connection-one', providerId: 'provider-one' };
@@ -558,7 +558,7 @@ describe('useResolvedSettingsPageCatalog', () => {
             await vi.waitFor(() => expect(hook.getCurrent().admission.admittedServerIds).toEqual([homeB.id]));
             expect(flattenIds(hook.getCurrent().catalog.tree)).toContain('homeAdministration');
             // Entering from Settings says so, so one administrable Home opens its console directly.
-            expect(hook.getCurrent().catalog.search('governance')).toContainEqual({ id: 'homeAdministration', route: '/settings/home?entry=settings' });
+            expect(hook.getCurrent().catalog.search('governance')).toContainEqual({ id: 'homeAdministration', route: '/settings/home?entry=settings', description: 'homeGovernance.pages.homes' });
             expect(hook.getCurrent().catalog.activePageId).toBe('homeAdministration');
             pathnameState.value = '/settings/home';
             await hook.rerender();
@@ -649,11 +649,10 @@ describe('useResolvedSettingsPageCatalog', () => {
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());
 
         expect(flattenIds(hook.getCurrent().tree)).toContain('machinePoolsNew');
-        expect(hook.getCurrent().search('machine pools')).toContainEqual({
+        expect(hook.getCurrent().search('machine pools')).toContainEqual(expect.objectContaining({
             id: 'machinePoolsNew',
             route: '/settings/machines/pools/new',
-            matchText: 'machine pools',
-        });
+        }));
 
         await hook.unmount();
     });
@@ -918,7 +917,66 @@ describe('useResolvedSettingsPageCatalog', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('requires explainable matches without losing title typos, explicit aliases or neighboring settings', async () => {
+    it.each(['en', 'de'] as const)('keeps internal catalog matching words out of visible Search copy in %s', async locale => {
+        const translations = locale === 'en'
+            ? (await import('@/text/translations/en')).en
+            : (await import('@/text/translations/de')).de;
+        const { settingsSearchKeywordsTranslations } = await import('@/text/translations/settingsSearchKeywordsTranslations');
+        const searchWords = settingsSearchKeywordsTranslations[locale].settingsSearchKeywords;
+        Object.assign(searchWordsState.overrides, {
+            'settings.appearance': translations.settings.appearance,
+            'settings.notifications': translations.settings.notifications,
+            'settings.notificationsSubtitle': translations.settings.notificationsSubtitle,
+            'settingsSearchKeywords.notifications': searchWords.notifications,
+            'settingsAppearance.theme': translations.settingsAppearance.theme,
+            'settingsAppearance.itemDensity': translations.settingsAppearance.itemDensity,
+            'settingsAppearance.itemDensityDescription': translations.settingsAppearance.itemDensityDescription,
+        });
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const { buildUniversalSearchSections } = await import('@/components/appShell/search/buildUniversalSearchSections');
+        const { buildSettingsSearchRows, indexSettingsSearchPages } = await import('../../shell/settingsSearchRows');
+        const { loadSettingsPagePresentation } = await import('../loadSettingsPagePresentation');
+        await loadSettingsPagePresentation();
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            const catalog = hook.getCurrent();
+            const pages = indexSettingsSearchPages(catalog.tree);
+            const query = 'appearance theme Mode';
+            const section = buildUniversalSearchSections({
+                query, commands: [], sessions: [], projects: [],
+                searchSettingsPages: value => {
+                    const { pageRows, settingRows } = buildSettingsSearchRows(catalog.search(value), pages);
+                    return [...pageRows, ...settingRows].map(row => ({
+                        id: row.kind === 'setting' ? `setting:${row.id}` : row.id,
+                        route: row.route, title: row.title, subtitle: row.subtitle,
+                    }));
+                },
+                transcript: { status: 'absent' }, files: { status: 'absent' }, commits: { status: 'absent' },
+                pluginSections: [], onCommitResult() {},
+            }).find(section => section.id === 'settings');
+            if (section?.kind !== 'dynamic') throw new Error('Settings results are missing');
+            const signal = new AbortController().signal;
+            const theme = (await section.resolve(query, signal)).options
+                .find(option => option.id.endsWith(':appearance.themeMode'));
+            expect(theme?.label).toBe(translations.settingsAppearance.theme);
+            expect(theme?.subtitle).not.toContain(query);
+            expect(theme?.subtitle).toContain(translations.settings.appearance);
+
+            const notifications = (await section.resolve('push', signal)).options
+                .find(option => option.id.endsWith(':notifications'));
+            expect(notifications).toBeDefined();
+            expect(notifications?.subtitle).toBe(translations.settings.notificationsSubtitle);
+
+            const density = (await section.resolve('appearance density', signal)).options
+                .find(option => option.id.endsWith(':appearance.density'));
+            expect(density?.subtitle).toBe(translations.settingsAppearance.itemDensityDescription);
+        } finally {
+            await hook.unmount();
+            searchWordsState.overrides = {};
+        }
+    });
+
+    it('keeps title typos, explicit aliases and neighboring settings discoverable', async () => {
         const { en } = await import('@/text/translations/en');
         const { SETTINGS_PAGE_DECLARATIONS } = await import('../settingsPageDeclarations');
         const { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } = await import('../pageCatalog');
@@ -958,10 +1016,6 @@ describe('useResolvedSettingsPageCatalog', () => {
                     expect(results[0]?.id).toBe('providers');
                     if (query === 'ollama') expect(results.every(result => result.id === 'providers')).toBe(true);
                     if (query === 'model') expect(results.some(result => result.setting?.anchor === 'appearance.themeMode')).toBe(false);
-                    const rows = buildSettingsSearchRows(results, pages);
-                    for (const row of [...rows.pageRows, ...rows.settingRows]) {
-                        expect(`${row.title} ${row.subtitle ?? ''}`.toLowerCase()).toContain(query);
-                    }
                 }
                 for (const [query, anchor] of [
                     ['density', 'appearance.density'],
@@ -1209,7 +1263,7 @@ describe('useResolvedSettingsPageCatalog', () => {
 
         // Notifications declares dozens of rows whose path names the page; the page still comes first.
         const results = hook.getCurrent().search('settings.notifications');
-        expect(results[0]).toEqual({ id: 'notifications', route: '/settings/notifications' });
+        expect(results[0]).toEqual({ id: 'notifications', route: '/settings/notifications', description: 'settings.notificationsSubtitle' });
         const firstSettingIndex = results.findIndex((result: any) => result.setting);
         const lastPageIndex = results.map((result: any) => !result.setting).lastIndexOf(true);
         expect(firstSettingIndex === -1 || lastPageIndex < firstSettingIndex).toBe(true);

@@ -1018,7 +1018,7 @@ export function buildUniversalSearchBaseSections(
         : null;
 
     // The Settings catalog ranks and admits literal matches or title typos. Its shared row projection
-    // shows the description/keyword when it explains the hit; preserve that provider order.
+    // shows the authored description or page context; preserve that provider order.
     // SelectionList owns dispatch for a changed query. Building descriptors as other sources
     // publish must not run the catalog's Fuse search again.
     const settingsSection: SelectionListSectionDescriptor | null = hasQuery
