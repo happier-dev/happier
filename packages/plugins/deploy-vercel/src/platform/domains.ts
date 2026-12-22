@@ -56,11 +56,24 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
   let response;
   let configRead: PromiseSettledResult<Awaited<ReturnType<typeof readConfig>>> | undefined;
   if (operation === 'add') {
-    response = await request(vercelEndpoint(`/v10/projects/${encodeURIComponent(project)}/domains`, account), ['write', 'POST'], {
+    const added = await request(vercelEndpoint(`/v10/projects/${encodeURIComponent(project)}/domains`, account), ['write', 'POST'], {
       name: hostname, ...(gitBranch ? { gitBranch } : {}),
-      ...(environment.kind === 'custom' ? { customEnvironmentId: environment.id } : {}) });
-    // Repeating the person's Add can recover a prior acknowledged/ambiguous creation without moving the Domain.
-    if (response.status === 400) response = await request(endpoint, ['read', 'GET']);
+      ...(environment.kind === 'custom' ? { customEnvironmentId: environment.id } : {}) }).catch((error: unknown) => {
+      if (!isPluginError(error) || error.data.failureCause?.httpStatus !== 409
+        || error.data.failureCause.errorCode !== 'domain_already_in_use') throw error;
+      return { conflict: error };
+    });
+    if ('conflict' in added) {
+      // Vercel can reject a repeated Add that already created this exact project Domain.
+      response = await request(endpoint, ['read', 'GET']).catch((error: unknown) => {
+        if (isPluginError(error) && error.code === 'deployment_unavailable') throw added.conflict;
+        throw error;
+      });
+      if (response.status === 404) throw added.conflict;
+    } else {
+      // Retain the read-back for a bare bad-request response.
+      response = added.status === 400 ? await request(endpoint, ['read', 'GET']) : added;
+    }
   } else if (operation === 'remove') {
     const readCurrent = async () => {
       try {

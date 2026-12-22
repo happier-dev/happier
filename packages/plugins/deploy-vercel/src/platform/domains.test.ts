@@ -70,6 +70,31 @@ it('adds, checks and removes only the exact preview Domain without changing DNS 
   } finally { await kit.dispose(); }
 });
 
+it('settles an explicitly retried Add only when the exact Preview Domain already exists', async () => {
+  const methods: string[] = [];
+  let branch: string | null = 'main';
+  const http = createPluginHttpFixture({ async request(request) {
+    methods.push(request.method);
+    const config = new URL(request.url).pathname.endsWith('/config');
+    const response = request.method === 'POST' ? { status: 409, data: { error: { code: 'domain_already_in_use' } } }
+      : config ? { status: 200, data: { misconfigured: false } }
+      : branch === null ? { status: 404, data: { error: { code: 'not_found' } } }
+      : { status: 200, data: { name: input.domain.hostname, projectId: 'prj_exact', gitBranch: branch, verified: true } };
+    return { status: response.status, headers: {}, body: new TextEncoder().encode(JSON.stringify(response.data)) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    await expect(kit.invokeAction('domains-add', input)).resolves.toEqual({ v: 1, hostname: input.domain.hostname, state: 'active', dns: [] });
+    branch = 'another-branch';
+    await expect(kit.invokeAction('domains-add', input)).rejects.toMatchObject({ code: 'target_mismatch' });
+    branch = null;
+    await expect(kit.invokeAction('domains-add', input)).rejects.toMatchObject({
+      data: { failureCause: { httpStatus: 409, errorCode: 'domain_already_in_use' } },
+    });
+    expect(methods.filter(method => method !== 'GET')).toEqual(['POST', 'POST', 'POST']);
+  } finally { await kit.dispose(); }
+});
+
 it.each(['already absent', 'DELETE returns 404'] as const)('settles Domain removal from the Vercel 404 fact (%s)', async shape => {
   let absent = shape === 'already absent';
   const http = createPluginHttpFixture({ async request(request) {
