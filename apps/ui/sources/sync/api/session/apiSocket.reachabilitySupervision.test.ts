@@ -242,7 +242,7 @@ describe('apiSocket reachability supervision', () => {
         await vi.waitFor(() => expect(reconnectedSpy).toHaveBeenCalledTimes(1));
     });
 
-    it('fires onReconnected when the first connect follows an outage seen at cold open', async () => {
+    it('takes the one baseline branch when the first connect follows an outage seen at cold open', async () => {
         const reachability = { listener: (_state: any): void => {} };
         vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
             const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
@@ -264,15 +264,26 @@ describe('apiSocket reachability supervision', () => {
         apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
         const reconnectedSpy = vi.fn();
         apiSocket.onReconnected(reconnectedSpy);
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const heard = { refresh: 0, failedRead: 0, currentRead: 0 };
+        const releases = [
+            subscribeHomeAccountChange(() => { heard.refresh += 1; }, { reconnect: 'refresh' }),
+            subscribeHomeAccountChange(() => { heard.failedRead += 1; }, { reconnect: { readNotCurrent: () => true } }),
+            subscribeHomeAccountChange(() => { heard.currentRead += 1; }, { reconnect: { readNotCurrent: () => false } }),
+        ];
 
-        // The Home is down when the app opens: reads issued now fail, and the reconnect wake is their only retry.
+        // The Home is down when the app opens and this socket sees it. Reads failed before its first connect
+        // whether or not a Retry re-initialized the socket, so this is the same baseline wake as after a Retry.
         reachability.listener({ phase: 'offline', reason: 'initial_connect', attempt: 1, nextRetryAt: null,
             lastConnectedAt: null, lastDisconnectedAt: Date.now(), lastErrorMessage: 'unreachable' });
         reachability.listener({ phase: 'online', reason: 'reconnect', attempt: 2, nextRetryAt: null,
             lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
 
         await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
-        await vi.waitFor(() => expect(reconnectedSpy).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(heard.failedRead).toBe(1));
+        expect(reconnectedSpy).not.toHaveBeenCalled();
+        expect(heard).toEqual({ refresh: 0, failedRead: 1, currentRead: 0 });
+        for (const release of releases) release();
     });
 
     it('keeps an ordinary cold open as the baseline, waking only readers whose read is not current', async () => {
