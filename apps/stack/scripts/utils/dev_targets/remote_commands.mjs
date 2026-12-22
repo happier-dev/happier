@@ -862,6 +862,19 @@ function exactCommandPolicy(args, options) {
   return { facts, policy, compilerClass };
 }
 
+// A prepared checkout can still launch a compiler or install during the
+// payload. The placement already accounts for compilers inside shell chains.
+export function exactPayloadWrites(args, { repoRoot, cwd, resourceClass, validationKind }) {
+  if (validationKind === 'typecheck' || isTypeScriptCompilationClass(resourceClass)
+    || resourceClass === 'package-dist' || resourceClass === 'runtime-build') return true;
+  const { facts, policy } = exactCommandPolicy(args, { repoRoot, cwd });
+  if (policy.commandClass === 'dependency-install' || policy.commandClass === 'dependency-input-writer'
+    || isTypeScriptCompilationClass(policy.heavyClass) || policy.heavyClass === 'package-dist') return true;
+  // The external authoring fixture runs a package install inside its test.
+  return facts.entryRepositoryPath === 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'
+    || (facts.component === 'packages/plugin-ui' && facts.script.startsWith('test:external-authoring:'));
+}
+
 function exactCompilerPreparation(steps) {
   if (!steps.every(({ policy }) => policy.kind === 'typecheck')) return {};
   return {

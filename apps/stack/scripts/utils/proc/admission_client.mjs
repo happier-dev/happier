@@ -994,8 +994,7 @@ function admissionPayloadArgv(commandArgs, prepared) {
   }
 }
 
-function isFiniteDirectVitestCommand(commandArgs, prepared) {
-  const [executable, ...args] = admissionPayloadArgv(commandArgs, prepared);
+function isFiniteDirectVitestPayload([executable, ...args], forDiskHandoff = false) {
   const program = admissionExecutableName(executable);
   let vitestArgs = args;
   if (program !== 'vitest') {
@@ -1003,7 +1002,7 @@ function isFiniteDirectVitestCommand(commandArgs, prepared) {
     if (!['node', 'nodejs'].includes(program) || admissionExecutableName(args[0]) !== 'vitest.mjs') return false;
     vitestArgs = args.slice(1);
   }
-  return finiteVitestArgs(vitestArgs, Boolean(prepared));
+  return finiteVitestArgs(vitestArgs, forDiskHandoff);
 }
 
 function finiteVitestArgs(vitestArgs, forDiskHandoff) {
@@ -1017,6 +1016,26 @@ function finiteVitestArgs(vitestArgs, forDiskHandoff) {
     else if (/^(?:--watch(?:=|$)|--no-run$|--run=)/u.test(arg)) return false;
   }
   return finite;
+}
+
+// A prepared Vitest command can yield before execution. Wrappers with their
+// own setup yield at the first test module or shard, after their final build.
+export async function handOffPreparedVitestWriter(env, authoredArgs, prepared, localVitest) {
+  if (!env.HAPPIER_ADMISSION_DISK_SLOT) return;
+  const payload = admissionPayloadArgv(authoredArgs, prepared);
+  if (localVitest || isFiniteDirectVitestPayload(payload, true)) {
+    await setCommitAdmissionDiskIdle(env, true);
+    return;
+  }
+  const program = admissionExecutableName(payload[0]);
+  const component = prepared.componentRelativeDir;
+  const heartbeat = component === 'packages/tests' && ['node', 'nodejs'].includes(program)
+    && payload[1] === 'scripts/run-vitest-with-heartbeat.mjs';
+  const shards = component === 'apps/ui' && program === 'pnpm' && payload[1] === 'run'
+    && payload[2] === '--silent' && payload[3] === 'test:unit:local';
+  if ((heartbeat || shards) && finiteVitestArgs(['run', ...payload.slice(shards ? 4 : 2)], true)) {
+    env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
+  }
 }
 
 async function resolveRoutedLocalVitest(continuation, { repoDir, componentRelativeDir }) {
@@ -1140,7 +1159,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
     cpuCost: resolveAdmissionCpuCost(className, command),
     measureCompilerMemory: measureCliCompilerMemory === true,
     explicitVitestArg: hasExplicitVitestWorkerFlag(command),
-    finiteDirectVitest: isFiniteDirectVitestCommand(command) };
+    finiteDirectVitest: isFiniteDirectVitestPayload(admissionPayloadArgv(command)) };
 }
 
 function readExactAdmission(encoded, { className, requiredTools, failureId, capacityWatchId }) {
@@ -1246,7 +1265,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const commandArgs = authoredArgs ?? commandArgv(command, args);
     const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
       && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
-        || (options.className === 'validation' && (exactAdmission?.finiteDirectVitest ?? isFiniteDirectVitestCommand(commandArgs)))
+        || (options.className === 'validation' && (exactAdmission?.finiteDirectVitest ?? isFiniteDirectVitestPayload(admissionPayloadArgv(commandArgs))))
         || (options.className === 'gate-entry-loads' && options.locks?.length > 0
           && (options.env ?? process.env).HAPPIER_COMMIT_GATE_COMPILE !== '1'));
     const nativeReentry = command === launcherPath && args[0] === '--heavyweight-admitted-exec' && args[1] === '--';
@@ -1280,21 +1299,8 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         const launchArgs = [...continuation.slice(0, 4), ...localVitest];
         payloadArgs = nativeReentry ? [...args.slice(0, 2), ...launchArgs] : launchArgs.slice(1);
       }
-      if (ownsPreparedValidation && env.HAPPIER_ADMISSION_DISK_SLOT
-        && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT) {
-        if (localVitest || isFiniteDirectVitestCommand(authoredArgs, validationPreparation)) {
-          await setCommitAdmissionDiskIdle(env, true);
-        } else {
-          const program = admissionExecutableName(authoredArgs[0]);
-          const component = validationPreparation.componentRelativeDir;
-          const heartbeat = component === 'packages/tests' && ['node', 'nodejs'].includes(program)
-            && authoredArgs[1] === 'scripts/run-vitest-with-heartbeat.mjs';
-          const shards = component === 'apps/ui' && program === 'pnpm' && authoredArgs[1] === 'run'
-            && authoredArgs[2] === '--silent' && authoredArgs[3] === 'test:unit:local';
-          if ((heartbeat || shards) && finiteVitestArgs(['run', ...authoredArgs.slice(shards ? 4 : 2)], true)) {
-            env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
-          }
-        }
+      if (ownsPreparedValidation && env.HAPPIER_ADMISSION_DISK_SLOT !== runEnv.HAPPIER_ADMISSION_DISK_SLOT) {
+        await handOffPreparedVitestWriter(env, authoredArgs, validationPreparation, localVitest);
       }
       payloadStartedAt = Date.now();
       if (waitsForExactLaunch) {

@@ -950,6 +950,62 @@ function warmExactToolingTip(git, remote) {
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
 
+workerTest('exact writer turns cover builds and snapshot updates but yield for prepared tests', async t => {
+  const { request, green, remote, repo, env } = await workerFixture(t, {
+    setupSource(root) {
+      mkdirSync(join(root, 'scripts/workspaces'), { recursive: true });
+      writeFileSync(join(root, 'scripts/workspaces/runTypeScriptCli.mjs'), `
+        import { copyFileSync } from 'node:fs';
+        copyFileSync('value', 'output.js');
+      `);
+      writeFileSync(join(root, 'component', 'case.test.mjs'), '');
+      writeFileSync(join(root, 'component', 'run-playwright-with-heartbeat.mjs'), '');
+      mkdirSync(join(root, 'packages/plugin-ui/scripts'), { recursive: true });
+      writeFileSync(join(root, 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'), '');
+      writeFileSync(join(root, 'component', 'pnpm'), '#!/bin/sh\nmkdir modules\n', { mode: 0o700 });
+      // The process stands in for Vitest and publishes its reporter result.
+      writeFileSync(join(root, 'component', 'vitest.mjs'), `
+        import { writeFileSync } from 'node:fs';
+        writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+          testResults: [{ name: 'case.test.mjs', passed: 1, failed: 0, assertionFailures: 0, executed: 1 }],
+        }));
+      `);
+    },
+  });
+  const root = mkdtempSync('/tmp/ha-exact-');
+  const broker = createAdmissionBroker({ root, readRotationalDisk: () => true,
+    readCpuCapacity: () => 4, readCpuPressure: () => 0, readIoFullPressure: () => 0,
+    sampleResources: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
+  t.after(async () => { await broker.close(); rmSync(root, { recursive: true, force: true }); });
+  await broker.start();
+  const vitest = [process.execPath, 'vitest.mjs', 'run'];
+  for (const [command, yieldWriter] of [
+    [[process.execPath, '--test', 'case.test.mjs'], true],
+    [[process.execPath, 'run-playwright-with-heartbeat.mjs'], true],
+    [['bash', '-c', 'node ../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json'], false],
+    [['./pnpm', 'install'], false],
+    [[process.execPath, '../packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'], false],
+    [[...vitest, '--update'], false],
+    [vitest, true],
+  ]) {
+    const scratch = mkdtempSync('/var/tmp/hstack-');
+    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+    const input = join(scratch, 'request');
+    const placement = prepareExactTreeInput(repo, ['--base', request.green, '--component', request.component, '--', ...command]);
+    writeFileSync(input, JSON.stringify(placement));
+    const options = { root, repoDir: repo, cacheBaseDir: repo, machine: 'fixture', floorKiB: 10,
+      className: request.resourceClass, noWait: true, env: { ...env, TMPDIR: scratch,
+        HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_GIT_WORKER_REPOSITORY: remote,
+        HAPPIER_GIT_WORKER_REQUEST: input, HAPPIER_DEV_TARGET_EXECUTION: '1' } };
+    await runAdmittedTask(options, async granted => {
+      assert.ok(granted.HAPPIER_ADMISSION_DISK_SLOT);
+      await promisify(execFile)(process.execPath, [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)),
+        '--admitted', 'GREEN', request.green, green, '0'], { env: granted });
+      assert.equal(existsSync(join(scratch, `.admission-disk-idle-${process.pid}`)), yieldWriter, command.join(' '));
+    });
+  }
+});
+
 workerTest('generates the Prisma client before a root exact Docker contract on a fresh install', async t => {
   const bin = mkdtempSync(join(tmpdir(), 'happier-exact-contract-tools-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));

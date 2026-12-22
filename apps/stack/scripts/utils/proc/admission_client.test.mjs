@@ -390,14 +390,18 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
         console.log('module entered');
         process.stdin.resume();
       `];
-      await withPayload(['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts'],
-        async (child, lines) => {
+      const wrapper = ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts'];
+      const prefixed = ['env', 'CI=true', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', ...wrapper];
+      for (const args of [wrapper, prefixed, [...prefixed, '--update']]) {
+        await withPayload(args, async (child, lines) => {
           await refusesWriter();
           const started = once(lines, 'line');
           child.stdin.write('start');
           assert.deepEqual(await started, ['module entered']);
-          assert.equal((await probe()).activeCount, 2);
+          if (args.includes('--update')) await refusesWriter();
+          else assert.equal((await probe()).activeCount, 2);
         }, { component: 'packages/tests', className: 'focused-validation', payload });
+      }
     });
 
     for (const className of ['validation', 'focused-validation-ui']) {
