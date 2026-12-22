@@ -629,7 +629,7 @@ test('exact placement accepts a compiler command before controller dependencies 
 
 test('exact project compilers reserve their project class while CLI tests keep focused admission', t => {
   const component = 'apps/cli';
-  const { repo, baseTree } = fixture(t, { component });
+  const { repo, baseTree } = fixture(t, { component, setupSource: root => writeFileSync(join(root, component, 'foo.test.ts'), '') });
   const input = (...args) => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, ...args]);
   const compiler = ['node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'tsconfig.json'];
   assert.equal(input('--', ...compiler).resourceClass, 'compilation-cli');
@@ -664,7 +664,7 @@ test('exact shell chains reserve the heaviest compiler class before dispatch', t
 
 test('exact compiler-only requests omit implicit Go and identify UI preparation from the compiler project', t => {
   const component = 'apps/cli';
-  const { repo, baseTree } = fixture(t, { component });
+  const { repo, baseTree } = fixture(t, { component, setupSource: root => writeFileSync(join(root, component, 'foo.test.ts'), '') });
   const input = (...args) => prepareExactTreeInput(repo,
     ['--base', baseTree, '--component', component, ...args]);
   const compiler = ['node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p'];

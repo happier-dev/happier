@@ -854,7 +854,11 @@ function exactCommandPolicy(args, options) {
   // runAdmittedPhase prepares Vitest as a source test even when the sparse
   // submitter lacks the config that ordinary placement would inspect.
   if (policy.workerTool === 'vitest') policy.kind = 'source-test';
-  const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' ? policy.heavyClass : undefined;
+  // A shard of an unfiltered compiler suite can still execute the compiler.
+  // The shard environment controls distribution, not file selection.
+  const fullCompilerSuite = policy.compilerSuite === '1' && facts.vitestArguments.every(arg => arg === 'run');
+  const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' || fullCompilerSuite
+    ? policy.heavyClass : undefined;
   return { facts, policy, compilerClass };
 }
 

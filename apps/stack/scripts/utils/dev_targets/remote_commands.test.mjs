@@ -5670,6 +5670,18 @@ test('source CLI composed replay admits host native preparation before the daemo
   }
 });
 
+test('exact UI suite shards retain the compiler class while a selected unit stays focused', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = 'apps/ui';
+  const shard = ['env', 'HAPPIER_UI_VITEST_PART=2', 'HAPPIER_UI_VITEST_PARTS=8', 'HAPPIER_VITEST_MAX_WORKERS=2',
+    'HAPPIER_UI_VENDOR_WEB_ASSETS=0', 'pnpm', 'run', 'test:unit'];
+  const policy = await commandPolicy.resolvePackageCommandPolicy(shard, { repoRoot, cwd: join(repoRoot, cwd), env: {} });
+  const exact = args => commandPolicy.resolveExactTreeRunnerPlacement(args, { repoRoot, cwd, env: {} }).resourceClass;
+  assert.equal(policy.heavyClass, 'compilation');
+  assert.equal(exact(shard), policy.heavyClass);
+  assert.equal(exact([...shard, 'sources/utils/path/pathUtils.spec.ts']), 'focused-validation-ui');
+});
+
 test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime owners', async () => {
   // MUTAGEN-STAGE / TRIAGE-W1-WRITES (2026-11-18): `hstack-exec -- node scripts/run-playwright-with-heartbeat.mjs`
   // was unclassified, so the routed run on windows2-linux held no admission and the UI web
