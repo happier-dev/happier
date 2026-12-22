@@ -241,7 +241,11 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         async function cli(label, args, stdin) {
             const response = await invokeCli(label, args, stdin);
             if (!response.ok || response.data?.ok === false) {
-                throw new Error(label + ' failed (' + (response.error?.code ?? response.data?.errorCode ?? response.kind) + ')');
+                const phase = response.error?.phase;
+                const status = response.error?.status;
+                const phaseLabel = typeof phase === 'string' && /^[a-z_]{1,48}$/u.test(phase) ? ` during ${phase}` : '';
+                const statusLabel = Number.isInteger(status) && status >= 100 && status <= 599 ? `, HTTP ${status}` : '';
+                throw new Error(label + ' failed' + phaseLabel + ' (' + (response.error?.code ?? response.data?.errorCode ?? response.kind) + statusLabel + ')');
             }
             return response.data;
         }
