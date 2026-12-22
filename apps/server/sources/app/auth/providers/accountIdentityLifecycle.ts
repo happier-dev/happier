@@ -424,7 +424,9 @@ export async function refreshIdentity(input: { accountId: string; provider: stri
         const { count } = await tx.accountIdentity.updateMany({
             where: { id: input.identityId, accountId: input.accountId, provider: input.provider }, data: input.data,
         });
-        if (count) await publishIdentityChange(tx, input.accountId);
+        const scheduleOnly = Object.keys(input.data).every(field =>
+            field === 'eligibilityCheckedAt' || field === 'eligibilityNextCheckAt');
+        if (count && !scheduleOnly) await publishIdentityChange(tx, input.accountId);
         // An offboarding verdict revokes sign-in like every other credential revocation: other API
         // nodes may have admitted (and cached) this Account from the stored result while this check ran.
         if (count && input.data.eligibilityStatus === "ineligible") {
@@ -470,11 +472,15 @@ export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: stri
     if (management && !management.canPublishProfile) {
         throw new IdentityManagementDeniedError(management.publishProfileReason ?? 'management_unavailable');
     }
+    const identity = { accountId: input.accountId, provider: input.provider };
     const { count } = await tx.accountIdentity.updateMany({
-        where: { accountId: input.accountId, provider: input.provider }, data: { showOnProfile: input.showOnProfile },
+        where: { ...identity, showOnProfile: !input.showOnProfile }, data: { showOnProfile: input.showOnProfile },
     });
-    if (count) await publishIdentityChange(tx, input.accountId);
-    return count > 0;
+    if (count > 0) {
+        await publishIdentityChange(tx, input.accountId);
+        return true;
+    }
+    return await tx.accountIdentity.findFirst({ where: identity, select: { id: true } }) !== null;
 }
 
 /** Called inside the provider instance's revision-checked delete transaction. */
