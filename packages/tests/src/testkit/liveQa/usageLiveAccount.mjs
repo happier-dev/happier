@@ -216,7 +216,8 @@ export function unwrapLiveUsageSignedAction(result, id, emit) {
     const payload = result.data?.result ?? result.data;
     if (!result.ok || payload?.ok === false) {
         const code = result.error?.code ?? payload?.errorCode;
-        const failureCause = payload?.failureCause === undefined ? undefined : readActionFailureCauseV1(payload.failureCause);
+        const rawCause = result.error?.failureCause ?? payload?.failureCause;
+        const failureCause = rawCause === undefined ? undefined : readActionFailureCauseV1(rawCause);
         if (typeof code === 'string' && /^[a-zA-Z0-9_.-]{1,65}$/u.test(code)) {
             emit('signed_action_refused', { id, code, ...(failureCause && {
                 phase: failureCause.phase, causeCode: failureCause.errorCode, httpStatus: failureCause.httpStatus,

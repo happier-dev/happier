@@ -7,6 +7,7 @@ import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import tweetnacl from 'tweetnacl';
 
+import { projectCliActionFailure } from '../../../../../apps/cli/src/cli/commands/session/shared/projectCliActionFailure.ts';
 import * as liveUsage from './usageLiveAccount.mjs';
 
 const { withLiveUsageAccount } = liveUsage;
@@ -85,6 +86,20 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         } } }, SESSION_SPAWN_NEW_ACTION_ID_V1, emit), { message: 'signed_action_refused' });
         assert.deepEqual(outcomes, [{ step: 'signed_action_refused', id: SESSION_SPAWN_NEW_ACTION_ID_V1, code: 'spawn_failed',
             phase: 'session_spawn.scope_readiness', causeCode: 'session_scope_exit_helper_unavailable', httpStatus: null }]);
+    });
+
+    test('reports the signed Action refusal from the CLI error envelope', () => {
+        const outcomes = [];
+        assert.throws(() => liveUsage.unwrapLiveUsageSignedAction({
+            v: 1, ok: false, kind: 'actions_invoke', error: projectCliActionFailure({
+                errorCode: 'spawn_failed', errorMessage: 'private launch output',
+                failureCause: { phase: 'session.launch.client_start', errorClass: 'Error',
+                    errorCode: 'metadata_privacy_upgrade_required', httpStatus: 409 },
+            }, 'c33221ae-cc0a-4a55-aa3a-68cb75de4e51'),
+        }, SESSION_SPAWN_NEW_ACTION_ID_V1, (step, facts) => outcomes.push({ step, ...facts })),
+        { message: 'signed_action_refused' });
+        assert.deepEqual(outcomes, [{ step: 'signed_action_refused', id: SESSION_SPAWN_NEW_ACTION_ID_V1, code: 'spawn_failed',
+            phase: 'session.launch.client_start', causeCode: 'metadata_privacy_upgrade_required', httpStatus: 409 }]);
     });
 
     for (const { name, hasRequest, available, sameAccount } of [
