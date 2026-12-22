@@ -16,7 +16,8 @@ import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/p
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
-  projectExternalActionManagedAdmissionV1, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+  isScopedHandoffSessionContinuationV1, projectExternalActionManagedAdmissionV1, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
@@ -1952,6 +1953,60 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(target && readExternalActionHandoffWorkspaceTargetAdmissionV1(target.binding)).toEqual(workspaceTargetAdmission);
     expect(source).toMatchObject({ binding: { machineId: 'source', handoffPreflight: { rootRequestId: root.binding.requestId } } });
     expect(source && readExternalActionHandoffWorkspaceTargetAdmissionV1(source.binding)).toBeUndefined();
+  });
+
+  it('presents the capture preflight on the TARGET continuation and accepts only the admission Home copied from it', async () => {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
+      accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
+      machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
+      requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
+      accountEncryptionMode: 'plain',
+      handoffAdmission: { sessionId: 'same-session', sourceMachineId: 'source', targetMachineId: 'target',
+        sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
+    } });
+    // The TARGET's installed Account (carol) differs from the requester (bob).
+    const admitted = (accessClass: 'restricted' | 'full') => ({
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'carol', machineId: 'target', installationId: 'target-installation',
+        role: 'use' as const, encryptionMode: 'plain' as const, effectiveAccessClass: accessClass },
+      ownership: 'foreign' as const, accessClass,
+      destinationInstallation: { machineId: 'target', installationId: 'target-installation',
+        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
+    // The TARGET preflight that authorized the capture, as Home issued it.
+    const capture = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'target-capture-preflight', binding: {
+      ...root.binding, machineId: 'target', installationId: 'target-installation', custodianAccountId: 'carol',
+      target: { kind: 'machine', machineId: 'target' }, requestEnvelopeDigest: 'c'.repeat(43),
+      handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+        workspaceTargetAdmission: admitted('restricted') } } });
+    // Home copies the presented preflight's verified admission; a fixture value simulates a wrong copy.
+    let copyOverride: ReturnType<typeof admitted> | undefined;
+    const continuations: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const machineId = request.machineId;
+      continuations.push(request.handoffContinuation);
+      const copied = copyOverride ?? request.handoffContinuation?.targetCapturePreflight?.binding.handoffPreflight?.workspaceTargetAdmission;
+      return { status: 200, data: { v: 1, token: 'native-leaf', binding: { ...root.binding, machineId,
+        installationId: `${machineId}-installation`, custodianAccountId: machineId === 'target' ? 'carol' : 'alice',
+        target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        actionId: decodeURIComponent(new URL(String(url)).pathname.split('/')[3]!),
+        handoffContinuation: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+          handoffId: 'handoff', holdTarget: true, ...(copied ? { workspaceTargetAdmission: copied } : {}) } } } };
+    });
+    const phase = { sessionId: 'same-session', sourceMachineId: 'source', targetMachineId: 'target' };
+    const continueLeaf = () => executionAuthorizationOwner.prepareExternalActionHandoffContinuationAuthorization({
+      authorization: root, handoffId: 'handoff', holdTarget: true, targetCapturePreflight: capture,
+      actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, input: { handoffId: 'handoff', ...phase }, machineId: 'target',
+      sourceMachineId: 'source', sourceInstallationId: 'source-installation', privateKey: keys.secretKey,
+      serverHttpBaseUrl: 'https://bob-home.test', credentials: { token: 'bob-fixture', encryption: null } });
+
+    const leaf = await continueLeaf();
+
+    expect(continuations.at(-1)).toEqual({ authorization: root, handoffId: 'handoff', holdTarget: true, targetCapturePreflight: capture });
+    expect(leaf && readExternalActionHandoffWorkspaceTargetAdmissionV1(leaf.binding)).toEqual(admitted('restricted'));
+    expect(leaf && isScopedHandoffSessionContinuationV1(leaf.binding)).toBe(true);
+    // A leaf whose admission is not the presented one is refused before any effect.
+    copyOverride = admitted('full');
+    expect(await continueLeaf()).toBeNull();
   });
 
   it('signs the exact destination RPC with the explicitly admitted original source installation rather than impersonating the destination', async () => {

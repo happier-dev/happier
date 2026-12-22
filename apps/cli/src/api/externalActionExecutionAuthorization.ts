@@ -169,7 +169,7 @@ import { MachineSetupPlanInputV1Schema, ManagedEnrollmentInstallationV1Schema, r
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode, requesterTelemetryArtifact, type RequesterAccountAuthorizationHeaders, type TelemetryArtifactAuthorization } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { isExternalActionRequestAbort, refuseExternalActionPhase, traceExternalActionInnerStage, runTracedExternalActionInnerStage, readSessionInputAdmissionDiagnostic } from '@/daemon/externalActions/externalActionPhase';
-import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1, readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterCurrentnessRefusalBranch } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { createAuthenticationHttpStatusError, createHttpStatusError } from '@/api/client/httpStatusError';
@@ -4088,6 +4088,8 @@ export async function prepareExternalActionHandoffContinuationAuthorization(inpu
   authorization: ExternalActionExecutionAuthorizationV1;
   handoffId: string;
   holdTarget?: true;
+  /** The TARGET preflight that authorized this handoff's workspace capture; Home copies its admission onto the leaf. */
+  targetCapturePreflight?: ExternalActionExecutionAuthorizationV1;
   actionId: string;
   input: unknown;
   machineId: string;
@@ -4115,8 +4117,9 @@ export async function prepareExternalActionHandoffPreflightAuthorization(input: 
 }
 
 async function prepareExternalActionHandoffAuthorization(input: Omit<
-  Parameters<typeof prepareExternalActionHandoffContinuationAuthorization>[0], 'handoffId'
-> & Readonly<{ phase: 'preflight'; handoffId?: never } | { phase: 'continuation'; handoffId: string }>): Promise<ExternalActionExecutionAuthorizationV1 | null> {
+  Parameters<typeof prepareExternalActionHandoffContinuationAuthorization>[0], 'handoffId' | 'targetCapturePreflight'
+> & Readonly<{ phase: 'preflight'; handoffId?: never; targetCapturePreflight?: never }
+  | { phase: 'continuation'; handoffId: string; targetCapturePreflight?: ExternalActionExecutionAuthorizationV1 }>): Promise<ExternalActionExecutionAuthorizationV1 | null> {
   const refused = (reason: ExternalActionHandoffAuthorizationRefusalReason): null => {
     input.onRefused?.(reason);
     return null;
@@ -4134,6 +4137,10 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
     const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
     const handoffAdmission = { sessionId: admission.sessionId, sourceMachineId: admission.sourceMachineId,
       targetMachineId: admission.targetMachineId };
+    // Only a TARGET leaf presents the capture's preflight, and only one that carries Home's admission.
+    const copiedAdmission = input.phase === 'continuation' && input.machineId === admission.targetMachineId
+      && input.targetCapturePreflight ? readExternalActionHandoffWorkspaceTargetAdmissionV1(input.targetCapturePreflight.binding) : undefined;
+    const capturePreflight = copiedAdmission ? input.targetCapturePreflight : undefined;
     const admitted = binding.accountEncryptionMode === 'e2ee' ? await resolveCliAccountContentStorageContext({
       credentials: input.credentials, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
     }) : undefined;
@@ -4149,7 +4156,8 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
       envelope,
       ...(input.phase === 'preflight' ? { handoffPreflight: { authorization: root } }
         : { handoffContinuation: { authorization: root, handoffId: input.handoffId,
-            ...(input.holdTarget ? { holdTarget: true as const } : {}) } }),
+            ...(input.holdTarget ? { holdTarget: true as const } : {}),
+            ...(capturePreflight ? { targetCapturePreflight: capturePreflight } : {}) } }),
     });
     const path = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
     const response = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, body, {
@@ -4177,7 +4185,8 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
       || !sameStrictJsonValue(next.sessionActionSource, binding.sessionActionSource)
       || !sameStrictJsonValue(next.handoffContinuation, input.phase === 'preflight' ? undefined : {
         rootRequestId: binding.requestId, rootRequestEnvelopeDigest: binding.requestEnvelopeDigest, handoffId: input.handoffId,
-        ...(input.holdTarget ? { holdTarget: true as const } : {}) })
+        ...(input.holdTarget ? { holdTarget: true as const } : {}),
+        ...(copiedAdmission ? { workspaceTargetAdmission: copiedAdmission } : {}) })
       // Home adds its admission of the TARGET to every TARGET preflight; the binding schema already pins it to
       // this exact TARGET, requester and custodian, so only the root facts are compared here.
       || !sameStrictJsonValue(next.handoffPreflight && { rootRequestId: next.handoffPreflight.rootRequestId,

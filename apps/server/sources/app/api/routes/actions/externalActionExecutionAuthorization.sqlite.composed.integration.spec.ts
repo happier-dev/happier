@@ -94,7 +94,8 @@ import {
     type ExternalActionMachineRpcExecutionV1,
 } from "@happier-dev/protocol/actions";
 import { EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2, ExternalActionExecutionAuthorizationRequestV1Schema,
-    createDeploymentCandidatePublicationV1, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    createDeploymentCandidatePublicationV1, isScopedHandoffSessionContinuationV1, readExternalActionHandoffWorkspaceTargetAdmissionV1,
+    readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, encodePlainMachineStoredContent, encodePasswordCredentialFieldV1, type AccountPasswordCredentialV1 } from "@happier-dev/protocol";
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
 import type { SessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -311,7 +312,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -19354,6 +19355,139 @@ describe("external Action execution authorization", () => {
             await db.accessKey.deleteMany({ where: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id } });
             expect((await issueChild()).statusCode).toBe(200);
         } finally { await app.close(); }
+    });
+    it('copies the presented TARGET capture preflight admission unchanged onto the native continuation and refuses any other preflight', async () => {
+        const capabilities = { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 };
+        const alice = await createFixture({ qualifiedPat: false });
+        const bob = await createFixture({ qualifiedPat: false });
+        for (const fixture of [alice, bob]) await db.machine.update({ where: { id: fixture.machine.id }, data: capabilities });
+        // The TARGET's installed Account differs from every requester.
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const destinationKeys = tweetnacl.sign.keyPair();
+        const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+            metadata: alice.machine.metadata, dataEncryptionKey: alice.machine.dataEncryptionKey, ...capabilities,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(destinationKeys.publicKey) } });
+        expect(destination.accessClass).toBe('full');
+        const presence = createSessionPublisherPresence();
+        const publishers = new Map<string, unknown>();
+        const io = { in: (room: string) => ({ fetchSockets: async () => publishers.has(room) ? [publishers.get(room)] : [] }) } as unknown as Server;
+        const resolvePublisher = (input: Readonly<{ accountId: string; sessionId: string }>) => resolveCurrentSessionMachineFromServer({ io, presence, ...input });
+        const { app } = await createApp(alice.team.id, false, resolvePublisher, undefined, false, undefined, true);
+        const homeId = await getOrCreateServerIdentityId();
+        const signedPost = (fixture: typeof alice, root: ExternalActionExecutionAuthorizationV1, path: string, payload: unknown) =>
+            app.inject({ method: 'POST', url: path, payload, headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.handoff',
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+                    effectActionId: 'session.handoff', target: root.binding.target, installationId: root.binding.installationId,
+                    requestId: root.binding.requestId, method: 'POST', path, body: payload, privateKey: fixture.keyPair.secretKey }) } });
+        // An agent Session of each requester asks for the move.
+        const requesterOf = async (fixture: typeof alice) => {
+            await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: destination.id,
+                principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
+            const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+                metadata: '{}', encryptionMode: 'plain' } });
+            await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+                sessionId: session.id, data: 'opaque-handoff-key' } });
+            const publisher = { data: {} };
+            expect((await presence.registerPublisher({ socket: publisher,
+                binding: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+            const room = getAccountSessionSocketRoom(fixture.account.id, session.id);
+            publishers.set(room, publisher);
+            const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const admission = { sessionId: session.id, sourceMachineId: fixture.machine.id, targetMachineId: destination.id };
+            const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+            const mintRoot = async () => {
+                const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 2 },
+                    sourceTurnId: 'handoff-turn', callerPermissionMode: 'default',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, requestId: crypto.randomUUID() });
+                const envelope = { v: 1 as const, requestId: origin.requestId, target: { kind: 'machine' as const, machineId: fixture.machine.id },
+                    input: { ...admission, targetPath: '/workspace/project' }, handoffAdmission: admission };
+                const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                    payload: { version: 1, accountId: fixture.account.id, ...source, externalActionOrigin: { homeId, actionId: 'session.handoff',
+                        requestId: origin.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+                const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope,
+                        sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
+                expect(response.statusCode, response.body).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            };
+            const preflight = async (root: ExternalActionExecutionAuthorizationV1, machineId: string, capture: boolean) => {
+                const input = capture ? { kind: 'requester_session_handoff_workspace_capture_v1', input: { ...admission,
+                    operationId: root.binding.requestId, accountServerId: homeId, sourceRootPath: '/workspace/source',
+                    targetPath: '/workspace/project', workspaceAction: createFixtureCopyOnceWorkspaceAction() } }
+                    : { ...admission, targetPath: '/workspace/project', sourceSessionStorageMode: 'persisted' };
+                const response = await signedPost(fixture, root, bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                    { v: 1, machineId, envelope: { v: 1, requestId: root.binding.requestId, target: { kind: 'machine', machineId },
+                        input, handoffAdmission: admission }, handoffPreflight: { authorization: root } });
+                expect(response.statusCode, response.body).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            };
+            const restrict = (accessClass: 'restricted' | 'full') => db.machineGrant.update({ data: { accessClass },
+                where: { machineId_accountId: { machineId: destination.id, accountId: fixture.account.id } } });
+            return { fixture, room, admission, mintRoot, preflight, restrict };
+        };
+        const requester = await requesterOf(alice);
+        const root = await requester.mintRoot();
+        const otherRoot = await requester.mintRoot();
+        const earlier = await requester.preflight(root, destination.id, false);
+        await requester.restrict('restricted');
+        const capture = await requester.preflight(root, destination.id, true);
+        const otherRootCapture = await requester.preflight(otherRoot, destination.id, true);
+        const sourcePreflight = await requester.preflight(root, alice.machine.id, false);
+        const otherPerson = await requesterOf(bob);
+        const otherPersonRoot = await otherPerson.mintRoot();
+        await otherPerson.restrict('restricted');
+        const otherPersonCapture = await otherPerson.preflight(otherPersonRoot, destination.id, true);
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(earlier.binding)?.machineAdmission.effectiveAccessClass).toBe('full');
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(capture.binding)?.machineAdmission.effectiveAccessClass).toBe('restricted');
+        // The requester's class changes again before the continuation: a re-derivation would now say Full.
+        await requester.restrict('full');
+        publishers.delete(requester.room);
+        const handoffId = 'accepted-handoff';
+        const path = bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1);
+        const continueWith = (targetCapturePreflight?: ExternalActionExecutionAuthorizationV1) => signedPost(alice, root, path, {
+            v: 1, machineId: destination.id, envelope: { v: 1, requestId: root.binding.requestId,
+                target: { kind: 'machine', machineId: destination.id }, input: { handoffId, ...requester.admission },
+                handoffAdmission: requester.admission },
+            handoffContinuation: { authorization: root, handoffId, holdTarget: true,
+                ...(targetCapturePreflight ? { targetCapturePreflight } : {}) } });
+        const presented = await continueWith(capture);
+        expect(presented.statusCode, presented.body).toBe(200);
+        const leaf = ExternalActionExecutionAuthorizationV1Schema.parse(presented.json());
+        expect(leaf.binding).toMatchObject({ actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, machineId: destination.id,
+            accountId: alice.account.id, custodianAccountId: custodian.id,
+            handoffContinuation: { rootRequestId: root.binding.requestId, handoffId, holdTarget: true } });
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(leaf.binding))
+            .toEqual(capture.binding.handoffPreflight?.workspaceTargetAdmission);
+        expect(isScopedHandoffSessionContinuationV1(leaf.binding)).toBe(true);
+        // The copy follows the preflight that was presented, not the latest or earliest one.
+        const fromEarlier = await continueWith(earlier);
+        expect(fromEarlier.statusCode, fromEarlier.body).toBe(200);
+        const fullLeaf = ExternalActionExecutionAuthorizationV1Schema.parse(fromEarlier.json());
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(fullLeaf.binding)?.machineAdmission.effectiveAccessClass).toBe('full');
+        expect(isScopedHandoffSessionContinuationV1(fullLeaf.binding)).toBe(false);
+        // Without a presented preflight the continuation keeps today's shape.
+        const absent = await continueWith();
+        expect(absent.statusCode, absent.body).toBe(200);
+        const absentLeaf = ExternalActionExecutionAuthorizationV1Schema.parse(absent.json());
+        expect(absentLeaf.binding.handoffContinuation).toEqual({ rootRequestId: root.binding.requestId,
+            rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest, handoffId, holdTarget: true });
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(absentLeaf.binding)).toBeUndefined();
+        for (const [name, refused] of [
+            ['another root', otherRootCapture],
+            ['the SOURCE Machine', sourcePreflight],
+            ['another person', otherPersonCapture],
+            ['a binding its token does not sign', { ...capture, binding: earlier.binding }],
+        ] as const) {
+            const response = await continueWith(refused);
+            expect(response.statusCode, `${name}: ${response.body}`).toBe(403);
+            // The route's existing refused-continuation answer: no principal was admitted.
+            expect(response.json(), name).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+        }
+        await app.close();
     });
 
     it.each(['foreign-team', 'legacy', 'withdrawn-publisher'] as const)('admits the exact Session capability relay at Home once (%s)', async scenario => {

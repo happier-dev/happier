@@ -47,7 +47,7 @@ import { randomUUID } from "node:crypto";
 import { timeWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
 
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionHandoffWorkspaceTargetAdmissionV1, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionApi';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -551,12 +551,29 @@ async function readHandoffContinuation(request: FastifyRequest, actionId: string
     if (actionId === 'session.spawn_new' && body.machineId !== handoff.targetMachineId) return null;
     const peer = await readAdmittedExternalActionHandoffMachineInTx(db, root, body.machineId);
     if (!peer) return null;
+    // A presented TARGET capture preflight carries Home's admission of this TARGET, decided once when Home
+    // issued it. The native leaf consumes that same value; nothing here re-derives it.
+    let workspaceTargetAdmission: ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined;
+    if (continuation.targetCapturePreflight) {
+        const presented = continuation.targetCapturePreflight;
+        const capture = await auth.verifyExternalActionExecutionAuthorization(presented.token);
+        const preflight = capture?.handoffPreflight;
+        workspaceTargetAdmission = preflight?.workspaceTargetAdmission;
+        if (!capture || !preflight || !workspaceTargetAdmission || !sameManagedInput(capture, presented.binding)
+            || capture.handoffContinuation || capture.actionId !== 'session.handoff'
+            || preflight.rootRequestId !== root.requestId || preflight.rootRequestEnvelopeDigest !== root.requestEnvelopeDigest
+            || capture.accountId !== root.accountId
+            || capture.machineId !== handoff.targetMachineId || capture.installationId !== handoff.targetInstallationId
+            || body.machineId !== handoff.targetMachineId
+            || workspaceTargetAdmission.machineAdmission.custodianAccountId !== peer.custodianAccountId) return null;
+    }
     const child = { ...root, machineId: body.machineId, actionId, target: body.envelope.target,
         custodianAccountId: peer.custodianAccountId, admittedMachineRole: peer.role,
         installationId: body.machineId === handoff.sourceMachineId ? handoff.sourceInstallationId : handoff.targetInstallationId,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
         handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
-            handoffId: continuation.handoffId, ...(continuation.holdTarget ? { holdTarget: true as const } : {}) } };
+            handoffId: continuation.handoffId, ...(continuation.holdTarget ? { holdTarget: true as const } : {}),
+            ...(workspaceTargetAdmission ? { workspaceTargetAdmission } : {}) } };
     // The original signed admission owns this phase; retain its requester and
     // selected installation without refreshing credential or Machine policy.
     const principal = await verifyCurrentExternalActionPrincipalInTx(db, child);
@@ -1321,7 +1338,8 @@ export function registerExternalActionRoutes(
                         kind: 'continuation',
                         requestEnvelopeDigest: mintInput.requestEnvelopeDigest,
                         handoffId: handoffContinuation.binding.handoffContinuation.handoffId,
-                        holdTarget: handoffContinuation.binding.handoffContinuation.holdTarget })
+                        holdTarget: handoffContinuation.binding.handoffContinuation.holdTarget,
+                        workspaceTargetAdmission: handoffContinuation.binding.handoffContinuation.workspaceTargetAdmission })
                     : handoffPreflight ? await auth.deriveExternalActionHandoffAuthorization(handoffPreflight.originalAuthorization,
                         { kind: 'preflight', machineId: receivingMachineId, actionId: actionId.data,
                             requestEnvelopeDigest: mintInput.requestEnvelopeDigest })

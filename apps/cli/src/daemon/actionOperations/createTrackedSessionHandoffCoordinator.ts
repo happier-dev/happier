@@ -20,6 +20,7 @@ import { sessionControlUnavailable } from '@/session/shared/sessionControlFailur
 import type { StoredCredentials } from '@/persistence';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { readExternalActionHandoffWorkspaceTargetAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionHandoffContinuationAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
@@ -474,11 +475,15 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     // any Sync effect. Capture can persist endpoint rows, so capability must
     // already have succeeded. The SOURCE's terminal state releases the capture.
     let memberCapture: Readonly<{ sourceWorkspaceRefId: string; targetWorkspaceRefId: string; targetRootPath: string }> | undefined;
+    // The TARGET preflight that authorized the actual capture; the native leaf's continuation presents it.
+    let targetCapturePreflight: ExternalActionExecutionAuthorizationV1 | undefined;
     if (daemonMaterializesEndpoints && workspaceAction && targetPath && sourceWorkspaceRootPath) {
+      let captureAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
       const captured = SessionHandoffWorkspaceCaptureResultV3Schema.safeParse(await preflightMachineRpc({ credentials,
         machineId: targetMachineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3,
         request: { sessionId, sourceMachineId: source.sourceMachineId, targetMachineId, operationId,
           accountServerId: workspaceAccountServerId, sourceRootPath: sourceWorkspaceRootPath, targetPath, workspaceAction },
+        onAuthorized: authorization => { captureAuthorization = authorization; },
         ...(hostInput.context ? { context: hostInput.context } : {}), signal: hostInput.signal }));
       if (!captured.success) return { ok: false, errorCode: 'workspace_sync_prepare_failed', error: 'The target workspace capture was invalid' };
       if (!captured.data.ok) return { ...captured.data, error: captured.data.error ?? captured.data.errorCode,
@@ -487,6 +492,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         } : {}) };
       // The member capture's root is the requested path itself (any other path is refused).
       if (captured.data.capture === 'member') memberCapture = captured.data;
+      targetCapturePreflight = captureAuthorization;
     }
     const handoffRoot = hostInput.context?.externalActionExecutionAuthorization;
     const personHandoffRoot = handoffRoot?.binding.actionId === 'session.handoff'
@@ -561,6 +567,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
           if (!targetAuthorization && method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3 && machineId === targetMachineId) {
             targetAuthorization = await prepareExternalActionHandoffContinuationAuthorization({
               authorization: admittedContinuation.authorization, handoffId, holdTarget: true,
+              ...(targetCapturePreflight ? { targetCapturePreflight } : {}),
               actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, input: request, machineId, sourceMachineId: signer.machineId,
               sourceInstallationId: signer.installationId, privateKey: signer.privateKey, serverHttpBaseUrl: boundary.serverHttpBaseUrl,
               credentials, ...(signal ? { signal } : {}),
@@ -668,7 +675,11 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       resolveSource: async () => source,
       prepareTarget: async (request, signal) => {
         let transportRequest: unknown = request;
-        if (requester || root) {
+        // Home admitted this requester Restricted on the TARGET when it authorized the capture: the TARGET never
+        // receives their sign-in, and its leaf runs on its own installation from the copied admission.
+        const restrictedTarget = targetCapturePreflight !== undefined && readExternalActionHandoffWorkspaceTargetAdmissionV1(
+          targetCapturePreflight.binding)?.machineAdmission.effectiveAccessClass === 'restricted';
+        if ((requester || root) && !restrictedTarget) {
           try {
             transportRequest = await prepareSessionHandoffRequesterBootstrap({
               credentials, context: hostInput.context, signal, serverHttpBaseUrl: deps.handoffAuthorization?.serverHttpBaseUrl,

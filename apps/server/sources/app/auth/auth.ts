@@ -92,7 +92,7 @@ import { projectExternalActionSessionPluginChildV1, projectExternalActionProject
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
-import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, projectExternalActionHandoffWorkspaceTargetAdmission, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionHandoffPeerInTx } from './externalActionHandoffAdmission';
 import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1596,7 +1596,10 @@ class AuthModule {
     async deriveExternalActionHandoffAuthorization(
         original: ExternalActionExecutionAuthorizationV1,
         phase: Readonly<{ machineId: string; actionId: string; requestEnvelopeDigest: string }>
-            & (Readonly<{ kind: 'continuation'; handoffId: string; holdTarget?: true | undefined }> | Readonly<{ kind: 'preflight' }>),
+            & (Readonly<{ kind: 'continuation'; handoffId: string; holdTarget?: true | undefined;
+                /** The presented TARGET capture preflight's verified admission, copied unchanged. */
+                workspaceTargetAdmission?: ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined }>
+                | Readonly<{ kind: 'preflight' }>),
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         const refuse = (step: string, code?: ApiTokenOperationError['code']) =>
             refuseExecutionAuthorizationMint(`external_action.handoff.${phase.kind}.${step}`, phase.actionId, code);
@@ -1633,7 +1636,8 @@ class AuthModule {
                 ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
                     ...(workspaceTargetAdmission ? { workspaceTargetAdmission } : {}) } }
                 : { handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
-                    handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}) } }) });
+                    handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}),
+                    ...(phase.workspaceTargetAdmission ? { workspaceTargetAdmission: phase.workspaceTargetAdmission } : {}) } }) });
         if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');
         return this.issueExternalActionExecutionAuthorization(binding);
     }

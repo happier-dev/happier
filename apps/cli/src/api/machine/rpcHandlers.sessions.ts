@@ -67,6 +67,8 @@ export function registerMachineSessionRpcHandlers(params: MachineSessionRpcFamil
     handoffTargetResume: { prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir: configuration.activeServerDir }),
       ...(params.deps?.currentMachineId ? { machineId: params.deps.currentMachineId } : {}) },
     ...(params.deps?.requesterSessionRuntime ? { requesterSessionRuntime: params.deps.requesterSessionRuntime } : {}),
+    // A Restricted handoff TARGET resumes its held Session on this installation's own key.
+    ...(params.deps?.requesterBootstrapBoundary ? { requesterBootstrapBoundary: params.deps.requesterBootstrapBoundary } : {}),
     ...(params.handlers.resolveSpawnSessionByNonce
       ? { resolveSpawnSessionByNonce: params.handlers.resolveSpawnSessionByNonce }
       : {}),

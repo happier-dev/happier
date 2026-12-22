@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isScopedHandoffSessionContinuationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -447,6 +448,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
           rpcHandlerManager.registerHandler(method, async (input, context) => {
             const admission = context?.machineAdmission;
             const binding = context?.callerInputAuthorization?.binding;
+            // The held target is prepared by the target lifecycle and has no local source export.
+            if (binding && isScopedHandoffSessionContinuationV1(binding)) return handler(input, context);
             if (admission && requiresRequesterWorkspaceCapture(admission)
               && !(input && typeof input === 'object' && Reflect.get(input, 'kind') === 'requester_session_handoff_bootstrap_v1')) {
               if (binding?.handoffContinuation) {

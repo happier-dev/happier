@@ -2287,6 +2287,21 @@ export function readExternalActionHandoffWorkspaceTargetAdmissionV1(
   return binding.handoffPreflight?.workspaceTargetAdmission ?? binding.handoffContinuation?.workspaceTargetAdmission;
 }
 
+/**
+ * A native TARGET leaf whose capture Home admitted Restricted for this requester: the receiving Machine holds
+ * no requester Account sign-in, so the leaf runs on its own installation. Read only through the A6 accessor.
+ */
+export function isScopedHandoffSessionContinuationV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'actionId' | 'machineId' | 'installationId' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>): boolean {
+  const handoff = binding.handoffAdmission;
+  const continuation = binding.handoffContinuation;
+  return Boolean(handoff && continuation
+    && readExternalActionHandoffWorkspaceTargetAdmissionV1(binding)?.machineAdmission.effectiveAccessClass === 'restricted'
+    && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      || binding.actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 && continuation.holdTarget)
+    && handoff.targetMachineId === binding.machineId && handoff.targetInstallationId === binding.installationId);
+}
+
 /** The Home selects the exact installed Session recipient before this token can seal its invocation key. */
 export const ExternalActionTokenSessionInvocationSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), recipient: z.literal('session'), envelope: ExternalActionRequestEnvelopeV2Schema,
@@ -2628,6 +2643,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
     authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
     handoffId: typeof ExternalActionTargetIdV1Schema;
     holdTarget: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    targetCapturePreflight: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   }, z.core.$strict>>;
   handoffPreflight: z.ZodMiniOptional<z.ZodMiniObject<{
     authorization: typeof ExternalActionExecutionAuthorizationV1Schema;
@@ -2658,6 +2674,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     authorization: ExternalActionExecutionAuthorizationV1Schema,
     handoffId: ExternalActionTargetIdV1Schema,
     holdTarget: z.optional(z.literal(true)),
+    /** The TARGET preflight that authorized the workspace capture; Home copies its verified admission. */
+    targetCapturePreflight: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   })),
   handoffPreflight: z.optional(z.strictObject({ authorization: ExternalActionExecutionAuthorizationV1Schema })),
 }).check(z.superRefine((value, context) => {
