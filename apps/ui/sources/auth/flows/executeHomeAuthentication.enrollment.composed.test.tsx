@@ -20,7 +20,9 @@ import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKd
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
+    .createExpoRouterMock({ params: () => navigation.params }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
@@ -35,7 +37,10 @@ it.each([
     ['generated-key', 'cold'],
     ['generated-key', 'same-Home descriptor reapply'],
     ['email-password', 'switch'],
+    ['oauth', 'return'],
 ] as const)('enrolls the %s Account once on its exact Home (%s)', async (method, entry) => {
+    const oauth = method === 'oauth';
+    const hasPreviousAccount = entry === 'switch' || oauth;
     const reapplyDescriptor = entry === 'same-Home descriptor reapply';
     const journey = `${method}-${reapplyDescriptor ? 'descriptor-reapply' : entry}`;
     const homeId = `srv_first_create_${journey.replaceAll('-', '_')}`;
@@ -44,6 +49,9 @@ it.each([
     const token = createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'created-sign-in' });
     const previousAccountId = 'previous-account';
     const previous = { token: createAccountTokenForTests(previousAccountId) };
+    const previousHomeUrl = oauth ? 'https://previous-oauth-home.example.test' : serverUrl;
+    const previousHomeId = oauth ? 'srv_previous_oauth_home' : homeId;
+    const authorizeUrl = 'https://oauth.example.test/authorize';
     const provision = { id: 'provision', mode: 'keyed' } as const;
     const target = { kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
         v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl, revision: 1,
@@ -63,7 +71,7 @@ it.each([
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch(async (input, init) => {
         const { origin, pathname } = new URL(String(input));
-        if (origin !== serverUrl) return new Response('{}', { status: 404 });
+        if (origin !== serverUrl && origin !== previousHomeUrl) return new Response('{}', { status: 404 });
         const previousSignIn = new Headers(init?.headers).get('authorization') === `Bearer ${previous.token}`;
         if (pathname === '/health' || pathname === '/v1/auth/ping') return Response.json({ ok: true });
         if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
@@ -73,8 +81,13 @@ it.each([
             if (deliversExactDescriptor) await replyToAuthenticatedFeatures.promise;
             return Response.json(createRootLayoutFeaturesResponse({
                 ...(deliversExactDescriptor ? { homeConnectionDescriptor: { ...target.descriptor, revision: 2 } } : {}),
-                features: { encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } } },
-                capabilities: { auth: { keyChallenge: { v2: true } }, serverIdentity: { serverIdentityId: homeId } },
+                features: {
+                    encryption: { plaintextStorage: { enabled: true } },
+                    e2ee: { keylessAccounts: { enabled: true } },
+                    ...(oauth ? { sharing: { session: { enabled: true } } } : {}),
+                },
+                capabilities: { auth: { keyChallenge: { v2: true } },
+                    serverIdentity: { serverIdentityId: origin === serverUrl ? homeId : previousHomeId } },
             }));
         }
         if (pathname === '/v1/auth/challenge') {
@@ -92,6 +105,13 @@ it.each([
             if (body.account.mode !== 'e2ee') throw new Error('Expected the verified mailbox to provision an encrypted Account');
             registered = body.account.proof;
             return Response.json({ token, accountId, teamId: null });
+        }
+        if (origin === serverUrl && pathname === '/v1/auth/external/github/params') return Response.json({ url: authorizeUrl });
+        if (origin === serverUrl && pathname === '/v1/auth/external/github/finalize') {
+            const body = JSON.parse(String(init?.body)) as RegisteredKeys & { proofSuite: string };
+            if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'invalid-signature' }, { status: 400 });
+            registered = body;
+            return Response.json({ success: true, token, accountCreated: true });
         }
         if (pathname === '/v1/account/encryption/currentness') {
             if (previousSignIn) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -137,6 +157,11 @@ it.each([
             contains: (name: string) => name === 'launch-planet', remove: () => {},
         } } });
     }
+    if (oauth) {
+        vi.stubGlobal('document', Object.assign(new EventTarget(), {
+            documentElement: { classList: { contains: () => false, remove: () => {} } },
+        }));
+    }
     const releaseLaunch = holdLaunchCurtain();
     const profiles = await import('@/sync/domains/server/serverProfiles');
     const connection = await import('@/sync/runtime/orchestration/connectionManager');
@@ -146,15 +171,43 @@ it.each([
     await profiles.upsertServerProfile({ serverUrl });
     const home = await profiles.setServerProfileIdentityForUrl(serverUrl, homeId);
     if (!home) throw new Error('Expected the Home profile to retain its identity');
-    await profiles.setActiveServerId(home.id, { scope: 'device' });
-    if (entry === 'switch') {
-        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, previous)).toBe(true);
+    const previousHome = oauth
+        ? await profiles.adoptHomeProfile({
+            descriptor: {
+                v: 1, homeServerIdentityId: previousHomeId, canonicalServerUrl: previousHomeUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: previousHomeUrl }],
+            }, source: 'qr',
+        })
+        : home;
+    await profiles.setActiveServerId(previousHome.id, { scope: 'device' });
+    if (hasPreviousAccount) {
+        expect(await TokenStorage.setCredentialsForServerUrl(previousHomeUrl, { serverId: previousHome.id }, previous)).toBe(true);
         await connection.restoreConnectionToActiveServer(previous);
     }
 
     const onAuthenticated = vi.fn();
     let authSurface: React.ReactElement | null = null;
-    if (method === 'email-password') {
+    if (oauth) {
+        const { default: OAuthProviderReturn } = await import('@/app/(app)/oauth/[provider]');
+        const assign = vi.fn();
+        const tabStorage = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => tabStorage.get(key) ?? null,
+            setItem: (key: string, value: string) => tabStorage.set(key, value),
+            removeItem: (key: string) => tabStorage.delete(key),
+        });
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { assign } }));
+        await executeHomeAuthentication({
+            request: { ...request, method: { id: 'github', enabledActions: [provision] },
+                execution: { kind: 'oauth', providerId: 'github', mode: 'keyed' } },
+            loginWithCredentials: async () => { throw new Error('OAuth start cannot adopt credentials'); },
+            returnTo: '/',
+        });
+        expect(assign).toHaveBeenCalledWith(authorizeUrl);
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(previousHomeId);
+        navigation.params = { provider: 'github', flow: 'auth', pending: 'provider-handle' };
+        authSurface = <OAuthProviderReturn />;
+    } else if (method === 'email-password') {
         installPasswordKdfWorkerBoundary();
         const { HomeAuthenticationFlow } = await import('@/components/account/auth/HomeAuthenticationFlow');
         const { ModalProvider } = await import('@/modal');
@@ -167,9 +220,15 @@ it.each([
             nativeAdmission={{ kind: 'native_email_verification', token: 'V'.repeat(43) }}
             onAuthenticated={onAuthenticated} onBack={() => {}} /></ModalProvider>;
     }
-    const screen = await renderScreen(<AuthProvider initialCredentials={entry === 'switch' ? previous : null}>{authSurface}</AuthProvider>);
+    const screen = await renderScreen(<AuthProvider initialCredentials={hasPreviousAccount ? previous : null}>{authSurface}</AuthProvider>);
     try {
-        if (method === 'email-password') {
+        if (oauth) {
+            await vi.waitFor(async () => {
+                expect(profiles.getActiveServerSnapshot().serverId).toBe(homeId);
+                expect(getCurrentAuth()?.credentials?.token).toBe(token);
+                expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+            }, { timeout: 5_000 });
+        } else if (method === 'email-password') {
             await screen.pressByTestIdAsync('home-auth-email_password-provision-keyed');
             await act(async () => {
                 screen.changeTextByTestId('email-password-email', 'person@example.test');
@@ -182,7 +241,7 @@ it.each([
             await screen.pressByTestIdAsync('recovery-key-later');
             await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce());
         }
-        await act(async () => {
+        if (!oauth) await act(async () => {
             const auth = getCurrentAuth();
             if (!auth) throw new Error('Expected the signed-out App to mount');
             if (method === 'generated-key') {
@@ -226,6 +285,7 @@ it.each([
         releasePrepare.resolve();
         await screen.unmount();
         await connection.disconnectActiveServerConnection();
+        navigation.params = {};
         vi.unstubAllGlobals();
     }
 });

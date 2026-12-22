@@ -525,7 +525,7 @@ function OAuthProviderReturnBody() {
                         const serverIdentityId = ctx.accountContinuation?.homeServerIdentityId
                             ?? (features.status === 'ready' ? features.serverIdentityId : null);
                         if (!origin || !serverIdentityId) throw new Error('OAuth Key Challenge Home identity is unavailable');
-                        if (base) pqEnrollmentHome = {
+                        if (ctx.accountContinuation && base) pqEnrollmentHome = {
                             endpointUrl: base, canonicalServerUrl: base,
                             serverIdentityId, serverId: ctx.serverId ?? serverIdentityId,
                         };
@@ -601,11 +601,12 @@ function OAuthProviderReturnBody() {
                                 : await auth.login(String(json.token), secret!, persistenceOptions),
                         onCompleted: async () => {
                             if (!await ownsContinuation()) return;
+                            // Sync enrolls after applying the active Home's credentials.
+                            // An Account Directory continuation can link a Home without activating it.
                             if (json.accountCreated === true && pqEnrollmentHome) {
                                 const home = pqEnrollmentHome;
-                                scheduleCreatedAccountPqEnrollment(home, String(json.token), ctx.accountContinuation
-                                    ? () => acquireAccountServiceAuthTransport({ ...home, certificateScope: 'home' })
-                                    : undefined);
+                                scheduleCreatedAccountPqEnrollment(home, String(json.token),
+                                    () => acquireAccountServiceAuthTransport({ ...home, certificateScope: 'home' }));
                             }
                             // Only a retained invitation continuation keeps the
                             // pending record; the Team page claims it exactly once.
