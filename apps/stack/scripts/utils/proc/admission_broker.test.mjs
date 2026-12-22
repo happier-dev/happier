@@ -6748,6 +6748,36 @@ test('a live QA browser leaves the rotational writer for a checkout while explic
   await session.release();
 });
 
+test('a nominated worktree keeps the next rotational writer through reacquire before an aged install', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const writer = await (await acquire(root, 10, t)).admit();
+  const now = Date.now();
+  const install = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1, arrivedAt: now - headReservationDelayMs - 1 });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const focused = () => acquire(root, 10, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1,
+    arrivedAt: now, focusedWorktree: true, noWait: true, capacityWatchId, capacityHeadId: 'focus', capacityOfferId: 'offer' });
+  const refusal = await (await focused()).next();
+  assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+  const older = install.admit();
+  const first = Promise.race([watch.next(), older]);
+  await writer.release();
+  assert.deepEqual((await first).capacityOfferIds, ['offer']);
+  const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+  assert.equal(sample.activeCount, 0);
+  assert.equal(sample.queue.waiting.find(row => row.waitCheck === 'awaiting-reacquire')?.arrivedAt, now);
+  const slot = await (await focused()).admit();
+  const later = await acquire(root, 10, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1, focusedWorktree: true });
+  const younger = later.admit();
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+  await slot.release();
+  assert.equal(await Promise.race([older.then(() => 'install'), younger.then(() => 'focus')]), 'install');
+  await (await older).release();
+  await (await younger).release();
+});
+
 test('a protected install holds only its writer and reports the disk wait to focused checkouts', linux, async t => {
   const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
     readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
@@ -6755,10 +6785,17 @@ test('a protected install holds only its writer and reports the disk wait to foc
   const head = await acquire(root, 10, t, { className: 'dependency-install', arrivedAt: Date.now() - headReservationDelayMs - 1 });
   assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
   const compute = await (await acquire(root, 10, t, { className: 'compilation', cpuCost: 1, noWait: true })).admit();
-  const checkout = await acquire(root, 10, t, { resourceClass: 'focused-validation', cpuCost: 1, noWait: true });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const checkout = await acquire(root, 10, t, { resourceClass: 'focused-validation', cpuCost: 1, noWait: true,
+    capacityWatchId, capacityHeadId: 'legacy' });
   const refusal = await checkout.next();
   assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
   assert.match(refusal.cause, /rotational disk/);
+  assert.equal(refusal.capacityWatchArmed, true);
+  assert.equal(refusal.capacityHeadHeld, undefined);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
   await writer.release();
   await (await head.admit()).release();
   await compute.release();

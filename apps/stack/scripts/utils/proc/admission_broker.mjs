@@ -1234,11 +1234,13 @@ export function createAdmissionBroker({ root,
     if (!watch || watch.socket.destroyed) return undefined;
     const bound = capacityWatchBound(item, blockingOfferSlotId);
     if (!bound) return undefined;
-    // One nominated watch retains the arrival for an aged or focused turn.
-    const holdsHead = item.capacityHeadId !== undefined && bound.offer && eligibleForHead(item);
+    // A queued writer can take the released turn before disk observations
+    // are published. Retain the nominated worktree in the same service order.
+    const waitsForWriter = worktreeFocus(item) && item.waitReason?.diskGate === 'rotational-writer';
+    const holdsHead = item.capacityHeadId !== undefined && (bound.offer || waitsForWriter) && eligibleForHead(item);
     if (holdsHead) {
       const head = { ...item, socket: watch.socket, slot: undefined, noWait: false, capacityHeadWatch: watch,
-        capacityHeadReady: false, capacityHeadReason: bound.capacityReason };
+        waitingForDisk: waitsForWriter, capacityHeadReady: false, capacityHeadReason: bound.capacityReason };
       watch.heads.set(item.capacityHeadId, head);
       if (worktreeFocus(item) || protectedTurn(item, Date.now())) waiting.push(head);
       else {
