@@ -127,7 +127,10 @@ async function markApprovalSessionsChangedInTx(tx: Tx, accountId: string, sessio
     if (ids.length === 0) return;
     // Private/opaque indexes are relationship hints, not authority to wake another
     // Account's Session. The same Account owns this approval and its Session read.
-    const sessions = await tx.session.findMany({ where: { accountId, id: { in: ids } }, select: { id: true } });
+    const sessions: Array<{ id: string }> = [];
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+        sessions.push(...await tx.session.findMany({ where: { accountId, id: { in: [...chunk] } }, select: { id: true } }));
+    }
     for (const { id: sessionId } of sessions) {
         const cursor = await markAccountChanged(tx, { accountId, kind: 'session', entityId: sessionId });
         afterTx(tx, () => eventRouter.emitUpdate({
@@ -1726,8 +1729,21 @@ async function publishArtifactHintBatchInTx(tx: Tx, actorAccountId: string, writ
     for (const { hint, recipients } of groups.values()) {
         await markAccountProjectionChanges(tx, 'artifact', recipients, hint);
     }
+    const approvalSessionIdsByOwner = new Map<string, Set<string>>();
     for (const write of writes) {
-        if (write.owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, write.owner.accountId, [write.approvalSessionId, write.next.approvalSessionId]);
+        if (write.owner.kind !== 'account') continue;
+        const sessionIds = [write.approvalSessionId, write.next.approvalSessionId]
+            .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        if (sessionIds.length === 0) continue;
+        let ownerSessionIds = approvalSessionIdsByOwner.get(write.owner.accountId);
+        if (!ownerSessionIds) {
+            ownerSessionIds = new Set();
+            approvalSessionIdsByOwner.set(write.owner.accountId, ownerSessionIds);
+        }
+        for (const sessionId of sessionIds) ownerSessionIds.add(sessionId);
+    }
+    for (const [ownerAccountId, sessionIds] of approvalSessionIdsByOwner) {
+        await markApprovalSessionsChangedInTx(tx, ownerAccountId, [...sessionIds]);
     }
     if (legacy.size === 0) return;
     afterAccountChangePublication(tx, async projectedTx => {
