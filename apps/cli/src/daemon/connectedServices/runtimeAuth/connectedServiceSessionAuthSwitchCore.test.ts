@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ConnectedServiceSessionAuthSwitchLockRegistry,
   createConnectedServiceSessionAuthSwitchCore,
-  runWhileLendingActiveSessionAuthSwitchLock,
+  runWhileLendingActiveSessionAuthSwitchLocks,
 } from './connectedServiceSessionAuthSwitchCore';
 
 describe('connectedServiceSessionAuthSwitchCore', () => {
@@ -106,7 +106,7 @@ describe('connectedServiceSessionAuthSwitchCore', () => {
     });
 
     const owner = run('owner', false, async () => {
-      await runWhileLendingActiveSessionAuthSwitchLock('session-1', async () => await refreshFinished);
+      await runWhileLendingActiveSessionAuthSwitchLocks(async () => await refreshFinished);
     });
     const manual = run('manual', false);
     const distribution = run('distribution', true, async () => await borrowerCanFinish);

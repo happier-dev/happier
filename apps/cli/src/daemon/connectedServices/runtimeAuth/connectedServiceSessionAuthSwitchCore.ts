@@ -196,15 +196,18 @@ export class ConnectedServiceSessionAuthSwitchLockRegistry {
 }
 
 /**
- * Lends the session lock held by the current async context, if any, while `operation` runs. Use it to
- * wait for a credential refresh: its distribution applies the credential under this same lock.
+ * Lends every session lock held by the current async context while `operation` runs. Use it to wait
+ * for a credential refresh: its distribution applies the credential under these same locks.
  */
-export async function runWhileLendingActiveSessionAuthSwitchLock<T>(
-  sessionId: string,
-  operation: () => Promise<T>,
-): Promise<T> {
-  const owner = activeSessionLockOwners.getStore()?.find((candidate) => candidate.sessionId === sessionId);
-  return owner ? await owner.registry.runWhileLending(sessionId, operation) : await operation();
+export async function runWhileLendingActiveSessionAuthSwitchLocks<T>(operation: () => Promise<T>): Promise<T> {
+  const owners = activeSessionLockOwners.getStore() ?? [];
+  const lendFrom = async (index: number): Promise<T> => {
+    const owner = owners[index];
+    return owner
+      ? await owner.registry.runWhileLending(owner.sessionId, async () => await lendFrom(index + 1))
+      : await operation();
+  };
+  return await lendFrom(0);
 }
 
 export type ConnectedServiceSessionAuthSwitchCore = Readonly<{

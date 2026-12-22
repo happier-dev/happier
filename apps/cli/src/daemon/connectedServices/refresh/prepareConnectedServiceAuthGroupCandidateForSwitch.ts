@@ -1,5 +1,6 @@
 import type { ConnectedServiceId } from '@happier-dev/protocol';
 
+import { runWhileLendingActiveSessionAuthSwitchLocks } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import type { ConnectedServiceCredentialRefreshResult } from './refreshTypes';
 import { isReauthRequiredFailure } from './refreshDiagnostics';
 
@@ -32,11 +33,15 @@ export async function prepareConnectedServiceAuthGroupCandidateForSwitch(input: 
   reason: string;
   refreshService: CandidateRefreshService;
 }>): Promise<ConnectedServiceAuthGroupCandidatePreparationResult> {
-  const refreshed = await input.refreshService.refreshConnectedServiceCredentialForSpawnPreflight({
-    serviceId: input.serviceId,
-    profileId: input.profileId,
-    force: input.reason === 'auth_expired' || input.reason === 'refresh_failed',
-  });
+  // Two sessions can switch to each other's profile at the same time. Each refresh then distributes to
+  // the session that waits for the other one, so both must lend their locks while they wait.
+  const refreshed = await runWhileLendingActiveSessionAuthSwitchLocks(
+    async () => await input.refreshService.refreshConnectedServiceCredentialForSpawnPreflight({
+      serviceId: input.serviceId,
+      profileId: input.profileId,
+      force: input.reason === 'auth_expired' || input.reason === 'refresh_failed',
+    }),
+  );
   switch (refreshed.status) {
     case 'refreshed':
     case 'not_needed':

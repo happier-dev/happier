@@ -98,6 +98,7 @@ import type {
   ConnectedServiceCredentialHealthNotificationTarget,
   ConnectedServiceCredentialRefreshDiagnostic,
   ConnectedServiceCredentialRefreshResult,
+  ConnectedServiceCredentialRefreshStatus,
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
   ConnectedServiceCredentialSource,
   ConnectedServiceQuotaCredentialRefreshOutcome,
@@ -1135,7 +1136,7 @@ export class ConnectedServiceRefreshCoordinator {
         const observed = await existing.credentialReady;
         if (inFlightResultSatisfiesCaller(observed, options, existing.ensureProviderContext)) {
           return options.adoptCredentialReadyFromInFlightRefresh === true && observed.status === 'refreshed'
-            ? await this.resolveStoredCredentialForAdoption(binding, observed)
+            ? await this.resolveStoredCredentialForAdoption(binding, observed, options)
             : await existing.completion;
         }
         // Preserve the existing serialized forced-after-non-forced contract: health persistence and
@@ -1163,28 +1164,55 @@ export class ConnectedServiceRefreshCoordinator {
 
   /**
    * Distribution can outlive the rotation it belongs to. Another machine may rotate the credential
-   * in the meantime, so an adopting caller takes the stored revision, not the remembered one.
+   * in the meantime, so an adopting caller takes the stored revision, not the remembered one, and
+   * gets the same typed failure as a fresh read when that revision is gone or unusable.
    */
   private async resolveStoredCredentialForAdoption(
     binding: BoundProfile,
     observed: ConnectedServiceCredentialRefreshResult,
+    options: Readonly<{ force: boolean; reason: ConnectedServiceRefreshReason }>,
   ): Promise<ConnectedServiceCredentialRefreshResult> {
     const stored = await readCredentialForRefresh({
       api: this.params.api,
       credentials: this.params.credentials,
       binding,
     });
+    const now = this.params.now();
+    const expiresAt = stored ? this.resolveExpiresAtForSource(stored) : null;
+    const diagnose = (status: ConnectedServiceCredentialRefreshStatus) => buildRefreshDiagnostic({
+      binding,
+      reason: options.reason,
+      status,
+      expiresAt,
+      now,
+      refreshWindowMs: this.params.refreshWindowMs,
+    });
+    if (!stored) {
+      return { status: 'credential_missing', credential: null, diagnostic: diagnose('credential_missing') };
+    }
     if (
-      !stored
-      || stored.revisionSemantics !== 'revisioned'
+      stored.revisionSemantics !== 'revisioned'
       || stored.credentialRevision === observed.credentialRevision
     ) return observed;
-    return {
-      ...observed,
-      credential: stored.record,
-      credentialRevision: stored.credentialRevision,
-      diagnostic: { ...observed.diagnostic, expiresAt: this.resolveExpiresAtForSource(stored) },
-    };
+    const { credentialRevision } = stored;
+    if (await this.credentialHealthRequiresReconnect(binding, options, false)) {
+      return {
+        status: 'blocked_by_credential_health',
+        credential: null,
+        credentialRevision,
+        diagnostic: diagnose('blocked_by_credential_health'),
+      };
+    }
+    if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt <= now) {
+      // Another machine owns this revision, so its next rotation does too.
+      return {
+        status: 'lease_not_acquired',
+        credential: null,
+        credentialRevision,
+        diagnostic: diagnose('lease_not_acquired'),
+      };
+    }
+    return { status: 'refreshed', credential: stored.record, credentialRevision, diagnostic: diagnose('refreshed') };
   }
 
   private async finalizeRefreshResult(
