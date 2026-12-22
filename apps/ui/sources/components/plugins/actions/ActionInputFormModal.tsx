@@ -27,6 +27,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
+import { Text } from '@/components/ui/text/Text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -57,8 +58,17 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     notice: {
         marginBottom: theme.space.s12,
+        color: theme.colors.text.secondary,
     },
 }));
+
+/**
+ * What the form needs before it can be filled (a Machine, a connected account): a fact about the Account, not a failed
+ * check, so it reads in the form's quiet ink and the footer offers the way forward.
+ */
+function PrerequisiteNotice(props: Readonly<{ text: string; testID: string }>) {
+    return <Text testID={props.testID} variant="meta" style={stylesheet.notice} accessibilityLiveRegion="polite">{props.text}</Text>;
+}
 
 function isSuccessfulSubmit(
     outcome: ActionInputFormSubmitOutcome<
@@ -338,24 +348,11 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     return (
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingHorizontal: gutter }]}>
             {missingAccountField ? (
-                <View style={styles.notice}>
-                    <HappierValidationMessage
-                        testID="plugin-contributed-action-form-connected-accounts-empty"
-                        message={t('connectedServicesSetup.accountNeededFirst', { account: missingAccountField.title })}
-                        theme={pluginUiTheme}
-                        accessibilityLiveRegion="polite"
-                    />
-                </View>
+                <PrerequisiteNotice testID="plugin-contributed-action-form-connected-accounts-empty"
+                    text={t('connectedServicesSetup.accountNeededFirst', { account: missingAccountField.title })} />
             ) : null}
             {missingMachineField ? (
-                <View style={styles.notice}>
-                    <HappierValidationMessage
-                        testID="plugin-contributed-action-form-machines-empty"
-                        message={t('pluginRuntime.machineNeededFirst')}
-                        theme={pluginUiTheme}
-                        accessibilityLiveRegion="polite"
-                    />
-                </View>
+                <PrerequisiteNotice testID="plugin-contributed-action-form-machines-empty" text={t('pluginRuntime.machineNeededFirst')} />
             ) : null}
             {props.pickerContext?.accountLifetime && (props.pickerContext.fieldCreationProjection ?? props.pickerContext.pluginUiProjection)
                 && shownFields.some(field => field.createNew)

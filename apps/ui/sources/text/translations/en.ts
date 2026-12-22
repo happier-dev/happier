@@ -26280,7 +26280,7 @@ const enPluginRuntime = {
   requiredFieldMissing: "Fill this in to continue.",
   fieldInvalid: "Check this value.",
   machineTargetUnavailable: "No machine could run this. Choose an online machine, or add one first.",
-  machineNeededFirst: "Add a machine first. This runs on one of your machines, and none is added yet.",
+  machineNeededFirst: "Add a Machine first. This runs on one of your Machines, and none is added yet.",
   actionDone: ({ action }: { action: string }) => `${action} done`,
   accountActivationRefused: "Your account can’t run this right now.",
   actionFailed: "This action failed. Check its result before trying again.",
