@@ -1548,8 +1548,7 @@ const enSettingsKeyboard = {
     `Set ${command} shortcut`,
   setShortcutPromptTitle: ({ command }: { command: string }) =>
     `Set shortcut for ${command}`,
-  setShortcutPromptMessage:
-    'Enter a shortcut such as Alt+K, Alt+ArrowDown, Mod+Enter, or ?.',
+  setShortcutPromptMessage: 'Press the keys you want to use, such as Alt+K.',
   setShortcutPromptPlaceholder: 'Alt+K',
   setShortcutInvalidTitle: 'Invalid shortcut',
   setShortcutInvalidMessage:

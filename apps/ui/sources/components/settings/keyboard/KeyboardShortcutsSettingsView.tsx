@@ -270,7 +270,9 @@ const KeyboardShortcutCommandRow = React.memo(function KeyboardShortcutCommandRo
                     rightElement={keys}
                     detail={summaryText}
                     keepChevronWithRightElement
+                    // The keys are trailing facts like "No shortcut": they keep the row's line unless they cannot fit it.
                     accessoryLayout="adaptive"
+                    accessoryMaxWidth="row"
                 />
             )}
         >

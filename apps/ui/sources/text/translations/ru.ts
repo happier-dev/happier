@@ -2487,7 +2487,7 @@ export const ru: TranslationStructure = {
         setCommandButton: 'Изменить',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: 'Введите сочетание клавиш, например Alt+K, Alt+Стрелка вниз, Mod+Enter или ?.',
+        setShortcutPromptMessage: 'Нажмите нужные клавиши, например Alt+K.',
         setShortcutPromptPlaceholder: 'Альт+К',
         setShortcutInvalidTitle: 'Неверный ярлык',
         setShortcutInvalidMessage: 'Введите хотя бы одну немодифицирующую клавишу, опционально с помощью Mod, Ctrl, Shift или Alt.',

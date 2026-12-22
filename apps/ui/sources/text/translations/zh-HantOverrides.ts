@@ -2453,7 +2453,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         setCommandButton: '變更',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: '輸入快速鍵，例如 Alt+K、Alt+ArrowDown、Mod+Enter 或 ?。',
+        setShortcutPromptMessage: '按下要使用的按鍵，例如 Alt+K。',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: '無效的快捷方式',
         setShortcutInvalidMessage: '輸入至少一個非修飾鍵，可以選擇使用 Mod、Ctrl、Shift 或 Alt。',

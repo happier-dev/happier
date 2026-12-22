@@ -1,6 +1,6 @@
 import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { browserShortcutConflicts, formatKeybindingLabel, keybindingRulesAreSemanticallyEqual, parseKeybindingRule } from '@/keyboard/bindings';
-import { getEffectiveKeyboardBindings, isKeybindingRuleAvailable, resolveKeyboardWebHost } from '@/keyboard/runtime';
+import { getEffectiveKeyboardBindings, getKeybindingAvailabilityFailure, isKeybindingRuleAvailable, resolveKeyboardWebHost } from '@/keyboard/runtime';
 import type {
     KeyboardCommandId,
     KeyboardCommand,
@@ -154,16 +154,19 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         const bindings: KeyboardShortcutSettingsBinding[] = new Array(effectiveRules.length);
         let firstAvailableRule: KeybindingRule | null = null;
         let hasBrowserConflict = false;
+        let heldBySingleKeyToggle = 0;
 
         for (let b = 0; b < effectiveRules.length; b += 1) {
             const rule = effectiveRules[b]!;
-            const available = isKeybindingRuleAvailable(rule, {
+            const failure = getKeybindingAvailabilityFailure(rule, {
                 commandId: command.id,
                 platform: params.platform,
                 surface: params.surface,
                 webHost: params.webHost,
                 singleKeyShortcutsEnabled,
             });
+            const available = failure === null;
+            if (failure === 'single-key') heldBySingleKeyToggle += 1;
             const label = formatKeybindingLabel(rule, params.platform);
             bindings[b] = {
                 rule,
@@ -254,6 +257,8 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             hasOverride,
         };
         commandRows[i] = row;
+        // While the single-key toggle is Off these keys do nothing: the toggle above is the one place that speaks of them.
+        if (bindings.length > 0 && heldBySingleKeyToggle === bindings.length) continue;
 
         const groupId = resolveKeyboardShortcutCommandGroupId(command.id);
         let groupRows = rowsByGroupId.get(groupId);

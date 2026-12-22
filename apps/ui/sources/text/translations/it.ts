@@ -2468,7 +2468,7 @@ export const it: TranslationStructure = {
         setCommandButton: 'Cambia',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: 'Inserisci una scorciatoia come Alt+K, Alt+Freccia giù, Mod+Invio o ?.',
+        setShortcutPromptMessage: 'Premi i tasti che vuoi usare, come Alt+K.',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: 'Scorciatoia non valida',
         setShortcutInvalidMessage: 'Inserisci almeno un tasto non modificatore, facoltativamente con Mod, Ctrl, Maiusc o Alt.',

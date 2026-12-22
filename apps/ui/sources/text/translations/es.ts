@@ -2655,7 +2655,7 @@ export const es: TranslationStructure = {
         setCommandButton: 'Cambiar',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: 'Ingrese un atajo como Alt+K, Alt+FlechaAbajo, Mod+Entrar o ?.',
+        setShortcutPromptMessage: 'Pulse las teclas que desea usar, como Alt+K.',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: 'Atajo no válido',
         setShortcutInvalidMessage: 'Ingrese al menos una tecla que no sea modificadora, opcionalmente con Mod, Ctrl, Shift o Alt.',

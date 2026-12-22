@@ -120,7 +120,7 @@ describe('keyboardShortcutsSettingsModel', () => {
 
     it('groups every command once, by the part of the app it acts on, in reading order', () => {
         const model = buildKeyboardShortcutSettingsModel({
-            settings: baseSettings,
+            settings: { ...baseSettings, keyboardSingleKeyShortcutsEnabled: true },
             platform: 'macos',
             surface: 'native',
         });
@@ -172,6 +172,18 @@ describe('keyboardShortcutsSettingsModel', () => {
         });
 
         expect(model.commandRows.find((row) => row.commandId === 'shortcutsHelp.open')?.defaultLabel).toBe('?');
+    });
+
+    it('lists a single-key command only while the single-key toggle is on', () => {
+        const listed = (keyboardSingleKeyShortcutsEnabled: boolean) => buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, keyboardSingleKeyShortcutsEnabled },
+            platform: 'macos',
+            surface: 'web',
+        }).commandGroups.flatMap(group => group.rows).map(row => row.commandId);
+
+        expect(listed(false)).not.toContain('shortcutsHelp.open');
+        expect(listed(false)).toContain('commandPalette.open');
+        expect(listed(true)).toContain('shortcutsHelp.open');
     });
 
     it('keeps browser defaults usable without workspace tab conflicts', () => {

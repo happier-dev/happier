@@ -2486,7 +2486,7 @@ export const pl: TranslationStructure = {
         setCommandButton: 'Zmień',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: 'Wprowadź skrót, taki jak Alt+K, Alt+ArrowDown, Mod+Enter lub ?.',
+        setShortcutPromptMessage: 'Naciśnij klawisze, których chcesz użyć, na przykład Alt+K.',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: 'Nieprawidłowy skrót',
         setShortcutInvalidMessage: 'Wprowadź co najmniej jeden klawisz niemodyfikujący, opcjonalnie za pomocą Mod, Ctrl, Shift lub Alt.',

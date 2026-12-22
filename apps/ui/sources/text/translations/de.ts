@@ -2263,7 +2263,7 @@ export const de: TranslationStructure = {
         setCommandButton: 'Ändern',
         setCommandAccessibility: ({ command }: { command: string }) => `Setze ${command} Kürzel`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Kürzel setzen für ${command}`,
-        setShortcutPromptMessage: 'Gib ein Kürzel ein, etwa Alt+K, Alt+ArrowDown, Mod+Enter oder ?.',
+        setShortcutPromptMessage: 'Drücke die Tasten, die du verwenden möchtest, etwa Alt+K.',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: 'Ungültiges Kürzel',
         setShortcutInvalidMessage: 'Gib mindestens eine Nicht-Modifikatortaste ein, optional mit Mod, Ctrl, Shift oder Alt.',

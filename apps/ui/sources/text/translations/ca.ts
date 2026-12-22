@@ -2489,7 +2489,7 @@ export const ca: TranslationStructure = {
         setCommandButton: 'Canvia',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: 'Introduïu una drecera com Alt+K, Alt+Fletxa avall, Mod+Enter o ?.',
+        setShortcutPromptMessage: 'Premeu les tecles que voleu utilitzar, com Alt+K.',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: 'Drecera no vàlida',
         setShortcutInvalidMessage: 'Introduïu almenys una tecla no modificadora, opcionalment amb Mod, Ctrl, Maj o Alt.',

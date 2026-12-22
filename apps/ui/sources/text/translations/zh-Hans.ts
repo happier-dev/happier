@@ -2466,7 +2466,7 @@ export const zhHans: TranslationStructure = {
         setCommandButton: '更改',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: '输入快捷键，例如 Alt+K、Alt+ArrowDown、Mod+Enter 或 ?。',
+        setShortcutPromptMessage: '按下要使用的按键，例如 Alt+K。',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: '无效的快捷方式',
         setShortcutInvalidMessage: '输入至少一个非修饰键，可以选择使用 Mod、Ctrl、Shift 或 Alt。',

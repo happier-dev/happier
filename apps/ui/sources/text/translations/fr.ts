@@ -2482,7 +2482,7 @@ export const fr: TranslationStructure = {
         setCommandButton: 'Modifier',
         setCommandAccessibility: ({ command }: { command: string }) => `Raccourci de ${command} — définir`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Définir le raccourci de ${command}`,
-        setShortcutPromptMessage: 'Saisis un raccourci, par exemple Alt+K, Alt+ArrowDown, Mod+Enter ou ?.',
+        setShortcutPromptMessage: 'Appuie sur les touches à utiliser, par exemple Alt+K.',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: 'Raccourci invalide',
         setShortcutInvalidMessage: 'Saisis au moins une touche non modificatrice, éventuellement avec Mod, Ctrl, Shift ou Alt.',

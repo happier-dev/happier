@@ -2635,7 +2635,7 @@ export const ja: TranslationStructure = {
         setCommandButton: '変更',
         setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
         setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
-        setShortcutPromptMessage: 'Alt+K、Alt+ArrowDown、Mod+Enter、? などのショートカットを入力します。',
+        setShortcutPromptMessage: '使用するキーを押してください（例: Alt+K）。',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: '無効なショートカット',
         setShortcutInvalidMessage: '少なくとも 1 つの非修飾キーを入力します。必要に応じて Mod、Ctrl、Shift、または Alt を入力します。',

@@ -156,7 +156,7 @@ function getParsedKeybindingAvailabilityFailure(
     return null;
 }
 
-function getKeybindingAvailabilityFailure(
+export function getKeybindingAvailabilityFailure(
     rule: KeybindingRule,
     options: KeybindingAvailabilityOptions,
 ): 'platform' | 'host' | 'single-key' | null {
