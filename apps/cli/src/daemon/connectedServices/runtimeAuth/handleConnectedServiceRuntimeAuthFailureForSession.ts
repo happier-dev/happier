@@ -20,6 +20,7 @@ import type { ConnectedServiceRuntimeAuthSwitchAttemptTracker } from './Connecte
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import {
   createConnectedServiceSessionAuthSwitchCore,
+  runWhileLendingActiveSessionAuthSwitchLock,
   type ConnectedServiceSessionAuthSwitchReason,
   type ConnectedServiceSessionAuthSwitchCore,
 } from './connectedServiceSessionAuthSwitchCore';
@@ -1309,11 +1310,17 @@ async function maybeRefreshCredentialBeforeRuntimeRecovery(input: Readonly<{
   if (input.switchAttemptTracker?.hasFreshCredentialRefreshAttempt(attempt)) return null;
   input.switchAttemptTracker?.recordCredentialRefreshAttempt(attempt);
 
-  const result = await input.credentialRefreshService.refreshConnectedServiceCredentialForRuntimeAuthFailure({
-    serviceId: serviceId.data,
-    profileId,
-    sessionId: input.sessionId,
-  });
+  // The refresh settles only after the credential reached every session of the profile, this one
+  // included. Without the loan, that distribution would wait for the lock this recovery holds.
+  const credentialRefreshService = input.credentialRefreshService;
+  const result = await runWhileLendingActiveSessionAuthSwitchLock(
+    input.sessionId,
+    async () => await credentialRefreshService.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+      serviceId: serviceId.data,
+      profileId,
+      sessionId: input.sessionId,
+    }),
+  );
   if (result.runtimeAuthDisposition === 'superseded_by_current_group') {
     return null;
   }

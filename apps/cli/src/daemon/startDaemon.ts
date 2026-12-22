@@ -368,6 +368,7 @@ import {
   createConnectedServiceSessionAuthSwitchCore,
   type ConnectedServiceSessionAuthSwitchReason,
 } from './connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import type { ConnectedServiceTransitionLockMode } from './connectedServices/sessionAuthSwitch/locking/connectedServiceTransitionLockMode';
 import { buildConnectedServiceRuntimeAuthSwitchAttemptLogContext } from './connectedServices/runtimeAuth/buildConnectedServiceRuntimeAuthSwitchAttemptLogContext';
 import {
   RuntimeAuthRecoveryScheduler,
@@ -5495,6 +5496,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           commitAccountSwitchEvents: boolean;
           dryRun?: boolean;
           executionAuthority: ConnectedServiceExecutionAuthorityV1;
+          transitionLockMode?: ConnectedServiceTransitionLockMode;
         }>) => {
         const applyNow = async (generationInput: Readonly<{
           sessionId: string;
@@ -5537,6 +5539,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           // (hot-apply-in-place when eligible, else gated restart-resume with reachability + deferral).
 		          const result = await switchSessionConnectedServiceAuth({
 		            core: connectedServiceSessionAuthSwitchCore,
+	            transitionLockMode: applyParams.transitionLockMode,
 	            executionPolicy: {
 	              allowRestartResume: applyParams.executionAuthority !== 'passive_projection',
 	              allowContinuation: applyParams.executionAuthority !== 'passive_projection',
@@ -7885,6 +7888,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       const applyRefreshedConnectedServiceAuth = buildConnectedServiceApplyAuthGeneration({
         commitAccountSwitchEvents: false,
         executionAuthority: 'passive_projection',
+        transitionLockMode: { kind: 'acquire_or_borrow_session_lock' },
       });
       const onAuthUpdated: NonNullable<
         ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']
