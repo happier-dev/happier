@@ -37,7 +37,7 @@ import {
  * aligned `columns` (a used figure over a short meter, under `MachineSummaryColumnCaptions`) and the Needs-you
  * `readings` (each metric named, its figure, a meter and its free amount; machine-surfaces-1204 a1).
  */
-export type MachineSummaryStripLayout = 'under' | 'inline' | 'cells' | 'tiles' | 'preview' | 'fact' | 'columns' | 'readings';
+export type MachineSummaryStripLayout = 'under' | 'inline' | 'cells' | 'tiles' | 'preview' | 'fact' | 'columns' | 'labelled-columns' | 'readings';
 
 /** The instrument widths the layouts draw (the figure slots are tabular and fixed so live values never shift). */
 const LINE_WIDTH = { under: 44, inline: 28, cells: 56, tiles: 120, preview: 36, fact: 0 } as const;
@@ -142,9 +142,10 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
     // A failed watch or read keeps its values, one step dimmer: the freshness line says why (M-15).
     const stale = props.availability?.kind === 'reporting' && (props.availability.freshness === 'stale' || props.availability.readStatus !== undefined);
     if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} metric={props.metrics[0] === 'disk' ? 'disk' : 'memory'} stale={stale} testID={props.testID} />;
-    if (props.layout === 'columns' || props.layout === 'readings') {
+    if (props.layout === 'columns' || props.layout === 'labelled-columns' || props.layout === 'readings') {
         return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary} shape={props.columns}
-            readings={props.layout === 'readings'} readingFacts={props.readingFacts} stale={stale} testID={props.testID} />;
+            labelled={props.layout === 'labelled-columns'} readings={props.layout === 'readings'}
+            readingFacts={props.readingFacts} stale={stale} testID={props.testID} />;
     }
     // Held in a const so the narrowing reaches the instruments drawn below.
     const layout = props.layout;
@@ -440,6 +441,7 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>> | null;
     metrics: readonly MachineSummaryMetric[];
     summary: MachineResourceSummaryV1 | null;
+    labelled: boolean;
     readings: boolean;
     readingFacts?: MachineSummaryStripProps['readingFacts'];
     shape?: MachineSummaryColumnsShape;
@@ -448,7 +450,9 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const shown = props.metrics.filter(metric => metric !== 'network');
+    const columnMetrics = props.metrics.filter(metric => metric !== 'network');
+    const shown = props.labelled ? selectMeasuredMachineSummaryMetrics(columnMetrics, props.instruments) : columnMetrics;
+    if (props.labelled && shown.length === 0) return null;
     const sized = props.shape?.cells === 'size';
     const diskFree = props.shape?.disk === 'free';
     const thresholds = props.readingFacts?.thresholds;
@@ -473,6 +477,7 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
                     return (
                         <Tooltip key={metric} label={instrument?.exact ?? ''}>
                             <View style={[styles.column, wide ? styles.sizeColumn : null]}>
+                                {props.labelled ? <Text numberOfLines={1} style={styles.label}>{machineSummaryMetricTitle(metric)}</Text> : null}
                                 <Text numberOfLines={1} style={[styles.columnFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
                                 {instrument?.used == null ? <View style={[styles.columnMeterSlot, sized ? styles.sizeColumn : null]} /> : meter}
                             </View>

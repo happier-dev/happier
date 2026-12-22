@@ -19,7 +19,15 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
     return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
 
+const vitalsRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
+    return { ...original, machineRpcWithServerScope: (...args: Parameters<typeof original.machineRpcWithServerScope>) =>
+        vitalsRpc.getMockImplementation() ? vitalsRpc(...args) : original.machineRpcWithServerScope(...args) };
+});
+
 const { MachineCollectionRail } = await import('./MachineCollectionList');
+const { MachinesColumn } = await import('@/components/machines/collection/MachinesColumn');
 const { machineCollectionHref } = await import('./machineCollectionModel');
 const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -165,7 +173,7 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
         return () => { liveSubscriptions.delete(token); stop(); };
     });
     const commits = vi.fn();
-    const screen = await renderScreen(<React.Profiler id="rail" onRender={commits}><MachineCollectionRail /></React.Profiler>);
+    const screen = await renderScreen(<React.Profiler id="rail" onRender={commits}><MachinesColumn /></React.Profiler>);
     await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain('silent-machine');
         expect(screen.getTextContent()).toContain('reporting-machine');
@@ -189,4 +197,83 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
     expect(screen.tree.findAll(node => node.props.testID === `settings.machines.row.${profileId}.silent-machine`
         && node.props.detail === 'machineDetailPage.offline').length).toBeGreaterThan(0);
     subscribe.mockRestore();
+});
+
+it('shows labelled readings only in Settings rows that have measurements', async () => {
+    await home.reset();
+    const serverIdentityId = 'srv_measured';
+    const profileId = await home.addHome({ name: 'Measured Home', serverUrl: 'https://measured.example',
+        serverIdentityId, accountId: 'account-a', active: true, currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    home.answer(profileId, '/v1/features', { body: features });
+    home.answer(profileId, '/v1/features/authenticated', { body: features });
+    home.answer(profileId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    home.answer(profileId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+    home.answer(profileId, '/v1/machines/pools/list', { body: { pools: [] } });
+    primeServerFeaturesSnapshot({ serverId: profileId, snapshot: { status: 'ready', features } });
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { MachineVitalsSnapshotV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsRpcV1');
+    const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { act } = await import('react-test-renderer');
+    const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
+    const published = { v: 1, vitals: { state: 'reporting' }, attention: { level: 'calm', reasons: [] } };
+    const online = (id: string, daemonState: Record<string, unknown> | null) => createMachineFixture({
+        id, active: true, activeAt: Date.now(), daemonState,
+        metadata: { ...createMachineFixture().metadata!, displayName: id, host: `${id}.internal`, platform: 'linux' },
+    });
+    const reporting = online('reporting-machine', { resources: published });
+    const silent = online('silent-machine', null);
+    await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [reporting, silent]);
+    vitalsRpc.mockImplementation(async ({ method, machineId, onDispatched, signal }) => {
+        if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+            if (!signal) throw new Error('Expected the mounted watch to own cancellation');
+            onDispatched?.();
+            // The daemon leaves an unchanged watch open. An immediate reply would continuously re-arm it.
+            return await new Promise(resolve => {
+                const complete = () => resolve({ changed: false });
+                if (signal.aborted) complete();
+                else signal.addEventListener('abort', complete, { once: true });
+            });
+        }
+        if (method !== RPC_METHODS.MACHINES_VITALS_GET) throw new Error(`Unexpected daemon method ${method}`);
+        return MachineVitalsSnapshotV1Schema.parse({
+            state: 'reporting',
+            sample: machineId === reporting.id ? { v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: 31 },
+                memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+                network: { reported: false, reason: 'unavailable' } } : null,
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
+        });
+    });
+    const key = { serverId: profileId, expectedAccountId: 'account-a', machineId: reporting.id, view: 'summary' as const };
+    await act(async () => { await machineResourceStore.read(key); });
+    expect(machineResourceStore.getState(key).summary?.cpu.busyPct).toBe(31);
+    const settings = await renderScreen(<MachineCollectionRail />);
+    let sidebar: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    const readings = (id: string) => `settings.machines.row.${serverIdentityId}.${id}.summary`;
+    const assertMachinesVisible = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+        expect(screen.getTextContent()).toContain(reporting.id);
+        expect(screen.getTextContent()).toContain(silent.id);
+    };
+    try {
+        await waitForHomeGovernance(() => assertMachinesVisible(settings));
+        await waitForHomeGovernance(() => {
+            expect(settings.findByTestId(readings(reporting.id))).not.toBeNull();
+            expect(settings.getTextContent()).toContain('machineSummary.metrics.cpu');
+            expect(settings.getTextContent()).toContain('31%');
+        });
+        expect(settings.findByTestId(readings(silent.id))).toBeNull();
+        const sidebarScreen = await renderScreen(<MachinesColumn />);
+        sidebar = sidebarScreen;
+        await waitForHomeGovernance(() => assertMachinesVisible(sidebarScreen));
+        expect(sidebarScreen.findByTestId(readings(reporting.id))).toBeNull();
+        expect(sidebarScreen.findByTestId(readings(silent.id))).toBeNull();
+    } finally {
+        await sidebar?.unmount();
+        await settings.unmount();
+        vitalsRpc.mockReset();
+        machineResourceStore.reset();
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics }));
+    }
 });
