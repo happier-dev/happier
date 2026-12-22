@@ -452,9 +452,9 @@ const FOREGROUND_CUSTODY_ARG = '--happier-foreground-custody';
 // group leader stays alive until command close; parent loss kills its own group,
 // including native workers. This is the same owner, with no polling/deadline.
 function runForegroundCustody(invocation) {
-  const cancelOnParentLoss = () => process.kill(-process.pid, 'SIGKILL');
-  process.once('disconnect', cancelOnParentLoss);
-  if (!process.connected) return cancelOnParentLoss();
+  const stopOwnGroup = () => process.kill(-process.pid, 'SIGKILL');
+  process.once('disconnect', stopOwnGroup);
+  if (!process.connected) return stopOwnGroup();
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const forwarded = new Set();
   let cancelling = false;
@@ -481,8 +481,14 @@ function runForegroundCustody(invocation) {
       process.send({ commandResult: { status, signal } });
       return;
     }
+    if (invocation.terminateGroupOnExit) {
+      // An inspector can retain stderr after its renderer exits. Flush the
+      // renderer's own verdict before retiring the still-owned group.
+      process.send({ commandResult: { status, signal } }, stopOwnGroup);
+      return;
+    }
     for (const [name, handler] of handlers) process.off(name, handler);
-    process.off('disconnect', cancelOnParentLoss);
+    process.off('disconnect', stopOwnGroup);
     process.disconnect();
     exitWithCommandResult({ status, signal });
   });
@@ -492,10 +498,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === FO
   runForegroundCustody(JSON.parse(process.argv[3]));
 }
 
+// A loader-scoped module can come from Git while its unqualified file path
+// contains unpublished edits. Keep the same fork, IPC and arguments, but run
+// the already-loaded custody functions with only their built-in imports.
+const custodyExecArgv = new URL(import.meta.url).search ? ['--input-type=module', '--eval', `
+  import { spawn } from 'node:child_process';
+  import { constants } from 'node:os';
+  ${exitWithCommandResult}
+  (${runForegroundCustody})(JSON.parse(process.argv[3]));
+`] : [];
+
 // Generic foreground calls retain their terminal session. Noninteractive
 // callers explicitly opt into owned groups; Windows retains taskkill custody.
 export function spawnForegroundCommand(cmd, args, options = {}) {
-  const { shell: shellOverride, ownedProcessGroup = false, followLauncher = false,
+  const { shell: shellOverride, ownedProcessGroup = false, followLauncher = false, terminateGroupOnExit,
     forwardParentSignals = true, signal: abortSignal, ...spawnOptions } = options;
   const invocation = resolveProcSpawnInvocation(cmd, args, spawnOptions.env ?? process.env, shellOverride);
   const detached = process.platform !== 'win32' && (ownedProcessGroup || spawnOptions.detached === true);
@@ -507,11 +523,11 @@ export function spawnForegroundCommand(cmd, args, options = {}) {
     : undefined;
   const spawnDirect = followLauncher ? spawnChildWithLauncherLifeline : spawn;
   const child = detached
-    ? fork(fileURLToPath(import.meta.url), [FOREGROUND_CUSTODY_ARG, JSON.stringify({ ...invocation, custodyStdio })], {
+    ? fork(fileURLToPath(import.meta.url), [FOREGROUND_CUSTODY_ARG, JSON.stringify({ ...invocation, custodyStdio, terminateGroupOnExit })], {
         ...spawnOptions,
         shell: false,
         detached: true,
-        execArgv: [],
+        execArgv: custodyExecArgv,
         stdio: [...(Array.isArray(stdio) ? stdio : [stdio, stdio, stdio]), 'ipc'],
       })
     : spawnDirect(invocation.command, invocation.args, {

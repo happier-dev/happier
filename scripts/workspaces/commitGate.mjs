@@ -17,6 +17,7 @@ import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { PUBLICATION_LOCK_WAIT_NOTICE_MS, reserveRenderReplay, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch, waitForCommitGateDisk } from './commitGateScratch.mjs';
+import { COMMIT_RENDERER_STALLED } from './workerRowsProgress.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
@@ -705,6 +706,7 @@ async function publishFrozenCommit({
             if (staleTooling) return staleTooling;
           }
         } catch (error) {
+          if (error?.code === COMMIT_RENDERER_STALLED) throw error;
           const staleTooling = currentTooling('runtime-generated');
           if (staleTooling) return staleTooling;
           if (dependencyRefreshWriterBusy(error) || (!dry && error?.code === COMMIT_GATE_DISK_LOW)) throw error;
@@ -887,6 +889,11 @@ async function publishFrozenCommit({
       // reuse checked output under the lock, or trigger a new render here.
       const head = readHead();
       const prepared = await prepareHead(head);
+      // Replaying on a moved parent would immediately reclaim the stalled seat.
+      if (prepared.error?.code === COMMIT_RENDERER_STALLED) {
+        const { code, message } = prepared.error;
+        return { gate: { verdict: 'incomplete', check: 'runtime generated outputs', reason: { code, message } } };
+      }
       if (prepared.error?.code === COMMIT_GATE_DISK_LOW && !dry) {
         releaseReplay?.();
         releaseReplay = undefined;

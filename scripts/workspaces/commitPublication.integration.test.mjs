@@ -2184,6 +2184,29 @@ for (const toolingMoves of [true, false]) {
   });
 }
 
+test('committed bundled renderer custody cannot execute an unpublished process launcher', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const proc = 'apps/stack/scripts/utils/proc/proc.mjs';
+  const current = name => readFileSync(new URL('../../' + name, import.meta.url));
+  const { repo } = committedToolingFixture(t, {
+    [proc]: current(proc),
+    'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs': current('apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'),
+    'scripts/workspaces/workerRowsProgress.mjs': current('scripts/workspaces/workerRowsProgress.mjs'),
+    [gatePath]: current(gatePath) + `
+      export { probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
+      export { watchBundledRenderer } from './workerRowsProgress.mjs';
+    `,
+  });
+  writeFileSync(join(repo, proc), 'throw new Error("unpublished process launcher");');
+  const entrypoint = join(repo, 'render.mjs');
+  writeFileSync(entrypoint, 'import { writeFileSync } from "node:fs"; writeFileSync("rendered", "ok");');
+  const result = await withCommittedCommitGate({ repo, toolingRepo: repo }, gate =>
+    gate.probeRuntimeImport({ entrypoint, cwd: repo, watchChild: gate.watchBundledRenderer }));
+  assert.equal(result.status, 'passed', result.loadError?.message);
+  assert.equal(readFileSync(join(repo, 'rendered'), 'utf8'), 'ok');
+});
+
 test('commit-partial uses committed tooling while the shared gate has an unpublished edit', {
   skip: process.platform === 'win32',
 }, t => {

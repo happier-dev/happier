@@ -17,6 +17,7 @@ import { readBundledPluginPublicationFailures } from './bundledPluginPublication
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
+import { watchBundledRenderer } from './workerRowsProgress.mjs';
 import { DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { COMMIT_RESOLUTION_CONFIG, COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader,
   observedRevisionInputChanged, rootsDependingOnSources } from './commitProducerClosure.mjs';
@@ -829,6 +830,7 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), base, tree
   const args = [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])];
   const run = async dir => {
     const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
+      watchChild: watchBundledRenderer,
       nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
         ...graph.conditions.map(condition => `--conditions=${condition}`)],
       args,
@@ -1143,6 +1145,7 @@ export async function regenerateCommitOutputs({ repo, base, tree, outputs = [], 
   }, async ({ dir }) => {
     const run = async (entry, args, { cwd = dir, runnerEnv = treeEnvironment(dir, env) } = {}) => {
       const result = await probeRuntimeImport({ entrypoint: join(dir, entry),
+        watchChild: entry === BUNDLED_MANIFEST_GRAPH.entry ? watchBundledRenderer : undefined,
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args, cwd, env: runnerEnv });
       if (result.status !== 'passed') {
@@ -1524,6 +1527,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     if (selected.translations) {
       const result = await probeRuntimeImport({
         entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
+        watchChild: watchBundledRenderer,
         nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
         args: ['--write-commit-translations'], cwd: dir, env: treeEnvironment(dir, env),
       });
@@ -1807,6 +1811,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
     await prepareGeneratedOutputInputs(dir, env);
     const before = sourceSnapshot(dir);
     const render = env => probeRuntimeImport({
+      watchChild: watchBundledRenderer,
       entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
       args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,

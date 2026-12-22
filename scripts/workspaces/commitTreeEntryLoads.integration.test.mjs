@@ -1,6 +1,9 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import childProcess, { execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { STALL_CPU_SAMPLE_MS, STALL_CPU_WINDOW_MS } from '../../apps/stack/scripts/utils/proc/admission_stall_policy.mjs';
 import fs from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -417,6 +420,90 @@ test('Action replay accepts only writes declared by the frozen renderer', async 
       assert.equal(fs.readFileSync(path.join(repo, metadataOutput), 'utf8'), 'old');
     }
   }
+});
+
+test('bundled regeneration allows quiet CPU work but stops an idle renderer and its inspection child', { skip: process.platform === 'win32' }, async t => {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/devcontainer.json';
+  const { repo, tree } = miniatureRevision(t, {
+    ...cliToolFiles(),
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
+      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+      export function writeEmbeddedFeaturePolicies() {}
+    `,
+    [asset]: '{}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { spawn } from 'node:child_process';
+      import { writeBundledPluginPublicationFailures } from '${pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href}';
+      writeBundledPluginPublicationFailures(process.argv[process.argv.indexOf('--daemon-output-root') + 1], []);
+      if (process.env.TEST_EXIT_RENDERER) process.kill(process.pid, 'SIGKILL');
+      const worker = \`
+        const socket = require('node:net').connect(${server.address().port}, '127.0.0.1');
+        socket.write(JSON.stringify([process.pid, process.ppid, \${process.ppid}]));
+        const finish = () => socket.end('finished');
+        socket.once('data', command => {
+          if (String(command) !== 'exit') return finish();
+          socket.once('data', finish);
+          process.send('exit');
+        });
+      \`;
+      spawn(process.execPath, ['-e', worker], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+        .once('message', () => process.exit(23));
+    `,
+  });
+  let now = Math.floor(performance.now());
+  let cpu = 0;
+  let workerPid, rendererPid, custodyPid;
+  const original = execFileSync;
+  const ps = t.mock.method(childProcess, 'execFileSync', (command, args, ...rest) => {
+    if (command !== 'ps' || !args.includes('pid=,ppid=,time=')) return original(command, args, ...rest);
+    return `${rendererPid} ${custodyPid} 00:00:00\n${workerPid} ${rendererPid} 00:00:${cpu}\n`;
+  });
+  let custodyExit;
+  const fork = childProcess.fork;
+  const observeExit = t.mock.method(childProcess, 'fork', (...args) => {
+    const child = fork(...args);
+    custodyExit = once(child, 'exit');
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { ps.mock.restore(); observeExit.mock.restore(); syncBuiltinESMExports(); });
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const tick = () => { now += STALL_CPU_SAMPLE_MS; t.mock.timers.tick(STALL_CPU_SAMPLE_MS); };
+  for (const outcome of ['healthy', 'stalled', 'exited']) {
+    cpu = 0;
+    const connected = once(server, 'connection');
+    const rendered = regenerateCommitOutputs({ repo, tree, outputs: [asset], env: process.env });
+    const [socket] = await Promise.race([connected, rendered]);
+    [workerPid, rendererPid, custodyPid] = JSON.parse(String((await once(socket, 'data'))[0]));
+    let finished = false;
+    socket.once('data', () => { finished = true; });
+    const closed = new Promise(resolve => socket.once('close', resolve));
+    socket.on('error', error => { if (!['EPIPE', 'ECONNRESET'].includes(error.code)) throw error; });
+    for (let ms = 0; ms <= STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) { cpu++; tick(); }
+    if (outcome === 'stalled') for (let ms = 0; ms < STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) tick();
+    if (outcome === 'exited') {
+      socket.write('exit');
+      await custodyExit;
+    }
+    // Let a surviving worker release stderr even on the failing implementation.
+    if (!socket.destroyed) socket.end('finish');
+    if (outcome === 'stalled') await assert.rejects(rendered, { code: 'commit_renderer_stalled' });
+    else if (outcome === 'exited') await assert.rejects(rendered, /failed \(23\)/);
+    else await rendered;
+    await closed;
+    assert.equal(finished, outcome === 'healthy', `inspection child survived ${outcome} renderer`);
+  }
+  await assert.rejects(regenerateCommitOutputs({ repo, tree, outputs: [asset],
+    env: { ...process.env, TEST_EXIT_RENDERER: '1' } }), /SIGKILL/);
 });
 
 test('bundled manifest regeneration reports the failure from its private projection root', async t => {

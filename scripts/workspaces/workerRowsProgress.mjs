@@ -33,30 +33,61 @@ export function workerRowsCpuTimes(processTable, rootPid) {
   return owned;
 }
 
-/** Transfers CPU progress across SSH even while one compiler has no output. */
-export function startWorkerRowsCpuProgress() {
+function sampleDescendants(rootPid, observe) {
   let previous = new Map();
   let sampledAt = performance.now();
   const sample = () => {
     const now = performance.now();
+    let advanced = 0;
     try {
-      const current = workerRowsCpuTimes(execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }), process.pid);
-      let advanced = 0;
+      const current = workerRowsCpuTimes(execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }), rootPid);
       for (const [pid, time] of current) advanced += Math.max(0, time - (previous.get(pid) ?? 0));
-      if (advanced >= (now - sampledAt) * STALL_CPU_USEC_PER_MS) {
-        reportWorkerRowsProgress(`worker CPU +${(advanced / 1_000_000).toFixed(2)}s`);
-      }
       previous = current;
     } catch {
       // Only observations advance the deadline. The launcher's idle signal
       // also covers a worker unable to deliver process samples.
       previous.clear();
     }
+    observe(now, previous.size ? advanced : null, now - sampledAt);
     sampledAt = now;
   };
   const timer = setInterval(sample, STALL_CPU_SAMPLE_MS);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+/** Transfers CPU progress across SSH even while one compiler has no output. */
+export function startWorkerRowsCpuProgress() {
+  return sampleDescendants(process.pid, (_, advanced, elapsed) => {
+    if (advanced !== null && advanced >= elapsed * STALL_CPU_USEC_PER_MS) {
+      reportWorkerRowsProgress(`worker CPU +${(advanced / 1_000_000).toFixed(2)}s`);
+    }
+  });
+}
+
+export const COMMIT_RENDERER_STALLED = 'commit_renderer_stalled';
+
+/** The custody leader owns the generator, its inspection workers and esbuild. */
+export function watchBundledRenderer(child) {
+  if (process.platform === 'win32') return;
+  let lastProgress = performance.now();
+  let failure;
+  const progress = () => { lastProgress = performance.now(); };
+  child.stderr.on('data', progress);
+  const stop = sampleDescendants(child.pid, (now, advanced, elapsed) => {
+    // Missing process data cannot prove a stall. A quiet CPU-bound render
+    // can take as long as it needs without extending the publication queue.
+    if (advanced === null || advanced >= elapsed * STALL_CPU_USEC_PER_MS) lastProgress = now;
+    if (failure || now - lastProgress < STALL_CPU_WINDOW_MS) return;
+    failure = Object.assign(new Error(`Bundled plugin renderer stalled for ${STALL_CPU_WINDOW_MS} ms without output or CPU progress. Retry publication.`),
+      { code: COMMIT_RENDERER_STALLED });
+    child.kill('SIGKILL');
+  });
+  return () => {
+    stop();
+    child.stderr.off('data', progress);
+    return failure;
+  };
 }
 
 /** Observe only this SSH child and close its existing custody lifeline on idle. */
