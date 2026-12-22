@@ -14,8 +14,8 @@ const EMPTY_REGISTRY_SOURCES_RECORD: RegistrySourcesRecordV1 = {
 
 /**
  * The registry selection's one rule: built-in, plugin and user sources, enabled only, of `kind` and among
- * `selectedIds` when given. Only an unanswered selection waits: an unloaded record, or a Machine still owing its
- * sources while nothing matches yet. A Machine still owing sources can only add more of a known kind.
+ * `selectedIds` when given. A known explicit selection can settle even when those sources are disabled.
+ * An unresolved Machine can still supply an unknown source.
  */
 export function selectRegistrySources(
   input: Readonly<{
@@ -42,7 +42,7 @@ export function selectRegistrySources(
       (kind === undefined || registrySourceSupportsKindV1(source, kind)) &&
       (selectedIds === undefined || selectedIds.includes(source.id)),
   );
-  const selectionKnown = selectedIds?.length === 0 || matching.length > 0;
+  const selectionKnown = matching.length > 0 || selectedIds?.every(id => sources.some(source => source.id === id)) === true;
   return {
     sources,
     matching,

@@ -212,6 +212,88 @@ describe('registry item last-known reads through the Account and HTTP owners', (
             status: expect.objectContaining({ state: 'unreachable' }), message: expect.any(String) })]);
     });
 
+    it('settles a selected MCP refusal when its source is disabled while another Machine owes its sources', async () => {
+        const { StoreListingBody } = await import('@/components/store/StoreListing');
+        const sourceId = 'builtin:mcp-registry';
+        const itemId = 'io.github.microsoft/playwright-mcp';
+        const version = '0.0.86';
+        const reference = { type: 'registryItem', kind: 'mcpServer', sourceId, itemId, version } as const;
+        let bodyReads = 0;
+        const externalPaths: string[] = [];
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-selected-disabled.test', {
+            key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+        }, 'updated', { handleExternalRequest: async url => {
+            if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
+            const { hostname, pathname } = new URL(url);
+            const path = decodeURIComponent(pathname);
+            externalPaths.push(`${hostname}${path}`);
+            if (hostname !== 'registry.modelcontextprotocol.io' || !path.endsWith(`/servers/${itemId}/versions/${version}`)) return null;
+            const read = ++bodyReads;
+            if (read === 1) await held;
+            return Response.json({ server: { name: itemId, version, title: read === 1 ? 'Retired result' : 'Current result',
+                description: 'QA MCP listing', packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version, transport: { type: 'stdio' } }] } });
+        } });
+        onTestFinished(async () => { release(); await standardCleanup(); await fixture.dispose(); });
+        let shell: ShellValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'current', hasEstablishingMembers: false, registrySourcesPending: false, interactionEnabled: true,
+            machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
+        const wrapper = ({ children }: React.PropsWithChildren) => <AppShellPluginUiProjectionValueProvider value={shell}>
+            <StoreListingBody reference={reference} presentation="page" onClose={() => {}} />
+            {children}
+        </AppShellPluginUiProjectionValueProvider>;
+        const hook = await renderHook(() => ({
+            selected: useRegistryItem({ kind: 'mcpServer', sourceId, itemId, version }),
+            source: useRegistrySourceDescriptor(sourceId),
+            mutations: useRegistrySourceMutations(),
+        }), { wrapper });
+        const detailTitles = () => hook.tree.root.findAll(node => typeof node.type === 'string'
+            && node.props.testID === 'mcp.add.detail.header').flatMap(header => header.findAll(node =>
+            typeof node.type === 'string' && node.props.accessibilityRole === 'header' && node.props['aria-level'] === 1)
+            .map(node => node.children.filter(child => typeof child === 'string').join('')));
+        const retryControls = () => hook.tree.root.findAll(node => typeof node.type === 'string'
+            && node.props.testID === 'mcp.add.detail.retry');
+        onTestFailed(() => {
+            const { selected, source } = hook.getCurrent();
+            console.error('Selected Registry fixture receipt:', JSON.stringify({ externalPaths, bodyReads,
+                sourceEnabled: source?.enabled, loading: selected.loading, status: selected.status, error: selected.error }));
+        });
+
+        await waitForHomeGovernance(() => expect(detailTitles()).toContain(itemId));
+        await waitForHomeGovernance(() => expect(bodyReads).toBe(1));
+        shell = { ...shell, hasEstablishingMembers: true, registrySourcesPending: true };
+        await hook.rerender();
+        const initialRevision = fixture.read().revision;
+        await act(async () => {
+            await expect(hook.getCurrent().mutations.update({ sourceId, enabled: false }))
+                .resolves.toMatchObject({ source: { id: sourceId, enabled: false } });
+        });
+        expect(fixture.read()).toMatchObject({ revision: initialRevision + 1,
+            record: { value: { disabledSourceIds: [sourceId] } } });
+        await act(async () => { release(); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().selected).toMatchObject({
+            loading: false, item: null, status: { state: 'invalid_source' }, error: expect.any(String),
+        }));
+        await waitForHomeGovernance(() => expect(retryControls().length).toBeGreaterThan(0));
+        expect(detailTitles()).not.toContain('Retired result');
+        expect(bodyReads).toBe(1);
+
+        await act(async () => {
+            await expect(hook.getCurrent().mutations.update({ sourceId, enabled: true }))
+                .resolves.toMatchObject({ source: { id: sourceId, enabled: true } });
+        });
+        expect(fixture.read()).toMatchObject({ revision: initialRevision + 2,
+            record: { value: { disabledSourceIds: [] } } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().source?.enabled).toBe(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().selected).toMatchObject({
+            loading: false, status: null, error: null, item: { summary: { sourceId, itemId, version, title: 'Current result' } },
+        }));
+        await waitForHomeGovernance(() => expect(detailTitles()).toContain('Current result'));
+        expect(bodyReads).toBe(2);
+    });
+
     it('never reads as settled before a demanded read has answered', async () => {
         const { sourceId } = await setupHome('not-started');
         // A held page reads the render where demand turns on: settled-looking there is a false empty state.
