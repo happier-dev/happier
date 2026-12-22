@@ -153,12 +153,19 @@ describe('Machine resources policy synced reads', () => {
     });
 
     it('makes older Happier read-only and resolves only the exact Home and machine', async () => {
-        setMachine(machine({ daemonState: {}, isShared: undefined, access: undefined }));
+        const predecessor = machine({ daemonState: {}, isShared: undefined, access: undefined });
+        // The 0.2 daemon publishes its package version without a Machine Resources summary.
+        setMachine({ ...predecessor, metadata: { ...predecessor.metadata!, happyCliVersion: '0.2.28' } });
         const hook = await renderHook(() => useMachineResourcesPolicy({ serverId: HOME, machineId: 'machine' }));
-        await act(async () => { await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', editable: false, readOnlyReason: 'older_happier' })); });
-        expect(machineResourcesPolicyGet('machine', { serverId: 'other-home' })).toEqual({ status: 'unavailable' });
-        expect(machineResourcesPolicyGet('missing', { serverId: HOME })).toEqual({ status: 'unavailable' });
-        await hook.unmount();
+        try {
+            await act(async () => { await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready')); });
+            expect(hook.getCurrent()).toMatchObject({ editable: false, readOnlyReason: 'older_happier' });
+            expect(await hook.getCurrent().set({ monitoring: { mode: 'always' } }))
+                .toMatchObject({ saved: false, status: 'read_only', reason: 'older_happier' });
+            expect(transport.rpc).not.toHaveBeenCalled();
+            expect(machineResourcesPolicyGet('machine', { serverId: 'other-home' })).toEqual({ status: 'unavailable' });
+            expect(machineResourcesPolicyGet('missing', { serverId: HOME })).toEqual({ status: 'unavailable' });
+        } finally { await hook.unmount(); }
     });
 
     it.each(['helper_missing', 'reader_failed'] as const)('admits a modern no-host unavailable publication (%s)', async reason => {
@@ -241,10 +248,10 @@ describe('Machine resources policy Action saves', () => {
         expect(transport.rpc).not.toHaveBeenCalled();
     });
 
-    it('enables sampling through the policy Action before a supported daemon has its first sample', async () => {
+    it.each(['0.3.0', '0.3.0-alpha.12'])('enables sampling through the policy Action before a %s daemon has its first sample', async version => {
         const target = await actionHome();
         const initial = machine();
-        setMachine({ ...initial, daemonState: {}, metadata: { ...initial.metadata!, happyCliVersion: '0.3.0' } }, target.id);
+        setMachine({ ...initial, daemonState: {}, metadata: { ...initial.metadata!, happyCliVersion: version } }, target.id);
         const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'always' } });
         transport.rpc.mockResolvedValue({ status: 'applied', policy, revision: 2 });
         const hook = await renderHook(() => useMachineResourcesPolicy({ serverId: target.id, machineId: 'machine' }));
