@@ -18,11 +18,16 @@ import {
     signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol';
 import {
+    bindExternalActionExecutionAuthorizationHttpPathV1,
+    ExternalActionExecutionAuthorizationV1Schema,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ArtifactAccessActionIdV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -58,6 +63,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerArtifactSignedInLinkRoutes } from '@/app/api/routes/share/registerArtifactSignedInLinkRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import {
     listDeploymentEnvironmentsInTx,
     listDeploymentReceiptsInTx,
@@ -202,6 +208,100 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
         }
         return { id: machineId, installationId, signingSecretKey: keyPair.secretKey };
     }
+
+    it('admits database target discovery for a Project Source viewer on the Environment controller', async () => {
+        const owner = await e2eeAccount();
+        const viewer = await e2eeAccount();
+        const otherAccount = await e2eeAccount();
+        const team = await db.team.create({ data: { name: 'DBW Source discovery fixture' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const controller = await createMachine(owner.id, `inst-${crypto.randomUUID()}`);
+        const unrelatedMachine = await createMachine(owner.id, `inst-${crypto.randomUUID()}`);
+        const source = await db.projectSource.create({
+            data: {
+                name: 'dbw-source-viewer', owner: { kind: 'account', accountId: owner.id }, attachments: [],
+                audience: [{ principal: { kind: 'account', accountId: viewer.id }, level: 'view' }],
+                revision: 1, createdByAccountId: owner.id,
+            },
+        });
+        const content = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'source-viewer');
+        const managedLinkContent = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+            DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'managed-database');
+        const environment = await db.deploymentEnvironment.create({
+            data: {
+                projectSourceId: source.id, createdByAccountId: owner.id, controllerMachineId: controller.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', ...content.ref,
+            },
+        });
+        const managedLink = await db.deploymentTargetLink.create({
+            data: {
+                environmentId: environment.id, role: 'data', sourceKind: 'plugin', pluginId: 'happier.supabase',
+                contributionLocalId: 'database', targetKind: 'managed', state: 'deployed',
+                createdByAccountId: owner.id, ...managedLinkContent.ref,
+            },
+        });
+        const input = {
+            action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!,
+            input: {
+                scope: { kind: 'environment', environment: { serverId, projectSourceId: source.id, environmentId: environment.id },
+                    selection: { kind: 'managed_link', targetLinkId: managedLink.id } },
+            },
+        };
+        const actionId = ACTION_INVOKE_ACTION_ID_V1;
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'source-viewer-database-discovery' }, kind: 'account', authority: 'present_user',
+        });
+        const [ownerToken, viewerToken, otherAccountToken] = await Promise.all([
+            tokenFor(owner.id), tokenFor(viewer.id), tokenFor(otherAccount.id),
+        ]);
+        await withAuthenticatedTestApp(app => { registerExternalActionRoutes(app); }, async app => {
+            const mint = (account: Readonly<{ id: string; tokenEpoch: number }>, token: string, machineId: string,
+                operands = input) => {
+                const envelope = sealExternalActionRequestV2({
+                    binding: {
+                        serverIdentityId: serverId, accountId: account.id, actionId, requestId: crypto.randomUUID(),
+                        authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                        target: { kind: 'machine', machineId },
+                    },
+                    input: operands, writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, randomBytes: tweetnacl.randomBytes,
+                });
+                return app.inject({
+                    method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}`, ...protocolHeaders },
+                    payload: { v: 1, machineId, envelope },
+                });
+            };
+            const ownerAdmission = await mint(owner, ownerToken, controller.id);
+            expect(ownerAdmission.statusCode, ownerAdmission.statusCode === 200 ? undefined : ownerAdmission.body).toBe(200);
+            const otherAccountRefusal = await mint(otherAccount, otherAccountToken, controller.id);
+            expect(otherAccountRefusal.json()).toMatchObject({ code: 'target_unavailable' });
+            const unrelatedMachineRefusal = await mint(viewer, viewerToken, unrelatedMachine.id);
+            expect(unrelatedMachineRefusal.json()).toMatchObject({ code: 'target_unavailable' });
+            const wrongSourceRefusal = await mint(viewer, viewerToken, controller.id, {
+                ...input, input: { scope: { ...input.input.scope,
+                    environment: { ...input.input.scope.environment, projectSourceId: crypto.randomUUID() },
+                } },
+            });
+            expect(wrongSourceRefusal.json()).toMatchObject({ code: 'target_unavailable' });
+
+            const viewerAdmission = await mint(viewer, viewerToken, controller.id);
+            expect(viewerAdmission.statusCode, viewerAdmission.statusCode === 200 ? undefined : viewerAdmission.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(viewerAdmission.json())).toMatchObject({
+                deploymentReadCarrierInstallationPublicKey: expect.any(String),
+                binding: {
+                    accountId: viewer.id, custodianAccountId: owner.id, machineId: controller.id,
+                    installationId: controller.installationId,
+                    deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input),
+                },
+            });
+
+            await db.projectSource.update({ where: { id: source.id }, data: { audience: [], revision: 2 } });
+            const afterWithdrawal = await mint(viewer, viewerToken, controller.id);
+            expect(afterWithdrawal.json()).toMatchObject({ code: 'target_unavailable' });
+        }, { authentication: 'real' });
+    });
 
     it('admits a standalone Link View grant without Project Source audience or Machine share, while refusing writes and sibling Links', async () => {
         const owner = await e2eeAccount();

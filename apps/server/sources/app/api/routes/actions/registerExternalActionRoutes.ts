@@ -1404,7 +1404,7 @@ export function registerExternalActionRoutes(
                 }
                 const readScope = authorization.binding.deploymentReadAdmission;
                 const deploymentReadCarrier = readScope && (
-                    ('deploymentReadCarrierLinkGrant' in admission && admission.deploymentReadCarrierLinkGrant === true)
+                    ('scopedDeploymentReadCarrier' in admission && admission.scopedDeploymentReadCarrier === true)
                     || (principal.authority === 'present_user' && 'authentication' in principal && principal.authentication.kind === 'account'
                         && isExactDeploymentBuildLogCarrierAdmissionV1(readScope, receivingMachineId)
                         && readScope.installationId === authorization.binding.installationId));

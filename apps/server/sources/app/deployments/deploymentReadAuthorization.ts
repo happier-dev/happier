@@ -180,6 +180,21 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     return link ? { environment, artifactContents: [environment, link, receipt], receiptTargetLinkId: receipt.targetLinkId } : null;
 }
 
+/** Admits listing on the exact Environment controller before exposing installed carrier facts. */
+export async function readDeploymentDatabaseEnvironmentControllerInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    machineId: string;
+    scope: Extract<DeploymentReadAdmissionV1, { databaseEnvironment: unknown }>;
+    authentication: DeploymentAuthentication;
+}>) {
+    const { environmentId, databaseEnvironment: { serverId, projectSourceId } } = input.scope;
+    const loaded = await loadDeploymentEnvironmentForReadInTx(tx, input.accountId, serverId, environmentId,
+        input.authentication, { linkGrant: { kind: 'environment' } });
+    if (!loaded.ok) return loaded;
+    if (loaded.row.deletedAt || loaded.row.projectSourceId !== projectSourceId || loaded.row.controllerMachineId !== input.machineId) return null;
+    return { ok: true } as const;
+}
+
 /** Resource reads remain Source-authorized. Native occurrence and private builder custody stay with the installed owner. */
 export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     admission: DeploymentReadAdmissionV1, authentication: DeploymentAuthentication = {},
@@ -188,6 +203,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if ('action' in admission) {
         if (binding.actionId !== admission.actionId || binding.target.kind !== 'machine'
             || binding.target.machineId !== binding.machineId) return null;
+        const readInstalledController = () => tx.machine.findFirst({ where: { id: binding.machineId,
+            installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } });
         if ('savedHealthWatcher' in admission) {
             const { serverId, environmentId, triggerIds } = admission.savedHealthWatcher;
             const denied = { ok: false, code: 'source_access_denied' } as const;
@@ -282,93 +299,83 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             });
             return facts.every(fact => fact !== null) ? { ok: true, artifactIds: [], deploymentTelemetryRead: facts } : null;
         }
+        if ('databaseEnvironment' in admission) {
+            if (admission.databaseEnvironment.serverId !== binding.serverIdentityId) return null;
+            const scope = await readDeploymentDatabaseEnvironmentControllerInTx(tx, {
+                accountId: binding.accountId, machineId: binding.machineId, scope: admission, authentication,
+            });
+            return scope?.ok && await readInstalledController() ? { ok: true, artifactIds: [] } : null;
+        }
         const loaded = await loadDeploymentEnvironmentForReadInTx(tx, binding.accountId, binding.serverIdentityId,
             admission.environmentId, authentication, {
-                linkGrant: 'databaseTarget' in admission
-                    ? { kind: 'link', targetLinkId: admission.targetLinkId }
-                    : { kind: 'environment' },
+                linkGrant: { kind: 'link', targetLinkId: admission.targetLinkId },
             });
         if (!loaded.ok || loaded.row.deletedAt) return null;
         const setup = readDeploymentDatabaseReadAccessSetupV1(admission);
         if (setup && !loaded.admission.canManage) return null;
-        if ('databaseTarget' in admission) {
-            const target = admission.databaseTarget;
-            if (target.environment.serverId !== binding.serverIdentityId || target.environment.projectSourceId !== loaded.row.projectSourceId
-                || target.environment.environmentId !== admission.environmentId || target.targetLinkId !== admission.targetLinkId) return null;
-            const requester = resolveDatabaseRequesterKindV1({ agentCaller: false,
-                authority: readExternalActionBindingAuthority(binding, callerAuthority) });
-            if (!requester) return null;
-            if (target.kind === 'deployment_service') {
-                const [policy, selected, mayReadRequestedLink] = await Promise.all([
-                    readDeploymentDatabasePolicyInTx(tx, loaded.row),
-                    readDeploymentTargetAuthorizationInTx(tx, loaded.row, {
-                        actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: admission.environmentId,
-                        deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
-                        machineId: binding.machineId, installationId: binding.installationId,
-                    }, undefined, binding),
-                    loaded.linkGrantOnly
-                        ? Promise.resolve(true)
-                        : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.targetLinkId, authentication),
-                ]);
-                const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
-                if (!policy || !agentLevel.success) return null;
-                const nativeStatisticsSetup = isNativeDeploymentDatabaseStatisticsSetupV1(admission);
-                const summary = nativeStatisticsSetup && binding.admittedMachineRole !== 'manage'
-                    ? { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' as const }
-                    : summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
-                        person: nativeStatisticsSetup ? { mayWrite: true, editingOff: false }
-                            : { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } });
-                const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id,
-                    policyRevision: policy.revision, summary, ...(nativeStatisticsSetup ? { nativeStatisticsSetup: true as const } : {}) };
-                if (selected?.ok && !loaded.linkGrantOnly) {
-                    const mayReadLink = selected.receiptTargetLinkId === target.targetLinkId
-                        ? mayReadRequestedLink
-                        : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId, authentication);
-                    if (!mayReadLink) return null;
-                }
-                return selected?.ok ? { ...selected,
-                    artifactIds: stripLinkOnlyEnvironmentArtifactId(selected.artifactIds, loaded),
-                    deploymentDatabaseAccess } : selected;
-            }
-            if (loaded.row.controllerMachineId !== binding.machineId) return null;
-            const [policy, controller, scope, mayReadTargetLink] = await Promise.all([
+        const target = admission.databaseTarget;
+        if (target.environment.serverId !== binding.serverIdentityId || target.environment.projectSourceId !== loaded.row.projectSourceId
+            || target.environment.environmentId !== admission.environmentId || target.targetLinkId !== admission.targetLinkId) return null;
+        const requester = resolveDatabaseRequesterKindV1({ agentCaller: false,
+            authority: readExternalActionBindingAuthority(binding, callerAuthority) });
+        if (!requester) return null;
+        if (target.kind === 'deployment_service') {
+            const [policy, selected, mayReadRequestedLink] = await Promise.all([
                 readDeploymentDatabasePolicyInTx(tx, loaded.row),
-                tx.machine.findFirst({ where: { id: binding.machineId,
-                    installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } }),
-                readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row),
+                readDeploymentTargetAuthorizationInTx(tx, loaded.row, {
+                    actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: admission.environmentId,
+                    deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
+                    machineId: binding.machineId, installationId: binding.installationId,
+                }, undefined, binding),
                 loaded.linkGrantOnly
                     ? Promise.resolve(true)
-                    : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, admission.targetLinkId, authentication),
+                    : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.targetLinkId, authentication),
             ]);
             const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
-            if (!policy || !agentLevel.success || !controller || !scope) return null;
-            const scopeTargetLinkId = scope.receiptTargetLinkId ?? admission.targetLinkId;
-            const mayReadLink = loaded.linkGrantOnly
-                || (scopeTargetLinkId === admission.targetLinkId
-                    ? mayReadTargetLink
-                    : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication));
-            if (!mayReadLink) return null;
-            const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id, policyRevision: policy.revision,
-                summary: summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
-                    person: { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } }) };
-            return {
-                ok: true,
-                artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded),
-                deploymentDatabaseAccess,
-            };
+            if (!policy || !agentLevel.success) return null;
+            const nativeStatisticsSetup = isNativeDeploymentDatabaseStatisticsSetupV1(admission);
+            const summary = nativeStatisticsSetup && binding.admittedMachineRole !== 'manage'
+                ? { canRead: true, canWrite: false, reason: 'database_statistics_manage_required' as const }
+                : summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
+                    person: nativeStatisticsSetup ? { mayWrite: true, editingOff: false }
+                        : { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } });
+            const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id,
+                policyRevision: policy.revision, summary, ...(nativeStatisticsSetup ? { nativeStatisticsSetup: true as const } : {}) };
+            if (selected?.ok && !loaded.linkGrantOnly) {
+                const mayReadLink = selected.receiptTargetLinkId === target.targetLinkId
+                    ? mayReadRequestedLink
+                    : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId, authentication);
+                if (!mayReadLink) return null;
+            }
+            return selected?.ok ? { ...selected,
+                artifactIds: stripLinkOnlyEnvironmentArtifactId(selected.artifactIds, loaded),
+                deploymentDatabaseAccess } : selected;
         }
         if (loaded.row.controllerMachineId !== binding.machineId) return null;
-        const controller = await tx.machine.findFirst({ where: { id: binding.machineId,
-            installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } });
-        if (!controller) return null;
-        // The Environment database listing reads only this admitted Environment on its controller.
-        if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId === binding.serverIdentityId
-            && admission.databaseEnvironment.projectSourceId === loaded.row.projectSourceId ? { ok: true, artifactIds: [] } : null;
-        const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row);
-        const scopeTargetLinkId = scope?.receiptTargetLinkId;
-        return scope && (loaded.linkGrantOnly || await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication))
-            ? { ok: true,
-                artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded) } : null;
+        const [policy, controller, scope, mayReadTargetLink] = await Promise.all([
+            readDeploymentDatabasePolicyInTx(tx, loaded.row),
+            readInstalledController(),
+            readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row),
+            loaded.linkGrantOnly
+                ? Promise.resolve(true)
+                : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, admission.targetLinkId, authentication),
+        ]);
+        const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
+        if (!policy || !agentLevel.success || !controller || !scope) return null;
+        const scopeTargetLinkId = scope.receiptTargetLinkId ?? admission.targetLinkId;
+        const mayReadLink = loaded.linkGrantOnly
+            || (scopeTargetLinkId === admission.targetLinkId
+                ? mayReadTargetLink
+                : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scopeTargetLinkId, authentication));
+        if (!mayReadLink) return null;
+        const deploymentDatabaseAccess = { agentLevel: agentLevel.data, policyEnvironmentId: policy.id, policyRevision: policy.revision,
+            summary: summarizeDatabaseAccessV1({ requester, agentAccess: agentLevel.data,
+                person: { mayWrite: canEditDeploymentEnvironmentData(loaded.admission, policy), editingOff: policy.dataEditorMode === 'off' } }) };
+        return {
+            ok: true,
+            artifactIds: stripLinkOnlyEnvironmentArtifactId(scope.artifactContents.map(reference => reference.contentArtifactId), loaded),
+            deploymentDatabaseAccess,
+        };
     }
     if (admission.actionId !== binding.actionId || binding.target.kind !== 'machine'
         || binding.target.machineId !== binding.machineId

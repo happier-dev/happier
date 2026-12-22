@@ -91,10 +91,10 @@ import { openDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentP
 import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
     deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateScopeInTx,
+import { readDeploymentDatabaseEnvironmentControllerInTx, readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateScopeInTx,
     readAdmittedDeploymentReadScopeInTx, readAdmittedProjectReadinessScopeInTx, readDeploymentTargetAuthorizationInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
-import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
+import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 import { liveDeploymentTargetLinkWhere } from '@/app/deployments/deploymentTargetLinkReadService';
 import { readDeploymentReviewedSetupHttpPurpose } from '@/app/deployments/deploymentReviewedChildAuthorization';
 import { admitDeploymentMachineInTx, canDeployDeploymentEnvironment } from '@/app/deployments/deploymentAdmission';
@@ -529,8 +529,8 @@ export type ExternalActionExecutionMachineAdmissionFacts =
         /** Present when select read this key together with the installed carrier's current custody. */
         selectedInstallationPublicKey?: Uint8Array | null;
         selectedInstallationAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
-        /** True only when the installed carrier was admitted via a Link-only deployment read grant. */
-        deploymentReadCarrierLinkGrant?: true;
+        /** The installed carrier was admitted for this specific deployment read. */
+        scopedDeploymentReadCarrier?: true;
     }>;
 
 type InvalidExternalActionMachineEnvelope = Readonly<{
@@ -621,7 +621,7 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
     reader: Tx,
     actorAccountId: string,
     machineId: string,
-    scope: DeploymentReadAdmissionV1,
+    scope: Exclude<DeploymentReadAdmissionV1, { databaseEnvironment: unknown }>,
     authentication?: Partial<import('@/app/teams/actorContext').TeamOperationAuthenticationContext>,
 ): Promise<boolean> {
     if ('databaseTarget' in scope) {
@@ -657,15 +657,6 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
             },
             select: { id: true },
         }) !== null;
-    }
-    if ('databaseEnvironment' in scope) {
-        const environment = await reader.deploymentEnvironment.findFirst({
-            where: { id: scope.environmentId, controllerMachineId: machineId, deletedAt: null },
-            select: { id: true },
-        });
-        if (!environment) return false;
-        const grantees = await readReceiptLinkGranteesInTx(reader, { environmentId: scope.environmentId }, actorAccountId, authentication);
-        return [...grantees.values()].some(accounts => accounts.has(actorAccountId));
     }
     if (scope.actionId === 'deployments.health.current') {
         if (scope.machineId !== machineId) return false;
@@ -767,14 +758,14 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const collectorScope = telemetryRead && (native?.deploymentReadAdmission
         ?? (input.envelope?.v === 2 ? input.envelope.deploymentReadAdmission : undefined));
     const selectInstalledCarrierInTx = async (
-        options?: Readonly<{ deploymentReadCarrierLinkGrant?: true }>,
+        options?: Readonly<{ scopedDeploymentReadCarrier?: true }>,
     ): Promise<ExternalActionExecutionMachineAdmission> => {
         const machine = await reader.machine.findUnique({ where: { id: input.machineId }, select: {
             accountId: true, kind: true, installationId: true, revokedAt: true, replacedByMachineId: true,
             installationPublicKey: true, accessClass: true, account: { select: { encryptionMode: true } },
         } });
         const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
-        if ((input.requesterOperationRead || options?.deploymentReadCarrierLinkGrant) && !machine?.installationPublicKey
+        if ((input.requesterOperationRead || options?.scopedDeploymentReadCarrier) && !machine?.installationPublicKey
             || telemetryRead && (input.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || input.envelope?.target?.kind !== 'machine' || input.envelope.target.machineId !== input.machineId
                 || input.envelope.target.project || input.sessionActionOrigin
@@ -788,10 +779,10 @@ async function resolveExternalActionExecutionMachineAccessInTx(
                 || native.installationId !== machine.installationId)) return { kind: 'denied', code: 'machine_unavailable' };
         return { kind: 'admitted', actorAccountId: input.actorAccountId, machineId: input.machineId, role: 'use',
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
-            ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.deploymentReadCarrierLinkGrant
+            ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.scopedDeploymentReadCarrier
                 ? { selectedInstallationPublicKey: machine.installationPublicKey,
                     selectedInstallationAccessClass: machine.accessClass } : {}),
-            ...(options?.deploymentReadCarrierLinkGrant ? { deploymentReadCarrierLinkGrant: true as const } : {}) };
+            ...(options?.scopedDeploymentReadCarrier ? { scopedDeploymentReadCarrier: true as const } : {}) };
     };
     if (requesterOperationRead || telemetryRead) {
         // Select the installed carrier. The deployment Environment or operation
@@ -838,9 +829,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     if (input.actionId === MANAGED_EXEC_ACTION_ID_V1) return resolveManagedActionMachineAdmissionInTx(reader, input);
     const deploymentReadScope = readDeploymentReadCarrierScope(input);
     if (deploymentReadScope || isDeploymentDomainMaintenanceAction(input)) {
-        // First try ordinary Machine Use admission. Only when absent AND the actor holds
-        // a Link View grant targeting this exact carrier Machine do we select the installed
-        // carrier (zero cross-account Machine existence/availability/capability oracle).
+        // Without Machine Use, authorize the requested deployment scope before selecting its installed carrier.
         const resolvedAuthority = input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined);
         const isDatabaseScope = deploymentReadScope !== undefined && isEnvironmentDatabaseAdmissionV1(deploymentReadScope);
@@ -850,17 +839,20 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false,
             ...(deploymentReadScope && !isDatabaseScope ? { actionId: input.actionId } : {}) });
         if (ordinaryCarrier.kind === 'admitted' || !deploymentReadScope) return ordinaryCarrier;
-        const linkAuthentication = {
+        const authentication = {
             ...input.authentication,
             authenticationAuthority: resolvedAuthority,
             ...(input.authentication?.authenticationEvidence === undefined && input.executionBinding && 'authentication' in input.executionBinding
                 ? { authenticationEvidence: input.executionBinding.authentication.evidence }
                 : {}),
         };
-        if (!await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope, linkAuthentication)) {
-            return ordinaryCarrier;
-        }
-        return selectInstalledCarrierInTx({ deploymentReadCarrierLinkGrant: true });
+        const hasScopedAccess = 'databaseEnvironment' in deploymentReadScope
+            ? (await readDeploymentDatabaseEnvironmentControllerInTx(reader, {
+                accountId: input.actorAccountId, machineId: input.machineId, scope: deploymentReadScope, authentication,
+            }))?.ok === true
+            : await hasLinkGrantForDeploymentReadCarrierInTx(reader, input.actorAccountId, input.machineId, deploymentReadScope, authentication);
+        if (!hasScopedAccess) return ordinaryCarrier;
+        return selectInstalledCarrierInTx({ scopedDeploymentReadCarrier: true });
     }
     const action = SignedRootActionIdSchema.safeParse(input.actionId);
     const spec = action.success ? getActionSpec(action.data) : null;
