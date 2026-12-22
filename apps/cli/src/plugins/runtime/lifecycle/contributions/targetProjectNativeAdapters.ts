@@ -111,7 +111,8 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
     reference: PluginContributionIdentityV1;
     role: ProjectNativeAdapterRoleV1;
     targets: readonly ResolvedActivationTarget[];
-    registry: Pick<ActivatedPluginRuntimeRegistry, 'activateContributionsOnDemand' | 'targetRegistrations' | 'readPluginOccurrenceId' | 'isPluginOccurrenceCurrent'>;
+    registry: Pick<ActivatedPluginRuntimeRegistry, 'activateContributionsOnDemand' | 'targetRegistrations' | 'readPluginOccurrenceId' | 'isPluginOccurrenceCurrent'>
+        & Partial<Pick<ActivatedPluginRuntimeRegistry, 'failedActivationPluginIds'>>;
     isAdmitted?: () => boolean;
     createInvocationContext?: ProjectNativeAdapterInvocationContextFactoryV1;
 }>): Promise<ProjectNativeAdapterResolutionV1> {
@@ -120,6 +121,8 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
     const declaration = target?.manifest.contributes.projectNativeAdapters.find(candidate => candidate.id === reference.localId);
     if (!declaration) return { kind: 'refused', code: 'native_adapter_unavailable' };
     if (!declaration.roles.includes(params.role)) return { kind: 'refused', code: 'native_adapter_unsupported' };
+    const activationFailed = () => registry.failedActivationPluginIds?.has(reference.pluginId) === true;
+    if (activationFailed()) return { kind: 'refused', code: 'native_adapter_activation_failed' };
     if (params.isAdmitted && !params.isAdmitted()) return { kind: 'refused', code: 'native_adapter_retired' };
     const initialOccurrenceId = registry.readPluginOccurrenceId(reference.pluginId);
     if (initialOccurrenceId !== null && !registry.isPluginOccurrenceCurrent(reference.pluginId, initialOccurrenceId)) {
@@ -128,13 +131,17 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
     try {
         await registry.activateContributionsOnDemand([{ ...reference, family: 'projectNativeAdapters' }]);
     } catch {
+        if (activationFailed()) return { kind: 'refused', code: 'native_adapter_activation_failed' };
         const retired = (params.isAdmitted && !params.isAdmitted())
             || (initialOccurrenceId !== null && !registry.isPluginOccurrenceCurrent(reference.pluginId, initialOccurrenceId));
         return { kind: 'refused', code: retired ? 'native_adapter_retired' : 'native_adapter_activation_failed' };
     }
+    if (activationFailed()) return { kind: 'refused', code: 'native_adapter_activation_failed' };
     const occurrenceId = initialOccurrenceId ?? registry.readPluginOccurrenceId(reference.pluginId);
-    const isCurrent = () => occurrenceId !== null
-        && registry.isPluginOccurrenceCurrent(reference.pluginId, occurrenceId)
+    if (occurrenceId === null) {
+        return { kind: 'refused', code: params.isAdmitted && !params.isAdmitted() ? 'native_adapter_retired' : 'native_adapter_activation_failed' };
+    }
+    const isCurrent = () => registry.isPluginOccurrenceCurrent(reference.pluginId, occurrenceId)
         && (params.isAdmitted?.() ?? true);
     if (!isCurrent()) return { kind: 'refused', code: 'native_adapter_retired' };
     const registration = registry.targetRegistrations.find(entry => entry.pluginId === reference.pluginId

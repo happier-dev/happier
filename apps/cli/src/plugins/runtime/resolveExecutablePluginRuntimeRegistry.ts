@@ -7921,6 +7921,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 registry: {
                     activateContributionsOnDemand,
                     get targetRegistrations() { return activatedRegistry.targetRegistrations; },
+                    get failedActivationPluginIds() { return activatedRegistry.failedActivationPluginIds; },
                     readPluginOccurrenceId: readCurrentPluginOccurrenceId,
                     isPluginOccurrenceCurrent: isCurrentPluginOccurrence,
                 },
