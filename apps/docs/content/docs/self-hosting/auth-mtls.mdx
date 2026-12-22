@@ -236,6 +236,19 @@ Keep another usable sign-in method first. The device certificate can still
 open the gateway. If the Home allows automatic enrollment, presenting that
 certificate again can create a new Account.
 
+### Revoke a lost device's access
+
+Revoke the device's certificate at the gateway and close its established
+connections. Certificate revocation applies to new connections once the
+gateway enforces it. A WebSocket already open through the gateway can remain
+connected, and Happier credentials remain subject to their own lifecycle.
+
+End the lost device's Happier sign-in and revoke its Machine authorization
+separately. For offboarding, disable the person's Account in **People** and
+revoke the gateway certificate. For device replacement, restore gateway access
+first, then have the person recover the same Account and unlock encrypted
+history. See [Account Security](/accounts/account-security#if-you-lose-a-device-that-uses-a-certificate).
+
 ## Troubleshooting
 
 ### “mTLS login isn’t offered in the UI”
