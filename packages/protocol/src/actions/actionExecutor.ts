@@ -3564,6 +3564,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (!existingAdmission && (isDeploymentActionIdV1(actionId) || isProjectFiniteActionIdV1(actionId))) {
       const home = admitDeploymentHomeInputV1(admittedInput, ctx, deps.resolveServerProfileScopeId);
       if ('errorCode' in home) return home;
+      // Trusted Home normalization maps a local profile serverId to its portable
+      // identity; retain an already-admitted reviewed child's private proof.
+      if (isHostAdmittedReviewedChildPolicyV1(
+        readHostReviewedChildOperationV1(ctx, actionId, admittedInput), actionId, admittedInput)) {
+        ctx = retainHostReviewedChildAdmissionV1(ctx, actionId, admittedInput, home.input) ?? ctx;
+      }
       admittedInput = home.input;
     }
     const sessionTarget = readActionSessionTargetDeclaration(actionId, admittedInput, ctx);

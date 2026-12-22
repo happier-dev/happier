@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, readHostReviewedChildOperationV1 } from './actionExecutor.js';
-import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from './actionSettings.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../deployments/deploymentApprovalScopeV1.js';
 import { DeploymentEnvironmentHeaderV1Schema } from '../deployments/deploymentActionsV1.js';
+import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, readHostReviewedParentV1 } from './executor/deploymentRoleChild.js';
 import * as reviewedChildIssuer from './executor/deploymentRoleChild.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
@@ -828,5 +829,122 @@ describe('generic reviewed host children', () => {
       } });
     expect(networkRequests).toEqual([]);
     expect(authorization.requesterHttpProjection).toBe(requesterHttpProjection);
+  });
+
+  it('retains an admitted deployment reviewed child across local-profile to portable serverId normalization under Environment Require', async () => {
+    const profileServerId = 'profile-home';
+    const portableServerId = 'srv-portable-home';
+    const environmentId = 'env-1';
+    const environment = createDeploymentEnvironmentHeaderV1({
+      id: environmentId,
+      projectSourceId: 'source-app',
+      serverId: portableServerId,
+      revision: 1,
+      contentArtifactId: '11111111-1111-4111-8111-111111111111',
+      controllerMachineId: 'machine-a',
+    });
+    const settings = setScopedActionApprovalPreference({
+      settings: ActionsSettingsV1Schema.parse({
+        v: 1,
+        actions: {
+          'projects.sources.moveToTeam': { approvalWaivedSurfaces: ['ui'] },
+          'deployments.bindings.set': { approvalWaivedSurfaces: ['ui'] },
+        },
+      }),
+      actionId: 'deployments.bindings.set',
+      scope: { kind: 'environment', environmentId },
+      surface: 'ui',
+      mode: 'required',
+    });
+    const confirmedActionIds: string[] = [];
+    const bindingServerIds: string[] = [];
+    const executor = createActionExecutor({
+      resolveServerProfileScopeId: id => id === profileServerId || id === portableServerId ? portableServerId : null,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => ({ ok: true, environment, targetLinks: [] })),
+      presentUserActionConfirmation: async request => {
+        confirmedActionIds.push(request.actionId);
+        return true;
+      },
+      prepareHostReviewedChildren: async ({ actionId }) => actionId === 'projects.sources.moveToTeam'
+        ? {
+          children: [{
+            action: 'deployments.bindings.set',
+            role: `bindings:${environmentId}`,
+            scopeInput: { serverId: profileServerId, environmentId },
+          }],
+        }
+        : null,
+      deploymentAction: async (actionId, input) => {
+        if (actionId === 'deployments.bindings.set') {
+          bindingServerIds.push((input as { serverId: string }).serverId);
+          return { ok: true, environmentId, revision: 2 };
+        }
+        throw new Error(`unexpected deployment action ${actionId}`);
+      },
+      projectSourcesMoveToTeam: async (_input, childCtx) => {
+        const childResult = await childCtx.hostReviewedChild!.invoke({
+          action: 'deployments.bindings.set',
+          role: `bindings:${environmentId}`,
+          input: {
+            serverId: profileServerId,
+            environmentId,
+            expectedRevision: 1,
+            set: [],
+            remove: [],
+          },
+        });
+        expect(childResult).toEqual({ ok: true, result: { ok: true, environmentId, revision: 2 } });
+        return {
+          kind: 'completed',
+          source: {
+            id: 'source-app',
+            revision: 5,
+            name: 'App',
+            owner: { kind: 'team', teamId: 'team' },
+            createdByAccountId: 'owner',
+            audience: [],
+            attachments: [],
+          },
+          childOperations: [],
+          resourceEffects: {
+            machineGrants: [],
+            secretCopies: [],
+            artifacts: [],
+            bindingArtifacts: [],
+            bindings: [{ environmentId, revision: 2 }],
+            renewedTokenIds: [],
+            renewedTriggers: [],
+          },
+        };
+      },
+    });
+    const invocationContext: ActionExecutorContext = {
+      surface: 'ui',
+      authority: 'present_user',
+      actionCaller: { kind: 'host' },
+      serverId: profileServerId,
+      serverIdentityId: portableServerId,
+      runtimeAccountId: 'owner',
+      actionRequestId: 'source-move-req',
+      actionsSettings: settings,
+    };
+    const result = await executor.execute(
+      'projects.sources.moveToTeam',
+      { serverId: profileServerId, sourceId: 'source-app', expectedRevision: 4, teamId: 'team', requestKey: 'move-1' },
+      invocationContext,
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'completed' } });
+    expect(confirmedActionIds).toEqual(['projects.sources.moveToTeam']);
+    expect(bindingServerIds).toEqual([portableServerId]);
+
+    // A direct unreviewed deployments.bindings.set still fails closed under Environment Require.
+    confirmedActionIds.length = 0;
+    const direct = await executor.execute(
+      'deployments.bindings.set',
+      { serverId: profileServerId, environmentId, expectedRevision: 2, set: [], remove: [] },
+      invocationContext,
+    );
+    expect(direct).toMatchObject({ ok: true });
+    expect(confirmedActionIds).toEqual(['deployments.bindings.set']);
   });
 });
