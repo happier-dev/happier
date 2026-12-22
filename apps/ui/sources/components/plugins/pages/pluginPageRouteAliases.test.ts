@@ -9,7 +9,7 @@ import { buildPluginAppPageRoutePath, parsePluginAppPageRoutePath } from './plug
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
-function installAliases() {
+function installAliases(options: Readonly<{ declared?: boolean }> = {}) {
     const pluginId = 'acme.work';
     const entries = projectPluginUiDeclarationEntriesV1({ registry: {
         uiRenderersV2: [{ pluginId, identity: { pluginId, localId: 'native' }, definition: {
@@ -32,7 +32,7 @@ function installAliases() {
     publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://home.example', generation: 1 });
     // Cold declarations are ready before execution-facing plugin availability.
     const dispose = publishCommittedAppShellPluginUiProjection(input => input?.declarationsOnly
-        && input.scope.serverId === scope.serverId && input.scope.accountId === scope.accountId ? projection : null);
+        && input.scope.serverId === scope.serverId && input.scope.accountId === scope.accountId && options.declared !== false ? projection : null);
     return () => {
         dispose();
         storage.setState({ profileScope: previousScope });
@@ -76,6 +76,9 @@ describe('contributed app-page aliases', () => {
             expect(readPluginAppPageRouteAlias('/retired', {})).toBe('/plugins/acme.work/work');
             expect(readPluginAppPageRouteAlias('/zen', {})).toBe(PLUGIN_APP_PAGE_ROUTE_UNDECLARED);
         } finally { dispose(); }
+        // A settled Account that publishes no declarations at all declares no page either.
+        const undeclared = installAliases({ declared: false });
+        try { expect(readPluginAppPageRouteAlias('/zen', {})).toBe(PLUGIN_APP_PAGE_ROUTE_UNDECLARED); } finally { undeclared(); }
         expect(readPluginAppPageRouteAlias('/zen', {})).toBeNull();
     });
 });

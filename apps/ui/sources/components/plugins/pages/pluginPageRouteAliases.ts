@@ -29,8 +29,7 @@ export function readPluginAppPageRouteAlias(pathname: string, params: RouteParam
     const href = resolvePluginAppPageRouteAlias(pathname, params);
     if (href !== null) return href;
     const scope = getActiveServerAccountScope();
-    if (!scope || readCurrentAppShellDeclarationsPending({ scope, declarationsOnly: true })
-        || readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }) === null) return null;
+    if (!scope || readCurrentAppShellDeclarationsPending({ scope, declarationsOnly: true })) return null;
     return isDemoRuntimeInstalled() ? DEMO_UNAVAILABLE : PLUGIN_APP_PAGE_ROUTE_UNDECLARED;
 }
 
