@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   HOME_HERO_FULL_PANE_HEIGHT,
+  HOME_PHONE_HERO_FOOT_PX,
   homeAtmosphereSeam,
   homeHeroTop,
   homeHorizonBand,
@@ -60,6 +61,17 @@ describe('Home atmosphere rhythm (lab layout())', () => {
     expect(homeRiseFoot({ paneHeight: 852, aboveBottom: 760 })).toBe(140);
     // A short hero on a tall window stops at the lab's 200 px foot instead of filling the window.
     expect(homeRiseFoot({ paneHeight: 1600, aboveBottom: 500 })).toBe(252);
+  });
+  it('ends a phone Rise hero so what leads the page under it stands whole above the floating bar', () => {
+    // 390×844: the bar and its safe area cover the pane's last 84 px; the status row and Set up Voice take 150.
+    const fold = { coveredBelow: 84, leadHeight: 150 };
+    const foot = homeRiseFoot({ paneHeight: 844, aboveBottom: 400, fold });
+    expect(400 + foot + fold.leadHeight).toBeLessThanOrEqual(844 - fold.coveredBelow - HOME_PHONE_HERO_FOOT_PX);
+    expect(foot).toBe(844 - 84 - 400 - 150 - HOME_PHONE_HERO_FOOT_PX);
+    // A taller bar (labels, a docked Voice Island) or larger text ends the hero sooner by exactly that much.
+    expect(homeRiseFoot({ paneHeight: 844, aboveBottom: 400, fold: { coveredBelow: 104, leadHeight: 150 } })).toBe(foot - 20);
+    // A short phone keeps the planet's whole ordered fade: the foot never drops under it.
+    expect(homeRiseFoot({ paneHeight: 667, aboveBottom: 330, fold })).toBe(140);
   });
   it("ends the ordered planet fade 14 pixels above the next section", () => {
     expect(

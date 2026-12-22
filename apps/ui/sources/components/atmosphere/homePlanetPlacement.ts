@@ -79,8 +79,18 @@ const RISE_FOOT_MIN_PX = 140;
 const RISE_FOOT_MAX_PX = 252;
 /** From the hero's foot to the fold: the gap to the first section, its header row and about 40 px under it. */
 const RISE_FOLD_RESERVE_PX = 100;
-export function homeRiseFoot(input: Readonly<{ paneHeight: number; aboveBottom: number }>): number {
-  return Math.round(Math.max(RISE_FOOT_MIN_PX, Math.min(RISE_FOOT_MAX_PX, input.paneHeight - input.aboveBottom - RISE_FOLD_RESERVE_PX)));
+/**
+ * A phone's fold is the top of its floating bar, not the pane's foot, and what leads the page under the hero (the
+ * status row and Set up Voice, lab B0p) must stand there whole at rest: `fold` carries how far the bar covers the
+ * pane and that lead's measured height, so a taller bar or larger text ends the hero sooner.
+ */
+export function homeRiseFoot(
+  input: Readonly<{ paneHeight: number; aboveBottom: number; fold?: Readonly<{ coveredBelow: number; leadHeight: number }> }>,
+): number {
+  const room = input.fold
+    ? input.paneHeight - input.fold.coveredBelow - input.aboveBottom - input.fold.leadHeight - HOME_PHONE_HERO_FOOT_PX
+    : input.paneHeight - input.aboveBottom - RISE_FOLD_RESERVE_PX;
+  return Math.round(Math.max(RISE_FOOT_MIN_PX, Math.min(RISE_FOOT_MAX_PX, room)));
 }
 
 export function homeRiseFootFade(

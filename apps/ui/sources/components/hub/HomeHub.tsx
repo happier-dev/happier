@@ -937,16 +937,19 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                     {/* The first thing under the hero, whichever it is: Rise's body ends above this. */}
                     <View testID="home-hub.below-hero" ref={heroFrame.nextRef} onLayout={heroFrame.measure}>
                         {/* The present and Customize sit on the column the hero and the composer share, right under the
-                            composer: what waits in the Inbox is said at the fold, before what finished while you were away. */}
-                        <HomeHubReadingColumn>
-                            <ItemGroup surface="none">
-                                <View style={styles.statusRow}>
-                                    <View style={styles.statusLine}><HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} empty={homeEmpty} /></View>
-                                    {headerActions}
-                                </View>
-                            </ItemGroup>
-                        </HomeHubReadingColumn>
-                        {heroComposer ? phoneLead : null}
+                            composer: what waits in the Inbox is said at the fold, before what finished while you were away.
+                            On a phone this lead stands whole above the floating bar: the hero's foot is measured by it. */}
+                        <View ref={heroFrame.foldLeadRef} onLayout={heroFrame.measure}>
+                            <HomeHubReadingColumn>
+                                <ItemGroup surface="none">
+                                    <View style={styles.statusRow}>
+                                        <View style={styles.statusLine}><HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} empty={homeEmpty} /></View>
+                                        {headerActions}
+                                    </View>
+                                </ItemGroup>
+                            </HomeHubReadingColumn>
+                            {heroComposer ? phoneLead : null}
+                        </View>
                         {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /></HomeHubReadingColumn> : null}
                     </View>
                     </React.Fragment> : (
