@@ -20,6 +20,7 @@ import { runQaBrowserWorker } from '../../../../../apps/stack/scripts/utils/dev_
 import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from '../auth.ts';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
+import { pairRecoveryMachineFixture } from '../recoveryMachinePairing.ts';
 import { buildCredentialsAuthBootstrapStorageSnapshot } from '../uiE2e/buildAuthBootstrapStorageSnapshot.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
 import { installAuthBootstrapStorageSnapshot } from '../uiE2e/readLegacyAuthSecretFromLocalStorage.ts';
@@ -173,7 +174,7 @@ export async function createDatabaseWorkbenchAccountFixture() {
     return { testDir, cliHome, cleanupFailures, recordEnvironmentRetirementFailure, finish };
 }
 
-export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee', prepareDaemonEnv } = {}) {
+export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee', machineSignIn = 'seeded', prepareDaemonEnv } = {}) {
     assert.ok(accountMode === 'e2ee' || accountMode === 'plain');
     const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
     assert.equal(capture.sourceCapture.revision, values['loaded-sha']);
@@ -202,9 +203,6 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         assert.ok(accountId);
         const mode = accountMode === 'plain' ? 'tokenOnly' : 'dataKey';
         const account = { mode, auth };
-        const signed = await seedCliAuthForTestAccount({
-            cliHome, serverUrl: home, expectedHomeServerIdentityId: homeId, mode, auth: terminal,
-        });
         const daemonEnv = await prepareDaemonEnv?.(testDir);
         const env = await sourceDaemonCommandEnv({ cliHomeDir: cliHome, cliLaunchSpec: spec,
             env: applyCliRuntimeLaunchProvenanceEnv({ cliLaunchSpec: spec, env: {
@@ -214,7 +212,6 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                 XDG_DATA_HOME: join(testDir, 'agent-data'), OPENCODE_AUTH_CONTENT: '{}',
             } }),
         });
-        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, requireMachineControlReady: true, env, cliLaunchSpec: spec });
         const invokeCli = (label, args, stdin) => runCliJson({ testDir, cliHomeDir: cliHome, serverUrl: home, webappUrl: app,
             label: label + '-' + randomUUID(), args: [...args, '--json'], cliLaunchSpec: spec, env,
             ...(stdin === undefined ? {} : { stdin }), acceptedExitCodes: [1] });
@@ -225,6 +222,17 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
             }
             return response.data;
         }
+        let signed;
+        if (machineSignIn === 'recovery') {
+            assert.equal(accountMode, 'e2ee');
+            signed = await pairRecoveryMachineFixture({ homeUrl: home, cliHome, accountId,
+                recoverySeed: auth.accountSigningSeed, login: (args, stdin) => cli('recovery sign-in', args, stdin) });
+        } else {
+            signed = await seedCliAuthForTestAccount({
+                cliHome, serverUrl: home, expectedHomeServerIdentityId: homeId, mode, auth: terminal,
+            });
+        }
+        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, requireMachineControlReady: true, env, cliLaunchSpec: spec });
         let storage;
         const browserStep = async (operation, { restoreAccount = false, bootstrapAccount, managedSession } = {}) => {
             const input = managedSession ? new PassThrough() : undefined;
