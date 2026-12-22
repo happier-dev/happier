@@ -3141,6 +3141,50 @@ test('the worker connection query applies the dispatch pool and exclusions befor
   }), '');
 });
 
+test('a focused primary is visible only to ordinary UI and CLI worktree endpoints', async t => {
+  const { exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.commandExecution.targets = ['nl1', 'nl2'];
+  config.targets.forEach((target, index) => {
+    target.sshConfigFile = '/dev/null';
+    target.name = config.commandExecution.targets[index];
+  });
+  config.targets[1].focusedPrimary = true;
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const query = async (resource, request, pin) => (await exactConnections(repoRoot, invocation.env, resource, pin, request)).workers;
+  const { CLI_SOURCE_ONLY_PREPARATION } = await import('../../cli/scripts/vitestPreparation.mjs');
+  const green = 'a'.repeat(40);
+  const ordinary = { focusedWorktree: true, green, tests: [], literalTests: ['case.test.ts'], component: 'apps/cli',
+    cliTestPreparations: { [green]: { scope: CLI_SOURCE_ONLY_PREPARATION } } };
+  for (const resource of ['focused-validation-cli', 'focused-validation-ui']) {
+    assert.deepEqual((await query(resource)).map(w => w.name), ['nl1']);
+    const pool = await query(resource, resource === 'focused-validation-cli' ? ordinary
+      : { ...ordinary, component: 'apps/ui', cliTestPreparations: undefined });
+    assert.deepEqual(pool.map(w => w.name), ['nl1', 'nl2']);
+    assert.match(pool[1].connection.focusedPrimaryRepo, /\/repo\.git$/u);
+    assert.equal(pool[0].connection.focusedPrimary, undefined);
+  }
+  for (const resource of ['focused-validation', 'dependency-install', 'qa-browser', 'runtime-build']) {
+    assert.deepEqual((await query(resource, ordinary)).map(w => w.name), ['nl1']);
+  }
+  const cli = 'focused-validation-cli';
+  assert.deepEqual(await query(cli, { ...ordinary, requiredTools: 'docker' }, ['nl2']), []);
+  assert.deepEqual(await query(cli, { ...ordinary, queueFirst: true }, ['nl2']), []);
+  const seed = { ...ordinary, seedFocusedCheckout: true };
+  assert.deepEqual((await query(cli, seed)).map(w => w.name), ['nl1']);
+  const [pinnedSeed] = await query(cli, { ...seed, queueFirst: true, seedFocusedCheckoutCount: 8 }, ['nl2']);
+  assert.equal(pinnedSeed.name, 'nl2');
+  assert.equal(pinnedSeed.connection.focusedPrimaryRepo, undefined);
+  for (const preparation of [{ requiredTools: 'go', cliTestPreparations: { [green]: { scope: 'host-native' } } },
+    { cliTestPreparations: undefined }]) {
+    assert.deepEqual((await query(cli, { ...ordinary, ...preparation })).map(w => w.name), ['nl1']);
+  }
+  const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=nl2', '--', 'probe-command'], invocation);
+  assert.notEqual(pinned.status, 0);
+  assert.match(pinned.stderr, /focused primary/u);
+});
+
 test('exact inventory follows the repository Stack when another Stack claims the checkout', async t => {
   const { root, stackDir, config, invocation, binDir } = await memoryRoutingFixture(t);
   const checkout = join(root, 'renamed');

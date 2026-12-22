@@ -3646,7 +3646,7 @@ export function parseExecutionWorkerConnections(output, { resourceFloors, endpoi
   const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
   const connections = new Map();
   for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
-    const [name, alias, config, cliHomeDir, remotePath, , diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
+    const [name, alias, config, cliHomeDir, remotePath, role, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
     const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
     if (!name || !alias || !config || !cliHomeDir) continue;
     if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
@@ -3654,6 +3654,7 @@ export function parseExecutionWorkerConnections(output, { resourceFloors, endpoi
     if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
     connections.set(name, { alias, config, cliHomeDir,
       ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
+      ...(endpoints && role === 'focused-primary' ? { focusedPrimary: true } : {}),
       ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
   }
   return connections;

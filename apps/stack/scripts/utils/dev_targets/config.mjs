@@ -203,6 +203,9 @@ function normalizeTarget(raw, index, version) {
   if (raw.watchPrimarySource !== undefined && typeof raw.watchPrimarySource !== 'boolean') {
     throw new Error(`[dev-targets] target ${name}: watchPrimarySource must be a boolean`);
   }
+  if (raw.focusedPrimary !== undefined && typeof raw.focusedPrimary !== 'boolean') {
+    throw new Error(`[dev-targets] target ${name}: focusedPrimary must be a boolean`);
+  }
   const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
   const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
@@ -235,6 +238,7 @@ function normalizeTarget(raw, index, version) {
     cliHomeDir,
     ...(remotePath.length ? { remotePath } : {}),
     ...(raw.watchPrimarySource === true ? { watchPrimarySource: true } : {}),
+    ...(raw.focusedPrimary ? { focusedPrimary: true } : {}),
     ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
     ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
     ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
@@ -446,6 +450,9 @@ export function parseDevTargetsConfig(raw) {
     throw new Error('[dev-targets] targets must be an array');
   }
   const targets = raw.targets.map((target, index) => normalizeTarget(target, index, raw.version));
+  if (targets.filter(target => target.focusedPrimary).length > 1) {
+    throw new Error('[dev-targets] only one target can be the focused primary');
+  }
   const seen = new Set();
   for (const target of targets) {
     if (seen.has(target.name)) {

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { createConnection } from 'node:net';
+import { brokerAddress } from '../proc/admission_socket.mjs';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
@@ -98,7 +100,19 @@ function returnFocusedWorktree(scratch, parent = dirname(scratch)) {
 }
 
 /** Only completed command custody can call this after its process-reference census. */
-export function publishFocusedWorktree(scratch, scope) {
+export function publishFocusedWorktree(scratch, scope, admissionRoot) {
+  const published = publishCompletedWorktree(scratch, scope);
+  if (published && admissionRoot) {
+    // Slot release precedes completed-scope custody. Only a returned checkout
+    // can unblock this wait. Never start a broker just for this notification.
+    const socket = createConnection(brokerAddress(admissionRoot));
+    socket.on('error', () => socket.destroy());
+    socket.end('{"kind":"focused-checkout-returned"}\n');
+  }
+  return published;
+}
+
+function publishCompletedWorktree(scratch, scope) {
   if (!linux || !/^happier-jobs-\d+-\d+\.scope$/u.test(scope ?? '')) return false;
   const scopeFile = focusedSourceScopeFile(scratch);
   if (!isOwnedFile(scopeFile)) return false;

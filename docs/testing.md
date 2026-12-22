@@ -1380,8 +1380,12 @@ window queue and incident audits compare. Sealing and expiry print one
 across segments use `node apps/stack/scripts/utils/dev_targets/execution_provenance.mjs
 --since <ms|ISO time> <stack>/dev-target-command-load-native`. Never load a segment whole.
 Ordinary sparse focused tests write `routed-focused` arrival, grant and terminal
-records to this same audit. For fixed arrival windows, count the original
-arrivals and use controller monotonic elapsed time for grants and outcomes.
+records to this same audit. While a request is attached, the controller writes one
+`offer-refused` row per worker for each distinct result code and capacity reason.
+Join these rows and grants by `executionId` and `target` to see which workers
+received offers. Older controllers omit refusals, so missing rows alone cannot
+prove a worker was skipped. For fixed arrival windows, count the original
+arrivals and use controller monotonic elapsed time for offers, grants and outcomes.
 Compatible Linux workers also report `test-start` when the exact Vitest reporter
 initializes, before test collection. The row carries controller elapsed time to
 receipt and worker elapsed time from checkout start to reporter initialization.
@@ -2280,7 +2284,7 @@ For a temporary Linux worker hold, atomically write the minimum free bytes as a 
 
 AUTO excludes a Linux worker while its latest probe reports more runnable tasks than available cores. An explicit target keeps the broker's existing queue behavior. Unclassified placements record an allowlisted executable family in execution provenance to help improve command classification.
 
-A target can constrain routed commands by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field to allow all classes or use an empty array to disallow all classes. The selector applies the list before probing a host in both AUTO and explicit target placement. Exact-tree worker discovery uses the same resource-class filter. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
+A target can constrain routed commands by listing `autoResourceClasses` in its existing `dev-targets.json` target descriptor, for example `["validation", "focused-validation"]`. Omit the field to allow all classes or use an empty array to disallow all classes. AUTO applies the list before probing a host. An explicit native target bypasses that list but still respects a focused primary reservation. Exact-tree worker discovery uses the same resource-class filter. Rolling workers request the `compilation` pool, then admit CLI comparisons as `compilation-cli`. Commit-gate package workers request `gate-package-typecheck`.
 
 The classifier recognizes the private UI Vitest overlay launchers, the joint Postgres and Billing worker contract invocation, and the Analytics fixture's exact-container-ID retirement command. Each keeps its original shell argv and enters the corresponding existing worker resource class.
 
@@ -2874,7 +2878,30 @@ once using a compatible published install. Completed scope cleanup reports how
 many distinct checkouts it returned to the shared UI and CLI pool. Later jobs
 prepare their own UI assets or other test prerequisites under normal admission.
 
-New scoped exact requests use the v16 controller on the coordinating checkout.
+In 0.3 development, use `hstack dev-targets placement set focused-primary TARGET`
+to reserve one POSIX worker in the AUTO command pool for ordinary sparse
+UI and source-only CLI focused tests. CLI tests requiring native or Server
+preparation use the other workers immediately. The reservation also permits a pinned CLI checkout
+seed, including a queue-first batch. Other offers on the primary need a
+published revision install matching
+the worker architecture and Node ABI. A missing install returns
+`HSTACK_REVISION_INSTALL_UNAVAILABLE` before checkout. At READY the broker
+claims a returned checkout. If all are in use, the worker reports
+`HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE` and the existing capacity watch wakes
+when completed command custody returns a checkout. Explicit native
+commands, other resource classes, exact requests and
+queue-first work use other eligible hosts. A pin cannot override the reservation.
+Before activating this reservation, load the matching admission client
+and broker on that worker and let older requests pinned only to that worker drain.
+Use `hstack dev-targets placement clear focused-primary` to remove it.
+
+When the eligible pool includes the primary, the controller offers it the first
+60 seconds from the original arrival. A refusal keeps the same request pending.
+After that interval other compatible workers may also grant it. Refreshing
+placement or reconnecting preserves the arrival. If the primary is outside
+the eligible pool, the remaining workers can offer immediately.
+
+New scoped exact requests use the v17 controller on the coordinating checkout.
 It uses the worker broker's offer order when the worker publishes one. For an
 ordinary CLI request eligible for source-only preparation with a published
 installation, the controller can offer work to a worker with more room while

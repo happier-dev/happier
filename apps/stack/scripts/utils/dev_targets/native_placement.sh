@@ -5,7 +5,15 @@ execution_target_is_automatic() {
 }
 
 execution_target_accepts_resource_class() {
+  eval 'candidate_role_name=${target_'"$1"'_name-}'
+  if [ -n "${focused_primary_name-}" ] && [ "$candidate_role_name" = "$focused_primary_name" ]; then
+    case "${3-}:${HSTACK_EXEC_FOCUSED_WORKTREE-}:$2" in
+      3:1:focused-validation-ui|3:1:focused-validation-cli) ;;
+      *) return 1 ;;
+    esac
+  fi
   [ "${command_mode-}" = auto ] || return 0
+  if [ -n "${3-}" ] && [ -z "$2" ]; then return 0; fi
   eval 'allowed_classes=${target_'"$1"'_auto_resource_classes-*}'
   [ "$allowed_classes" != '*' ] || return 0
   case " $allowed_classes " in
@@ -37,9 +45,8 @@ print_execution_worker_connections() (
   [ "${command_mode-}" != local ] || return 0
   worker_number=1
   while [ "$worker_number" -le "${target_count-0}" ]; do
-    if execution_target_is_automatic "$worker_number" && {
-      [ -z "${1-}" ] || execution_target_accepts_resource_class "$worker_number" "$1"
-    }; then
+    if execution_target_is_automatic "$worker_number" &&
+      execution_target_accepts_resource_class "$worker_number" "${1-}" "${2-0}"; then
       worker_name=$(value_for_target name "$worker_number")
       if ! execution_target_is_excluded "$worker_name"; then
         printf '%s\0%s\0%s\0%s\0%s\0' "$worker_name" "$(value_for_target ssh "$worker_number")" \
@@ -53,7 +60,10 @@ print_execution_worker_connections() (
             disk_floor=$(value_for_target host_disk_floor_bytes "$worker_number")
             printf '0\0%s\0' "${disk_floor:-0}" ;;
           3)
-            printf '\0%s\0%s\0' "$(value_for_target host_disk_floor_bytes "$worker_number")" \
+            # The retired memory field keeps the eight-field endpoint layout.
+            role=
+            if [ "$worker_name" = "${focused_primary_name-}" ]; then role=focused-primary; fi
+            printf '%s\0%s\0%s\0' "$role" "$(value_for_target host_disk_floor_bytes "$worker_number")" \
               "$(value_for_target executor_repo_dir "$worker_number")" ;;
         esac
       fi

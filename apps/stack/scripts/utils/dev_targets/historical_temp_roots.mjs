@@ -1,3 +1,4 @@
+import { HOST_ADMISSION_ROOT } from '../proc/admission_socket.mjs';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -445,7 +446,7 @@ export function reapCompletedCommandTempRoot(directory, { completedScope } = {})
     removeCandidate(candidate) {
       let retainedCheckout;
       try {
-        retainedCheckout = publishFocusedWorktree(candidate, completedScope);
+        retainedCheckout = publishFocusedWorktree(candidate, completedScope, process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT || HOST_ADMISSION_ROOT);
       } catch (error) {
         console.error(`[preferred-execution] focused checkout publication unavailable (${error.code ?? error.name})`);
       }

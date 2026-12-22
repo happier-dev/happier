@@ -5,7 +5,7 @@ import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { admissionArrival } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
-import { FOCUSED_TEST_ADMISSION_CLASSES, focusedCheckoutSeedDiskBytes } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { FOCUSED_TEST_ADMISSION_CLASSES, focusedCheckoutSeedDiskBytes, supportsFocusedTestTools } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { selectsDefaultCompilerTest, sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_PREPARATION, CLI_SOURCE_ONLY_TESTS_ENV, isCliSourceOnlyTestPath } from '../../../apps/cli/scripts/vitestPreparation.mjs';
 import { authoredTestPreparation, nativeTestRequiredToolsDeclaration } from '../../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
@@ -410,7 +410,7 @@ export function prepareExactTreeInput(cwd, argv) {
   const requiredTools = [...tools].join(',') || undefined;
   // Only an explicit unit selection in a single package earns the small-run
   // offer order. The worker's resource reservation still covers the full prep.
-  const focusedTestTrees = focusedFiles && (!requiredTools || (component === 'apps/cli' && requiredTools === 'go'))
+  const focusedTestTrees = focusedFiles && supportsFocusedTestTools(component, requiredTools)
     && FOCUSED_TEST_ADMISSION_CLASSES.includes(placement.resourceClass)
     ? regularTestTrees.filter(tree => component !== 'apps/cli' || cliTestPreparations[tree]?.scope === 'host-native' || sourceOnly) : [];
   // Carry the matching setup in the command so older grant-time launchers also

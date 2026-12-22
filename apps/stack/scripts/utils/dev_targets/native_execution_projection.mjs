@@ -61,6 +61,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
   for (const { target } of services) {
     const commandTarget = targets.get(target.name);
     targets.set(target.name, { ...target,
+      focusedPrimary: commandTarget?.focusedPrimary,
       autoResourceClasses: commandTarget ? commandTarget.autoResourceClasses : target.autoResourceClasses,
       hostDiskFloorBytes: commandTarget?.hostDiskFloorBytes ?? target.hostDiskFloorBytes,
       // Linked worktrees share a Git-based Stack identity and can inherit the
@@ -89,6 +90,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
     assignment('projection_mutagen_data_dir', syncRuntime.dataDir),
     assignment('projection_mutagen_ssh_path', syncRuntime.opensshDir),
     assignment('command_mode', policy.mode),
+    assignment('focused_primary_name', targets.find(target => target.focusedPrimary)?.name),
     assignment('include_local', policy.includeLocal === true ? '1' : '0'),
     assignment('fallback_mode', policy.fallback ?? 'local'),
     assignment('load_ttl_seconds', Math.max(1, Math.ceil((policy.loadProbeTtlMs ?? DEFAULT_LOAD_PROBE_TTL_MS) / 1000))),

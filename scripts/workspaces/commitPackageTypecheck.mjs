@@ -41,7 +41,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass, coherenceAdmissionProjects } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass, coherenceAdmissionProjects, supportsFocusedTestTools } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { claimFocusedWorktree } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
 import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPreparation.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
@@ -2760,18 +2760,35 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
   return result;
 }
 
-export async function exactConnections(primary, env, resourceClass, configured) {
-  const placement = await typecheckWorkerConnections(primary, env, resourceClass, true, EXACT_TESTS_LANE, true);
+function isSourceOnlyCliRequest(request) {
+  return request.focusedWorktree && !request.red && !request.baselineProbe && !request.requiredTools
+    && request.cliTestPreparations?.[request.green]?.scope === CLI_SOURCE_ONLY_PREPARATION;
+}
+
+export async function exactConnections(primary, env, resourceClass, configured, request) {
+  // Only the ordinary worktree route and its explicitly pinned checkout seed
+  // can use the dedicated target. Exact pairs can share the same resource class.
+  const focused = request?.focusedWorktree === true && !request.red && request.literalTests?.length
+    && (request.seedFocusedCheckout ? configured?.length === 1 : !request.queueFirst)
+    && (resourceClass === 'focused-validation-cli' ? isSourceOnlyCliRequest(request)
+      : supportsFocusedTestTools(request.component, request.requiredTools));
+  const placement = await typecheckWorkerConnections(primary,
+    { ...env, HSTACK_EXEC_FOCUSED_WORKTREE: focused ? '1' : '0' }, resourceClass, true, EXACT_TESTS_LANE, true);
   const eligible = [...placement.connections.keys()].filter(name => LINUX_EXACT_GIT_WORKERS.includes(name));
   const workers = eligible.filter(name => !configured || configured.includes(name))
-    .map(name => ({ name, connection: placement.connections.get(name) }));
+    .map(name => {
+      const connection = placement.connections.get(name);
+      // Seeding is the explicitly pinned operation that prepares this worker.
+      return { name, connection: connection.focusedPrimary && !request?.seedFocusedCheckout
+        ? { ...connection, focusedPrimaryRepo: gitWorkerRepository(basename(commitPackageTypecheckStateDir(primary, env))) }
+        : connection };
+    });
   return { ...placement, eligible, workers };
 }
 
 export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt,
   signal, env = process.env }) {
-  const sourceOnly = request.focusedWorktree && !request.red && !request.baselineProbe && !request.requiredTools
-    && request.cliTestPreparations?.[request.green]?.scope === CLI_SOURCE_ONLY_PREPARATION;
+  const sourceOnly = isSourceOnlyCliRequest(request);
   if (request.seedFocusedCheckout) {
     if (!sourceOnly) return { code: 'exact-tree-test-not-run' };
     // A seed must never be downgraded to ordinary reuse by an older runner.
@@ -2815,7 +2832,7 @@ export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(i
   const { exactPlacementVersion } = await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
   const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
   const placement = { path, version: exactPlacementVersion(path), automatic: !configured };
-  const { workers, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured);
+  const { workers, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured, request);
   if (!workers.length) {
     console.error(describeEmptyGitWorkerPool(resourceClass, configured, eligible));
     return { code: 'worker-unavailable' };

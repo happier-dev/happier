@@ -382,6 +382,8 @@ async function main() {
         '  hstack dev-targets placement apply expo TARGET/STACK --rev=SHA [--stack=NAME]',
         '  hstack dev-targets placement retire expo [--stack=NAME]',
         '  hstack dev-targets move-server TARGET [--stack=NAME]',
+        '  hstack dev-targets placement set focused-primary TARGET [--stack=NAME]',
+        '  hstack dev-targets placement clear focused-primary [--stack=NAME]',
         '  hstack dev-targets placement set server|expo local|TARGET [--stack=NAME]',
         '  hstack dev-targets placement set build local|prefer-target [--stack=NAME]',
         '  hstack dev-targets placement set qa local|TARGET|ordered|auto [--targets=NAME,...] [--fallback=local] [--stack=NAME]',
@@ -923,6 +925,21 @@ async function main() {
       });
       return;
     }
+    if (positionals[2] === 'focused-primary' && (action === 'set' || action === 'clear')) {
+      const name = action === 'set' ? String(positionals[3] ?? '').trim().toLowerCase() : undefined;
+      if (action === 'set' && (!name || !loaded.config.targets.some(target => target.name === name
+        && target.platform === 'posix' && loaded.config.commandExecution?.mode === 'auto'
+        && loaded.config.commandExecution.targets.includes(name)))) {
+        throw new Error('[dev-targets] focused primary must be a POSIX target in the AUTO command pool');
+      }
+      const targets = loaded.config.targets.map(({ focusedPrimary, ...target }) =>
+        target.name === name ? { ...target, focusedPrimary: true } : target);
+      const config = parseDevTargetsConfig({ ...loaded.config, targets });
+      await writeConfig(path, config);
+      printResult({ json, data: { path, stackName, config },
+        text: `[dev-targets] focused primary ${name ?? 'cleared'} for stack ${stackName}` });
+      return;
+    }
     if (action === 'set') {
       const options = {
         targets: parseTargetNames(kv.get('--targets')),
@@ -1123,6 +1140,7 @@ async function main() {
       : previousTarget?.hostDiskFloorBytes;
     const autoResourceClasses = explicitClasses ?? previousTarget?.autoResourceClasses;
     if (hostDiskFloorBytes !== undefined) candidate = { ...candidate, hostDiskFloorBytes };
+    if (previousTarget?.focusedPrimary) candidate = { ...candidate, focusedPrimary: true };
     if (autoResourceClasses !== undefined) candidate = { ...candidate, autoResourceClasses };
     const config = withTargets(loaded.config, [...remaining, candidate]);
     await writeConfig(path, config);

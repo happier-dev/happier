@@ -624,13 +624,19 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       const { basisInstallDiskDemand, estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
       // Keep the ABI-selected identity through READY. Only the broker observes
       // whether this installation is still published alongside the checkout.
-      revisionInstall = exactAdmission?.focusedSourceRepo
+      revisionInstall = exactAdmission?.requiredFocusedSourceRepo || exactAdmission?.focusedSourceRepo
         ? basisInstallDiskDemand(exactAdmission.revisionInstall, env)
         : await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
+      if (exactAdmission?.requiredFocusedSourceRepo && revisionInstall) revisionInstall.requirePublished = true;
       paired = exactAdmission?.pairedJudgmentTreeId !== undefined && revisionInstall === undefined;
+    }
+    if (exactAdmission?.requiredFocusedSourceRepo && !revisionInstall) {
+      throw new AdmissionRefusal('HSTACK_REVISION_INSTALL_UNAVAILABLE', undefined, { preGrant: true });
     }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(revisionInstall ? { revisionInstall } : {}),
+      ...(exactAdmission?.requiredFocusedSourceRepo
+        ? { requiredFocusedSourceRepo: expandHome(`~/${exactAdmission.requiredFocusedSourceRepo}`, env) } : {}),
       ...(exactAdmission?.focusedSourceRepo ? { focusedSourceRepo: expandHome(`~/${exactAdmission.focusedSourceRepo}`, env) } : {}),
       ...(focusedWorktree === true ? { focusedWorktree: true } : {}),
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
@@ -831,6 +837,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             });
             readySent = true;
             control.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true }) + '\n');
+          }
+          // A retained broker can grant compute without recognizing the required checkout.
+          if (response.kind === 'admitted' && request.requiredFocusedSourceRepo && response.focusedSourceClaimed !== true) {
+            throw new AdmissionRefusal('HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE', undefined, { preGrant: true });
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
             if (requiredAdditionalBytes > 0 && (className !== 'dependency-install' || response.coveredInstallBytes !== requiredAdditionalBytes)) {
@@ -1287,7 +1297,8 @@ function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
     exactPreparationScope, focusedWorktree, judgment, repoDir: process.cwd(), cacheBaseDir: process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR,
     // The carrier and its attempts use sibling command scratch on this device.
     diskScratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
-    revisionInstall: basisInstallDiskDemand(facts.revisionInstall, process.env),
+    revisionInstall: { ...basisInstallDiskDemand(facts.revisionInstall, process.env),
+      ...(facts.requiredFocusedSourceRepo && { requirePublished: true }) },
     minimumFreeBytes: frame.hostDiskFloorBytes ?? admissionDiskFloor(process.env) };
 }
 
@@ -1302,8 +1313,8 @@ function readExactAdmission(facts, { className, requiredTools, failureId, capaci
     || (focusedWorktree !== undefined && focusedWorktree !== true)
     || (seedFocusedCheckoutCount !== undefined && (!focusedCheckoutSeedDiskBytes(seedFocusedCheckoutCount)
       || focusedWorktree !== true || focusedSourceRepo !== undefined || pairedJudgmentTreeId !== undefined))
-    || (focusedSourceRepo !== undefined && (typeof focusedSourceRepo !== 'string' || !focusedSourceRepo
-      || isAbsolute(focusedSourceRepo) || focusedSourceRepo.split('/').includes('..')))
+    || [focusedSourceRepo, facts.requiredFocusedSourceRepo].some(repo => repo !== undefined
+      && (typeof repo !== 'string' || !repo || isAbsolute(repo) || repo.split('/').includes('..')))
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
@@ -1314,6 +1325,7 @@ function readExactAdmission(facts, { className, requiredTools, failureId, capaci
   }
   return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
     ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
+    ...(facts.requiredFocusedSourceRepo ? { requiredFocusedSourceRepo: facts.requiredFocusedSourceRepo } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
     ...(focusedWorktree === true ? { focusedWorktree } : {}),
     ...(seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount } : {}),

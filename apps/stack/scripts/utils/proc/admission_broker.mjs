@@ -1203,6 +1203,7 @@ export function createAdmissionBroker({ root,
     if (!refusal) return undefined;
     const { capacityOfferId } = item;
     const offerKey = capacityOfferId && capacityOfferKey(capacityOfferId);
+    if (refusal.check === 'checkout') return { capacityReason: 'checkout', key: offerKey ?? 'checkout', capacityOfferId };
     if (refusal.check === 'disk') {
       const disk = diskSlotRequest(item);
       const diskKey = JSON.stringify(disk);
@@ -1521,9 +1522,9 @@ export function createAdmissionBroker({ root,
     item.socket.end();
   }
   function waitOrRefuseDisk(item, disk) {
-    if (disk.capacityExceeded) {
+    if (disk.refusal || disk.capacityExceeded) {
       item.waitReason = undefined;
-      refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+      refuse(item, disk.refusal ?? 'HSTACK_DISK_UNAVAILABLE', disk.reason);
       return;
     }
     item.waitReason = { check: 'disk', ...disk.reservedCapacity, ...disk.ioWait, ...(disk.idleShortfall ? { idleShortfall: true } : {}) };
@@ -1868,6 +1869,7 @@ export function createAdmissionBroker({ root,
       }
       if (credited) disk = await diskOffer(item, reservations);
     }
+    if (disk.refusal) return disk;
     if (writerWait) {
       if (!disk.publishedRevisionInstall) return writerWait;
       disk.writerWait = writerWait;
@@ -2711,6 +2713,13 @@ export function createAdmissionBroker({ root,
     lines.on('line', line => enqueue(async () => {
       let request;
       try { request = JSON.parse(line); } catch { socket.destroy(); return; }
+      if (request.kind === 'focused-checkout-returned') {
+        for (const watch of capacityWatches.values()) {
+          if ([...watch.bounds.values()].some(bound => bound.capacityReason === 'checkout')) capacityEdge(watch, 'checkout');
+        }
+        socket.end();
+        return;
+      }
       if (request.kind === 'slot-disk-phase') {
         const slot = slots.get(request.address);
         try {
@@ -2931,12 +2940,16 @@ export function createAdmissionBroker({ root,
         }
         try {
           await connectSlot(item.slot);
+          const claimRepo = item.requiredFocusedSourceRepo ?? (disk.writerWait && item.focusedSourceRepo);
+          if (claimRepo && !claimFocusedWorktree(item.diskScratch, claimRepo)) {
+            if (item.requiredFocusedSourceRepo) {
+              item.waitReason = { check: 'checkout' };
+              refuse(item, 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE');
+            } else waitOrRefuseDisk(item, disk.writerWait);
+            await releaseDecision();
+            return;
+          }
           if (disk.writerWait) {
-            if (!claimFocusedWorktree(item.diskScratch, item.focusedSourceRepo)) {
-              waitOrRefuseDisk(item, disk.writerWait);
-              await releaseDecision();
-              return;
-            }
             yieldDiskWriter(item.slot);
             watchDiskCapacityChanged = true;
           }
@@ -2961,7 +2974,7 @@ export function createAdmissionBroker({ root,
           if (previousClass !== nextServiceClass()) publishAdmissionStatus();
           const grantWatch = capacityWatches.get(item.capacityWatchId);
           send(socket, { kind: 'admitted', slotId: item.slot.slotId, admittedAt: item.slot.admittedAt,
-            ...(disk.writerWait ? { focusedSourceClaimed: true } : {}),
+            ...(claimRepo ? { focusedSourceClaimed: true } : {}),
             nextServiceClass: nextServiceClass(),
             ...(grantWatch ? { capacityWatchId: grantWatch.id, capacityWatchSequence: grantWatch.sequence } : {}),
             ...(item.compilerMemoryMeasurement ? { hostEmergencyKiB: hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB) } : {}),

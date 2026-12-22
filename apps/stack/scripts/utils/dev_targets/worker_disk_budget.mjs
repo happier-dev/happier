@@ -224,6 +224,9 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     publishedRevisionInstall = await hasPublishedBasisInstall(revisionInstall);
     if (publishedRevisionInstall) revisionInstall = undefined;
   }
+  if (revisionInstall?.requirePublished) {
+    return { admitted: false, refusal: 'HSTACK_REVISION_INSTALL_UNAVAILABLE', filesystems: [] };
+  }
   if (revisionInstall) {
     const { requiredAdditionalBytes: installBytes } = revisionInstall;
     if (!Number.isSafeInteger(installBytes) || installBytes <= 0 || !diskScratch) throw new Error('invalid revision install demand');
@@ -266,6 +269,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
 export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem, maintenance = false }) {
   const options = { repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, diskScratch, revisionInstall, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
+  if (initial.refusal) return initial;
   const reclamation = [];
   let current = initial;
   // Maintenance enforces age retention even on roomy workers. Admission only

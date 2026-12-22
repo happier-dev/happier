@@ -243,6 +243,10 @@ const UNKNOWN_ADMISSION_CPU_CORES = COLD_ADMISSION_CPU_CORES['package-dist'];
 export const FOCUSED_TEST_ADMISSION_CLASSES = Object.freeze(Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES)
   .filter(className => HEAVYWEIGHT_COMMAND_RESOURCES[className].focusedTest));
 
+export function supportsFocusedTestTools(component, requiredTools) {
+  return !requiredTools || (component === 'apps/cli' && requiredTools === 'go');
+}
+
 // A host broker outlives catalog edits, so the client resolves the disk shape
 // from its current catalog and sends that on the wire; the broker's own
 // catalog then only has to know the stable disk shapes.

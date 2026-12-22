@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
-// New requests use the resident that ranks claimable CLI source offers.
+// New requests use the resident that honors focused-primary placement.
 // Older residents drain their existing requests on their own sockets.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v16' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v17' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -63,6 +63,7 @@ function writeOutput(output, data, { resolve, reject }) {
 
 async function createExactPendingQueue(onIdle) {
   const { isAdmissionOverdue, requiresAdmissionDiskWrite } = await import('./command_resources.mjs');
+  const { recordFocusedExactEvent } = await import('../../../../../scripts/testing/lib/exactTreeTelemetry.mjs');
   const calls = new Map();
   const workers = new Map();
   const placementWatches = new Map();
@@ -127,6 +128,7 @@ async function createExactPendingQueue(onIdle) {
   function detach(call) {
     if (call.closed) return;
     call.closed = true;
+    clearTimeout(call.fallback);
     calls.delete(call.id);
     if (!calls.size) {
       for (const watcher of placementWatches.values()) watcher.close();
@@ -328,7 +330,9 @@ async function createExactPendingQueue(onIdle) {
           attempt.capacityHead = call.capacityHead ??= { worker, session, watchId, id: `${call.id}:${call.phase}` };
         }
         offered = true;
-        result = await session.attempt({ attemptId: attempt.id, capacityOfferId: attempt.id, admission: call.admission,
+        result = await session.attempt({ attemptId: attempt.id, capacityOfferId: attempt.id,
+          admission: worker.endpoint.name === call.primary
+            ? { ...call.admission, requiredFocusedSourceRepo: call.primaryRepo } : call.admission,
           pairGrant: call.admission.pairedTreeId !== undefined,
           arrivedAt: call.arrivedAt, queueFirst: call.queueFirst, signal: attempt.stop.signal,
           capacityHeadId: attempt.capacityHead?.id, floors: call.workers.get(worker),
@@ -336,6 +340,7 @@ async function createExactPendingQueue(onIdle) {
             dropParkedOffers(call);
             if (attempt.capacityHead === call.capacityHead) call.capacityHead = undefined;
             else dropCapacityHead(call);
+            clearTimeout(call.fallback);
             attempt.granted = true;
             attempt.capacityEvents = undefined;
             publish({ state: 'granted', worker: worker.endpoint.name, facts, ioPreferredOver: attempt.ioPreferredOver, ioDecision: attempt.ioDecision });
@@ -352,6 +357,18 @@ async function createExactPendingQueue(onIdle) {
         // The same-watch acquire replaces the previous head before its definitive refusal.
         else if (result.preGrant && result.code !== 'HSTACK_CAPACITY_WATCH_STALE' && !result.capacityHeadHeld) {
           call.capacityHead = undefined;
+        }
+      }
+      if (offered && !attempt.granted && call.focusedAudit && (result.preGrant || result.ineligible)) {
+        // Edges may alternate between the same causes. Serialize only the audit
+        // writes, never worker selection, caller settlement or the parked client.
+        const causes = call.workers.get(worker).refusals ??= new Set();
+        const { code, capacityReason } = result;
+        const cause = JSON.stringify([code, capacityReason]);
+        if (!causes.has(cause)) {
+          causes.add(cause);
+          call.offerAudit = recordFocusedExactEvent({ ...call.focusedAudit, id: call.id, arrivedAt: call.arrivedAt },
+            'offer-refused', { target: worker.endpoint.name, result: code, capacityReason }, call.offerAudit);
         }
       }
       if (call.closed) return;
@@ -414,7 +431,8 @@ async function createExactPendingQueue(onIdle) {
     let next;
     let nextPriority = -1;
     for (const call of worker.calls) {
-      if (call.attempt || call.declines.has(worker)) continue;
+      if (call.attempt || call.declines.has(worker)
+        || (call.fallback && worker.endpoint.name !== call.primary)) continue;
       // Only one candidate can be presented at a time. Follow the broker's
       // advertised turn among new offers, leaving it to decide capacity.
       const priority = call.queueFirst ? 5 : call.capacityHead?.worker === worker ? 4
@@ -524,6 +542,18 @@ async function createExactPendingQueue(onIdle) {
           finish(call, { state: 'placement-changed' });
         }
         return call;
+      }
+      // The original arrival survives refresh and reconnect. A parked refusal
+      // need not produce another broker edge when the fallback pool opens.
+      const primary = request.workers.find(worker => worker.connection.focusedPrimaryRepo);
+      const remaining = call.arrivedAt + 60_000 - Date.now();
+      call.primary = primary?.name;
+      call.primaryRepo = primary?.connection.focusedPrimaryRepo;
+      if (primary && request.workers.length > 1 && remaining > 0) {
+        call.fallback = setTimeout(() => {
+          call.fallback = undefined;
+          for (const worker of call.workers.keys()) wake(worker);
+        }, remaining);
       }
       for (const { name, connection } of request.workers) {
         const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;

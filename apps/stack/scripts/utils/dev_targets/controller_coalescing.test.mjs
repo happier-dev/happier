@@ -138,7 +138,7 @@ test('exact request status finds a draining resident after the new resident repo
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
   const residents = [
-    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
       id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
     { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
   ];
@@ -913,6 +913,8 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
 const sourceOffer = { focusedWorktree: true, component: 'apps/cli', focusedSourceRepo: 'store/repo.git',
   revisionInstall: { nodeAbi: '147', x64: 'a'.repeat(64) } };
 for (const [scenario, title, className, expectedWorker, admission] of [
+  ['primary', 'ordinary UI waits for its focused primary before looking at a free writer', 'focused-validation-ui', 'primary', { focusedWorktree: true }],
+  ['fallback', 'ordinary CLI opens the compatible pool at one minute of original age after a missing publication', 'focused-validation-cli', 'peer', { focusedWorktree: true }],
   ['inactive', 'a worker can still grant while the nominee is waiting for its capacity edge', 'focused-validation'],
   ['reacquire', 'a ready nominee reacquires before a competing disk wake can repeat the offer', 'focused-validation'],
   ['placement', 'a compiler without a checkout write prefers available memory even when the writer is busy', 'compilation-cli', 'primary'],
@@ -925,6 +927,7 @@ for (const [scenario, title, className, expectedWorker, admission] of [
   ['placement', 'a source-only CLI checkout can try a roomier worker with a busy writer', 'focused-validation-cli', 'primary', sourceOffer],
   ['placement', 'a declared validation class keeps writer precedence for CLI source tests', 'validation', 'peer', sourceOffer],
   ['cold', 'a source-only CLI checkout falls through to the free writer when reuse is unavailable', 'focused-validation-cli', 'peer', sourceOffer],
+  ['offer-audit', 'focused offers audit each worker and cause once without delaying settlement or the next grant', 'focused-validation-cli'],
   ['terminal', 'a terminal watch settles its interrupted offer while a granted sibling keeps the carrier open'],
   ['successor', 'cancelling an exact phase after broker succession drops its adopted turn and leaves a granted sibling running'],
   ['reopen', 'a later exact arrival reopens a retired worker while an older phase waits on a peer'],
@@ -1010,6 +1013,93 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     assert.deepEqual(await scope.next(), { kind: 'payload', attemptId, launch: 'exit 0' });
   }
 
+  if (scenario === 'offer-audit') {
+    const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+    const path = fixture.path('dev-targets.json');
+    await writeFile(path, '{}');
+    // Hold the real audit file's first append at the filesystem boundary. Report
+    // completed appends separately so observing the audit never requires a sleep.
+    const log = fixture.path('dev-target-command-load-native/provenance.jsonl');
+    const hook = fixture.path('slow-audit.mjs');
+    await writeFile(hook, `
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { createConnection } from 'node:net';
+import { once } from 'node:events';
+const append = fs.appendFile;
+let gate;
+fs.appendFile = async (path, ...args) => {
+  if (path !== ${JSON.stringify(log)}) return append(path, ...args);
+  if (!gate) {
+    gate = createConnection(${JSON.stringify(carrierPath)});
+    gate.write('{"name":"audit"}\\n');
+    await once(gate, 'data');
+  }
+  await append(path, ...args);
+  gate.write(JSON.stringify({ target: JSON.parse(args[0]).target }) + '\\n');
+};
+syncBuiltinESMExports();
+`);
+    const options = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = [options, '--import=' + pathToFileURL(hook).href].filter(Boolean).join(' ');
+    t.after(() => { if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options; });
+    const arrivedAt = Date.now() - 3000;
+    const id = randomUUID();
+    const result = runExactSubmission({ id, arrivedAt, submittedAt: Date.now(),
+      submittedTick: Number(process.hrtime.bigint() / 1_000_000n), route: 'routed-focused', auditStackDir: fixture.root,
+      request: { resourceClass: className, focusedWorktree: true },
+      phaseRequests: { GREEN: { className, focusedWorktree: true } },
+      selection: { repo: fixture.root, workers: [primary, peer], placement: { path, version: exactPlacementVersion(path) } },
+    }, { signal: t.signal });
+    const [one, two] = await Promise.all([nextCarrier(), nextCarrier()]);
+    baseline(one, 'first');
+    const initial = await offer(one, arrivedAt, 'first');
+    park(one, initial);
+    const audit = await nextCarrier();
+    assert.equal(audit.name, 'audit');
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 1, capacityReason: 'memory' });
+    const retry = await offer(one, arrivedAt, 'first');
+    park(one, retry);
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 2, capacityReason: 'memory' });
+    const disk = await offer(one, arrivedAt, 'first');
+    one.send({ kind: 'settled', attemptId: disk, status: 75, code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true,
+      capacityWatchArmed: true, capacityWatchSequence: 2, capacityReason: 'disk' });
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 3, capacityReason: 'disk' });
+    park(one, await offer(one, arrivedAt, 'first'));
+    one.send({ kind: 'edge', capacityWatchId: 'first', capacityWatchSequence: 4, capacityReason: 'memory' });
+    const last = await offer(one, arrivedAt, 'first');
+    one.send({ kind: 'settled', attemptId: last, status: 75, code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true });
+    baseline(two, 'second');
+    const other = await offer(two, arrivedAt, 'second');
+    const sibling = submit('sibling', arrivedAt + 1, [primary, peer]);
+    park(one, await offer(one, arrivedAt + 1, 'first'));
+    two.send({ kind: 'settled', attemptId: other, status: 75, code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true });
+    t.diagnostic('Audit append blocked, sibling queued, final refusal sent.');
+    assert.equal((await result).code, 'HSTACK_DISK_UNAVAILABLE');
+    assert.equal((await two.next()).kind, 'drop-capacity-head');
+    const next = await offer(two, arrivedAt + 1, 'second');
+    grant(two, next);
+    await transfer(two, next);
+    two.send({ kind: 'settled', attemptId: next, status: 0 });
+    assert.equal((await sibling).status, 0);
+    audit.send({ release: true });
+    // The final worker's distinct result marks the end of the ordered audit writes.
+    while ((await audit.next()).target !== two.name) {}
+    const rows = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.map(row => [row.target, row.result, row.capacityReason]), [
+      [one.name, 'HSTACK_MEMORY_BUSY', 'memory'],
+      [one.name, 'HSTACK_DISK_UNAVAILABLE', 'disk'],
+      [one.name, 'HSTACK_DISK_UNAVAILABLE', undefined], [two.name, 'HSTACK_DISK_UNAVAILABLE', undefined],
+    ]);
+    for (const row of rows) {
+      assert.equal(row.executionId, id);
+      assert.equal(row.arrivedAt, arrivedAt);
+      assert.equal(row.phase, 'offer-refused');
+      assert.equal(row.className, className);
+      assert.ok(row.elapsedMs >= 3000);
+    }
+    return;
+  }
   const missing = status('older');
   const cancelOlder = new AbortController();
   const pool = scenario === 'reacquire' ? [primary, peer, endpoint('third')] : [primary, peer];
@@ -1069,7 +1159,7 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     assert.deepEqual(transfers, ['primary', 'peer', 'older']);
     return;
   }
-  if (scenario === 'placement' || scenario === 'cold') {
+  if (['placement', 'cold', 'primary', 'fallback'].includes(scenario)) {
     // Only the peer can write a checkout. It can fit the measured UI case
     // below the cold default, but the other payloads need primary's memory.
     for (const [scope, writerBusy] of [[first, true], [alternate, false]]) {
@@ -1085,20 +1175,37 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     await transfer(alternate, peerAttempt);
     alternate.send({ kind: 'settled', attemptId: peerAttempt, status: 0 });
     assert.deepEqual(await barrier, { worker: 'peer', status: 0 });
-    const now = Date.now();
-    const fresh = submit('fresh', now, [primary, peer]);
+    const now = Date.now() - (scenario === 'fallback' ? 58_000 : 0);
+    if (scenario === 'primary' || scenario === 'fallback') primary.connection.focusedPrimaryRepo = 'store/repo.git';
+    const fresh = submit('fresh', now, ['primary', 'fallback'].includes(scenario) ? [peer, primary] : [primary, peer]);
     const nextOffer = async scope => ({ scope, frame: await scope.next() });
     const peerOffer = nextOffer(alternate);
     let { scope, frame } = await Promise.race([nextOffer(first), peerOffer]);
-    if (scenario === 'cold') {
+    if (scenario === 'primary') {
       assert.equal(scope.name, 'primary');
-      scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+      scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75,
+        code: 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE', preGrant: true, capacityWatchArmed: true,
+        capacityReason: 'checkout', capacityWatchSequence: 0 });
+      scope.send({ kind: 'edge', capacityWatchId: scope.name, capacityWatchSequence: 1, capacityReason: 'checkout' });
+      ({ scope, frame } = await Promise.race([nextOffer(first), peerOffer]));
+      assert.equal(frame.arrivedAt, now);
+      assert.deepEqual(transfers, ['peer-only']);
+    }
+    if (scenario === 'cold' || scenario === 'fallback') {
+      assert.equal(scope.name, 'primary');
+      if (scenario === 'fallback') {
+        assert.equal(frame.admission.requiredFocusedSourceRepo, 'store/repo.git');
+        scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75,
+          code: 'HSTACK_REVISION_INSTALL_UNAVAILABLE', preGrant: true });
+      } else scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
         preGrant: true, capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0, capacityHeadHeld: true });
       assert.deepEqual(transfers, ['peer-only']);
       ({ scope, frame } = await peerOffer);
       assert.equal(frame.arrivedAt, now);
+      if (scenario === 'fallback') assert.ok(Date.now() - now >= 60_000);
     }
     assert.equal(scope.name, expectedWorker);
+    assert.equal(frame.admission.requiredFocusedSourceRepo, scenario === 'primary' ? 'store/repo.git' : undefined);
     assert.equal(frame.kind, 'offer');
     grant(scope, frame.attemptId);
     await transfer(scope, frame.attemptId);
@@ -3212,7 +3319,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v16-/u);
+  assert.match(exactStatus.socketPath, /\/v17-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

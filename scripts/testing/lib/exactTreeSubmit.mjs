@@ -61,10 +61,12 @@ export function observePhaseResult(phase, onResult, onError) {
   };
 }
 
-function phaseRequest({ request, id, arrivedAt, selection, phaseRequests, supersessionKey }, phase) {
+function phaseRequest({ request, id, arrivedAt, selection, phaseRequests, supersessionKey,
+  route, auditStackDir, submittedAt, submittedTick }, phase) {
   const supersession = supersessionKey && phase === (request.red ? 'RED' : 'GREEN')
     ? { key: supersessionKey, tree: request.green } : undefined;
   return { id, phase, arrivedAt, queueFirst: request.queueFirst, placement: selection.placement,
+    ...(auditStackDir && { focusedAudit: { route, auditStackDir, submittedAt, submittedTick, resourceClass: request.resourceClass } }),
     workers: selection.workers, admission: phaseRequests[phase], supersession };
 }
 
@@ -120,7 +122,7 @@ export async function runExactSubmission(submission, { signal, counts, resumed }
         const version = exactPlacementVersion(placement.path);
         if (version !== placement.version) {
           const { exactConnections } = await loadPlacementTooling(submission, signal, !hasGrant);
-          const { workers } = await exactConnections(selection.repo, process.env, request.resourceClass, pinned);
+          const { workers } = await exactConnections(selection.repo, process.env, request.resourceClass, pinned, request);
           selection.workers = workers;
           placement.version = version;
         }

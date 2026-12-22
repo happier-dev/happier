@@ -6434,6 +6434,69 @@ test('exact admission reserves a cold revision install before checkout, only onc
   });
 });
 
+test('a focused primary refuses an unpublished install before checkout and again if it disappears at READY', linux, async t => {
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk, readRotationalDisk: () => true,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, cpuCores: 32, readHostLoad: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
+  const scratch = join(root, 'scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const env = { HOME: root, HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root, TMPDIR: scratch,
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch };
+  const identity = 'b'.repeat(64);
+  const tree = 'a'.repeat(40);
+  const input = { green: tree, command: ['node', '--test', 'test.mjs'], tests: [], component: 'apps/ui',
+    resourceClass: 'focused-validation-ui', focusedWorktree: true,
+    revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: identity } } };
+  const admission = await projectExactAdmission({ repoDir: root, phase: 'GREEN', request: input });
+  const options = { root, className: input.resourceClass, floorKiB: 10, machine: 'fixture', repoDir: root,
+    env, cacheBaseDir: root, noWait: true, exactAdmission: { ...admission, requiredFocusedSourceRepo: 'store' } };
+  const code = 'HSTACK_REVISION_INSTALL_UNAVAILABLE';
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./admission_client.mjs', import.meta.url)),
+    '--run', `--root=${root}`, `--class=${input.resourceClass}`, '--floor-kib=10', '--machine=fixture',
+    `--repo=${root}`, '--no-wait', '--failure-id=primary', `--exact-admission=${JSON.stringify(options.exactAdmission)}`,
+    '--', process.execPath, '-e', 'process.exit(42)'], {
+    env: { ...buildNativeAdmissionFixtureEnv(), ...env }, stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal,
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  assert.deepEqual(await once(child, 'close'), [75, null], stderr);
+  assert.ok(stderr.includes('HSTACK_ADMISSION_PRE_GRANT:primary:' + code), stderr);
+  assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+  assert.equal(await runAdmittedTask({ ...options, exactAdmission: admission }, () => 'fallback'), 'fallback');
+  for await (const sample of watchAdmissionSamples(root, { signal: t.signal })) {
+    if (!sample.activeCount) break;
+  }
+  const treesRoot = join(root, 'source-revision-trees');
+  const dir = revisionInstallDir(treesRoot, identity);
+  await mkdir(join(dir, 'node_modules'), { recursive: true });
+  const marker = join(dir, '.happier-revision-tree.json');
+  await writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const offer = await acquire(root, 10, t, { noWait: true, focusedWorktree: true, diskScratch: scratch,
+    resourceClass: input.resourceClass,
+    revisionInstall: { ...revisionInstallDiskDemand(treesRoot, env), identity, requirePublished: true } });
+  const lost = await offer.admit(() => rm(marker), 'refused');
+  assert.equal(lost.admitted.reason, code);
+  await writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const waiting = { ...options, capacityWatchId, arrivedAt: Date.now() - 1500,
+    exactAdmission: { ...options.exactAdmission, capacityOfferId: 'original' } };
+  await assert.rejects(runAdmittedTask(waiting, () => assert.fail('cold checkout started')),
+    { code: 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE', preGrant: true, capacityReason: 'checkout' });
+  const idle = await seedFocusedCheckout(root, join(root, 'seed'), join(root, 'store'), root);
+  const wake = await watch.next();
+  assert.equal(wake.capacityReason, 'checkout');
+  assert.equal(wake.capacityWatchId, capacityWatchId);
+  const inode = (await lstat(idle)).ino;
+  await runAdmittedTask(waiting, async grant => {
+    assert.equal(grant.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED, identity);
+    assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
+    const next = await (await acquire(root, 10, t, { noWait: true })).next();
+    assert.match(next.cause, /rotational disk already has an active writer/u);
+  });
+});
+
 test('exact installation checks store capacity separately and counts a shared staging device once', linux, async () => {
   const floor = 8_600_000_000;
   const checkout = workerDiskAdditionalBytes('validation');
@@ -6978,7 +7041,7 @@ test('a Home blocked on source publication leaves the rotational writer for an A
   await granted.release();
 });
 
-async function seedFocusedCheckout(root, scratch, repo) {
+async function seedFocusedCheckout(root, scratch, repo, admissionRoot) {
   const source = focusedSourceDirectory(scratch);
   const scope = 'happier-jobs-1-2.scope';
   await mkdir(scratch, { mode: 0o700 });
@@ -6987,7 +7050,7 @@ async function seedFocusedCheckout(root, scratch, repo) {
   await writeFile(join(source, '.git/objects/info/alternates'), join(repo, 'objects'));
   await writeFile(focusedSourceIndexFile(scratch), '');
   await writeFile(focusedSourceScopeFile(scratch), scope);
-  assert.equal(publishFocusedWorktree(scratch, scope), true);
+  assert.equal(publishFocusedWorktree(scratch, scope, admissionRoot), true);
   await rm(focusedSourceScopeFile(scratch));
   return focusedIdleDirectories(root)[0];
 }

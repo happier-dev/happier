@@ -1737,6 +1737,49 @@ test('an exact grant carries two judgments only for the published dependency bas
   assert.match(warm.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:fixture:\d+:pair$/mu);
 });
 
+test('a focused primary rejects an unclaimed legacy grant and releases its slot before the next offer', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await restartFixture(t);
+  const scratch = fixture.path('command');
+  await mkdir(scratch, { mode: 0o700 });
+  const slotAddress = fixture.path('slot');
+  const offers = [];
+  const broker = createServer(socket => {
+    createInterface({ input: socket }).on('line', line => {
+      const frame = JSON.parse(line);
+      if (frame.kind === 'acquire') {
+        offers.push(frame);
+        socket.write(JSON.stringify({ kind: 'reserved', floorKiB: frame.floorKiB, slotAddress }) + '\n');
+      } else if (frame.kind === 'ready') {
+        socket.write(JSON.stringify({ kind: 'admitted', slotId: 'primary-slot', admittedAt: Date.now(),
+          ...(offers.length > 1 ? { focusedSourceClaimed: true } : {}) }) + '\n');
+      }
+    });
+  });
+  broker.listen(brokerAddress(fixture.native.admissionRoot));
+  await once(broker, 'listening');
+  t.after(() => new Promise(resolve => broker.close(resolve)));
+  const green = 'b'.repeat(40);
+  const identity = 'c'.repeat(64);
+  const request = { green, command: ['pnpm', 'exec', 'vitest', 'run', 'one.test.ts'],
+    tests: ['one.test.ts'], component: 'apps/cli', resourceClass: 'focused-validation-cli', focusedWorktree: true,
+    revisionInstalls: { [green]: { nodeAbi: process.versions.modules, [process.arch]: identity } } };
+  const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, request, phase: 'GREEN' });
+  const launch = () => fixture.start(`process.exit(process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED === '${identity}' ? 42 : 43)`, [
+    '--no-wait', `--exact-admission=${JSON.stringify({ ...admission, requiredFocusedSourceRepo: 'store/repo.git' })}`,
+  ], { className: request.resourceClass, env: { HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.root } });
+  const legacy = launch();
+  assert.deepEqual(await legacy.closed, [75, null], legacy.stderr());
+  assert.ok(offers[0].requiredFocusedSourceRepo);
+  assert.match(legacy.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE$/mu);
+  assert.doesNotMatch(legacy.stderr(), /HSTACK_ADMISSION_GRANT/u);
+  const claimed = launch();
+  assert.deepEqual(await claimed.closed, [42, null], claimed.stderr());
+  assert.match(claimed.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:primary-slot:/mu);
+});
+
 test('a checkout seed batch starts only when its scratch filesystem receives the full reservation', {
   skip: process.platform !== 'linux',
 }, async t => {

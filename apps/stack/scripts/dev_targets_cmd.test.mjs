@@ -121,6 +121,22 @@ test('dev-targets add preserves an explicit AUTO resource class restriction', as
   assert.deepEqual(saved.targets.find(target => target.name === 'small-worker').autoResourceClasses, classes);
 });
 
+test('focused primary can move or clear without changing command pools or service placement', async t => {
+  const { root, overridePath, env } = await createConfigPathFixture(t);
+  await run(['placement', 'set', 'commands', 'auto', '--targets=nl1,nl3'], root, env);
+  const read = async () => JSON.parse(await readFile(overridePath, 'utf8'));
+  const before = await read();
+  for (const name of ['nl1', 'nl3']) {
+    await run(['placement', 'set', 'focused-primary', name], root, env);
+    const current = await read();
+    assert.deepEqual(current.targets.filter(target => target.focusedPrimary).map(target => target.name), [name]);
+    assert.deepEqual(current.commandExecution, before.commandExecution);
+    assert.deepEqual(current.runtimePlacement, before.runtimePlacement);
+  }
+  await run(['placement', 'clear', 'focused-primary'], root, env);
+  assert.deepEqual(await read(), before);
+});
+
 test('dev-targets add rejects an invalid AUTO resource class list before provisioning', async t => {
   const { root, overridePath, env } = await createConfigPathFixture(t);
   const before = await readFile(overridePath);

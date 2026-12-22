@@ -1333,7 +1333,7 @@ load_current_execution_projection() {
     && [ ! "$candidate_config" -nt "$candidate_projection" ] \
     && [ ! "$projection_generator" -nt "$candidate_projection" ] \
     && [ ! "$projection_command_policy" -nt "$candidate_projection" ] || return 1
-  unset projection_config_path configured_target_names
+  unset projection_config_path configured_target_names focused_primary_name
   . "$candidate_projection" || {
     if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
       printf '%s\n' '[preferred-execution] explicit execution projection could not be loaded' >&2
@@ -1482,6 +1482,10 @@ if [ -n "$explicit_target" ]; then
     fi
     number=$((number + 1))
   done
+  if [ "$explicit_target" = "${focused_primary_name-}" ]; then
+    printf '%s\n' "[preferred-execution] $explicit_target is reserved as the focused primary" >&2
+    exit 1
+  fi
   if [ -z "$explicit_target_number" ]; then
     printf '%s\n' "[preferred-execution] configured target not found: $explicit_target" >&2
     exit 1
