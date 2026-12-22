@@ -1609,6 +1609,8 @@ async function runHostedSessionRuntime(
       : null;
 
   recordStartupPhase('deferred_bootstrap');
+  const deferOwnerStartupMetadata = persistedTakeoverAdmission?.mode === 'persisted';
+  let publishDeferredOwnerStartupMetadata: (() => Promise<void>) | undefined;
   if (startupBootstrap) {
     sessionIsNew = !startupBootstrap.attachedToExistingSession;
     api = startupBootstrap.api;
@@ -1731,6 +1733,7 @@ async function runHostedSessionRuntime(
       startupSideEffectsOrder: config.initializeSession?.startupSideEffectsOrder,
       retainedTerminalRecovery: config.initializeSession?.retainedTerminalRecovery,
       terminalHostOwner: config.initializeSession?.terminalHostOwner,
+      deferOwnerStartupMetadata,
       onAttachMetadataSnapshotMissing: config.onAttachMetadataSnapshotMissing,
       onAttachMetadataSnapshotError: config.onAttachMetadataSnapshotError,
       ...(requireDaemonAckOnAttach
@@ -1739,6 +1742,7 @@ async function runHostedSessionRuntime(
     });
 
     session = initializedSession.session;
+    publishDeferredOwnerStartupMetadata = initializedSession.publishDeferredOwnerStartupMetadata;
     initialSessionId = session.sessionId;
     sessionIsNew = !initializedSession.attachedToExistingSession;
     if (initializedSession.attachedToExistingSession && providerBindingMetadataUpdate !== undefined) {
@@ -1880,6 +1884,7 @@ async function runHostedSessionRuntime(
   };
   const establishClaimedSessionCustody = async (
     claimedSession: ApiSessionClient,
+    publishDeferredMetadata?: () => Promise<void>,
   ): Promise<StartupSessionPublisherAuthorityClaimResult> => {
     // Deferred startup still holds a placeholder until this callback returns.
     // Register on the real claimed client before the Home can route work to it.
@@ -1927,6 +1932,13 @@ async function runHostedSessionRuntime(
       };
       await traceStartupAuthority('takeover_admission', claimedSession,
         () => admitPersistedTakeoverBeforeRuntime(takeoverCorrelation));
+      if (deferOwnerStartupMetadata) {
+        // Admission can change the linked row through the daemon while the
+        // runner still holds its earlier attach snapshot.
+        await claimedSession.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain', afterCurrentRead: true });
+        startupStop.signal.throwIfAborted();
+        await publishDeferredMetadata?.();
+      }
     }
 
     if (
@@ -1961,9 +1973,12 @@ async function runHostedSessionRuntime(
     return publisherAuthority;
   };
 
-  const prepareClaimedSession = async (claimedSession: ApiSessionClient): Promise<void> => {
+  const prepareClaimedSession = async (
+    claimedSession: ApiSessionClient,
+    publishDeferredMetadata?: () => Promise<void>,
+  ): Promise<void> => {
     claimedSessionForAuthorityPreparation = claimedSession;
-    const preparation = establishClaimedSessionCustody(claimedSession);
+    const preparation = establishClaimedSessionCustody(claimedSession, publishDeferredMetadata);
     claimedSessionAuthorityPreparation = preparation;
     try {
       await preparation;
@@ -1976,7 +1991,7 @@ async function runHostedSessionRuntime(
 
   try {
     if (deferredStartupStart) {
-      await deferredStartupStart({ prepareSession: prepareClaimedSession });
+      await deferredStartupStart({ prepareSession: prepareClaimedSession, deferOwnerStartupMetadata });
       deferredStartupStart = null;
       const attachedSession = claimedSessionForAuthorityPreparation;
       if (!attachedSession) {
@@ -1988,7 +2003,7 @@ async function runHostedSessionRuntime(
       initialSessionId = session.sessionId;
       hostOwnsSessionConstructionCleanup = true;
     } else {
-      await prepareClaimedSession(session);
+      await prepareClaimedSession(session, publishDeferredOwnerStartupMetadata);
     }
     if (await terminalizeBeforeAgentAdmission()) return;
     recordStartupPhase('session_custody');

@@ -15,6 +15,7 @@ import {
   listSessionMarkers,
   type DaemonSessionMarker,
 } from '@/daemon/sessionRegistry';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 
 import { findTrustedExternalSessionOwners } from './findTrustedExternalSessionOwners';
@@ -67,6 +68,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
   machineId: string;
   observedAtMs?: number;
   retainedQuiescence?: ExternalSessionDestructiveQuiescenceResultV1;
+  provisionalTargetTrackingKey?: SessionTrackingKey;
   listSessionMarkersFn?: typeof listSessionMarkers;
   verifySessionMarkerProcessLivenessFn?: (
     marker: DaemonSessionMarker,
@@ -91,8 +93,12 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
 
   const markers = await (params.listSessionMarkersFn ?? listSessionMarkers)({ requireComplete: true }).catch(() => null);
   if (!markers) return unknown(null);
+  const { provisionalTargetTrackingKey } = params;
   const ownerMarkers = findTrustedExternalSessionOwners({
-    markers,
+    markers: provisionalTargetTrackingKey
+      ? markers.filter((marker) => marker.trackingKey !== provisionalTargetTrackingKey
+        || marker.happySessionId !== params.linkedSessionId)
+      : markers,
     agentId: params.linked.agentId,
     remoteSessionId: params.linked.remoteSessionId,
   });

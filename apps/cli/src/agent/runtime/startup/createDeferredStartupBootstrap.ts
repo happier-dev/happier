@@ -172,13 +172,14 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
     const attachServerSession = async (args: Readonly<{
         session: ApiSessionClient;
         machineId: string;
+        publishDeferredOwnerStartupMetadata?: () => Promise<void>;
     }>, startOptions?: DeferredStartupStartOptions): Promise<void> => {
         try {
             await deferredSession.attach(
                 args.session as Parameters<DeferredApiSessionClient['attach']>[0],
                 {
                     beforeBufferedDrain: async () => {
-                        await startOptions?.prepareSession?.(args.session);
+                        await startOptions?.prepareSession?.(args.session, args.publishDeferredOwnerStartupMetadata);
                     },
                 },
             );
@@ -264,6 +265,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                     startupSideEffectsOrder: params.startupSideEffectsOrder,
                     retainedTerminalRecovery: params.retainedTerminalRecovery,
                     terminalHostOwner: params.terminalHostOwner,
+                    deferOwnerStartupMetadata: startOptions.deferOwnerStartupMetadata,
                     signal: backgroundController.signal,
                     onSessionSwap: async (nextSession) => {
                         await attachServerSession({
@@ -298,6 +300,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
             await attachServerSession({
                 session: initializedSession.session,
                 machineId: initializedApiContext.machineId,
+                publishDeferredOwnerStartupMetadata: initializedSession.publishDeferredOwnerStartupMetadata,
             }, startOptions);
         } catch (error) {
             if (error instanceof DeferredStartupCancelled) {

@@ -40,6 +40,10 @@ import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 
 import { createDaemonControlApp } from './controlServer';
+import { createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
+import { mintSessionTrackingKey } from './sessions/sessionTrackingKey';
+import { waitForSessionWebhook } from './spawn/waitForSessionWebhook';
+import type { TrackedSession } from './types';
 
 const credentialReaderMocks = vi.hoisted(() => ({
   readCredentials: vi.fn(async () => null),
@@ -617,17 +621,19 @@ describe('strict persisted takeover /session-started admission', () => {
         operationId: record.operationId,
         attemptId: 'attempt-1',
       }));
-      // The third argument is the refreshed admission context; this admission carries none.
+      // These reads have neither a captured Account nor an acknowledged target launch.
       expect(loadCurrent).toHaveBeenNthCalledWith(
         1,
         record,
         'already_current_for_admission',
+        undefined,
         undefined,
       );
       expect(loadCurrent).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({ operationId: record.operationId }),
         'already_current_for_admission',
+        undefined,
         undefined,
       );
     } finally {
@@ -685,6 +691,18 @@ describe('strict persisted takeover /session-started admission', () => {
       operationId: 'external-takeover:operation-1',
       attemptId: 'attempt-1',
     }));
+    const trackingKey = mintSessionTrackingKey();
+    const trackedSession: TrackedSession = {
+      trackingKey, pid: process.pid, startedBy: 'daemon', happySessionId: 'session-1',
+      acceptedSpawnMarkerGate: Promise.resolve(true),
+    };
+    const trackedSessionsByKey = new Map([[trackingKey, trackedSession]]);
+    const spawnAwaiterByKey = new Map();
+    const startup = waitForSessionWebhook({
+      trackingKey, pid: trackedSession.pid, trackedSessionsByKey, spawnAwaiterByKey,
+      spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+      takeoverAdmission: registration, timeoutErrorMessage: 'Test startup timed out',
+    });
     const sent: ExternalSessionOperationSocketCommandV1[] = [];
     const reconcilePassiveFollowSession = vi.fn(async () => ({
       status: 'settled' as const,
@@ -704,7 +722,10 @@ describe('strict persisted takeover /session-started admission', () => {
       isFollowSuspended: () => true,
       suspendFollow: async () => undefined,
       reconcilePassiveFollowSession,
-      loadCurrent: async () => currentSource({ metadataVersion: 8 }),
+      loadCurrent: async (_record, _requirement, _context, provisionalTargetTrackingKey) => {
+        expect(provisionalTargetTrackingKey).toBe(trackingKey);
+        return currentSource({ metadataVersion: 8 });
+      },
       sendHistoricalCommand: async (command) => {
         durableAtAdmissionSend = await readExternalSessionOperationRecord(
           activeServerDir,
@@ -725,7 +746,11 @@ describe('strict persisted takeover /session-started admission', () => {
       cleanupTerminalStaging,
       nowMs: () => 20,
     });
-    const onHappySessionWebhook = vi.fn();
+    const onHappySessionWebhook = vi.fn(createOnHappySessionWebhook({
+      trackedSessionsByKey, spawnAwaiterByKey,
+      readProcessIdentityByPidFn: async (pid) => ({ pid, processStartTimeMs: 1, command: 'happier' }),
+      writeSessionMarkerFn: async () => {},
+    }));
     await writeExternalSessionOperationRecord(activeServerDir, admittingRecord());
     const app = createDaemonControlApp({
       getChildren: () => [],
@@ -749,6 +774,16 @@ describe('strict persisted takeover /session-started admission', () => {
     });
 
     try {
+      const startupResponse = await app.inject({
+        method: 'POST',
+        url: '/session-started',
+        headers: { 'x-happier-daemon-token': 'control-token' },
+        payload: {
+          sessionId: 'session-1', trackingKey,
+          metadata: { startedBy: 'daemon', hostPid: trackedSession.pid, path: activeServerDir },
+        },
+      });
+      expect(startupResponse.statusCode).toBe(200);
       const response = await app.inject({
         method: 'POST',
         url: '/session-started',
@@ -805,7 +840,7 @@ describe('strict persisted takeover /session-started admission', () => {
           'external-takeover:operation-1',
         )
       )?.publication).toBeUndefined();
-      expect(onHappySessionWebhook).not.toHaveBeenCalled();
+      expect(onHappySessionWebhook).toHaveBeenCalledOnce();
       expect(reconcilePassiveFollowSession).toHaveBeenCalledExactlyOnceWith(
         'session-1',
       );
@@ -834,6 +869,7 @@ describe('strict persisted takeover /session-started admission', () => {
       expect(runtimeBoundResponse.statusCode).toBe(200);
       expect(overlappingDuplicateResponse.statusCode).toBe(200);
       await expect(registration.outcome).resolves.toEqual({ status: 'committed' });
+      await expect(startup).resolves.toMatchObject({ type: 'success', sessionId: 'session-1' });
       expect(cleanupTerminalStaging).toHaveBeenCalledOnce();
       // The second argument is the Account scope; this fixture has none.
       expect(cleanupTerminalStaging).toHaveBeenCalledWith(
@@ -868,6 +904,8 @@ describe('strict persisted takeover /session-started admission', () => {
         )
       )?.revision).toBe(12);
     } finally {
+      registration.cancel();
+      await startup;
       await app.close();
       await rm(activeServerDir, { recursive: true, force: true });
     }

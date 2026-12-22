@@ -44,6 +44,7 @@ import type {
   PersistedTakeoverAdmissionWaiter,
   PersistedTakeoverAdmissionContext,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type {
   ExternalSessionMaterializeActionExecutor,
   ExternalSessionPersistedTakeoverImportRecord,
@@ -1392,6 +1393,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
   requirement: ExternalSessionPersistedTakeoverContinuityRequirement =
     'allow_advanced_for_catch_up',
   context?: PersistedTakeoverAdmissionContext,
+  provisionalTargetTrackingKey?: SessionTrackingKey,
 ): Promise<PreparedExternalSessionPersistedTakeoverSource> {
   const request = record.request;
   let linked = context?.linked;
@@ -1427,6 +1429,7 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
     linkedSessionId: request.sessionId,
     machineId: request.source.machineId,
     retainedQuiescence: record.canonicalOwnerEvidence.destructiveQuiescence,
+    provisionalTargetTrackingKey,
   });
   if (!quiescence.permitsAdmission || !quiescence.protocolResult) {
     throw new ExternalSessionPersistedTakeoverPreflightError(

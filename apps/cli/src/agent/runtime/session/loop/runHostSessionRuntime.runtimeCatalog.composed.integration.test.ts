@@ -8787,6 +8787,85 @@ describe('runHostSessionRuntime', () => {
     expect(createSessionRuntime).toHaveBeenCalledOnce();
   });
 
+  it.each(['admitted', 'refused'] as const)(
+    'preserves the retired native writer until persisted Takeover is %s', async decision => {
+      const directory = await mkdtemp(join(tmpdir(), 'happier-persisted-takeover-'));
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+      env.patch({ HAPPIER_HOME_DIR: directory });
+      reloadConfiguration();
+      onTestFinished(async () => {
+        env.restore();
+        reloadConfiguration();
+        await rm(directory, { recursive: true, force: true });
+      });
+      const { buildPlainRunnerNativeWriterStopEvidence } = await import('@/daemon/sessions/plainRunnerRetirement');
+      const { clearTerminalControlServiceabilityProjection } = await import('@/daemon/startup/terminalControlServiceabilityProjection');
+      const harness = createHarness('takeover-existing-session');
+      const sessionId = harness.session.sessionId;
+      const machineId = 'machine-1';
+      const remoteSessionId = 'stopped-native-session';
+      const source = { kind: 'claudeConfig' as const, configDir: directory, projectId: 'stopped-project' };
+      const oldRunner = { pid: 321, startTimeMs: 200 };
+      const retired = createTestMetadata({ path: directory, machineId, flavor: 'claude', claudeSessionId: remoteSessionId,
+        hostPid: oldRunner.pid, hostProcessStartTimeMs: oldRunner.startTimeMs, lifecycleState: 'stopped', terminal: { mode: 'plain' },
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {}, nativeExternalTranscriptSource: { machineId, remoteSessionId, source } },
+      });
+      let metadata = clearTerminalControlServiceabilityProjection({
+        metadata: retired,
+        retiredAt: 300,
+        terminalMode: 'plain',
+        nativeWriterStop: buildPlainRunnerNativeWriterStopEvidence({ metadata: retired, sessionId, runner: oldRunner, hostedSessionEndReported: true }),
+      }) as typeof retired;
+      expect(metadata.terminal?.controlServiceabilityV1?.nativeWriterSessionEndV1).toMatchObject({
+        kind: 'happier_managed_process_state', sessionId, pid: oldRunner.pid,
+      });
+      const originalStop = metadata;
+      harness.opts.startedBy = 'daemon';
+      harness.opts.existingSessionId = sessionId;
+      harness.opts.sessionAttachSecret = { encryptionMode: 'plain', snapshot: {
+        metadata, metadataVersion: 1, agentState: null, agentStateVersion: 1,
+      } };
+      harness.opts.persistedTakeoverAdmission = { mode: 'persisted', operationId: 'takeover-op', attemptId: 'takeover-attempt' };
+      harness.session.ensureMetadataSnapshot = async () => metadata;
+      harness.session.getMetadataSnapshot = () => metadata;
+      harness.session.updateMetadata.mockImplementation(async (update: Parameters<ApiSessionClient['updateMetadata']>[0]) => {
+        metadata = update(metadata);
+      });
+      const report = vi.fn(async () => undefined);
+      const runner = { hostPid: 432, hostProcessStartTimeMs: 400 };
+      harness.deps.initializeBackendRunSessionFn = (params: InitializeBackendRunSessionOptions) => initializeBackendRunSession({
+        ...params,
+        credentials: undefined,
+        api: { sessionSyncClient: () => harness.session },
+        metadata: createTestMetadata({ ...params.metadata, ...runner, flavor: 'claude', startedBy: 'daemon' }),
+      }, {
+        reportSessionToDaemonIfRunningFn: report,
+        persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+        sendTerminalFallbackMessageIfNeededFn: () => undefined,
+      });
+      const refusal = new Error('Current native owner still controls the source');
+      const admit = vi.fn(async () => {
+        expect(report).toHaveBeenCalledOnce();
+        expect(metadata).toEqual(originalStop);
+        if (decision === 'refused') throw refusal;
+        metadata = { ...metadata, externalHistoryImportV1: {
+          v: 1, agentId: 'claude', remoteSessionId, source, importedAtMs: 500,
+        } };
+      });
+      harness.deps.admitPersistedTakeoverBeforeRuntimeFn = admit;
+      harness.deps.reportPersistedTakeoverRuntimeBoundFn = async () => undefined;
+      const run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      if (decision === 'refused') {
+        await expect(run).rejects.toBe(refusal);
+        expect(metadata).toEqual(originalStop);
+      } else {
+        await run;
+        expect(metadata).toMatchObject({ ...runner, externalHistoryImportV1: { remoteSessionId } });
+      }
+      expect(admit).toHaveBeenCalledOnce();
+    },
+  );
+
   it('waits for exact external-linked admission before runtime-side effects', async () => {
     const harness = createHarness();
     const sessionCreationTag = deriveSessionCreationTagV1({

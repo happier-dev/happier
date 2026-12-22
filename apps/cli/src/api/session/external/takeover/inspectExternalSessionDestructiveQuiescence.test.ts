@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -107,6 +107,39 @@ describe('inspectExternalSessionDestructiveQuiescence', () => {
     });
 
     expect(result).toMatchObject({ status: 'verified_running', permitsAdmission: false, ownerMarker: candidate });
+  });
+
+  it('uses the exact stopped writer behind the provisional target and still sees a same-Session writer in the same process', async () => {
+    const provisional = marker({ trackingKey: mintSessionTrackingKey() });
+    const actualWriter = marker({ trackingKey: mintSessionTrackingKey() });
+    const linked = linkedSession();
+    const inspect = (markers: DaemonSessionMarker[]) => inspectExternalSessionDestructiveQuiescence({
+      linked: { ...linked, metadata: { ...linked.metadata,
+        lifecycleState: 'stopped', hostPid: provisional.pid, hostProcessStartTimeMs: provisional.processStartTimeMs,
+        terminal: { mode: 'plain', controlServiceabilityV1: {
+          v: 1, state: 'unknown', observedAt: 123, retired: true,
+          nativeWriterSessionEndV1: { kind: 'happier_managed_process_state', sessionId: 'session-1', agentId: 'claude',
+            address: { machineId: linked.machineId, remoteSessionId: linked.remoteSessionId, source: linked.source },
+            pid: provisional.pid, startedAtMs: provisional.processStartTimeMs },
+        } },
+      } }, linkedSessionId: 'session-1', machineId: 'machine-1',
+      provisionalTargetTrackingKey: provisional.trackingKey,
+      listSessionMarkersFn: async () => markers,
+      verifySessionMarkerProcessLivenessFn: async (candidate) => ({
+        status: 'verified_running', pid: candidate.pid, processStartTimeMs: candidate.processStartTimeMs!,
+      }),
+    });
+
+    await expect(inspect([provisional])).resolves.toMatchObject({
+      status: 'verified_stopped', permitsAdmission: true, ownerMarker: null,
+      protocolResult: {
+        evidence: { kind: 'happier_managed_process_state' },
+        processIdentity: { pid: provisional.pid, startedAtMs: provisional.processStartTimeMs },
+      },
+    });
+    await expect(inspect([provisional, actualWriter])).resolves.toMatchObject({
+      status: 'verified_running', permitsAdmission: false, ownerMarker: actualWriter,
+    });
   });
 
   it('constructs exact protocol evidence for a verified stopped process', async () => {

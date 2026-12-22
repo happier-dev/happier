@@ -3,6 +3,8 @@ import type { StoredCredentials } from '@/persistence';
 import type { LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import type { ExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
 
+import type { SessionTrackingKey } from '../sessions/sessionTrackingKey';
+
 export const HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY =
   'HAPPIER_PERSISTED_TAKEOVER_ADMISSION';
 
@@ -20,11 +22,18 @@ export type PersistedTakeoverAdmissionOutcome =
   | Readonly<{ status: 'committed' }>
   | Readonly<{ status: 'failed'; errorCode: string; sourceAdvanced?: true }>;
 
+type ProvisionalTargetMarkerReader = (sessionId: string) => SessionTrackingKey | undefined;
+
 export type PersistedTakeoverAdmissionWaitRegistration = Readonly<{
   /** In-memory authority of this exact admitted attempt; never serialized. */
   context?: PersistedTakeoverAdmissionContext;
   outcome: Promise<PersistedTakeoverAdmissionOutcome>;
   readOutcome(): PersistedTakeoverAdmissionOutcome | null;
+  /** Daemon-owned marker witness for the final precommit source check. */
+  provisionalTargetMarker?: Readonly<{
+    bind(read: ProvisionalTargetMarkerReader): void;
+    read: ProvisionalTargetMarkerReader;
+  }>;
   cancel(): void;
 }>;
 
@@ -118,10 +127,22 @@ export function createPersistedTakeoverAdmissionWaiter(): PersistedTakeoverAdmis
           errorCode: 'persisted_takeover_admission_cancelled',
         });
       };
+      let readProvisionalTargetMarker: ProvisionalTargetMarkerReader | undefined;
       const registration: PersistedTakeoverAdmissionWaitRegistration = Object.freeze({
         ...(options.context ? { context: options.context } : {}),
         outcome,
         readOutcome: () => pending.settledOutcome,
+        ...(parsed.mode === 'persisted' ? {
+          provisionalTargetMarker: {
+            bind(read: ProvisionalTargetMarkerReader) {
+              readProvisionalTargetMarker ??= read;
+            },
+            read(sessionId: string) {
+              if (pending.state !== 'pending' || pending.settledOutcome !== null) return;
+              return readProvisionalTargetMarker?.(sessionId);
+            },
+          },
+        } : {}),
         cancel,
       });
       const pending: PendingAdmission = {

@@ -6,6 +6,7 @@ import type {
   PersistedTakeoverAdmissionWaiter,
   PersistedTakeoverAdmissionContext,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
   resolveExternalTakeoverSpawnOptions,
   type ResolvedExternalTakeoverSpawn,
@@ -111,6 +112,7 @@ type PersistedTakeoverAdmissionOwnerDependencies = Readonly<{
     record: ExternalSessionPersistedTakeoverImportRecord,
     requirement?: 'allow_advanced_for_catch_up' | 'already_current_for_admission',
     context?: PersistedTakeoverAdmissionContext,
+    provisionalTargetTrackingKey?: SessionTrackingKey,
   ): Promise<PreparedExternalSessionPersistedTakeoverSource>;
   loadExternalLinkedCurrent?(
     record: ExternalLinkedTakeoverRecord,
@@ -741,10 +743,12 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
   const loadAdmissionAuthority = async (
     record: ExternalSessionPersistedTakeoverImportRecord,
     context?: PersistedTakeoverAdmissionContext,
+    provisionalTargetTrackingKey?: SessionTrackingKey,
   ): Promise<PreparedExternalSessionPersistedTakeoverSource> => await loadCurrent(
     record,
     'already_current_for_admission',
     await refreshAdmissionContext(record, context),
+    provisionalTargetTrackingKey,
   );
   const resolveSpawnOptions = dependencies.resolveSpawnOptions
     ?? resolveExternalTakeoverSpawnOptions;
@@ -1360,9 +1364,8 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
     },
 
     async admit(input) {
-      input = withAttemptContext(input);
       if (input.mode === 'external_linked') {
-        return await admitExternalLinked(input);
+        return await admitExternalLinked(withAttemptContext(input));
       }
       if (input.mode !== 'persisted') {
         throw new Error('persisted_takeover_admission_mode_mismatch');
@@ -1376,6 +1379,8 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         operationId: input.operationId,
         attemptId: input.attemptId,
       };
+      const registration = dependencies.admissionWaiter.getRegistration?.(correlation);
+      input = { ...input, context: input.context ?? registration?.context };
       const endControlClaim = () => {
         dependencies.admissionWaiter.settle(correlation, {
           status: 'failed',
@@ -1415,6 +1420,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         const current = await loadAdmissionAuthority(
           record as ExternalSessionPersistedTakeoverImportRecord,
           input.context,
+          registration?.provisionalTargetMarker?.read(input.sessionId),
         );
         const authority = assertCurrentAuthority(record, current);
         const preparedMetadataPatch = await prepareLinkRetirementPatch({

@@ -63,6 +63,8 @@ export interface InitializeBackendRunSessionOptions {
   /** Physical terminal startup belongs to the selected runtime rather than this controller. */
   terminalHostOwner?: 'startup' | 'runtime'
   requireDaemonAckOnAttach?: boolean
+  /** Persisted Takeover still needs the old stopped owner tuple at admission. */
+  deferOwnerStartupMetadata?: boolean
   signal?: AbortSignal
 }
 
@@ -71,6 +73,7 @@ export interface InitializeBackendRunSessionResult {
   reconnectionHandle: { cancel: () => void } | null
   reportedSessionId: string | null
   attachedToExistingSession: boolean
+  publishDeferredOwnerStartupMetadata?: () => Promise<void>
 }
 
 type DaemonReportMode = 'await' | 'background'
@@ -370,6 +373,7 @@ export async function initializeBackendRunSession(
     let snapshot: Metadata | null = null
     let snapshotError: unknown = null
     let daemonReportMetadata = opts.metadata
+    let publishOwnerStartupMetadata: (() => Promise<void>) | undefined
     try {
       snapshot = await session.ensureMetadataSnapshot({ timeoutMs: 30_000 })
     } catch (error) {
@@ -428,7 +432,7 @@ export async function initializeBackendRunSession(
         mode: 'attach',
       })
       // Without the owner key this write can only be refused; the daemon seals the start at Open.
-      if (session.canWriteOwnerMetadata()) await applyAttachStartupMetadataUpdateWithRetry({
+      if (session.canWriteOwnerMetadata()) publishOwnerStartupMetadata = () => applyAttachStartupMetadataUpdateWithRetry({
         session,
         runtimeMetadata: daemonReportMetadata,
         attachMetadataIdentityPolicy,
@@ -450,6 +454,7 @@ export async function initializeBackendRunSession(
           })
         },
       })
+      if (!opts.deferOwnerStartupMetadata) await publishOwnerStartupMetadata?.()
       throwIfAborted()
       await opts.onAttachMetadataSnapshotReady?.(snapshot, session)
       throwIfAborted()
@@ -466,7 +471,7 @@ export async function initializeBackendRunSession(
       throwIfAborted()
       if (attachMetadataIdentityPolicy === 'replace_with_runtime_identity' && session.canWriteOwnerMetadata()) {
         const startupNowMs = nowFn()
-        await applyAttachStartupMetadataUpdateWithRetry({
+        publishOwnerStartupMetadata = () => applyAttachStartupMetadataUpdateWithRetry({
           session,
           runtimeMetadata: {
             ...opts.metadata,
@@ -489,13 +494,14 @@ export async function initializeBackendRunSession(
             })
           },
         })
+        if (!opts.deferOwnerStartupMetadata) await publishOwnerStartupMetadata()
       }
     }
 
     throwIfAborted()
     recordStartupPhase('attach_metadata')
     const sessionCreationOutcome = baseSession.sessionCreationOutcome
-    const requireDaemonAck = opts.requireDaemonAckOnAttach === true
+    const requireDaemonAck = opts.requireDaemonAckOnAttach === true || opts.deferOwnerStartupMetadata === true
     await runStartupSideEffects(session, existingSessionId, daemonReportMetadata,
       requireDaemonAck ? 'await' : 'background', requireDaemonAck, sessionCreationOutcome)
     recordStartupPhase('startup_side_effects')
@@ -506,6 +512,9 @@ export async function initializeBackendRunSession(
       reconnectionHandle: null,
       reportedSessionId: existingSessionId,
       attachedToExistingSession: baseSession.sessionCreationOutcome?.disposition !== 'created',
+      ...(opts.deferOwnerStartupMetadata && publishOwnerStartupMetadata
+        ? { publishDeferredOwnerStartupMetadata: publishOwnerStartupMetadata }
+        : {}),
     }
   } finally {
     opts.signal?.removeEventListener('abort', onAttachAbort)
