@@ -706,11 +706,10 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
                 await expect(phonePage).toHaveURL(url => url.pathname === `/session/${lead.sessionId}`);
                 await phonePage.goBack();
                 await expect(library).toBeVisible();
-                await back.tap();
-                await expect(phonePage).toHaveURL(url => url.pathname === '/');
-
                 const listQueries = countRequests(phonePage, '/v2/sessions/query', 'POST');
                 try {
+                    await back.tap();
+                    await expect(phonePage).toHaveURL(url => url.pathname === '/');
                     if (!(await sessions.isVisible())) await more.tap();
                     await expect(sessions.getByTestId('sessions-library:more-count')).toHaveText(/^2(?: last loaded)?$/u);
                     expect(listQueries.value()).toBe(0);
