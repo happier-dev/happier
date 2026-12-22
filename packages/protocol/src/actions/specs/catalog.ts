@@ -71,7 +71,25 @@ export const ActionOptionsResolveInputSchema = lazyZodSchema(() => z.looseObject
   }
 })));
 
-export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObject({
+export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
+  actionId: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  fieldPath: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  optionsSourceId: z.ZodMiniNullable<z.ZodMiniString<string>>;
+  options: z.ZodMiniReadonly<z.ZodMiniArray<typeof ActionInputOptionSchema>>;
+  teamCatalogFailureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
+  nextCursor: z.ZodMiniOptional<z.ZodMiniString<string>>;
+  emptyAction: z.ZodMiniOptional<typeof InputOptionsEmptyActionSchema>;
+  machineRecipeDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof PluginProjectedMachineRecipeEntryV1Schema>>>;
+  modelCatalog: z.ZodMiniOptional<z.ZodMiniObject<{
+    nativeModels: z.ZodMiniReadonly<z.ZodMiniArray<z.ZodMiniObject<{
+      value: z.ZodMiniString<string>;
+      label: (typeof ActionInputOptionSchema)['shape']['label'];
+      description: (typeof ActionInputOptionSchema)['shape']['description'];
+      searchRank: typeof AgentModelSearchRankSchema;
+    }, z.core.$strict>>>;
+    providerProjection: z.ZodMiniNullable<(typeof DaemonProviderModelProjectionResponseV1Schema)['_zod']['def']['options'][0]>;
+  }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   actionId: z.nullable(z.string().check(z.minLength(1))),
   fieldPath: z.nullable(z.string().check(z.minLength(1))),
   optionsSourceId: z.nullable(z.string().check(z.minLength(1))),
