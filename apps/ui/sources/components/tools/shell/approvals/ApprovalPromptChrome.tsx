@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import {
   HappierApprovalPromptChrome,
   resolveHappierWorkStatusGlyphColor,
+  type HappierApprovalPromptChromeProps,
   type HappierApprovalPromptTextRender,
 } from '@happier-dev/plugin-ui/presentation';
 
@@ -100,6 +101,7 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
     children?: React.ReactNode;
     /** The decision row (or its settled outcome). */
     footer?: React.ReactNode;
+    decisionContext?: HappierApprovalPromptChromeProps['decisionContext'];
   }>,
 ) {
   const { theme } = useUnistyles();

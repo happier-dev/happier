@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     AccountSettingsV2GetResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -131,14 +131,15 @@ async function renderSecretTray(request: ReturnType<typeof applyCommandSecretReq
         interaction: { canSendMessages: true, canApprovePermissions: !stopped, canApproveActions: true },
         actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
         navigate: () => {} });
-    const screen = await renderScreen(<SessionTranscriptSourceProvider source={source}>
+    const renderTray = (maxHeightPx: number) => <SessionTranscriptSourceProvider source={source}>
         <AgentInputPermissionRequests sessionId="session-1" serverId={request.serverId} permissionRequests={[]}
             approvalRequests={[{ artifact: request.artifact, approval: request.approval }]} permissionLocationsById={new Map()} metadata={null}
-            canApprovePermissions={!stopped} disabledReason={stopped ? 'inactive' : undefined} maxHeightPx={480}
+            canApprovePermissions={!stopped} disabledReason={stopped ? 'inactive' : undefined} maxHeightPx={maxHeightPx}
             onConfidentialSend={(_request, phase) => { phases.push(phase); }}
             onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
-    </SessionTranscriptSourceProvider>);
-    return { screen, phases };
+    </SessionTranscriptSourceProvider>;
+    const screen = await renderScreen(renderTray(480));
+    return { screen, phases, resize: (height: number) => screen.update(renderTray(height)) };
 }
 
 /** Every tree settles here: the request is drawn and done loading. What it offers is then asserted synchronously. */
@@ -1284,18 +1285,66 @@ describe('confidential approval human continuation', () => {
         } finally { releaseReply?.(); }
     });
 
-    it('keeps the consequence and required consent in the private-entry decision foot', async () => {
+    it('keeps the consequence attached to the required consent beside the private-entry decisions', async () => {
         const { screen } = await renderSecretTray(applyCommandSecretRequest());
         await settleTray(screen);
         await enterOnceValue(screen);
 
         const foot = screen.findByTestId('approval-prompt-decision');
         expect(foot?.findAllByProps({ testID: 'approvals.secret-continue' }).length).toBeGreaterThan(0);
-        expect(foot?.findAllByProps({ testID: 'approvals.secret-command-consent' }).length).toBeGreaterThan(0);
-        expect(foot?.findAllByProps({ children: 'approvals.confidential.commandConsequence' }).length).toBeGreaterThan(0);
+        const consentBlock = screen.findByTestId('approvals.secret-command-consent-block');
+        expect(consentBlock?.findAllByProps({ testID: 'approvals.secret-command-consent' }).length).toBeGreaterThan(0);
+        expect(consentBlock?.findAllByProps({ children: 'approvals.confidential.commandConsequence' }).length).toBeGreaterThan(0);
+        expect(foot?.parent?.findAllByProps({ testID: 'approvals.secret-command-consent-block' }).length).toBeGreaterThan(0);
         expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.accessibilityHint).toContain('approvals.confidential.commandConsent');
         await screen.pressByTestIdAsync('approvals.secret-command-consent');
         expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false);
+    });
+
+    it('retains explicit consent as its block moves and keeps Send disabled without it in either position', async () => {
+        // The card compares web targets with this browser class, which the node test environment lacks.
+        vi.stubGlobal('HTMLElement', class {});
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const { screen, resize } = await renderSecretTray(applyCommandSecretRequest());
+        await settleTray(screen);
+        await enterOnceValue(screen);
+
+        const consentId = 'approvals.secret-command-consent';
+        const blockId = 'approvals.secret-command-consent-block';
+        const sendDisabled = () => screen.findByTestId('approvals.secret-continue')?.props.disabled;
+        const blockInFacts = () => (screen.findByTestId('approval-prompt-facts')?.findAllByProps({ testID: blockId }).length ?? 0) > 0;
+        const blockWrapper = screen.findByTestId(blockId)?.parent;
+        // Moving the block changes what the facts scroll, and the browser reports that new height.
+        const reportFactsHeight = (height: number) => act(async () => {
+            screen.findByTestId('approval-prompt-facts')!.props.onContentSizeChange(390, height);
+        });
+        await act(async () => {
+            screen.findByTestId('approval-prompt-head')!.props.onLayout({ nativeEvent: { layout: { height: 75 } } });
+            screen.findByTestId('approval-prompt-decision')!.props.onLayout({ nativeEvent: { layout: { height: 42 } } });
+            blockWrapper!.props.onLayout({ nativeEvent: { layout: { height: 108 } } });
+            screen.findByTestId('approval-prompt-facts')!.props.onContentSizeChange(390, 130);
+        });
+        expect(blockInFacts()).toBe(false);
+        expect(sendDisabled()).toBe(true);
+        await screen.pressByTestIdAsync(consentId);
+        expect(sendDisabled()).toBe(false);
+
+        await resize(208);
+        expect(blockInFacts()).toBe(true);
+        await reportFactsHeight(130 + 108);
+        expect(blockInFacts()).toBe(true);
+        expect(screen.findByTestId(consentId)?.props.accessibilityState.checked).toBe(true);
+        expect(sendDisabled()).toBe(false);
+        await screen.pressByTestIdAsync(consentId);
+        expect(sendDisabled()).toBe(true);
+
+        await resize(480);
+        expect(blockInFacts()).toBe(false);
+        await reportFactsHeight(130);
+        expect(blockInFacts()).toBe(false);
+        expect(sendDisabled()).toBe(true);
+        expect(deliveries).toEqual([]);
     });
 
     it.each(['machine offline', 'Session stopped'] as const)('answers the agent with a refusal while its %s', async state => {

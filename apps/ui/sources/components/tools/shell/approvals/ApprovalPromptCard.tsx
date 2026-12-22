@@ -144,9 +144,10 @@ function SessionSecretPromptCard(props: ApprovalPromptCardProps<ApprovalRequest>
     usePreferredLanguage();
     const { title } = resolveApprovalRequestTitle(readApprovalArtifactTitleInput({ header: props.artifact.header, title: null },
         { family: 'built_in', request: props.approval }, [props.sessionId]));
-    const render = (body: React.ReactNode, footer: React.ReactNode, subtitle?: string) => (
+    const render = (body: React.ReactNode, footer: React.ReactNode, subtitle?: string,
+        decisionContext?: React.ComponentProps<typeof ApprovalPromptChrome>['decisionContext']) => (
         <ApprovalPromptChrome testID="approval-prompt" title={title} subtitle={subtitle} subtitleNumberOfLines={2} icon="lock"
-            tone={notPermitted ? 'neutral' : 'attention'} chrome="inline" footer={footer}>{body}</ApprovalPromptChrome>
+            tone={notPermitted ? 'neutral' : 'attention'} chrome="inline" footer={footer} decisionContext={decisionContext}>{body}</ApprovalPromptChrome>
     );
     const review = useApprovalReview({
         artifactId: props.artifact.id,

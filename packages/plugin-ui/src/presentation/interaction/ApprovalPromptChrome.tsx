@@ -49,6 +49,8 @@ export type HappierApprovalPromptChromeProps = Readonly<{
     | 'switch' | 'tab' | 'tabbar' | 'tablist' | 'timer' | 'list' | 'toolbar';
   children?: ReactNode;
   footer?: ReactNode;
+  /** One decision prerequisite. It moves as a unit into the facts when it would leave too little room for them. */
+  decisionContext?: Readonly<{ content: ReactNode; reveal?: boolean }>;
   testID?: string;
   /** The adapter's themed approval-card radius. */
   cardRadius: number;
@@ -124,6 +126,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // inset the same on both sides; a settled inline prompt keeps them under its title's text column.
   const factsStart = inline ? inset + ICON_SIZE + ICON_TEXT_GAP : inset;
   const hasFooter = Boolean(props.footer);
+  const hasDecisionContext = Boolean(props.decisionContext);
   const bounded = typeof props.maxHeight === 'number';
   // Only a card with a decision to keep in view scrolls its facts under a bound. A failed or settled card
   // closes from its head, so cutting its facts would only slice a line in half: it keeps its whole height and
@@ -136,6 +139,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // A fold opened inside the facts (Technical details) asks to be seen: the window and offset it is measured
   // against are read when it asks, so they live in refs rather than re-rendering the card on every scroll.
   const factsScrollRef = useRef<ScrollView>(null);
+  const decisionContextRef = useRef<View>(null);
+  const focusMovingToDecisionContext = useRef(false);
   const factsWindow = useRef({ viewport: 0, content: 0, offset: 0 });
   const focusedFact = useRef<FocusedFact | null>(null);
   const [focusedFactHeight, setFocusedFactHeight] = useState(0);
@@ -193,11 +198,17 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
     }
     revealFocusedFact();
   }, [revealFocusedFact]);
+  const focusIsInDecisionContext = useCallback((target: unknown) => {
+    const context = decisionContextRef.current;
+    return Platform.OS === 'web' && context instanceof HTMLElement && target instanceof Node && context.contains(target);
+  }, []);
   const onFactBlur = useCallback<NonNullable<ViewProps['onBlur']>>((event) => {
     if (Platform.OS === 'web' && focusedFact.current !== event.target) return;
     focusedFact.current = null;
-    setFocusedFactHeight(0);
-  }, []);
+    // A prerequisite cannot move out from under a press or Tab from the field when it blurs.
+    if (!hasDecisionContext) setFocusedFactHeight(0);
+    focusMovingToDecisionContext.current = focusIsInDecisionContext('relatedTarget' in event ? event.relatedTarget : null);
+  }, [focusIsInDecisionContext, hasDecisionContext]);
   // Only real facts count as hidden; a few pixels of the body's own bottom inset do not.
   const factsClipped = pinned && factsContent - factsViewport > step;
   // With a fade the hidden facts say so themselves; the hairline marks the cut only when there is none.
@@ -209,6 +220,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // and leave the facts one line short of the room they were counted for.
   const [decisionContent, setDecisionContent] = useState(0);
   const decisionHeight = decisionContent > 0 ? decisionContent + inset + (factsRuled ? step + 1 : 0) : 0;
+  const [decisionContextHeight, setDecisionContextHeight] = useState(0);
   // The deciding fact (the facts' first row, as the shared fields table reports it) is never cut: the least the
   // card takes keeps it in view between its head and its decision. Further facts scroll beneath it.
   const [firstFactBottom, setFirstFactBottom] = useState(0);
@@ -221,8 +233,30 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
     ? Math.min(factsContent, Math.max(firstFactBottom || targetHeight, focusWindow))
     : firstFactBottom;
   const boundedMinHeight = headHeight + minimumFactsHeight + decisionHeight;
+  const decisionContextFootprint = props.decisionContext ? decisionContextHeight + step : 0;
+  // Keep the host's minimum independent of the context's placement so the context cannot buy its own fixed room.
+  const decisionContextInFacts = pinned && hasDecisionContext && boundedMinHeight + decisionContextFootprint > (props.maxHeight ?? Infinity);
+  const shouldRevealDecisionContext = props.decisionContext?.reveal === true && decisionContextInFacts;
+  const revealDecisionContext = useCallback(() => {
+    const target = decisionContextRef.current;
+    if (focusMovingToDecisionContext.current
+      || (Platform.OS === 'web' && target instanceof HTMLElement && focusIsInDecisionContext(target.ownerDocument.activeElement))) return;
+    revealFact(target as HappierFactsRevealTarget | null);
+  }, [focusIsInDecisionContext, revealFact]);
+  useEffect(() => {
+    if (shouldRevealDecisionContext) revealDecisionContext();
+  }, [shouldRevealDecisionContext, revealDecisionContext]);
+  const decisionContext = props.decisionContext ? <View ref={decisionContextRef}
+    onBlur={event => {
+      focusMovingToDecisionContext.current = focusIsInDecisionContext('relatedTarget' in event ? event.relatedTarget : null);
+    }}
+    onLayout={bounded ? event => setDecisionContextHeight(event.nativeEvent.layout.height) : undefined}
+    style={decisionContextInFacts ? undefined : { marginBottom: step }}>
+    {props.decisionContext.content}
+  </View> : null;
   const onMeasure = props.onMeasure;
-  const naturalHeight = bounded && headHeight > 0 ? headHeight + decisionHeight + factsContent : 0;
+  const naturalHeight = bounded && headHeight > 0 ? headHeight + decisionHeight + factsContent
+    + (decisionContextInFacts ? 0 : decisionContextFootprint) : 0;
   useEffect(() => {
     if (naturalHeight > 0) onMeasure?.({ natural: naturalHeight, minimum: pinned ? boundedMinHeight : naturalHeight });
   }, [boundedMinHeight, naturalHeight, onMeasure, pinned]);
@@ -260,7 +294,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
         </View>
         {props.headerAccessory}
       </View>
-      {!hasBody ? null : pinned ? (
+      {!hasBody && !decisionContextInFacts ? null : pinned ? (
         <View style={{ flexShrink: 1, minHeight: 0 }} onFocus={onFactFocus} onBlur={onFactBlur}>
           <ScrollView testID={props.testID ? `${props.testID}-facts` : undefined} style={{ flexShrink: 1, minHeight: 0 }}
             contentContainerStyle={bodyStyle} nestedScrollEnabled keyboardShouldPersistTaps="handled"
@@ -276,7 +310,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
               factsWindow.current.viewport = event.nativeEvent.layout.height;
               setFactsViewport(event.nativeEvent.layout.height);
               if (renderFade) updateFactsEdges();
-              revealFocusedFact();
+              if (shouldRevealDecisionContext) revealDecisionContext();
+              else revealFocusedFact();
             }}
             onContentSizeChange={(_width, height) => {
               factsWindow.current.content = height;
@@ -284,7 +319,10 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
               if (renderFade) updateFactsEdges();
             }}>
             <HappierApprovalFirstFactContext.Provider value={reportFirstFact}>
-              <HappierApprovalFactsRevealContext.Provider value={revealFact}>{props.children}</HappierApprovalFactsRevealContext.Provider>
+              <HappierApprovalFactsRevealContext.Provider value={revealFact}>
+                {props.children}
+                {decisionContextInFacts ? decisionContext : null}
+              </HappierApprovalFactsRevealContext.Provider>
             </HappierApprovalFirstFactContext.Provider>
           </ScrollView>
           {renderFade ? renderFade(factsClipped ? factsEdges : NO_FACTS_EDGES,
@@ -295,6 +333,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
           prompt's decisions start on its facts' column under the title, so the two read as one column. */}
       {props.footer ? <View style={{ flexShrink: 0, paddingLeft: inline ? factsStart : inset, paddingRight: inset, paddingBottom: compact ? step : inset,
         ...(factsRuled ? { borderTopWidth: 1, borderTopColor: props.colors.border, paddingTop: step } : null) }}>
+        {decisionContextInFacts ? null : decisionContext}
         <View testID={props.testID ? `${props.testID}-decision` : undefined}
           onLayout={bounded ? (event) => setDecisionContent(event.nativeEvent.layout.height) : undefined}>{props.footer}</View>
       </View> : null}
