@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -604,6 +605,20 @@ describe('Account API token HTTP adapter', () => {
     expect(requests).toEqual([{ tokenId, label, grant }]);
   });
 
+  it('reports that an Account change did not run when the Home needs an app sign-in', async () => {
+    const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const label = sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Edited' });
+    app.post('/v1/*', async (_request, reply) => reply.code(403).send({ error: 'present_user_required' }));
+    const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const refused = { ok: false, errorCode: 'present_user_required', effectAttempted: false };
+    expect(await deps.accountSignInsRevokeAction!({ input: { signInId: 'other-device' }, context })).toMatchObject(refused);
+    expect(await deps.accountSignInsRevokeLegacyAction!({ input: {}, context })).toMatchObject(refused);
+    const signOut = await deps.accountSessionsSignOutEverywhereAction!({ input: {}, context }).catch(parseActionExecuteFailure);
+    expect(signOut).toMatchObject(refused);
+    expect(await deps.accountApiTokensUpdateAction!({ input: { tokenId, label, grant: API_TOKEN_FULL_GRANT_V1 }, context })).toMatchObject(refused);
+  });
+
   it('rejects a fixed Home endpoint without its matching Home identity', () => {
     const partialFixedHome = { token: 'bound-home-token', serverHttpBaseUrl: 'http://account.test' };
     // @ts-expect-error -- Untyped JavaScript callers can still provide a partial fixed-Home binding.
@@ -1027,7 +1042,7 @@ describe('Account API token HTTP adapter', () => {
     app.post('/v1/auth/api-tokens/revoke', async (_request, reply) => reply.code(403).send({ error: 'present_user_required' }));
     const deps = createAccountServerActionDeps({ token: 'interactive', serverId: 'home', serverHttpBaseUrl: 'http://account.test' });
     await expect(deps.accountApiTokensRevokeAction!({ input: { tokenId: '12345678-1234-4234-8234-123456789abc' }, context: { surface: 'cli' } }))
-      .resolves.toEqual({ ok: false, errorCode: 'present_user_required', error: 'present_user_required' });
+      .resolves.toEqual({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
   });
 
   it('sends the exact revoke request and preserves a typed transaction refusal', async () => {

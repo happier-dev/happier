@@ -480,7 +480,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (response.status === 401) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
     if (response.status === 403) {
       const code = readServerRefusalCode(response.data);
-      return code ? { ok: false, errorCode: code, error: code } : projectUnsignedHomeAuthorizationHttpFailure(response.status);
+      return code ? { ok: false, errorCode: code, error: code, ...(code === 'present_user_required' ? { effectAttempted: false } : {}) }
+        : projectUnsignedHomeAuthorizationHttpFailure(response.status);
     }
     if (response.status === 404) {
       const notFound = AccountSignInNotFoundSchema.safeParse(response.data);
@@ -499,7 +500,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (response.status < 400) return null;
     const failure = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
     if (failure.success) {
-      return { ok: false, errorCode: failure.data.error, error: failure.data.error };
+      return { ok: false, errorCode: failure.data.error, error: failure.data.error,
+        ...(failure.data.error === 'present_user_required' ? { effectAttempted: false } : {}) };
     }
     if ([404, 405, 501].includes(response.status)) {
       return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
@@ -2431,6 +2433,9 @@ export function createAccountServerActionDeps(input: Readonly<{
         throw Object.assign(new Error(dispatch.error), { code: dispatch.errorCode });
       }
       const { response } = dispatch;
+      if (response.status === 403 && readServerRefusalCode(response.data) === 'present_user_required') {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
+      }
       if (isAuthenticationStatus(response.status)) {
         throw createAuthenticationHttpStatusError(response.status, 'Sign-out-everywhere Action authentication failed', response.data);
       }
