@@ -113,14 +113,13 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     });
     assert.ok(urls.canonicalServerUrl, 'Home Stack evidence has no canonical route');
     assert.equal(new URL(urls.canonicalServerUrl).origin, home, 'Home Stack route mismatch');
-    const server = runtime.components.server;
-    assert.equal(server.ownershipStatus, 'owned', 'Home Stack does not own the active listener');
+    const listener = runtime.serverProxy?.mode === 'proxy' ? runtime.components.serverBackend : runtime.components.server;
+    assert.equal(listener.ownershipStatus, 'owned', 'Home Stack does not own the active listener');
     const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: baseDir, component: 'server', required: false });
     assert.ok(capture?.sourceCapture?.revision === homeRevision && !capture.sourceCapture.overlayDigest, 'Home loaded source mismatch');
     if (runtime.script === 'dev.mjs') {
         // Paired worker seats start through dev --no-watch. Bind the selected bundle to
         // the actual owned listener because ordinary dev startup has no reload verdict.
-        const listener = runtime.serverProxy?.mode === 'proxy' ? runtime.components.serverBackend : server;
         const commands = await Promise.all(listener.ownedListenerPids.map(pid =>
             readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')));
         assert.ok(commands.some(command => command.split('\0').includes(capture.entrypoint)), 'Home loaded source mismatch');
