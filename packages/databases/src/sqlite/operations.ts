@@ -166,13 +166,15 @@ function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, 
     const kind: DatabaseRelationStructureV1['kind'] = identity[0] === 'view' ? 'view' : 'table';
     const columns = catalog(query, 'SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,?) ORDER BY cid', [relation.name, relation.schema]);
     const primaryKey = columns.filter(row => Number(row[5]) > 0).sort((a, b) => Number(a[5]) - Number(b[5])).map(row => text(row, 1));
-    const indexes = catalog(query, `SELECT indexes.name,indexes."unique",indexes.origin,indexes.partial,
-        ${primaryOnly ? 'NULL' : 'definition.sql'},parts.cid,parts.name,parts."desc",parts.coll
-        FROM pragma_index_list(?,?) indexes
-        ${primaryOnly ? '' : `LEFT JOIN ${master} definition ON definition.type='index' AND definition.name=indexes.name`}
-        LEFT JOIN pragma_index_xinfo(indexes.name,?) parts ON parts.key=1
-        ${primaryOnly ? "WHERE indexes.origin='pk'" : ''}
-        ORDER BY indexes.seq,parts.seqno`, [relation.name, relation.schema, relation.schema]);
+    const indexes = primaryOnly && primaryKey.length === 0
+        ? []
+        : catalog(query, `SELECT indexes.name,indexes."unique",indexes.origin,indexes.partial,
+            ${primaryOnly ? 'NULL' : 'definition.sql'},parts.cid,parts.name,parts."desc",parts.coll
+            FROM pragma_index_list(?,?) indexes
+            ${primaryOnly ? '' : `LEFT JOIN ${master} definition ON definition.type='index' AND definition.name=indexes.name`}
+            LEFT JOIN pragma_index_xinfo(indexes.name,?) parts ON parts.key=1
+            ${primaryOnly ? "WHERE indexes.origin='pk'" : ''}
+            ORDER BY indexes.seq,parts.seqno`, [relation.name, relation.schema, relation.schema]);
     // A single INTEGER PK without a separate PK index aliases the nonnullable
     // rowid. INTEGER PRIMARY KEY DESC is the SQLite exception and has an index.
     const hasPrimaryIndex = indexes.some(row => row[2] === 'pk');

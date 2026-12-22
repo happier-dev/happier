@@ -108,6 +108,44 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
     } finally { db.close(); }
 });
 
+it('skips the primary-index read for a keyless page and observes an externally added primary key', () => {
+    const db = openSqliteDatabaseSync(':memory:');
+    try {
+        db.exec(`CREATE TABLE items (id INTEGER, body TEXT);
+            CREATE INDEX items_body ON items(body);
+            INSERT INTO items VALUES (7, 'before'), (8, 'next');`);
+        let reads = 0;
+        const query: SqliteQuery = statement => {
+            reads++;
+            const prepared = db.prepare(statement.text, statement);
+            return { columns: prepared.columns(), rows: prepared.values(...statement.values) as SqliteNativeValue[][], changes: null };
+        };
+        const input: DatabaseRowsReadInputV1 = { operation: 'rows.read', target: createDatabaseDescriptorV1Fixture().target,
+            relation: { schema: 'main', name: 'items' }, columns: ['id', 'body'], order: [{ column: 'id', direction: 'asc' }],
+            page: { rows: 1 } };
+        const view = () => executeSqliteOperation(input, query);
+        const first = view();
+        expect(first).toMatchObject({ ok: true, operation: 'rows.read', result: {
+            rows: [{ cells: [{ value: '7' }, { value: 'before' }] }], completeness: { continuation: { kind: 'offset' } },
+        } });
+        expect.soft(reads).toBe(3);
+        reads = 0;
+        expect(view()).toEqual(first);
+        expect.soft(reads).toBe(3);
+
+        db.exec(`DROP TABLE items;
+            CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);
+            INSERT INTO items VALUES (6, 'changed'), (8, 'next');`);
+        reads = 0;
+        const changed = view();
+        expect(changed).toMatchObject({ ok: true, operation: 'rows.read', result: {
+            rows: [{ cells: [{ value: '6' }, { value: 'changed' }], identity: { key: [{ column: 'id', value: { type: 'integer', value: '6' } }] } }],
+            completeness: { continuation: { kind: 'keyset' } },
+        } });
+        expect(reads).toBe(4);
+    } finally { db.close(); }
+});
+
 it('pages a Unicode case-insensitive cross-schema catalog with one native statement per page, including duplicate names', () => {
     const db = openSqliteDatabaseSync(':memory:');
     try {
