@@ -2,11 +2,17 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { readdir, readFile, lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
-import { canonicalizePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { canonicalizePath, canonicalizePathSync, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
 
 export type CursorNativeFile = Readonly<{ id: string; path: string; metadataPath?: string }>;
 export type CursorNativeSource = Readonly<{ homeDir: string; source: AgentExternalSessionSource }>;
+
+/** The reader finds the exact chat by ID in this home, in either native store. */
+export function prepareOpenedCursorTranscriptSource(env: NodeJS.ProcessEnv) {
+  const homeDir = canonicalizePathSync(join(resolveHomeDirFromEnvironment(env), '.cursor'));
+  return () => ({ kind: 'cursorHome', homeDir });
+}
 
 export async function resolveCursorNativeSource(source: AgentExternalSessionSource): Promise<CursorNativeSource | null> {
   if (source.kind !== 'cursorHome') return null;

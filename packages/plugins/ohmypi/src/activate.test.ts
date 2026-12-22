@@ -69,6 +69,7 @@ describe('OhMyPi plugin activation', () => {
     }));
     expect(Object.keys(agent?.externalSessions ?? {}).sort()).toEqual([
       'listCandidates',
+      'nativeImport',
       'pageTranscript',
       'readAfterTranscript',
       'resolveLinkIdentity',
@@ -253,21 +254,21 @@ describe('OhMyPi plugin activation', () => {
         sessionRollback: { conversation: 'unsupported' },
       },
     });
-    expect(open).toHaveBeenCalledWith(request, {
+    expect(open).toHaveBeenCalledWith(request, expect.objectContaining({
       requiredFiles: [],
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'ohmypi-cli' },
         args: ['acp'],
       },
-      definition: {
+      definition: expect.objectContaining({
         acceptsVerifiedImageInput: true,
         modelConfigOptionId: 'model',
         models: { catalogConfidence: 'account_unverified', projectModel: expect.any(Function) },
         mcp: { policy: 'pass_through' },
-        sessionUpdates: { project: expect.any(Function), projectOutputDiagnostic: expect.any(Function) },
-      },
-    });
+        sessionUpdates: expect.objectContaining({ project: expect.any(Function), projectOutputDiagnostic: expect.any(Function) }),
+      }),
+    }));
     await expect(opened.cancel?.({
       turnId: `${request.sessionId}-turn`,
       reason: 'user',

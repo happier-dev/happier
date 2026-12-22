@@ -13,6 +13,7 @@ import type {
 
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
 import { projectCursorAccountOutputFailure, selectCursorAcpAuthentication } from '../connectedAccount.js';
+import { prepareOpenedCursorTranscriptSource } from '../externalSessions/source.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
@@ -112,6 +113,7 @@ export async function openCursorAcpSession(
   const mediaSourceRoot = resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} });
   return await context.protocols.acp.open(request, {
     ...options,
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCursorTranscriptSource(environment),
     extensions: createCursorAcpRuntimeExtensions({
       context,
       ...(mediaSourceRoot ? { mediaSourceRoot } : {}),

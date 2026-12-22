@@ -17,6 +17,7 @@ import { OH_MY_PI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { OH_MY_PI_ACP_COMMAND } from '../preflight/models.js';
 import { ohMyPiProviderLaunch, ohMyPiProviderModelControls } from '../providerBinding.js';
 import { createOhMyPiOutputDiagnosticProjector } from './providerFailures.js';
+import { prepareOpenedOhMyPiTranscriptSource } from '../surfaces/sessions/external/source.js';
 import { ohMyPiRetryNotifications, projectOhMyPiTaskChildren } from './sessionUpdates.js';
 
 export {
@@ -89,7 +90,10 @@ async function openOhMyPiAcp<
 export const createOhMyPiAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     open: (request, context) => openOhMyPiAcp(request, context,
-      (prepared, options) => context.protocols.acp.open(prepared, options),
+      (prepared, options) => context.protocols.acp.open(prepared, {
+        ...options,
+        prepareExternalTranscriptSource: ({ environment }) => prepareOpenedOhMyPiTranscriptSource(environment),
+      }),
       (prepared, runtime) => prepared.bind(runtime)),
     executionRunContextV1: {
       openConversation: (request, context: AgentExecutionRunRuntimeContextV1) =>

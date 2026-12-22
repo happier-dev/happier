@@ -46,6 +46,11 @@ export function resolveConfiguredOhMyPiAgentDir(env: NodeJS.ProcessEnv): string 
   }).agentDir;
 }
 
+export function prepareOpenedOhMyPiTranscriptSource(env: NodeJS.ProcessEnv) {
+  const agentDir = resolveConfiguredOhMyPiAgentDir(env);
+  return () => ({ kind: 'ohMyPiAgentDir', agentDir } satisfies OhMyPiExternalSessionSource);
+}
+
 export function resolveOhMyPiAgentDir(params: Readonly<{
   source: OhMyPiExternalSessionSource;
   env?: NodeJS.ProcessEnv;
