@@ -1910,6 +1910,22 @@ afterEach(() => {
         canonicalActiveProfileId = activeProfileId;
         canonicalGeneration = generation;
       },
+      async rotateOnAnotherMachine(profileId: string, accessToken: string) {
+        await api.registerConnectedServiceCredentialSealed({
+          serviceId: 'claude-subscription',
+          profileId,
+          sealed: {
+            format: 'account_scoped_v1',
+            ciphertext: sealAccountScopedBlobCiphertext({
+              kind: 'connected_service_credential',
+              material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+              payload: buildProfileRecord(profileId, accessToken),
+              randomBytes: (length) => randomBytes(length),
+            }),
+          },
+          metadata: { kind: 'oauth', expiresAt: now + 60 * 60_000 },
+        });
+      },
     };
   }
 
@@ -2007,6 +2023,56 @@ afterEach(() => {
     }
 
     expect(harness.onAuthUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a joining spawn preflight the stored credential when another machine rotated it while distribution is still pending', async () => {
+    const harness = await buildGroupHomeOwnershipHarness();
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        access_token: 'rotated-here',
+        refresh_token: 'rotated-here-refresh',
+        expires_in: 3600,
+      }),
+    })) as unknown as typeof fetch);
+
+    let releaseDistribution!: () => void;
+    const distributionReleased = new Promise<void>((resolve) => {
+      releaseDistribution = resolve;
+    });
+    let observeDistributionStarted!: () => void;
+    const distributionStarted = new Promise<void>((resolve) => {
+      observeDistributionStarted = resolve;
+    });
+    harness.onAuthUpdated.mockImplementation(async () => {
+      observeDistributionStarted();
+      await distributionReleased;
+    });
+    const binding = { serviceId: 'claude-subscription', profileId: 'workA' } as const;
+    const distributionOwner = harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+      ...binding,
+      force: true,
+    });
+
+    try {
+      await distributionStarted;
+      await harness.rotateOnAnotherMachine('workA', 'rotated-elsewhere');
+      const stored = await harness.api.getConnectedServiceCredentialSealed(binding);
+
+      const joined = await harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+        ...binding,
+        force: true,
+      });
+
+      expect(joined).toMatchObject({
+        status: 'refreshed',
+        credential: { oauth: { accessToken: 'rotated-elsewhere' } },
+        credentialRevision: stored?.credentialRevision,
+      });
+    } finally {
+      releaseDistribution();
+      await distributionOwner;
+    }
   });
 
   it('reports a successful old-member refresh as superseded when the session materializes current group truth', async () => {
