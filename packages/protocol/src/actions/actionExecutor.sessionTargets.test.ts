@@ -18,6 +18,7 @@ import { OpenedSessionFollowRuleV1Schema, SessionFollowActionOutputSchemasV1 } f
 import { DiscussionParticipantsListResponseV1Schema } from '../discussions/participants.js';
 import { DiscussionParticipantPolicySetRequestV1Schema } from '../discussions/participants.js';
 import { RoleActionInputSchemasV1 } from '../prompts/roles/roleActionsV1.js';
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import type { ActionDefinitionV1 } from './actionDefinitionV1.js';
 import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
@@ -149,9 +150,9 @@ function harness() {
       return { artifactId: 'targets-approval' };
     },
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
+    approvalsUpdate: async ({ request, expectedStatus }: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]) => {
       if (!stored) throw new Error('missing approval');
-      const transition = decideApprovalRequestTransition(stored, request);
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -211,7 +212,7 @@ describe('SessionTarget at the Actions front door', () => {
       roleActionExecute: async () => { roleWrites++; return { updated: true }; },
     } as unknown as ActionExecutorDeps);
     const input = { sessionId: 'exact-id', roleId: 'scout', role: {
-      name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' },
+      name: 'Scout', instructions: roleInstructionsFromTextV1('Read and report.'), runsAs: { kind: 'session' },
       workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
     } };
     const actor = { ...context, runtimeAccountId: 'actor', serverIdentityId: subject.serverId,
@@ -559,7 +560,7 @@ describe('SessionTarget at the Actions front door', () => {
     ['session.roles.override.set', { roleId: 'orchestrator', workspaceWrites: 'deny' }],
     ['session.roles.override.clear', { roleId: 'orchestrator' }],
     ['session.roles.add', { roleId: 'scout', role: {
-      name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' },
+      name: 'Scout', instructions: roleInstructionsFromTextV1('Read and report.'), runsAs: { kind: 'session' },
       workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
     } }],
     ['session.roles.remove', { roleId: 'scout' }],
