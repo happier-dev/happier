@@ -50,7 +50,7 @@ export const widgetGlanceTranslationsEnglish = { en: {
         servicesLoading: 'Loading local services',
         servicesReadFailed: 'Couldn’t read local services. Try again.',
         noMachine: 'This session has no machine to ask.',
-        needsMachineTitle: 'Needs a machine',
+        needsMachineTitle: 'Needs a Machine',
         triageNeedsMachineReason: 'PRs and issues show here once a machine is connected.',
         appEmptyTitle: 'Nothing running',
         appUnlistedTitle: 'Services aren’t listed',
