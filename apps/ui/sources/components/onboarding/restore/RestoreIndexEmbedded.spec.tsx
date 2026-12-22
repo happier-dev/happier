@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { t } from '@/text';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -127,6 +128,24 @@ describe('RestoreIndexEmbedded', () => {
             });
 
             expect(tree.root.findByProps({ testID: 'restore-pairing-link-input' })).toBeTruthy();
+        } finally {
+            act(() => {
+                tree?.unmount();
+            });
+        }
+    });
+
+    it('titles the camera step plainly once the camera is refused', async () => {
+        lastScanProps = null;
+        let tree!: renderer.ReactTestRenderer;
+        try {
+            await act(async () => {
+                tree = renderer.create(<RestoreIndexEmbedded entryIntent="enter_home" onBack={vi.fn()} initialView="scanner" />);
+            });
+            await act(async () => { lastScanProps.onHeadingChange('camera_refused'); });
+            const shown = JSON.stringify(tree.toJSON());
+            expect(shown).toContain(t('connect.cameraRefusedTitle'));
+            expect(shown).not.toContain(t('connect.pointAtComputerTitle'));
         } finally {
             act(() => {
                 tree?.unmount();

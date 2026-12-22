@@ -306,6 +306,27 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         }
     });
 
+    // VISUAL-E round 12, lab No camera: a refused camera is said plainly, Paste becomes the step's action and Retry the
+    // quiet second; the paste well is not offered twice.
+    it('makes Paste the step’s action when the camera is refused, with Retry as the quiet second way', async () => {
+        const allowed = boundary.permission;
+        boundary.permission = { ...allowed, granted: false, status: 'denied' };
+        try {
+            const onOpenPairingLinkEntry = vi.fn();
+            const headings: unknown[] = [];
+            const screen = await mount({ entryIntent: 'enter_home', embedded: true, onOpenPairingLinkEntry,
+                onHeadingChange: (heading) => { headings.push(heading); } });
+            await flushHookEffects();
+            expect(headings.at(-1)).toBe('camera_refused');
+            expect(screen.findByTestId('restore-scan-retry-permission')).not.toBeNull();
+            expect(screen.findByTestId('restore-enter-pairing-link')).toBeNull();
+            await screen.pressByTestIdAsync('restore-scan-paste-link');
+            expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
+        } finally {
+            boundary.permission = allowed;
+        }
+    });
+
     it('renders the real scanner and keeps pairing-link entry reachable on web', async () => {
         const onOpenPairingLinkEntry = vi.fn();
         const screen = await mount({ onOpenPairingLinkEntry });

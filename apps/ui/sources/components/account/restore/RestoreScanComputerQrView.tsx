@@ -301,7 +301,8 @@ export type RestoreScanComputerQrViewProps = Readonly<{
      * while this view draws a terminal answer as its own problem step (mark, heading, its one way on), so the host
      * draws none, and `null` otherwise. A host that passes this yields a result's heading to the view.
      */
-    onHeadingChange?: (heading: 'camera' | 'result' | null) => void;
+    /** `camera_refused`: the camera step with the camera refused (lab No camera), titled for that. */
+    onHeadingChange?: (heading: 'camera' | 'camera_refused' | 'result' | null) => void;
     onOpenPairingLinkEntry?: () => void;
     onShowQrInstead?: () => void;
     /** `expired_requester`: a new device's code that expired before it was read, said on its question's sheet. */
@@ -1419,13 +1420,15 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     // Home) there is nothing to frame, so no empty capsule is drawn.
     const showStatusCard = enrollmentPresentation.activity
         || (enrollmentPresentation.contextualFacts !== 'none' && activeInvite != null);
+    // The scanner says when the camera is refused; the step is then titled for it and Paste becomes its action.
+    const [cameraRefused, setCameraRefused] = React.useState(false);
     // The same conditions that draw the live camera below (no desktop or requester result in front of it).
     const cameraLive = (pairingState === 'enabled' || pairingState === 'unknown') && !enrollmentResult
         && !desktopEnrollment && !pendingRequesterApproval && !props.renderPairingLinkEntry
         && (phase === 'idle' || retainFirstRunStep);
     const onHeadingChange = props.onHeadingChange;
     const resultStep = embedded && onHeadingChange !== undefined && enrollmentResult != null && !requesterApproved;
-    const heading = cameraLive ? 'camera' : resultStep ? 'result' : null;
+    const heading = cameraLive ? (cameraRefused ? 'camera_refused' : 'camera') : resultStep ? 'result' : null;
     React.useEffect(() => {
         onHeadingChange?.(heading);
     }, [heading, onHeadingChange]);
@@ -1590,7 +1593,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             ...(rowBack ? [stepRowBackWay(rowBack)] : []),
             // The recovery key opens its own step (lab direction A), as Approve's key does.
             { testID: 'restore-open-manual', title: t('connect.secretKeyInputLabel'), iconName: 'key', onPress: openSecretKeyLogin },
-            ...(props.onOpenPairingLinkEntry ? [{
+            // A refused camera makes Paste the step's action, so the row doesn't offer it twice.
+            ...(props.onOpenPairingLinkEntry && !cameraRefused ? [{
                 testID: 'restore-enter-pairing-link', title: t('connect.pairingLinkPlaceholder'), iconName: 'link',
                 onPress: props.onOpenPairingLinkEntry,
             } satisfies StepWay] : []),
@@ -1611,6 +1615,10 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     permissionRequiredMessage={t('modals.cameraPermissionsRequiredToScanQr')}
                     embedded
                     previewHeight={cameraPreviewHeight}
+                    onCameraRefusedChange={setCameraRefused}
+                    refusedAction={props.onOpenPairingLinkEntry
+                        ? { testID: 'restore-scan-paste-link', label: t('connect.pasteTheLink'), onPress: props.onOpenPairingLinkEntry }
+                        : undefined}
                     onScan={async (data) => {
                         if (phase === 'idle' && typeof data === 'string' && data.trim()) {
                             setInviteOrigin('scanned');

@@ -96,7 +96,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
         history: [], direction: 'replace',
     });
     // The camera says where to point it while it is live; a scan's result titles itself as a problem step.
-    const [scannerHeading, setScannerHeading] = React.useState<'camera' | 'result' | null>(() => (
+    const [scannerHeading, setScannerHeading] = React.useState<'camera' | 'camera_refused' | 'result' | null>(() => (
         props.initialResult ? 'result' : props.initialPairingLink ? null : 'camera'
     ));
     const defaultView = props.initialView ?? (showScannerFirst ? 'scanner' : 'qr');
@@ -204,7 +204,11 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                 : renderPasteEntry(submitPastedPairingLink)
         ) : activeView === 'scanner' ? (
             <View style={VIEW_STYLE}>
-            {scannerHeading === 'result' ? null : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
+            {scannerHeading === 'result' ? null : scannerHeading === 'camera_refused'
+                // Lab No camera: say plainly that Happier can't use the camera, and how to let it.
+                ? <UnauthenticatedStepHeading title={t('connect.cameraRefusedTitle')}
+                    subtitle={t(Platform.OS === 'web' ? 'connect.cameraRefusedWeb' : 'connect.cameraRefusedNative')} />
+                : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
                 ? <UnauthenticatedStepHeading title={t('connect.pointAtComputerTitle')} subtitle={t('connect.pointAtComputerSubtitle')} />
                 : firstOpenEntry ? null
                     : <UnauthenticatedStepHeading title={t('setupOnboarding.authRestoreTitle')} subtitle={t('setupOnboarding.authRestoreSubtitle')} />}

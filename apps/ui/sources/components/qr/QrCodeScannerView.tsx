@@ -12,6 +12,7 @@ import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport'
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StepQuietAction } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -189,6 +190,13 @@ export interface QrCodeScannerViewProps {
     caption?: string;
     /** The live line under a hosted window ("Looking for a code…"): shown only while the camera is looking. */
     liveStatus?: React.ReactNode;
+    /** Told whether the camera is refused (asked, not allowed), so a host can title its step for that (lab No camera). */
+    onCameraRefusedChange?: (refused: boolean) => void;
+    /**
+     * A hosted window's way on once the camera is refused (paste the link instead): the step's action under the window,
+     * with Retry as the quiet second. The host's heading then says why, so the window holds only the camera's mark.
+     */
+    refusedAction?: Readonly<{ testID: string; label: string; onPress: () => void }>;
     testIDPrefix: string;
     /**
      * When true, suppresses the view's own title/subtitle chrome so callers can render
@@ -240,6 +248,12 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
 
         return sub;
     }, [canUseCamera, permission?.granted, requestPermission]);
+
+    const refused = canUseCamera && permission != null && !permission.granted;
+    const onCameraRefusedChange = props.onCameraRefusedChange;
+    React.useEffect(() => {
+        onCameraRefusedChange?.(refused);
+    }, [onCameraRefusedChange, refused]);
 
     const onBarcodeScanned = React.useCallback(
         async (result: BarcodeScanningResult) => {
@@ -323,28 +337,39 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     }
 
     if (!permission.granted && embedded && props.previewHeight != null) {
-        // A step keeps its camera window (lab direction A "Point at your computer"): the reason inside it, and Retry
-        // as the window's quiet way, so nothing jumps when the camera answers.
+        // A step keeps its camera window (lab direction A "Point at your computer"), so nothing jumps when the camera
+        // answers. With a way on (lab No camera) that way is the step's action under the window and Retry its quiet
+        // second; without one, the reason and Retry stay inside the window.
+        const refusedAction = props.refusedAction;
+        const quietWays = <>
+            <StepQuietAction
+                testID={`${props.testIDPrefix}-retry-permission`}
+                label={t('common.retry')}
+                onPress={() => { void requestPermission().catch(() => {}); }}
+            />
+            {Platform.OS !== 'web' ? (
+                <StepQuietAction
+                    testID={`${props.testIDPrefix}-open-settings`}
+                    label={t('modals.openSettings')}
+                    onPress={() => { void Linking.openSettings().catch(() => {}); }}
+                />
+            ) : null}
+        </>;
         return (
             <View style={styles.embeddedPermissions}>
                 <View testID={`${props.testIDPrefix}-denied`} style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>
                     <Icon name="camera" size={24} color={theme.colors.text.secondary} />
-                    <Text style={[styles.deniedText, { color: theme.colors.text.secondary }]}>
-                        {props.permissionRequiredMessage}
-                    </Text>
-                    <StepQuietAction
-                        testID={`${props.testIDPrefix}-retry-permission`}
-                        label={t('common.retry')}
-                        onPress={() => { void requestPermission().catch(() => {}); }}
-                    />
-                    {Platform.OS !== 'web' ? (
-                        <StepQuietAction
-                            testID={`${props.testIDPrefix}-open-settings`}
-                            label={t('modals.openSettings')}
-                            onPress={() => { void Linking.openSettings().catch(() => {}); }}
-                        />
-                    ) : null}
+                    {refusedAction ? null : <>
+                        <Text style={[styles.deniedText, { color: theme.colors.text.secondary }]}>
+                            {props.permissionRequiredMessage}
+                        </Text>
+                        {quietWays}
+                    </>}
                 </View>
+                {refusedAction ? <>
+                    <StepPrimaryButton testID={refusedAction.testID} title={refusedAction.label} onPress={refusedAction.onPress} />
+                    {quietWays}
+                </> : null}
                 {footer}
             </View>
         );

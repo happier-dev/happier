@@ -3666,6 +3666,10 @@ const enConnect = {
   signInShowQr: "Show a QR code here for that device to scan",
   pairingLinkPlaceholder: "Paste a pairing link",
   pairingLinkShapePlaceholder: ({ scheme }: { scheme: string }) => `${scheme}://…`,
+  cameraRefusedTitle: "Happier can’t use the camera",
+  cameraRefusedWeb: "Allow the camera for this site in your browser, or paste the link instead.",
+  cameraRefusedNative: "Allow the camera for Happier in Settings, or paste the link instead.",
+  pasteTheLink: "Paste the link",
   pairingLinkRequired: 'Paste the pairing link shown on the other device.',
   pairingQrTooLargeTitle: 'Too large for a QR code',
   pairingQrTooLargeBody:
