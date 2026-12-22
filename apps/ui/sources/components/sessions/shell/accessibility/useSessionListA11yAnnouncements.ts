@@ -124,6 +124,11 @@ export function useSessionListA11yAnnouncements(): UseSessionListA11yAnnouncemen
         { label, effect }: SessionListA11yAnnouncementSubject & Readonly<{ effect: EntityDropEffectV1 }>,
     ) => {
         if (!await committed) return;
+        // Out of every folder the preview's words are the whole effect ("Back to project"), with no place to name.
+        if (effect.preview.verb === effect.preview.target) {
+            announceAccessibilityMessage(`${label}. ${effect.preview.verb}`);
+            return;
+        }
         const drop = { item: label, destination: effect.preview.target };
         announceAccessibilityMessage(effect.actionId === 'session.organization.move' || effect.actionId === 'session.folders.reorder'
             ? t('sessionsList.dragA11yDroppedReorder', drop) : t('sessionsList.dragA11yDroppedNest', drop));

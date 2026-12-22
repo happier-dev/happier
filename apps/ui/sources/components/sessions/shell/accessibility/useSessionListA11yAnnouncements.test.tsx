@@ -67,6 +67,9 @@ describe('useSessionListA11yAnnouncements', () => {
         await hook.getCurrent().announceStagedDropAfterCommit(Promise.resolve(true), { label: 'Planning', effect });
         expect(announceForAccessibilitySpy).toHaveBeenCalledWith(
             'sessionsList.dragA11yDroppedNest:{"item":"Planning","destination":"Relay"}');
+        await hook.getCurrent().announceStagedDropAfterCommit(Promise.resolve(true), { label: 'Planning',
+            effect: { ...effect, preview: { verb: 'Back to project', target: 'Back to project' } } });
+        expect(announceForAccessibilitySpy).toHaveBeenLastCalledWith('Planning. Back to project');
     });
 
     it('announces blocked reasons using the session-list blocked translation branch', async () => {

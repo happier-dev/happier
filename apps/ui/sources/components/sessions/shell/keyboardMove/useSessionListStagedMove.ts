@@ -34,7 +34,6 @@ export type SessionListStagedMoveView = Readonly<{
 }>;
 
 export type SessionListStagedDrop = Readonly<{
-    sourceRowId: string;
     label: string;
     /** What the owner admitted, in the words the dock showed. */
     effect: EntityDropEffectV1;
@@ -62,7 +61,7 @@ export function useSessionListStagedMove(input: Readonly<{
     foldersFeatureEnabled: boolean;
     beginCarry: (snapshot: SessionListDragSnapshot, mode: 'pointer' | 'keyboard') => SessionListCarry | null;
     runtime: EntityDragDropRuntime;
-    /** Enter released the row: the list keeps focus on it and says where it went. */
+    /** Enter released the row: the list says where it went. */
     onDrop?: (drop: SessionListStagedDrop) => void;
 }>): SessionListStagedMoveController {
     const stagedRef = React.useRef<Staged | null>(null);
@@ -145,7 +144,7 @@ export function useSessionListStagedMove(input: Readonly<{
             const applied = staged.carry.end(true, null).then(outcome => outcome?.status === 'applied');
             finish();
             if (admission?.status === 'allowed') {
-                inputRef.current.onDrop?.({ sourceRowId: staged.snapshot.source.sourceRowId, label: staged.label, effect: admission.effect, applied });
+                inputRef.current.onDrop?.({ label: staged.label, effect: admission.effect, applied });
             }
             return true;
         }

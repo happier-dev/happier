@@ -162,9 +162,9 @@ export function readSessionListDestinationIntent(destination: PluginUiJsonValueV
     };
 }
 
-function previewForFolderAssignment(folderName: string | null) {
-    return folderName === null ? describeSessionListDropPreview({ kind: 'project' })
-        : describeSessionListDropPreview({ kind: 'folder', folderName });
+function previewForFolderAssignment(folderName: string | null, sessions = 1) {
+    return folderName === null ? describeSessionListDropPreview({ kind: 'project', sessions })
+        : describeSessionListDropPreview({ kind: 'folder', folderName, sessions });
 }
 
 function previewForSpaceMembership(spaceName: string, operation: SessionListSpaceMembershipDestination['operation']) {
@@ -291,7 +291,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             const assignment = readSessionListFolderAssignmentDestination(context.destination);
             if (assignment) {
                 const admission = resolveSessionListFolderAssignmentDrop({ item: context.item, folderId: assignment.folderId,
-                    context: commitContext, preview: previewForFolderAssignment, reason: describeSessionListDropReason });
+                    context: commitContext, carriedSessions: carriedSessionsRef.current, preview: previewForFolderAssignment, reason: describeSessionListDropReason });
                 if (admission.status === 'allowed') destinationKeysRef.current.set(admission.effect,
                     JSON.stringify(['folder-assignment', assignment.folderId]));
                 return admission;

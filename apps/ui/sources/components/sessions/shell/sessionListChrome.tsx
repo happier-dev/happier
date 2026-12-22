@@ -752,7 +752,6 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     expanded: !props.collapsed,
                     onToggle: props.onToggleCollapse,
                     alwaysShowChevron: isFolder,
-                    toggleAccessibilityLabel: props.collapsed ? t('common.expand') : t('common.collapse'),
                     accessibilityActions: sectionAccessibilityActions,
                     onAccessibilityAction: sectionAccessibilityActions.length > 0 ? handleSectionAccessibilityAction : undefined,
                     disabled: actionsDisabled,

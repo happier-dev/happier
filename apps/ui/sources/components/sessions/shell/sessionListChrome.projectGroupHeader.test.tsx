@@ -797,6 +797,8 @@ describe('ProjectGroupHeader menu items', () => {
             expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(false);
             expect.soft(chevronOpacity()).not.toBe(0);
             expect.soft(screen.findHostByTestId(`${headerId}:rollup`) === null).toBe(true);
+            // The one press target names the folder; its expanded state already says what pressing does.
+            expect.soft(screen.findByProps({ testID: `${headerId}:open` }).props.accessibilityLabel).toBe('geometry');
             await act(async () => screen.findByProps({ testID: `${headerId}:open` }).props.onPress());
             expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(true);
             expect(chevronOpacity()).not.toBe(0);

@@ -95,7 +95,9 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     item: EntityDragItemV1;
     folderId: string | null;
     context: CommitSessionListDragIntentContext;
-    preview: (folderName: string | null) => EntityDropPreviewV1;
+    /** The selection the carried Session belongs to; a menu files the one row it was opened on. */
+    carriedSessions?: readonly SessionListSessionItem[];
+    preview: (folderName: string | null, sessions: number) => EntityDropPreviewV1;
     reason: (code: string) => EntityDropReasonV1;
 }>): EntityDropAdmissionV1 {
     const refuse = (code: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: params.reason(code) });
@@ -106,9 +108,28 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     const { folderId } = params;
     const admitted = admitSessionToFolder(source, params.item.scope.serverId, folderId, params.context);
     if ('refusal' in admitted) return refuse(admitted.refusal);
+    const selection = admitSelectionToFolder(params.item.address.sessionId, params.carriedSessions, params.item.scope.serverId,
+        folderId, params.context);
+    if ('refusal' in selection) return refuse(selection.refusal);
     return { status: 'allowed', effect: { actionId: 'session.folder.set', input: {
-        sessionIds: [params.item.address.sessionId], folderId,
-    }, preview: params.preview(admitted.folderTitle) } };
+        sessionIds: [...selection.sessionIds], folderId,
+    }, preview: params.preview(admitted.folderTitle, selection.sessionIds.length) } };
+}
+
+/** Every Session a folder files with the carried one: the whole selection, or the first reason one of them cannot go. */
+function admitSelectionToFolder(carriedSessionId: string, carriedSessions: readonly SessionListSessionItem[] | undefined, serverId: string,
+    folderId: string | null, context: CommitSessionListDragIntentContext): Readonly<{ refusal: string }> | Readonly<{ sessionIds: readonly string[] }> {
+    const sessionIds = [carriedSessionId];
+    for (const session of carriedSessions ?? []) {
+        if (sessionIds.includes(session.sessionId) && session.serverId === serverId) continue;
+        if (!resolveSessionListItemOrganizationEligibility(session, {
+            foldersFeatureEnabled: context.isFolderOrganizationEnabled?.(session.serverId ?? null) === true,
+        }).canUseSessionFolders) return { refusal: 'unavailable' };
+        const admitted = admitSessionToFolder(session, serverId, folderId, context);
+        if (!('refusal' in admitted)) sessionIds.push(session.sessionId);
+        else if (admitted.refusal !== 'no-change') return admitted;
+    }
+    return { sessionIds };
 }
 
 /** Whether one Session may be filed in this folder (`null`: in none), and why not. */
@@ -276,17 +297,9 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     const moved = admission.source.metadata;
     let placement = describePlacement({ ...destination, tree: admission.tree, source: moved });
     if (placement.kind === 'membership' && moved.kind === 'session') {
-        const sessionIds = [...placement.sessionIds];
-        for (const session of params.carriedSessions ?? []) {
-            if (sessionIds.includes(session.sessionId) && session.serverId === item.scope.serverId) continue;
-            if (!resolveSessionListItemOrganizationEligibility(session, {
-                foldersFeatureEnabled: context.isFolderOrganizationEnabled?.(session.serverId ?? null) === true,
-            }).canUseSessionFolders) return refuse('unavailable');
-            const admitted = admitSessionToFolder(session, item.scope.serverId, placement.folderId, currentContext);
-            if (!('refusal' in admitted)) sessionIds.push(session.sessionId);
-            else if (admitted.refusal !== 'no-change') return refuse(admitted.refusal);
-        }
-        placement = { ...placement, sessionIds };
+        const selection = admitSelectionToFolder(moved.sessionId!, params.carriedSessions, item.scope.serverId, placement.folderId, currentContext);
+        if ('refusal' in selection) return refuse(selection.refusal);
+        placement = { ...placement, sessionIds: selection.sessionIds };
     }
     const preview = params.preview(placement, admission);
     if (moved.kind === 'folder') {

@@ -52,7 +52,6 @@ import {
 import { setTagsForSession } from './sessionTagUtils';
 import { useSessionListStagedMove, type SessionListStagedDrop } from './keyboardMove/useSessionListStagedMove';
 import type { SessionListSessionItem } from './drag/resolveSessionListEntityDrop';
-import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
 import { useSessionListEntityDragDrop, type SessionListBaseCommitContext, type SessionListCarry } from './useSessionListEntityDragDrop';
 import type {
     UseSessionInlineDragCancelEvent,
@@ -131,8 +130,6 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const activeDragSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);
     const geometryRefreshRef = React.useRef<DragGeometryRefresh | null>(null);
     const keyboardScrollTargetRef = React.useRef<string | null>(null);
-    /** The row a keyboard drop just moved: drawn again in its new group, it takes back the focus its old element held. */
-    const droppedRowIdRef = React.useRef<string | null>(null);
     // Mounted geometry changes (virtualized rows arriving, scroll, resize) re-select the place under a carry.
     const entityDragRuntime = useEntityDragDropRuntime();
     const attachTreeDrop = useEntityDropDomBinding(entityDragRuntime);
@@ -324,8 +321,6 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const registerTreeRowBounds = React.useCallback<RegisterSessionListTreeRowBounds>((rowId, ref) => {
         if (ref) {
             measuredRowRefsRef.current.set(rowId, ref);
-            if (rowId === droppedRowIdRef.current && Platform.OS === 'web' && ref instanceof HTMLElement
-                && ref.ownerDocument.activeElement === ref.ownerDocument.body) focusFirstEntryWithin(ref);
         } else {
             measuredRowRefsRef.current.delete(rowId);
         }
@@ -539,13 +534,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             return carry;
         },
         runtime: entityDragRuntime,
-        onDrop: drop => {
-            droppedRowIdRef.current = drop.sourceRowId;
-            void drop.applied.finally(() => {
-                if (droppedRowIdRef.current === drop.sourceRowId) droppedRowIdRef.current = null;
-            });
-            input.onKeyboardDrop?.(drop);
-        },
+        onDrop: drop => input.onKeyboardDrop?.(drop),
     });
 
     /**

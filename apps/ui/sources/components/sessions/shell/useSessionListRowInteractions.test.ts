@@ -1216,7 +1216,7 @@ describe('useSessionListRowInteractions', () => {
         await hook.unmount();
     });
 
-    it('files the whole selection with one keyboard drop, keeps focus on the row, and refuses it whole when one Session cannot go', async () => {
+    it('files the whole selection with one keyboard drop, back to its project too, and refuses it whole when one Session cannot go', async () => {
         const serverId = ACTIVE_SCOPE.serverId;
         const section = { address: { serverId, sectionId: 'folder-a' },
             display: { status: 'available', value: { name: 'Folder A', icon: null } }, sortKey: null } as const;
@@ -1239,9 +1239,6 @@ describe('useSessionListRowInteractions', () => {
             hook.getCurrent().stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'Two', key });
         });
         const admission = () => hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission;
-        const placed = document.createElement('div');
-        placed.append(document.createElement('button'));
-        document.body.append(placed);
         try {
             await press(' ');
             const effect = () => { const current = admission(); return current?.status === 'allowed' ? current.effect : null; };
@@ -1262,19 +1259,20 @@ describe('useSessionListRowInteractions', () => {
             expect(folderAssignmentRequests()).toEqual([]);
 
             await pickUpAgain([session('s1'), session('s2')]);
-            await act(async () => {
-                hook.getCurrent().stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'Two', key: 'Enter' });
-                // The row is drawn again under its folder; the old element, and the focus on it, are gone.
-                platform.os = 'web';
-                hook.getCurrent().registerTreeRowBounds(sourceRowId, placed);
-                platform.os = 'ios';
-            });
-            expect(document.activeElement).toBe(placed.firstElementChild);
+            await press('Enter');
             await act(async () => { expect(await drops[0]).toBe(true); });
             expect(folderAssignmentRequests()).toEqual([expect.objectContaining({
                 input: { sessionIds: ['s2', 's1'], op: { kind: 'folder', request: { folderId: 'folder-a' } } } })]);
+
+            // ← takes them out of the folder: the same selection, not only the focused row.
+            const filed = [session('s1'), session('s2')].map(item => ({ ...item, folderId: 'folder-a' }));
+            await hook.rerender({ ...input, selectedSessions: filed, listItems: items.map(item =>
+                filed.find(row => item.type === 'session' && row.sessionId === item.sessionId) ?? item) });
+            await press(' ');
+            await press('ArrowLeft');
+            expect(effect()).toMatchObject({ actionId: 'session.folder.set', input: { sessionIds: ['s2', 's1'], folderId: null } });
+            await press('Escape');
         } finally {
-            placed.remove();
             await hook.unmount();
         }
     });
