@@ -224,7 +224,7 @@ function createTelegramPluginDefinition() {
             title: { key: 'channels.telegram.setup.credential', fallback: 'Telegram bot account' },
             description: {
               key: 'channels.telegram.setup.credential.description',
-              fallback: 'Choose the existing Telegram bot Connected Account; bot tokens are never entered here.',
+              fallback: 'Choose the existing Telegram bot Connected Account.',
             },
             widget: 'select',
             connectedAccountOptions: true,
@@ -232,18 +232,21 @@ function createTelegramPluginDefinition() {
           },
           {
             path: 'transport',
-            title: 'Receive messages',
+            title: { key: 'channels.telegram.setup.transport', fallback: 'Receive messages' },
             widget: 'select',
             defaultValue: 'checkpointedPull',
             options: [
-              { value: 'checkpointedPull', label: 'Poll Telegram' },
-              { value: 'durablePush', label: 'Receive webhooks' },
+              { value: 'checkpointedPull', label: { key: 'channels.telegram.setup.transport.poll', fallback: 'Poll Telegram' } },
+              { value: 'durablePush', label: { key: 'channels.telegram.setup.transport.webhooks', fallback: 'Receive webhooks' } },
             ],
           },
           {
             path: 'directChatId',
-            title: 'Private Telegram chat ID',
-            description: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
+            title: { key: 'channels.telegram.setup.directChat', fallback: 'Private Telegram chat ID' },
+            description: {
+              key: 'channels.telegram.setup.directChat.description',
+              fallback: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
+            },
             widget: 'text',
             visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
             requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
@@ -252,8 +255,8 @@ function createTelegramPluginDefinition() {
             // Webhooks reach the Home while your machine may be off. The Home reads this one saved token, with the
             // Saved Secret owner's channel_status_notice consent, only to tell the chat it is waking that machine.
             path: 'telegramStatusNoticeSecret',
-            title: 'Telegram bot token',
-            placeholder: 'Paste the token from @BotFather',
+            title: { key: 'channels.telegram.setup.statusNoticeToken', fallback: 'Telegram bot token' },
+            placeholder: { key: 'channels.telegram.setup.statusNoticeToken.placeholder', fallback: 'Paste the token from @BotFather' },
             widget: 'select',
             inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
             visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
