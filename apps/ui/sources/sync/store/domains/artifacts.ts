@@ -113,7 +113,7 @@ function retainOpenedContent(
   if (!retainBody && !retainProvenance && !retainAdmission) return { artifact: incoming, sameRawHeader: true };
   return {
     artifact: { ...incoming, ...(retainBody ? { body: previous.body,
-      reviewContentValidator: previous.reviewContentValidator } : {}),
+      ...(previous.reviewContentValidator ? { reviewContentValidator: previous.reviewContentValidator } : {}) } : {}),
       ...(retainProvenance ? { provenance: previous.provenance } : {}),
       ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) },
     sameRawHeader: true,
