@@ -118,7 +118,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, generatedModuleTables, namesRemaining, git = gitIn(repo) }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -153,50 +153,45 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
   }
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
-  if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
-    const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
+  const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
+  if (!intervening && sources.length) {
     const prior = failedImports ?? replay?.passed;
-    if (intervening) {
-      importFindings?.push(...prior.importFindings);
-    } else {
-      const sourcePaths = new Set(sources.map(({ path }) => path));
-      const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
-      const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
-      if (!sameSyntax && syntaxBase !== tree) {
-        const started = performance.now();
-        const syntax = await commitSourceSyntax({ repo, base: syntaxBase, tree });
-        onCheck?.('syntax', Math.round(performance.now() - started));
-        if (syntax.findings.length) return refusal('syntax', syntax.findings);
-      }
-      let observe = prior?.observe;
-      let findings = prior?.importFindings;
-      // An import refusal did not reach replay.checked. Compare it against
-      // its own revisions, even if an earlier parent passed the whole gate.
-      if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
-        && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree,
-          moved: prior.base === previous?.base && prior.tree === previous?.tree ? moved : undefined })) {
-        onCheck?.('reused local import closure', 0);
-      } else {
-        observe = replay && { files: sourcePaths, missingDirectories: new Set(),
-          reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
-        const started = performance.now();
-        ({ findings } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables }));
-        onCheck?.('local import closure', Math.round(performance.now() - started));
-      }
-      if (findings.length && !importFindings) {
-        if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings };
-        return refusal('local import closure', findings);
-      }
-      importFindings?.push(...findings);
-      if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
-        const started = performance.now();
-        const missingNames = await commitMissingNames({ repo, base, tree,
-          paths: namesRemaining ? sources.filter(({ path }) => namesRemaining(path)) : sources });
-        onCheck?.('missing names', Math.round(performance.now() - started));
-        if (missingNames.length) return refusal('missing names', missingNames);
-      }
-      if (replay) replay.passed = { base, tree, sources, observe, importFindings: findings };
+    const sourcePaths = new Set(sources.map(({ path }) => path));
+    const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
+    const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
+    if (!sameSyntax && syntaxBase !== tree) {
+      const started = performance.now();
+      const syntax = await commitSourceSyntax({ repo, base: syntaxBase, tree });
+      onCheck?.('syntax', Math.round(performance.now() - started));
+      if (syntax.findings.length) return refusal('syntax', syntax.findings);
     }
+    let observe = prior?.observe;
+    let findings = prior?.importFindings;
+    // An import refusal did not reach replay.checked. Compare it against
+    // its own revisions, even if an earlier parent passed the whole gate.
+    if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
+      && recordedCommitImportInputsUnchanged({ repo, observe, prior, base, tree,
+        moved: prior.base === previous?.base && prior.tree === previous?.tree ? moved : undefined })) {
+      onCheck?.('reused local import closure', 0);
+    } else {
+      observe = replay && { files: sourcePaths, missingDirectories: new Set(),
+        reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
+      const started = performance.now();
+      ({ findings } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables }));
+      onCheck?.('local import closure', Math.round(performance.now() - started));
+    }
+    if (findings.length) {
+      if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings };
+      return refusal('local import closure', findings);
+    }
+    if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
+      const started = performance.now();
+      const missingNames = await commitMissingNames({ repo, base, tree,
+        paths: namesRemaining ? sources.filter(({ path }) => namesRemaining(path)) : sources });
+      onCheck?.('missing names', Math.round(performance.now() - started));
+      if (missingNames.length) return refusal('missing names', missingNames);
+    }
+    if (replay) replay.passed = { base, tree, sources, observe, importFindings: findings };
   }
   if (!intervening && paths.some(row => DEPENDENCY_INPUT.test(row.path))
     && (!sameSlice(path => DEPENDENCY_INPUT.test(path))
@@ -735,8 +730,7 @@ async function publishFrozenCommit({
     // Reuse the renderer's work, never an approval of mismatched packet bytes.
     if (runtime?.staleProducts.length) return { runtime, gate: refusal('runtime generated outputs',
       runtime.staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
-    const importFindings = rollingGeneratedOutputs ? [] : undefined;
-    const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
+    const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, git,
       namesRemaining: scope === 'full' && syntaxBase !== head ? generated : undefined,
       generatedModuleTables: runtime?.projections.generatedModuleTables,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
@@ -777,7 +771,7 @@ async function publishFrozenCommit({
         env: { ...process.env, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date },
       }).trim();
     }
-    return { commit, head, tree, retainedOutputs, runtime, importFindings };
+    return { commit, head, tree, retainedOutputs, runtime };
   };
   const workerFree = !sign && !mergeParents.length
     && (rollingGeneratedOutputs ? Boolean(rollingGeneratedInputs)
@@ -819,7 +813,7 @@ async function publishFrozenCommit({
   const publish = prepared => {
     if (prepared.gate) return { gate: prepared.gate };
     if (prepared.requiresFullPreparation) return prepared;
-    const { commit, head, tree, importFindings } = prepared;
+    const { commit, head, tree } = prepared;
     if (!dry) {
       reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'publish' });
       const changedTooling = currentTooling('publish');
@@ -848,8 +842,7 @@ async function publishFrozenCommit({
       }
     }
     return { commit, head, tree,
-      ...(prepared.runtime?.renderedPaths.size ? { renderedPaths: prepared.runtime.renderedPaths } : {}),
-      ...(importFindings?.length ? { importFindings: [...new Set(importFindings)] } : {}) };
+      ...(prepared.runtime?.renderedPaths.size ? { renderedPaths: prepared.runtime.renderedPaths } : {}) };
   };
 
   let removeScratch;

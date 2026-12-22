@@ -489,6 +489,30 @@ for (const change of ['add', 'delete', 'refresh']) {
   });
 }
 
+test('the rolling publisher refuses a removed DTO export still imported by an unchanged consumer', async t => {
+  const generator = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+  const projection = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoShapes.generated.ts';
+  const consumer = 'packages/plugin-sdk/src/actions/dtos/sessionPresetsActionDtos.generated.ts';
+  const { repo, git, base, commit } = fixture(t, {
+    [projection]: 'export type PresetInput = string;\n',
+    [consumer]: "import type { PresetInput } from './pluginActionDtoShapes.generated.js';\nexport type Input = PresetInput;\n",
+  });
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  const broken = commit(projection, 'export type Replacement = string;\n');
+  const publish = candidate => finalizeFrozenCommit({ repo, candidate, ref, rollingGeneratedOutputs: true,
+    rollingGeneratedInputs: [generator] });
+  const rejected = await publish(broken);
+  assert.equal(rejected.gate?.check, 'local import closure', JSON.stringify(rejected));
+  assert.ok(rejected.gate.findings.some(finding => finding.includes(consumer) && finding.includes('PresetInput')));
+  assert.equal(git('rev-parse', ref), base);
+
+  const fixed = commit(consumer, "import type { Replacement } from './pluginActionDtoShapes.generated.js';\nexport type Input = Replacement;\n");
+  const accepted = await publish(fixed);
+  assert.equal(accepted.commit, fixed, JSON.stringify(accepted));
+  assert.equal(git('rev-parse', ref), fixed);
+});
+
 test('the rolling publisher names a runtime file submitted with informational output', async t => {
   const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
   const api = 'packages/plugin-sdk/API.md';
