@@ -490,10 +490,25 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const result = await update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
         if (result.ok) return nextRound;
         const [execution] = input.runs;
-        if (canResolveReceiptRace && result.errorCode === 'version_mismatch' && round.runs.length === 0
+        if (canResolveReceiptRace && result.errorCode === 'version_mismatch'
           && input.runs.length === 1 && execution?.kind === 'execution') {
-          // Start can link its Run while terminal settlement still holds the earlier revision.
-          return withUpdate(input.reviewId, (currentRow, updateCurrent) => settle(currentRow, updateCurrent, false), input.signal);
+          if (round.runs.length === 0) {
+            // Start can link its Run while terminal settlement still holds the earlier revision.
+            return withUpdate(input.reviewId, (currentRow, updateCurrent) => settle(currentRow, updateCurrent, false), input.signal);
+          }
+          const matchesExecution = (runs: readonly ReviewRunReferenceV1[]) => {
+            const [linked] = runs;
+            return runs.length === 1 && linked?.kind === 'execution' && linked.runId === execution.runId
+              && linked.machineId === execution.machineId && linked.sessionId === execution.sessionId;
+          };
+          if (matchesExecution(round.runs)) {
+            // A concurrent settlement for this Run may already have published the outcome.
+            return withUpdate(input.reviewId, async currentRow => {
+              const incumbent = currentRow && openReviewArtifactV1(currentRow).rounds.find(item => item.ordinal === round.ordinal);
+              if (incumbent && incumbent.state !== 'running' && matchesExecution(incumbent.runs)) return incumbent;
+              return refused(result.errorCode);
+            }, input.signal);
+          }
         }
         return refused(result.errorCode);
       };

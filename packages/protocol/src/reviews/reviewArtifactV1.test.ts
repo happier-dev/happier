@@ -124,6 +124,43 @@ describe('durable Review rounds', () => {
       state: 'completed', finishedAt: 3, runs: [run], reviewerOutcomes: [{ runId: run.runId, outcome: 'completed' }],
     });
   });
+  it.each([{ sameRun: true }, { sameRun: false }])(
+    'accepts a concurrent terminal incumbent only for the already-linked Run (same Run: $sameRun)', async ({ sameRun }) => {
+      const f = fixture();
+      const { reviewRound, updateHandle } = await f.records.start({ reviewId: 'running-review', title: 'Review',
+        subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['one'], startedAt: 1 });
+      const run = { kind: 'execution' as const, runId: 'attached-run', machineId: 'review-machine', sessionId: 'review-session' };
+      await f.records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+      const incumbent = sameRun ? run : { ...run, sessionId: 'different-session' };
+      const read = f.transport.read;
+      let settlementReads = 0;
+      f.transport.read = (...args) => {
+        settlementReads += 1;
+        return read(...args);
+      };
+      const update = f.transport.update;
+      let updates = 0;
+      const conflicts: string[] = [];
+      f.transport.update = async patch => {
+        if (++updates === 1) {
+          // Both writers reach the persistence boundary with the same already-linked revision.
+          await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 3, runs: [incumbent],
+            reviewerOutcomes: [{ key: 'one', runId: incumbent.runId, outcome: 'completed', materialization: { kind: 'complete' } }] });
+        }
+        const result = await update(patch);
+        if (!result.ok) conflicts.push(result.errorCode);
+        return result;
+      };
+      const stale = await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 4, runs: [run] })
+        .then(round => ({ round }), (error: unknown) => ({ errorCode: error instanceof Error && 'code' in error ? error.code : null }));
+      f.transport.read = read;
+      const persisted = (await f.records.read(reviewRound.reviewId))?.rounds[0];
+      expect(persisted).toMatchObject({ state: 'completed', finishedAt: 3, runs: [incumbent] });
+      expect(conflicts).toEqual(['version_mismatch']);
+      expect(updates).toBe(2);
+      expect(stale).toEqual(sameRun ? { round: persisted } : { errorCode: 'version_mismatch' });
+      expect(settlementReads).toBeLessThanOrEqual(3);
+    });
   it('creates a completed person-only round in one write accepted by the Artifact request contract', async () => {
     const f = fixture();
     const create = f.transport.create;
