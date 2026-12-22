@@ -268,7 +268,7 @@ const HistoryMenu = React.memo(function HistoryMenu(
     showLabel: true,
     items: props.history.map((entry, index) => {
       const subtitle = describeHistoryEntry(entry, translate);
-      return { id: String(index), label: entry.sql, ...(subtitle === undefined ? {} : { subtitle }) };
+      return { id: String(index), label: entry.sql, identifier: true, ...(subtitle === undefined ? {} : { subtitle }) };
     }).reverse(),
   }, {
     id: 'history-actions',

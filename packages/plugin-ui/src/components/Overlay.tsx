@@ -567,6 +567,8 @@ type MenuItemBase = Readonly<{
   action?: PluginUiActionBinding<string>;
   id: string;
   label: string;
+  /** The label is code (a statement, a path): it takes the host's mono face, as an `Item`'s `identifier` title does. */
+  identifier?: boolean;
   /** Keep an in-place row open on selection. Checkboxes default to staying open. */
   keepMenuOpen?: boolean;
   /** A consequential operation uses the theme's danger tone. */
@@ -899,7 +901,7 @@ function MenuRows({
           )
           : item.icon ? <Icon name={item.icon} size="small" tone={item.destructive ? 'danger' : 'secondary'} /> : null}
         <View style={{ flex: 1, flexShrink: 1 }}>
-          <HappierText tone={item.destructive ? 'danger' : 'neutral'} style={labelTextStyle}>{item.label}</HappierText>
+          <HappierText tone={item.destructive ? 'danger' : 'neutral'} {...(item.identifier ? { variant: 'code' as const } : { style: labelTextStyle })}>{item.label}</HappierText>
           {item.subtitle ? <HappierText tone="secondary" style={subtitleTextStyle}>{item.subtitle}</HappierText> : null}
         </View>
         {item.price ? <HappierText variant="label" tone="neutral" numberOfLines={1}>{item.price}</HappierText>

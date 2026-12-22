@@ -78,6 +78,8 @@ export type DropdownMenuItem = Readonly<{
     rightElement?: React.ReactNode;
     rowContainerStyle?: StyleProp<ViewStyle>;
     disabled?: boolean;
+    /** The title is code (a statement, a path): the mono face, two lines at most. */
+    identifier?: boolean;
     /** An irreversible operation (delete, clear): the row's title takes the danger tone. */
     destructive?: boolean;
     /** Tree nesting in levels (a folder under its section): the row's content steps in, its fill keeps the full row. */
@@ -781,8 +783,9 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             rowContainerStyle: item.rowContainerStyle,
             ...(item.treeDepth ? { treeDepth: item.treeDepth } : {}),
             // A field's choices are values like the one its box shows: one line each, cut at the field's width.
-            ...(fieldAnchored ? { rowTitleLines: 1 } : {}),
-            ...(item.destructive ? { rowTitleStyle: { color: theme.colors.state.danger.textForeground } } : {}),
+            ...(fieldAnchored ? { rowTitleLines: 1 } : item.identifier ? { rowTitleLines: 2 } : {}),
+            ...(item.identifier || item.destructive ? { rowTitleStyle: [item.identifier ? Typography.mono() : null,
+                item.destructive ? { color: theme.colors.state.danger.textForeground } : null] } : {}),
             right: item.loading && !item.icon
                 ? <ActivitySpinner size={iconMatchedSpinnerSize(16)} color={theme.colors.text.secondary} />
                 : item.rightElement

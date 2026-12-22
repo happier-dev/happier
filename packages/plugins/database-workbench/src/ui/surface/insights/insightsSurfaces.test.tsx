@@ -992,7 +992,8 @@ describe('Database Insights surfaces', () => {
         expect.stringMatching(/^Waiting, lock · public\.invoices · UPDATE invoices SET paid_at/),
       ]));
       if (coverage === 'complete') {
-        expect(await page.queryByText('lock · public.invoices · UPDATE invoices SET paid_at = now() WHERE id = $1')).toBeTruthy();
+        // The statement is its own run of code after the words that say what the session waits on.
+        expect(await page.queryByText('UPDATE invoices SET paid_at = now() WHERE id = $1')).toBeTruthy();
         // The phone row keeps how long each session has run as its trailing fact (lab dbInsights/activityp: 6:12, 4:40).
         expect(await page.queryByText('4:40')).toBeTruthy();
       }
