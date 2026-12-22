@@ -45,6 +45,8 @@ export type SessionListRowFacts = Readonly<{
     agentSwitchingByServerId: Readonly<Record<string, boolean | null>>;
     pinnedSessionKeys: ReadonlySet<string>;
     nativeContextMenuRowId: string | null;
+    draggedTreeRowId: string | null;
+    webPointerDragActive: boolean;
     sessionTags: Readonly<Record<string, string[]>>;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
 }>;
@@ -134,7 +136,7 @@ export type SessionListRowContextChoices = Omit<SessionListRowContextInput, 'pro
 
 /** A Session row that reads its own reachable display and Project context from the row facts. */
 export const SessionListSessionRowWithFacts = React.memo(function SessionListSessionRowWithFacts(props: Readonly<
-    Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'nativeContextMenuOpen' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
+    Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'isBeingDragged' | 'isDragActive' | 'nativeContextMenuOpen' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
         | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput | keyof SessionListRowOrganizationFacts> & {
         item: SessionRowItem;
         rowContextChoices: SessionListRowContextChoices;
@@ -153,6 +155,8 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
         return {
             agentSwitchingEnabled: item.serverId ? facts.agentSwitchingByServerId[item.serverId.trim()] === true : false,
             nativeContextMenuOpen: facts.nativeContextMenuRowId === treeRowId,
+            isBeingDragged: facts.draggedTreeRowId === treeRowId,
+            isDragActive: facts.webPointerDragActive,
             pluginDetails: facts.pluginDetails,
             selectedSessionId: own ? facts.selection.sessionId : null,
             selectedSessionServerId: own ? facts.selection.serverId : null,

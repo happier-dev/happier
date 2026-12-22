@@ -2317,8 +2317,6 @@ export function useSessionListViewStateFromPaneState(
                 onTogglePinnedSessionKey={rowInteractions.handleTogglePinnedSessionKey}
                 onSetTagsSessionKey={rowInteractions.handleSetTagsSessionKey}
                 onNativeContextMenuOpenChangeSessionKey={rowInteractions.handleNativeContextMenuOpenChangeSessionKey}
-                draggingSessionKey={rowInteractions.draggingSessionKey}
-                draggingTreeRowId={rowInteractions.activeDragSnapshot?.source.sourceRowId ?? null}
                 overlayShared={rowInteractions.dropOverlayShared}
                 onRegisterTreeRowBounds={rowInteractions.registerTreeRowBounds}
                 onUnregisterTreeRowBounds={rowInteractions.unregisterTreeRowBounds}
@@ -2373,8 +2371,6 @@ export function useSessionListViewStateFromPaneState(
         hideInactiveSessions,
         homeObservations,
         renderModels.audience,
-        rowInteractions.draggingSessionKey,
-        rowInteractions.activeDragSnapshot,
         rowInteractions.dropOverlayShared,
         rowInteractions.handleDragCancel,
         rowInteractions.handleDragStart,
@@ -2590,6 +2586,8 @@ export function useSessionListViewStateFromPaneState(
         () => buildStringRecordSignature(normalizedShellState.workspaceLabels),
         [normalizedShellState.workspaceLabels],
     );
+    const draggedTreeRowId = rowInteractions.activeDragSnapshot?.source.sourceRowId ?? null;
+    const webPointerDragActive = Platform.OS === 'web' && rowInteractions.draggingSessionKey !== null;
     const rowFacts = React.useMemo<SessionListRowFacts>(() => ({
         reachableSessionDisplayById: renderModels.reachableSessionDisplayById,
         reachableSessionDisplayByKey: renderModels.reachableSessionDisplayByKey,
@@ -2598,11 +2596,13 @@ export function useSessionListViewStateFromPaneState(
         agentSwitchingByServerId,
         pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
         nativeContextMenuRowId: rowInteractions.nativeContextMenuRowId,
+        draggedTreeRowId,
+        webPointerDragActive,
         sessionTags: normalizedShellState.sessionTags,
         attentionStandingPolicy: attentionStanding.policy,
-    }), [agentSwitchingByServerId, attentionStanding.policy, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
+    }), [agentSwitchingByServerId, attentionStanding.policy, draggedTreeRowId, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
         renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
-        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique]);
+        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique, webPointerDragActive]);
     const virtualizedRowExtraData = React.useMemo(() => ({
         allKnownTagsSignature,
         attentionStandingEnabled: attentionStanding.actionEnabled,
@@ -2614,8 +2614,6 @@ export function useSessionListViewStateFromPaneState(
         compactMinimal: Boolean(densityViewState.compact && densityViewState.compactMinimal),
         currentUserId,
         draftScope,
-        dragSnapshotId: frozenListProjection.snapshotId,
-        draggingSessionKey: rowInteractions.draggingSessionKey,
         folderActionsEnabled,
         forkActionContext,
         hasMultipleMachines: renderModels.hasMultipleMachines,
@@ -2647,14 +2645,12 @@ export function useSessionListViewStateFromPaneState(
         densityViewState.compactMinimal,
         rowHeight,
         draftScope,
-        frozenListProjection.snapshotId,
         folderActionsEnabled,
         forkActionContext,
         hideInactiveSessions,
         homeObservations,
         renderModels.audience,
         renderModels.hasMultipleMachines,
-        rowInteractions.draggingSessionKey,
         sessionListStatusWords,
         sessionRowLayout,
         sessionListActiveColorMode,

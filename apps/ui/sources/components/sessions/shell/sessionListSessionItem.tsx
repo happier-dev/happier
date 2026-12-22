@@ -38,8 +38,8 @@ type SessionListSessionItemProps = Readonly<{
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
     onSetTagsSessionKey: ((sessionKey: string, newTags: string[]) => void) | null;
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
-    draggingSessionKey: string | null;
-    draggingTreeRowId?: string | null;
+    isBeingDragged: boolean;
+    isDragActive: boolean;
     nativeContextMenuOpen: boolean;
     overlayShared: TreeDropOverlaySharedValues;
     onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
@@ -103,10 +103,8 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             onTogglePinnedSessionKey={sessionKey ? props.onTogglePinnedSessionKey : null}
             onSetTagsSessionKey={sessionKey ? props.onSetTagsSessionKey : null}
             onNativeContextMenuOpenChangeSessionKey={isNativeMobile && sessionKey ? props.onNativeContextMenuOpenChangeSessionKey : null}
-            isDragActive={props.draggingSessionKey != null}
-            isBeingDragged={props.draggingTreeRowId != null
-                ? props.treeRowId === props.draggingTreeRowId
-                : sessionKey != null && sessionKey === props.draggingSessionKey}
+            isDragActive={props.isDragActive}
+            isBeingDragged={props.isBeingDragged}
             overlayShared={props.overlayShared}
             onRegisterTreeRowBounds={props.onRegisterTreeRowBounds}
             onUnregisterTreeRowBounds={props.onUnregisterTreeRowBounds}

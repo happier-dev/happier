@@ -64,8 +64,8 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     sidebarRow?: boolean;
     currentUserId: string | null;
     dragEnabled: boolean;
-    draggingSessionKey: string | null;
-    draggingTreeRowId?: string | null;
+    isBeingDragged: boolean;
+    isDragActive: boolean;
     forkActionContext?: SessionItemProps['forkActionContext'];
     hideInactiveSessions?: boolean | null;
     identityDisplay?: 'avatar' | 'agentLogo' | 'none' | null;
@@ -295,8 +295,8 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             onTogglePinnedSessionKey={props.onTogglePinnedSessionKey}
             onSetTagsSessionKey={props.onSetTagsSessionKey}
             onNativeContextMenuOpenChangeSessionKey={props.onNativeContextMenuOpenChangeSessionKey}
-            draggingSessionKey={props.draggingSessionKey}
-            draggingTreeRowId={props.draggingTreeRowId}
+            isBeingDragged={props.isBeingDragged}
+            isDragActive={props.isDragActive}
             nativeContextMenuOpen={props.nativeContextMenuOpen}
             overlayShared={props.overlayShared}
             onRegisterTreeRowBounds={props.onRegisterTreeRowBounds}

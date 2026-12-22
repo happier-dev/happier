@@ -229,7 +229,7 @@ function readOuterRow(screen: Awaited<ReturnType<typeof renderRow>>['screen'], i
 const listRowProps = {
     rowHeight: 48, dragEnabled: false, onDragStart: () => {}, onDropResult: () => {},
     resolveDropResult: () => ({ result: { instruction: { kind: 'idle' as const }, visual: { kind: 'none' as const } }, geometry: { kind: 'none' as const } }),
-    onTogglePinnedSessionKey: null, onSetTagsSessionKey: null, draggingSessionKey: null,
+    onTogglePinnedSessionKey: null, onSetTagsSessionKey: null, isBeingDragged: false, isDragActive: false,
     overlayShared: { overlayVisible: { value: 0 }, overlayKind: { value: 0 as const }, overlayTop: { value: 0 },
         overlayHeight: { value: 0 }, overlayLeft: { value: 0 }, overlayRight: { value: 0 }, overlayDepth: { value: 0 } },
     onRegisterTreeRowBounds: () => {}, onUnregisterTreeRowBounds: () => {}, currentUserId: null,
