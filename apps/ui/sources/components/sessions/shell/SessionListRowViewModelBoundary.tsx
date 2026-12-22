@@ -73,7 +73,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     draftScope: ServerAccountScope | null;
     item: Extract<SessionListIndexItem, { type: 'session' }>;
     unscopedSelectionIsUnique: boolean;
-    nativeContextMenuSessionKey: string | null;
+    nativeContextMenuOpen: boolean;
     onDragCancel?: (event: UseSessionInlineDragCancelEvent) => void;
     onDragStart: UseSessionInlineDragStart;
     onDropResult: (event: UseSessionInlineDragDropResultEvent) => void | Promise<void>;
@@ -297,7 +297,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
             onNativeContextMenuOpenChangeSessionKey={props.onNativeContextMenuOpenChangeSessionKey}
             draggingSessionKey={props.draggingSessionKey}
             draggingTreeRowId={props.draggingTreeRowId}
-            nativeContextMenuSessionKey={props.nativeContextMenuSessionKey}
+            nativeContextMenuOpen={props.nativeContextMenuOpen}
             overlayShared={props.overlayShared}
             onRegisterTreeRowBounds={props.onRegisterTreeRowBounds}
             onUnregisterTreeRowBounds={props.onUnregisterTreeRowBounds}

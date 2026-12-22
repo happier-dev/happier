@@ -2319,7 +2319,6 @@ export function useSessionListViewStateFromPaneState(
                 onNativeContextMenuOpenChangeSessionKey={rowInteractions.handleNativeContextMenuOpenChangeSessionKey}
                 draggingSessionKey={rowInteractions.draggingSessionKey}
                 draggingTreeRowId={rowInteractions.activeDragSnapshot?.source.sourceRowId ?? null}
-                nativeContextMenuSessionKey={rowInteractions.nativeContextMenuSessionKey}
                 overlayShared={rowInteractions.dropOverlayShared}
                 onRegisterTreeRowBounds={rowInteractions.registerTreeRowBounds}
                 onUnregisterTreeRowBounds={rowInteractions.unregisterTreeRowBounds}
@@ -2383,7 +2382,6 @@ export function useSessionListViewStateFromPaneState(
         rowInteractions.handleNativeContextMenuOpenChangeSessionKey,
         rowInteractions.handleSetTagsSessionKey,
         rowInteractions.handleTogglePinnedSessionKey,
-        rowInteractions.nativeContextMenuSessionKey,
         rowInteractions.registerTreeRowBounds,
         rowInteractions.resolveTreeDropResult,
         rowInteractions.unregisterTreeRowBounds,
@@ -2599,11 +2597,12 @@ export function useSessionListViewStateFromPaneState(
         selection: { sessionId: selectedSessionId, serverId: selectedSessionServerId, unscopedSelectionIsUnique },
         agentSwitchingByServerId,
         pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
+        nativeContextMenuRowId: rowInteractions.nativeContextMenuRowId,
         sessionTags: normalizedShellState.sessionTags,
         attentionStandingPolicy: attentionStanding.policy,
     }), [agentSwitchingByServerId, attentionStanding.policy, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
         renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
-        selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique]);
+        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique]);
     const virtualizedRowExtraData = React.useMemo(() => ({
         allKnownTagsSignature,
         attentionStandingEnabled: attentionStanding.actionEnabled,
@@ -2621,7 +2620,6 @@ export function useSessionListViewStateFromPaneState(
         forkActionContext,
         hasMultipleMachines: renderModels.hasMultipleMachines,
         homeObservations,
-        nativeContextMenuSessionKey: rowInteractions.nativeContextMenuSessionKey,
         rowHeight,
         sessionFoldersSignature,
         sessionListActiveColorMode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
@@ -2657,7 +2655,6 @@ export function useSessionListViewStateFromPaneState(
         renderModels.audience,
         renderModels.hasMultipleMachines,
         rowInteractions.draggingSessionKey,
-        rowInteractions.nativeContextMenuSessionKey,
         sessionListStatusWords,
         sessionRowLayout,
         sessionListActiveColorMode,

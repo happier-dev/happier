@@ -96,6 +96,7 @@ function makeFacts(
         } as any,
         agentSwitchingByServerId: {},
         pinnedSessionKeys: new Set<string>(),
+        nativeContextMenuRowId: null,
         sessionTags: {},
         attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
         selection: { sessionId: selectedSessionId, serverId: 's1', unscopedSelectionIsUnique: true },

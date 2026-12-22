@@ -40,7 +40,7 @@ type SessionListSessionItemProps = Readonly<{
     onNativeContextMenuOpenChangeSessionKey: ((sessionKey: string, next: boolean) => void) | null;
     draggingSessionKey: string | null;
     draggingTreeRowId?: string | null;
-    nativeContextMenuSessionKey: string | null;
+    nativeContextMenuOpen: boolean;
     overlayShared: TreeDropOverlaySharedValues;
     onRegisterTreeRowBounds: RegisterSessionListTreeRowBounds;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
@@ -86,7 +86,6 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
 
     const sessionKey = rowViewModel.sessionKey;
     const isNativeMobile = Platform.OS === 'ios' || Platform.OS === 'android';
-    const nativeContextMenuOpen = isNativeMobile && sessionKey != null && props.nativeContextMenuSessionKey === props.treeRowId;
 
     return (
         <SessionListRow
@@ -149,7 +148,7 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             onMoveDown={props.onMoveDown}
             onDeleteDraft={props.onDeleteDraft}
             draftPreview={props.draftPreview}
-            {...(isNativeMobile && sessionKey != null ? { nativeContextMenuOpen } : null)}
+            {...(isNativeMobile && sessionKey != null ? { nativeContextMenuOpen: props.nativeContextMenuOpen } : null)}
         />
     );
 }

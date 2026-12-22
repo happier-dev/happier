@@ -374,7 +374,10 @@ async function publishOrganizationFixture() {
     }
 }
 
-async function renderSessionsList(props: React.ComponentProps<typeof import('./SessionsList').SessionsList> = {}) {
+async function renderSessionsList(
+    props: React.ComponentProps<typeof import('./SessionsList').SessionsList> = {},
+    wrap: (content: React.ReactElement) => React.ReactElement = content => content,
+) {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const rowsByServerId = { ...storageState.sessionListRowsByServerId };
     for (const item of mockVisibleSessionListViewData) {
@@ -408,7 +411,7 @@ async function renderSessionsList(props: React.ComponentProps<typeof import('./S
         }
     }
     await publishHomeSelectionFixture();
-    const screen = await renderScreen(<SessionsList {...props} />, { wrapper: NativeListProviders });
+    const screen = await renderScreen(wrap(<SessionsList {...props} />), { wrapper: NativeListProviders });
     // Resolve the fixture's async secure-storage reads before identity baselines are captured.
     await flushHookEffects();
     return screen;
@@ -1797,31 +1800,78 @@ describe('SessionsList (native virtualization)', () => {
         expect(rowWrapper.props.collapsable).toBe(false);
     });
 
-    it.each(['ios', 'android'] as const)('opens the %s native context menu when the row reports its long press', async (platform) => {
+    it.each(['ios', 'android'] as const)('renders only the changed Session occurrences when the %s native menu changes', async (platform) => {
         nativeBoundary.platformOs = platform;
-        const screen = await renderSessionsList();
-        const initialListProps = virtualizedListState.current?.props;
-        expect(initialListProps).toBeTruthy();
-        const initialRenderItem = initialListProps?.renderItem;
-        const initialExtraData = initialListProps?.extraData;
-        const row = expectPresent(findSessionItem(screen, 'sess_a'), 'expected sess_a session row');
-
-        await act(async () => {
-            row.props.onNativeContextMenuOpenChange(true);
+        const [header, rowA, rowB] = mockVisibleSessionListViewData;
+        mockVisibleSessionListViewData = [header, { ...rowA, occurrenceRole: 'needsYou' }, rowB, rowA];
+        const inlineDrag = await import('./useSessionInlineDrag');
+        const { treeRowId } = await import('./drop-resolution/treeRowId');
+        const rowRenders = vi.spyOn(inlineDrag, 'useSessionInlineDrag');
+        const { createCommittedFiberRenderCounter, readTestRendererRoot } = await import('@/dev/testkit/performance/committedFiberCounts');
+        const boundaryRenders: string[] = [];
+        const counts = createCommittedFiberRenderCounter((name, props) => {
+            if (name === 'SessionListSessionRowWithFacts' && typeof props.treeRowId === 'string') boundaryRenders.push(props.treeRowId);
         });
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const screen = await renderSessionsList({}, content => (
+            <React.Profiler id="native-session-menu" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+                {content}
+            </React.Profiler>
+        ));
+        readRoot = readTestRendererRoot(screen.tree.root);
+        counts.start();
+        try {
+            expect(screen.findAllByType(SessionItem)).toHaveLength(3);
+            const base = { type: 'session' as const, serverId: 'srv_server_a', sessionId: 'sess_a' };
+            const baseId = buildSessionListIndexNodeId(base);
+            const mirrorId = buildSessionListIndexNodeId({ ...base, occurrenceRole: 'needsYou' });
+            const baseTreeId = treeRowId.session(base.serverId, base.sessionId);
+            const mirrorTreeId = treeRowId.session(base.serverId, base.sessionId, undefined, 'needsYou');
+            const rowFor = (id: string) => expectPresent(
+                screen.findAllByType(SessionItem).find(row => row.props.occurrenceId === id), 'expected the mounted Session occurrence',
+            );
+            const hold = async (id: string) => {
+                const target = expectPresent(screen.findHostByTestId(`session-list-item-${id}`), 'expected the Session pressable');
+                await act(async () => { target.props.onLongPress(); });
+            };
+            const takeRenders = () => {
+                const ids = rowRenders.mock.calls.map(([input]) => input.sourceRowId);
+                rowRenders.mockClear();
+                return { rows: ids, boundaries: boundaryRenders.splice(0) };
+            };
+            takeRenders();
+            await hold(baseId);
+            expect(rowFor(baseId).props.nativeContextMenuOpen).toBe(true);
+            expect(rowFor(mirrorId).props.nativeContextMenuOpen).toBe(false);
+            const opened = takeRenders();
 
-        const open = expectPresent(findSessionItem(screen, 'sess_a'), 'expected sess_a session row');
-        expect(open.props.nativeContextMenuOpen).toBe(true);
-        const openListProps = virtualizedListState.current?.props;
-        expect(openListProps?.renderItem).toBe(initialRenderItem);
-        expect(openListProps?.extraData).not.toBe(initialExtraData);
+            await hold(mirrorId);
+            expect(rowFor(baseId).props.nativeContextMenuOpen).toBe(false);
+            expect(rowFor(mirrorId).props.nativeContextMenuOpen).toBe(true);
+            const switched = takeRenders();
 
-        await act(async () => {
-            open.props.onNativeContextMenuOpenChange(false);
-        });
+            await act(async () => { rowFor(baseId).props.onNativeContextMenuOpenChange(false); });
+            expect(rowFor(mirrorId).props.nativeContextMenuOpen).toBe(true);
+            const staleClose = takeRenders();
 
-        const closed = expectPresent(findSessionItem(screen, 'sess_a'), 'expected sess_a session row after close');
-        expect(closed.props.nativeContextMenuOpen).toBe(false);
+            await act(async () => { virtualizedListState.current?.props?.onScrollBeginDrag?.(); });
+            expect(rowFor(mirrorId).props.nativeContextMenuOpen).toBe(false);
+            const closed = takeRenders();
+
+            console.info('Session native menu row renders', { platform, opened, switched, staleClose, closed });
+            for (const [phase, expected] of [
+                [opened, [baseTreeId]],
+                [switched, [baseTreeId, mirrorTreeId]],
+                [staleClose, []],
+                [closed, [mirrorTreeId]],
+            ] as const) {
+                expect(new Set(phase.rows)).toEqual(new Set(expected));
+                expect(new Set(phase.boundaries)).toEqual(new Set(expected));
+            }
+        } finally {
+            rowRenders.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it.each(['ios', 'android'] as const)('suppresses %s native context menu activation while the native list is being scrolled', async (platform) => {

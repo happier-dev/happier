@@ -286,7 +286,7 @@ describe('SessionItem outer row accessible semantics', () => {
                     rowViewModel={createSessionItemRowViewModel({ session, serverId })}
                     item={{ type: 'session', serverId, sessionId: session.id, occurrenceRole: 'base' }}
                     treeRowId={treeRowId.session(serverId, session.id, undefined, 'base')}
-                    nativeContextMenuSessionKey={null}
+                    nativeContextMenuOpen={false}
                     onNativeContextMenuOpenChangeSessionKey={null}
                 />
             </LeavingSessionsProvider>;
@@ -325,7 +325,7 @@ describe('SessionItem outer row accessible semantics', () => {
                 key={occurrenceRole} {...listRowProps} rowViewModel={rowViewModel}
                 item={{ type: 'session', serverId: 'home', sessionId: session.id, occurrenceRole }}
                 treeRowId={treeRowId.session('home', session.id, undefined, occurrenceRole)}
-                nativeContextMenuSessionKey={menuKey}
+                nativeContextMenuOpen={menuKey === treeRowId.session('home', session.id, undefined, occurrenceRole)}
                 onNativeContextMenuOpenChangeSessionKey={(key, open) => setMenuKey(open ? key : null)}
             />)}</>;
         }

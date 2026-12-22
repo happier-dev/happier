@@ -44,6 +44,7 @@ export type SessionListRowFacts = Readonly<{
     selection: SessionListRowSelection;
     agentSwitchingByServerId: Readonly<Record<string, boolean | null>>;
     pinnedSessionKeys: ReadonlySet<string>;
+    nativeContextMenuRowId: string | null;
     sessionTags: Readonly<Record<string, string[]>>;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
 }>;
@@ -133,14 +134,14 @@ export type SessionListRowContextChoices = Omit<SessionListRowContextInput, 'pro
 
 /** A Session row that reads its own reachable display and Project context from the row facts. */
 export const SessionListSessionRowWithFacts = React.memo(function SessionListSessionRowWithFacts(props: Readonly<
-    Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
+    Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'nativeContextMenuOpen' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
         | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput | keyof SessionListRowOrganizationFacts> & {
         item: SessionRowItem;
         rowContextChoices: SessionListRowContextChoices;
     }
 >): React.ReactElement {
     const { rowContextChoices, ...boundaryProps } = props;
-    const { item } = props;
+    const { item, treeRowId } = props;
     const serverId = item.serverId?.trim();
     const sessionId = item.sessionId.trim();
     const sessionKey = serverId && sessionId ? sessionTagKey(serverId, sessionId, item.keyParts) : null;
@@ -151,6 +152,7 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
         const own = facts.selection.sessionId === item.sessionId;
         return {
             agentSwitchingEnabled: item.serverId ? facts.agentSwitchingByServerId[item.serverId.trim()] === true : false,
+            nativeContextMenuOpen: facts.nativeContextMenuRowId === treeRowId,
             pluginDetails: facts.pluginDetails,
             selectedSessionId: own ? facts.selection.sessionId : null,
             selectedSessionServerId: own ? facts.selection.serverId : null,
@@ -161,7 +163,7 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
                 sessionAddressKey({ serverId: item.serverId, sessionId: item.sessionId }),
             ) : undefined) ?? facts.reachableSessionDisplayById.get(item.sessionId),
         };
-    }, [item, rowContextChoices, sessionKey]), areShallowEqual);
+    }, [item, rowContextChoices, sessionKey, treeRowId]), areShallowEqual);
     return <SessionListRowViewModelBoundary {...boundaryProps} {...selected} />;
 });
 

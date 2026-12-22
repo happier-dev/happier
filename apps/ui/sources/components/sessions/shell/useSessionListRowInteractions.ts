@@ -119,7 +119,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const reducedMotion = useReducedMotionPreference();
     const [draggingSessionKey, setDraggingSessionKey] = React.useState<string | null>(null);
     const [activeDragSnapshot, setActiveDragSnapshot] = React.useState<SessionListDragSnapshot | null>(null);
-    const [nativeContextMenuSessionKey, setNativeContextMenuSessionKey] = React.useState<string | null>(null);
+    const [nativeContextMenuRowId, setNativeContextMenuRowId] = React.useState<string | null>(null);
     const nativeListScrollInteractionActiveRef = React.useRef(false);
 
     const activeDragSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);
@@ -565,7 +565,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         carryRef.current = entityDragDrop.beginCarry(snapshot, 'pointer');
         if (!carryRef.current) { clearDragState(); return; }
         activateDragSnapshot(snapshot);
-        setNativeContextMenuSessionKey(null);
+        setNativeContextMenuRowId(null);
         setDraggingSessionKey(sessionKey);
         return carryRef.current;
     }, [autoscrollActive, autoscrollPointerY, clearDragState, entityDragDrop, input.folderActionsEnabled, activateDragSnapshot]);
@@ -596,7 +596,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
         setAttentionGestureHeld(true);
         nativeListScrollInteractionActiveRef.current = true;
-        setNativeContextMenuSessionKey(null);
+        setNativeContextMenuRowId(null);
     }, [setAttentionGestureHeld]);
 
     const handleNativeListScrollInteractionEnd = React.useCallback(() => {
@@ -607,7 +607,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
 
     const handleNativeContextMenuOpenChangeSessionKey = React.useCallback((sessionKey: string, next: boolean) => {
         if (next && nativeListScrollInteractionActiveRef.current) return;
-        setNativeContextMenuSessionKey((prev) => {
+        setNativeContextMenuRowId((prev) => {
             if (next) return sessionKey;
             return prev === sessionKey ? null : prev;
         });
@@ -713,12 +713,11 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         handleSetTagsSessionKey,
         handleNativeListScrollInteractionEnd,
         handleNativeListScrollInteractionStart,
-        nativeContextMenuSessionKey,
+        nativeContextMenuRowId,
         registerTreeRowBounds,
         measureTreeRowViewportOffset,
         resolveDropResult,
         resolveTreeDropResult: resolveDropResult,
-        setNativeContextMenuSessionKey,
         unregisterTreeRowBounds,
         handleNativeContextMenuOpenChangeSessionKey,
     };
