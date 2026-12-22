@@ -5,6 +5,7 @@ import { z } from 'zod/mini';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { isDeploymentBackupEvidenceActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
@@ -31,7 +32,7 @@ const ReceiptSchema = z.strictObject({
 const ReceiptReadSchema = createStoredReadSchema(ReceiptSchema);
 const EnvelopeReadSchema = createStoredReadSchema(z.strictObject({ version: z.literal(1), ciphertext: z.string() }));
 export type RetainedProjectOpenReceipt = Readonly<z.infer<typeof ReceiptSchema>>;
-type ActionOperationReceiptKind = 'ordinary' | 'setup-restart' | 'combined-setup';
+type ActionOperationReceiptKind = 'ordinary' | 'setup-restart' | 'combined-setup' | 'project-starter';
 
 /** Only the operation store decides lifecycle and retention; this is its disk adapter.
  * The historical module name and encryption purpose preserve existing Open receipts. */
@@ -73,11 +74,12 @@ export function resolveActionOperationReceiptKind(actionId: string | undefined,
         return actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && !metadata.setupRestartResult ? 'combined-setup' : undefined;
     }
     if (metadata?.setupRestartResult) return isSetupUserServiceRestartAction(actionId) ? 'setup-restart' : undefined;
+    if (actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) return 'project-starter';
     return requiresActionOperationReceiptPersistence(actionId) ? 'ordinary' : undefined;
 }
 
 export function requiresActionOperationReceiptPersistence(actionId: string | undefined): boolean {
-    return isProjectWorkspaceSyncOpenActionV1(actionId)
+    return actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1 || isProjectWorkspaceSyncOpenActionV1(actionId)
         || actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1
         || (actionId !== undefined && (isDeploymentBackupEvidenceActionIdV1(actionId) || isDeploymentTargetLinkActionIdV1(actionId)));
 }
@@ -90,7 +92,7 @@ export async function prepareProjectOpenReceiptPersistence(input: Readonly<{
     ensureProtectedLocalStateDirectorySync(input.directory, { authority: 'owned' });
     const directory = join(input.directory, partition);
     ensureProtectedLocalStateDirectorySync(directory, { authority: 'owned' });
-    const retained = readdirSync(directory).filter(name => /^(?:(?:setup-restart|combined-setup)-)?[a-f0-9]{64}\.json$/.test(name)).map(name => {
+    const retained = readdirSync(directory).filter(name => /^(?:(?:setup-restart|combined-setup|project-starter)-)?[a-f0-9]{64}\.json$/.test(name)).map(name => {
         const envelope = EnvelopeReadSchema.parse(JSON.parse(readProtectedLocalStateFileSync(join(directory, name))));
         const receipt = ReceiptReadSchema.parse(storage.openJson({ purpose: 'project_open_receipt', ciphertext: envelope.ciphertext }));
         // The partition belongs to the installed custodian. A shared Machine's

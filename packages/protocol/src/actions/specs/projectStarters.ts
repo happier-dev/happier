@@ -52,6 +52,7 @@ function describeStarterChildren(input: unknown): HostReviewedChildrenPlanV1['ch
 export const PROJECT_STARTER_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   id: PROJECT_STARTER_CREATE_ACTION_ID_V1, executionPlacement: 'account', originalExecution: { accountRoot: 'allowed', terminalRoot: 'host' },
   approval: { result: 'optional', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' },
+  operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
   hostReviewedChildren: describeStarterChildren,
   title: 'Create a Project from a starter or scratch',
   description: 'Create an empty repository or resolve the current starter release or default branch, publish on the selected forge, save its Source and open the Project. Return the description for a new Session.',
