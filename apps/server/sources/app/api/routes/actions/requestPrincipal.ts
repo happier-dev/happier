@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { projectExternalActionSessionPluginChildV1, readExternalActionPatAdmissionSurfaceV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { findActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSignedRootActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -70,6 +71,12 @@ export function readExternalActionRequestPrincipal(
     // retain the opaque relay for a newer daemon to classify; signed Account
     // roots above intentionally retain their separate signed-root admission.
     const knownSpec = findActionSpec(actionId);
+    if (knownSpec?.serverTransport?.path === ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1) {
+        const admission = resolveCredentialActionAdmissionV1({
+            spec: knownSpec, authority: verified.authority, grant: verified.grant, surface: 'api', hasExternalCredential: true,
+        });
+        if (!admission.ok) return admission.errorCode;
+    }
     if (knownSpec !== undefined && (!isSignedRootActionSpec(knownSpec) || knownSpec.surfaces.api !== true)) return null;
     return {
         accountId: verified.accountId,
