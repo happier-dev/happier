@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,6 +10,12 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { SetupBlockPaper, type SetupBlockDismiss } from './SetupBlockPaper';
+
+/**
+ * Web: a title word longer than its tile ("Wiederherstellungsschlüssel") breaks at a syllable with a hyphen, in the
+ * language the document names (`commitPreferredLanguage`), instead of mid-letter. Tiles keep their width.
+ */
+const TITLE_HYPHENATION: Readonly<{ hyphens: 'auto' }> | null = Platform.OS === 'web' ? Object.freeze({ hyphens: 'auto' as const }) : null;
 
 export type SetupBlockAction = Readonly<{ label: string; testID: string; onPress: () => void }>;
 
@@ -134,6 +140,7 @@ const styles = StyleSheet.create((theme) => ({
     title: {
         ...Typography.default('semiBold'),
         ...happierPageTextMetrics('rowTitle'),
+        ...TITLE_HYPHENATION,
         color: theme.colors.text.primary,
     },
     titleCard: {
