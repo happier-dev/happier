@@ -2597,6 +2597,7 @@ Read the journal's `unitLog=` path for complete worker output in private tempora
 storage before scratch cleanup. Phase summaries and runner errors remain in
 the journal. An `outputError=exact-tree-output-unavailable` means the log is
 incomplete. The worker verdict still stands. Foreground output is unchanged.
+On failed core-fast and core-slow runs, the worker reports redacted setup diagnostics, including shared build compiler output, before reclaiming the checkout.
 
 A bounded Run with a managed child-job endpoint holds its exact-tree submission
 through that terminal event. The Run receives one input with the result and

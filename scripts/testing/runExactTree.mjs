@@ -189,7 +189,8 @@ async function assertWorkerDisk(scratch) {
 // phase-owned Vitest setup logs, and omit a leading partial line.
 const PREPARATION_DIAGNOSTIC_BYTES = 16_000;
 
-const CORE_SLOW_PREPARATION_LOGS = [
+const CORE_PREPARATION_LOGS = [
+  'cli.buildShared.stdout.log',
   'cli.buildShared.stderr.log',
   'cli.sourceDevSharedDepsCheck.stderr.log',
   'cli.bundledPluginProjectionsCheck.stderr.log',
@@ -197,13 +198,13 @@ const CORE_SLOW_PREPARATION_LOGS = [
   'server.sharedDeps.stderr.log',
 ];
 
-async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
+async function reportCorePreparationFailure(source, cwd, phase, env, lane) {
   const logsRoot = env.HAPPIER_E2E_LOGS_DIR?.trim();
   const directory = await realpath(join(logsRoot ? resolve(cwd, logsRoot) : join(source, '.project/tmp'),
-    'vitest-global-setup/core-slow'));
+    'vitest-global-setup', lane));
   // An external logs root survives checkout cleanup and remains with its owner.
   if (!directory.startsWith(await realpath(source) + sep)) return;
-  for (const name of CORE_SLOW_PREPARATION_LOGS) {
+  for (const name of CORE_PREPARATION_LOGS) {
     const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       .catch(error => {
         if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
@@ -219,7 +220,7 @@ async function reportCoreSlowPreparationFailure(source, cwd, phase, env) {
       const newline = offset ? text.indexOf('\n') : -1;
       const completeLines = offset && newline < 0 ? '' : text.slice(newline + 1);
       const diagnostic = redactFailureDiagnostic(completeLines, env);
-      if (diagnostic) console.error(`[exact-tree] ${phase} preparation stderr (${name}):\n${diagnostic}`);
+      if (diagnostic) console.error(`[exact-tree] ${phase} preparation (${lane}/${name}):\n${diagnostic}`);
     } finally { await file.close(); }
   }
 }
@@ -363,10 +364,12 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         if (preparationComponent === 'packages/tests') {
           const { environment } = readExactTreeCommand(command);
           const diagnosticEnv = { ...env, ...environment };
-          try { await reportCoreSlowPreparationFailure(source, cwd, name, diagnosticEnv); }
-          catch (diagnosticError) {
-            if (diagnosticError.code !== 'ENOENT') {
-              console.error(`[exact-tree] ${name} could not read preparation stderr: ${redactFailureDiagnostic(diagnosticError.message, diagnosticEnv)}`);
+          for (const lane of ['core-fast', 'core-slow']) {
+            try { await reportCorePreparationFailure(source, cwd, name, diagnosticEnv, lane); }
+            catch (diagnosticError) {
+              if (diagnosticError.code !== 'ENOENT') {
+                console.error(`[exact-tree] ${name} could not read ${lane} preparation logs: ${redactFailureDiagnostic(diagnosticError.message, diagnosticEnv)}`);
+              }
             }
           }
         }

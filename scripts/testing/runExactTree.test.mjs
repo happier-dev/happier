@@ -2012,6 +2012,24 @@ for (const mode of ['raw core-slow', 'Docker e2e', 'Docker ui']) {
   workerTest(`prepares packages/tests before running an exact ${mode} command`, t => assertPackagesTestsPreparation(t, mode));
 }
 
+workerTest('core-fast setup preserves both redacted buildShared diagnostics without a core-slow directory', async t => {
+  const { start } = await workerFixture(t, { component: 'packages/tests', setupSource: prepareServerProviderFixture });
+  let output = '';
+  const result = await start(['env', 'HAPPIER_API_TOKEN=private-fast-token', process.execPath, '-e', `
+    const fs = require('node:fs');
+    const dir = '../../.project/tmp/vitest-global-setup/core-fast';
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(dir + '/cli.buildShared.stdout.log', 'TS2353 unknown field ' + process.env.HAPPIER_API_TOKEN);
+    fs.writeFileSync(dir + '/cli.buildShared.stderr.log', 'build failed API_TOKEN=private-fast-token');
+    fs.writeFileSync(dir + '/other.stderr.log', 'unrelated setup');
+    process.exitCode = 1;
+  `], undefined, data => { output += data; });
+  assert.notEqual(result.status, 0, output);
+  assert.match(output, /GREEN[\s\S]*cli\.buildShared\.stdout\.log[\s\S]*TS2353 unknown field/u);
+  assert.match(output, /cli\.buildShared\.stderr\.log[\s\S]*build failed/u);
+  assert.doesNotMatch(output, /private-fast-token|unrelated setup/u);
+});
+
 workerTest('keeps redacted preparation stderr when exact phase scratch is reclaimed', async t => {
   const { start } = await workerFixture(t, { component: 'packages/tests', setupSource: prepareServerProviderFixture });
   let output = '';
