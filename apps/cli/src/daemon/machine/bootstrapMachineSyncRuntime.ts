@@ -1409,6 +1409,9 @@ export async function bootstrapMachineSyncRuntime(
         }),
       });
     };
+    // Set once this Machine's metadata is published; cleared when install facts or CLI update facts
+    // still need the next connect edge (refreshMachineMetadataPublication).
+    let didRefreshMachineMetadata = false;
     const machineRpcLifecycleRegistration = connectedApiMachine.setRPCHandlers(
       {
         spawnSession: params.spawnSession,
@@ -1465,6 +1468,7 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
         ...(params.sessionRunnerStatus ? { sessionRunnerStatus: params.sessionRunnerStatus } : {}),
         sessionPendingResetStartInstalled: pendingResetStartPorts !== null && pendingResetStartReady,
+        onAgentInventoryPublicationDeferred: () => { didRefreshMachineMetadata = false; },
         npmRegistryProfiles: {
           machineId: params.machineId,
           service: createNpmRegistryProfileService({
@@ -2548,7 +2552,6 @@ export async function bootstrapMachineSyncRuntime(
       cleanupPeerTcpTunnelRelay?.();
     };
 
-    let didRefreshMachineMetadata = false;
     let publishedCliUpdateFacts: string | null = null;
     let machineMetadataRefreshInFlight: Promise<void> | null = null;
     const refreshMachineMetadataPublication = async (): Promise<void> => {

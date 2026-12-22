@@ -171,6 +171,36 @@ describe('ApiMachineClient updates', () => {
     } finally { await client.shutdown(); }
   });
 
+  it('settles best-effort Agent install facts at once while the Machine socket is down', async () => {
+    const key = new Uint8Array(32).fill(19);
+    const machine = { id: 'machine-agent-offline', encryptionKey: key, encryptionVariant: 'legacy' as const,
+      metadata: { host: 'worker', platform: 'linux', homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier',
+        happyCliVersion: 'test', agentInventory: { checkedAt: 10, installedAgentIds: ['codex'] } },
+      metadataVersion: 1, daemonState: null, daemonStateVersion: 0 };
+    const { ApiMachineClient } = await import('./apiMachine');
+    // No socket: the disconnect edge clears it, as a daemon that is offline holds it.
+    const client = new ApiMachineClient('token', machine);
+    let reducerRuns = 0;
+    vi.useFakeTimers();
+    try {
+      let settled: unknown = 'pending';
+      void client.updateMachineMetadata(current => { reducerRuns++; return current!; }, {
+        agentInventoryObservation: { checkedAt: 20, snapshot: { path: null, clis: { codex: { available: true, installed: true } },
+          tmux: { available: false }, windowsTerminal: { available: false } } },
+        settleWhenDisconnected: true,
+      }).then(outcome => { settled = outcome; }, error => { settled = error; });
+      await vi.advanceTimersByTimeAsync(0);
+      // One check, no retry timer, no write prepared.
+      expect(settled).toBe('not_connected');
+      expect(vi.getTimerCount()).toBe(0);
+      expect(reducerRuns).toBe(0);
+    } finally {
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+      await client.shutdown();
+    }
+  });
+
   it('adopts the authoritative child fact from an equal-version socket echo after a metadata acknowledgement', async () => {
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},

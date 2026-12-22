@@ -674,7 +674,8 @@ export type ApiMachineDaemonStatePublicationOptions = Readonly<{
     allowWhileQuiescing?: boolean;
 }>;
 
-export type MachinePublicationOutcome = 'published' | 'unchanged' | 'suppressed';
+/** 'not_connected' settles only a best-effort publication made while the Machine socket is down. */
+export type MachinePublicationOutcome = 'published' | 'unchanged' | 'suppressed' | 'not_connected';
 
 /** Host-local classification; Machine activity is not a new policy scheduling fact. */
 export type ManagedMachinePolicyInvalidation = Readonly<{ kind: 'currentness' }>
@@ -2649,6 +2650,8 @@ export class ApiMachineClient {
     }: MachineRpcHandlers, deps?: Omit<MachineRpcHandlerDeps, 'externalAction'> & Readonly<{
         externalActionIngressOwner?: ExternalActionIngressOwner;
         sessionPendingResetStartInstalled?: boolean;
+        /** Install facts observed while the Machine socket was down; the connect edge republishes them. */
+        onAgentInventoryPublicationDeferred?: () => void;
     }>): MachineRpcLifecycleRegistration {
         this.connectMcpEventServer = deps?.mcpServers?.connectEventServer;
         this.awaitMcpEventSourcesReady = deps?.mcpServers?.awaitEventSourcesReady;
@@ -2793,11 +2796,13 @@ export class ApiMachineClient {
                 ...deps,
                 withSessionAccountContext: this.lifecycleDependencies.withSessionAccountContext,
                 observeCapabilitiesCliSnapshot: async (observation) => {
-                    await this.updateMachineMetadata(metadata => {
+                    const outcome = await this.updateMachineMetadata(metadata => {
                         const current = metadata ?? this.machine.metadata;
                         if (!current) throw new Error('Machine metadata is unavailable for Agent install facts.');
                         return current;
-                    }, { agentInventoryObservation: observation });
+                    }, { agentInventoryObservation: observation, settleWhenDisconnected: true });
+                    // The next connect edge republishes current install facts once.
+                    if (outcome === 'not_connected') deps?.onAgentInventoryPublicationDeferred?.();
                 },
                 sessionHandoffPreflight: {
                     readCredentials: readExecutionRunAccountCredentials,
@@ -6389,7 +6394,7 @@ export class ApiMachineClient {
 
     async updateMachineMetadata(
         handler: (metadata: MachineMetadata | null) => MachineMetadata,
-        options?: Readonly<{ agentInventoryObservation?: MachineAgentInventoryObservation }>,
+        options?: Readonly<{ agentInventoryObservation?: MachineAgentInventoryObservation; settleWhenDisconnected?: true }>,
     ): Promise<MachinePublicationOutcome> {
         if (this.shouldSuppressMachinePublication()) {
             return 'suppressed';
@@ -6406,6 +6411,7 @@ export class ApiMachineClient {
                 }
             },
             publishAttempt: input => this.publishMachineMetadataAttempt(input),
+            ...(options?.settleWhenDisconnected ? { isDisconnected: () => !this.socket } : {}),
         }, currentMetadata => {
             let candidate = handler(currentMetadata);
             if (options?.agentInventoryObservation) candidate = { ...candidate,

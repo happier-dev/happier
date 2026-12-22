@@ -77,10 +77,13 @@ export async function publishMachineMetadataUpdate(context: Readonly<{
   shouldSuppress(): boolean;
   prepareWrite(): Promise<void>;
   publishAttempt: MachineMetadataFieldPortV1['compareAndSwap'];
+  /** A best-effort publication settles as soon as the Machine socket is known to be down. */
+  isDisconnected?: () => boolean;
 }>, handler: (metadata: MachineMetadata | null) => MachineMetadata): Promise<MachinePublicationOutcome> {
   let attempt: Parameters<MachineMetadataFieldPortV1['compareAndSwap']>[0] | undefined;
   return backoff(async () => {
     if (context.shouldSuppress()) return 'suppressed';
+    if (context.isDisconnected?.()) return 'not_connected';
     await context.prepareWrite();
     if (!attempt) {
       const machine = context.getMachine();
