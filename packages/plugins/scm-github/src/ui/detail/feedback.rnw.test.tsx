@@ -7,6 +7,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { completeReviewComment } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
 import { formatTriageTimestampV1, TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -162,8 +163,9 @@ async function mountFeedback(
           if (action === 'reviews.comments.list') {
             dispatched.push(action);
             return {
-              items: [{
+              items: [completeReviewComment({
                 id: 'review-comment-1',
+                reviewId: 'review-publication',
                 body: 'Please keep the returned error.',
                 serverRevision: 3,
                 anchor: { kind: 'file', filePath: 'src/pump.ts' },
@@ -188,7 +190,7 @@ async function mountFeedback(
                   kind: 'pullRequest',
                   url: 'https://github.com/octo-org/example-app/pull/1284',
                 }],
-              }],
+              })],
               cursor: null,
             } as JsonValue;
           }
@@ -385,7 +387,7 @@ function editorField(): HTMLTextAreaElement | undefined {
   return [...document.querySelectorAll('textarea')]
     .find((area) => ['Comment', 'Review summary'].includes(area.getAttribute('aria-label') ?? '')
       // The shared comment box at the end of Activity is not the inline editor.
-      && area.getAttribute('placeholder') !== 'Write a comment');
+      && area.getAttribute('placeholder') !== 'Reply on GitHub…');
 }
 
 async function openFeedback(detail: PluginUiTestkit): Promise<void> {
@@ -530,7 +532,7 @@ describe('the mounted GitHub Feedback plane', () => {
       await detail.press(await detail.getByRole('tab', { name: 'Comments' }));
     });
     const field = () => [...document.querySelectorAll('textarea')]
-      .find((area) => area.getAttribute('placeholder') === 'Write a comment');
+      .find((area) => area.getAttribute('placeholder') === 'Reply on GitHub…');
     const box = field();
     if (!box) throw new Error('Expected the comment box');
     expect(publishControls.get(detail)!()?.presentation).toMatchObject({ disabled: true });

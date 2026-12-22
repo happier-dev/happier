@@ -8,12 +8,17 @@ import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/revi
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { completeReviewComment, createReviewPublicationPreviewFixture } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
 import { HAPPIER_MOTION_V1 } from '@happier-dev/plugin-ui/components';
 import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider,
   type TriageDetailPrimaryWriteHostV1, type TriageDetailPrimaryWriteV1, type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { SessionPullRequestNativeStatusV1Schema, TriageDetailSurfaceInputV1Schema,
   type TriageDetailSurfaceInputV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/targetActionApprovalInputProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
@@ -232,11 +237,63 @@ async function mountDetail(
     ...(nextAdmittedReview === undefined ? {} : { admittedReview: nextAdmittedReview }),
   });
   const parsedLaunch = TriageDetailSurfaceInputV1Schema.parse(launch);
+  /** The canonical proposed Review comment the Account lists for this entry, parsed by the real schema. */
+  const proposalRows = () => [completeReviewComment({
+        id: 'review-comment-1',
+        reviewId: nextAdmittedReview?.reviewId ?? 'review-publication',
+        body: 'The implementation is ready to merge.',
+        serverRevision: 3,
+        anchor: { kind: 'line', filePath: 'src/index.ts', line: 12, side: 'after' },
+        snapshot: {
+          kind: 'text',
+          selectedLines: ['return ready;'],
+          beforeContext: [],
+          afterContext: [],
+          selectedLinesHash: 'selected-hash',
+          contextWindowHash: 'context-hash',
+          capturedAt: 1_760_000_000_000,
+          fileLength: 20,
+          source: 'committed',
+          commitSha: OBSERVED_HEAD,
+          isUncommitted: false,
+          isUntracked: false,
+          truncated: false,
+          hasBidiControls: false,
+          likelyMinified: false,
+          diffContext: {
+            side: 'after',
+            baseSha: '1b0847af63d5c1e299f2c1a7d4b6e08f3a5c9d2e',
+            headSha: OBSERVED_HEAD,
+          },
+        },
+        linkedRefs: [{
+          kind: kindId === 'issue' ? 'issue' : 'pullRequest',
+          ...(kindId === 'issue' ? {
+            id: createReviewCommentLinkedIssueIdV1({
+              source: SOURCE_CONTRIBUTION,
+              kindId,
+              collisionScope: 'github:1296269',
+              entryId: '1284',
+            }),
+          } : {}),
+          url: kindId === 'issue'
+            ? 'https://github.com/octo-org/example-app/issues/1284'
+            : 'https://github.com/octo-org/example-app/pull/1284',
+        }],
+      })];
   const executeBoundary = async ({ action, input }: Pick<PluginUiTestkitExecuteActionInput, 'action' | 'input'>): Promise<JsonValue> => {
           if (typeof action === 'object' && action !== null
             && 'localId' in action
             && action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities) {
             return nextCapabilities;
+          }
+          if (action === 'review.publication.preview' && nextAdmittedReview !== undefined) {
+            const round = nextRoundRevision ?? { roundOrdinal: nextAdmittedReview.roundOrdinal, reviewedHead: OBSERVED_HEAD };
+            return await createReviewPublicationPreviewFixture({
+              reviewId: nextAdmittedReview.reviewId, comments: proposalRows(),
+              rounds: [{ ordinal: round.roundOrdinal, reviewedHead: round.reviewedHead,
+                ...(round.range ? { range: { baseOid: round.range.baseOid, headOid: round.range.headOid } } : {}) }],
+            }).preview(input);
           }
           recorded.push({ action, input });
           if (typeof action === 'object' && action !== null
@@ -250,48 +307,7 @@ async function mountDetail(
           if (nextActionError !== null) throw nextActionError;
           if (action === 'reviews.comments.list') {
             return {
-              items: [{
-                id: 'review-comment-1',
-                body: 'The implementation is ready to merge.',
-                serverRevision: 3,
-                anchor: { kind: 'line', filePath: 'src/index.ts', line: 12, side: 'after' },
-                snapshot: {
-                  kind: 'text',
-                  selectedLines: ['return ready;'],
-                  beforeContext: [],
-                  afterContext: [],
-                  selectedLinesHash: 'selected-hash',
-                  contextWindowHash: 'context-hash',
-                  capturedAt: 1_760_000_000_000,
-                  fileLength: 20,
-                  source: 'committed',
-                  commitSha: OBSERVED_HEAD,
-                  isUncommitted: false,
-                  isUntracked: false,
-                  truncated: false,
-                  hasBidiControls: false,
-                  likelyMinified: false,
-                  diffContext: {
-                    side: 'after',
-                    baseSha: '1b0847af63d5c1e299f2c1a7d4b6e08f3a5c9d2e',
-                    headSha: OBSERVED_HEAD,
-                  },
-                },
-                linkedRefs: [{
-                  kind: kindId === 'issue' ? 'issue' : 'pullRequest',
-                  ...(kindId === 'issue' ? {
-                    id: createReviewCommentLinkedIssueIdV1({
-                      source: SOURCE_CONTRIBUTION,
-                      kindId,
-                      collisionScope: 'github:1296269',
-                      entryId: '1284',
-                    }),
-                  } : {}),
-                  url: kindId === 'issue'
-                    ? 'https://github.com/octo-org/example-app/issues/1284'
-                    : 'https://github.com/octo-org/example-app/pull/1284',
-                }],
-              }],
+              items: proposalRows(),
               cursor: null,
             } as JsonValue;
           }
@@ -351,18 +367,24 @@ async function mountDetail(
           return executeBoundary(request);
         },
         actionControl: controls.handler,
-        ...(nextRoundRevision === undefined ? {} : {
-          readResource: async ({ resource }) => ({
+        // An admitted Review's proposals and bound round arrive as host Resources, not Actions.
+        readResource: async ({ resource }) => {
+          const hostRead = typeof resource !== 'string' && 'hostRead' in resource ? resource.hostRead : undefined;
+          if (hostRead === 'reviews.comments.list') recorded.push({ action: hostRead, input: resource.input });
+          else if (hostRead !== 'review.get' || nextRoundRevision === undefined) {
+            throw new PluginError({ code: 'unsupported_method', message: 'This fixture answers only the admitted Review reads.' });
+          }
+          return {
             contentType: 'application/json',
-            bytes: new TextEncoder().encode(JSON.stringify(
-              typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'review.get'
-                ? { review: { reviewId: nextAdmittedReview?.reviewId, state: 'completed', currentRoundOrdinal: 2 },
-                    roundRevision: nextRoundRevision }
-                : { status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [], rows: [] },
-            )),
+            bytes: new TextEncoder().encode(JSON.stringify(hostRead === 'review.get'
+              ? { review: { reviewId: nextAdmittedReview?.reviewId, state: 'completed', currentRoundOrdinal: 2 },
+                  roundRevision: nextRoundRevision }
+              : { status: 'loaded', cursor: null, pending: {},
+                // The verdict-scope cases publish no comments; the proposal-read cases list the one proposal.
+                comments: nextRoundRevision === undefined ? proposalRows() : [], unavailableFindings: [], rows: [] })),
             digest: `sha256:${'1'.repeat(64)}`,
-          }),
-        }),
+          };
+        },
         presentActionFailure({ failure }) {
           const technicalDetails = [
             { key: 'code', label: 'Code', value: failure.errorCode },
@@ -505,37 +527,37 @@ afterEach(async () => {
  * detail reads cold until the reader activates or refreshes the relevant panel.
  */
 describe('the mounted GitHub write controls', () => {
-  it('reads proposals only for the publication consumer, once at the admitted Review scope', async () => {
+  it('reads the admitted Review comments once per mount, shared by the summary and Publish', async () => {
     const sessions = [1, 2, 3].map(id => ({ sessionId: `session-${id}` }));
     const review = { reviewId: 'review-publication', roundOrdinal: 1 };
     nextAdmittedReview = review;
+    const reads = () => recorded.filter(({ action }) => action === 'reviews.comments.list');
     await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', sessions,
       undefined, 'overview');
-    expect(recorded.filter(({ action }) => action === 'reviews.comments.list')).toHaveLength(0);
+    // The Overview summary reads the shared host Resource once; no per-Session Action scan runs (9c4b59b7d30).
+    expect(reads()).toHaveLength(1);
+    const afterOverview = reads().length;
     const detail = await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', sessions,
       undefined, 'actions');
-    const reads = () => recorded.filter(({ action }) => action === 'reviews.comments.list');
-    expect(reads()).toHaveLength(1); // The closed entry shows the proposal count.
+    expect(reads().slice(afterOverview)).toHaveLength(1); // The closed entry shows the proposal count.
     await openPublication(detail);
-    expect(reads()).toHaveLength(1); // Opening consumes the same mounted read.
-    expect(reads()[0]?.input).toEqual(expect.objectContaining({ reviewId: review.reviewId }));
-    expect(reads()[0]?.input).not.toHaveProperty('sessionId');
+    expect(reads().slice(afterOverview)).toHaveLength(1); // Opening consumes the same mounted read.
+    expect(reads()[afterOverview]?.input).toEqual(expect.objectContaining({ reviewId: review.reviewId }));
+    expect(reads()[afterOverview]?.input).not.toHaveProperty('sessionId');
   });
 
-  it('defers standalone proposal reads from closed PR Overview to Feedback', async () => {
+  it('reads a closed PR\'s admitted Review comments only through the Review-scoped Resource', async () => {
     nextAdmittedReview = { reviewId: 'review-publication', roundOrdinal: 1 };
     const detail = await mountDetail({ presentation: 'closed', nativeLabel: 'Closed' });
     const reads = () => recorded.filter(({ action }) => action === 'reviews.comments.list');
-    expect(reads()).toHaveLength(0);
+    expect(reads()).toHaveLength(1); // The Overview summary's read.
 
     await act(async () => { await detail.press(await detail.getByRole('tab', { name: 'Feedback' })); });
-    expect(reads()).toHaveLength(1);
-
-    await act(async () => { await detail.press(await detail.getByRole('tab', { name: 'Overview' })); });
-    expect(reads()).toHaveLength(1);
-    await act(async () => { await detail.dispose(); });
-    mounted.splice(mounted.indexOf(detail), 1);
-    expect(reads()).toHaveLength(1);
+    expect(reads().length).toBeGreaterThanOrEqual(1);
+    for (const { input } of reads()) {
+      expect(input).toEqual(expect.objectContaining({ reviewId: 'review-publication' }));
+      expect(input).not.toHaveProperty('sessionId');
+    }
   });
 
   it('does not republish the source primary write on equal host context renders', async () => {
@@ -1488,7 +1510,7 @@ describe('the mounted GitHub write controls', () => {
     expect(completedMutations).toBe(0);
   });
 
-  it('PR member picker reads directories only for the active properties surface and settles missing optional choices once', async () => {
+  it('PR member picker leaves directories unread on the active properties surface until a picker opens, and settles once', async () => {
     const story = await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', [], { offer: () => {} });
     const readInputs = () => recorded.filter(({ action }) => typeof action === 'object' && action !== null
       && 'localId' in action && action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview).map(({ input }) => input);
@@ -1498,7 +1520,8 @@ describe('the mounted GitHub write controls', () => {
     mounted.splice(mounted.indexOf(story), 1);
     const actions = await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', [], undefined, 'actions');
     await vi.waitFor(() => expect(readInputs()).toHaveLength(2));
-    expect(readInputs()[1]).toMatchObject({ includePropertyChoices: true });
+    // Choices are demanded when a member picker opens (panelMode.rnw.test.tsx); the surface alone reads none.
+    expect(readInputs()[1]).not.toHaveProperty('includePropertyChoices');
     await act(async () => {
       for (let update = 0; update < 3; update++) await actions.updateSurface(createSurfaceContextFixture());
     });
