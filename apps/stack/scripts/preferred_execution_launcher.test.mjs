@@ -2512,7 +2512,7 @@ esac
   for (const name of ['corepack', 'yarn']) await executable(join(binDir, name), packageManager);
   await executable(join(binDir, 'uname'), '#!/bin/sh\nprintf "Darwin\\n"\n');
   await executable(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n');
-  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nprintf "mutagen:%s\\n" "$*" >> "$FIXTURE_TRACE"\nif [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; fi\nexit 0\n');
+  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nprintf "mutagen:%s\\n" "$*" >> "$FIXTURE_TRACE"\nif [ "$2" = flush ]; then exit "${FAIL_FIXTURE_FLUSH-0}"; fi\nif [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|7|ok|0|0\\n" "$3"; fi\nexit 0\n');
   await executable(join(binDir, 'ssh'), [
     '#!/bin/sh',
     'printf "ssh:%s\\n" "$*" >> "$FIXTURE_TRACE"',
@@ -3139,6 +3139,28 @@ test('the worker connection query applies the dispatch pool and exclusions befor
     if (error.code !== 'ENOENT') throw error;
     return '';
   }), '');
+});
+
+test('a focused primary permits only a mirror flush without dispatching the maintenance command', async t => {
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.targets[1].focusedPrimary = true;
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const run = (...args) => spawnSync('/bin/sh', [launcher, '--allow-target', '--target', 'roomy', ...args], invocation);
+  for (const args of [['--', 'true', 'extra'], ['--env=VAR=value', '--', 'true'], ['--', 'sh', '-c', 'true']]) {
+    const refused = run(...args);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /focused primary/u);
+  }
+  const flushed = run('--', 'true');
+  assert.equal(flushed.status, 0, flushed.stderr);
+  const trace = await readFile(invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.deepEqual(trace.match(/^mutagen:sync flush .*$/gmu), [`mutagen:sync flush ${resolveMutagenSessionName('roomy', repoRoot)}`]);
+  assert.doesNotMatch(trace, /^ssh:/mu);
+  invocation.env.FAIL_FIXTURE_FLUSH = '1';
+  const failed = run('--', 'true');
+  assert.notEqual(failed.status, 0, failed.stderr);
+  assert.doesNotMatch(await readFile(invocation.env.FIXTURE_TRACE, 'utf8'), /^ssh:/mu);
 });
 
 test('a focused primary is visible only to ordinary UI and CLI worktree endpoints', async t => {

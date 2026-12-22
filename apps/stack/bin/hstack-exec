@@ -1471,6 +1471,7 @@ if [ "${target_count-0}" -eq 0 ]; then
   run_local "$@"
 fi
 
+focused_mirror_flush=0
 explicit_target_number=
 if [ -n "$explicit_target" ]; then
   number=1
@@ -1483,8 +1484,16 @@ if [ -n "$explicit_target" ]; then
     number=$((number + 1))
   done
   if [ "$explicit_target" = "${focused_primary_name-}" ]; then
-    printf '%s\n' "[preferred-execution] $explicit_target is reserved as the focused primary" >&2
-    exit 1
+    # The release owner's bare no-op requests the mirror barrier only. Never
+    # send a command (even true) or prepare a sibling on a reserved primary.
+    if [ "$#" = 1 ] && [ "$1" = true ] && [ -z "$explicit_remote_restart_options" ] \
+      && [ "$explicit_tty" = 0 ] && [ "$control_stdin" = 0 ] && [ "$select_git_worker" = 0 ] \
+      && [ -z "$command_repo_root" ]; then
+      focused_mirror_flush=1
+    else
+      printf '%s\n' "[preferred-execution] $explicit_target is reserved as the focused primary" >&2
+      exit 1
+    fi
   fi
   if [ -z "$explicit_target_number" ]; then
     printf '%s\n' "[preferred-execution] configured target not found: $explicit_target" >&2
@@ -1835,6 +1844,13 @@ flush_selected_replica() {
     --sync-flush "$selected_sync_name" \
     -- mutagen sync flush "$selected_sync_name"
 }
+
+if [ "$focused_mirror_flush" = 1 ]; then
+  selected_name=$explicit_target
+  selected_number=$explicit_target_number
+  flush_selected_sync
+  exit $?
+fi
 
 remote_load_probe() {
   number=$1
