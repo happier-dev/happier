@@ -12,6 +12,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { parseToken } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema } from '../../../../../../packages/protocol/src/automations/automationActionOccurrenceV1';
 
@@ -695,9 +696,12 @@ async function startSpokenConfirmation(serverId: string, adapterId: string, canA
 }
 
 describe('current UI context Voice tool port', () => {
-    it('refuses another Design record before dispatch and only delivers the bound Action settlement', async () => {
+    it.each([
+        { name: 'applied', buildResult: (value: unknown) => ({ applied: value }) },
+        { name: 'pending', buildResult: () => ({ kind: 'approval_request_created', artifactId: 'approval', actionId: ACTION_INVOKE_ACTION_ID_V1 }) },
+    ])('refuses another Design record before dispatch and delivers the bound $name Action result', async ({ buildResult }) => {
         const action = CLIENT_ACTION_ID;
-        const handler = vi.fn(async (value: unknown) => ({ applied: value }));
+        const handler = vi.fn(async (value: unknown) => buildResult(value));
         const fixture = createCurrentUiClientActionFixture({ handler, surfaces: ['agent'] });
         await fixture.composition.reconcile([fixture.activation]);
         const record = { kind: 'happier.design/design-work', id: 'mounted-work' };
@@ -728,12 +732,11 @@ describe('current UI context Voice tool port', () => {
             expect(handler).not.toHaveBeenCalled();
             expect(receive).not.toHaveBeenCalled();
             const boundInput = { ref, frameId: 'active-frame', expectedFrameRevision: 4, operations };
+            const result = buildResult(boundInput);
             await expect(invoke({ commandId: COMMAND_ID, recordPin: record, input: { operations },
                 context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'editing-chat', starterDepth: 0, turnDepth: 0 } } }))
-                .resolves.toEqual({ ok: true, result: { applied: boundInput } });
-            // The publisher learns which Session's turn made the edit, so only that Side Chat offers its Undo.
-            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result: { applied: boundInput } },
-                'editing-chat');
+                .resolves.toEqual({ ok: true, result });
+            expect(receive).toHaveBeenCalledExactlyOnceWith({ action: action.localId, input: boundInput, result }, 'editing-chat');
         } finally {
             await fixture.composition.unload();
         }

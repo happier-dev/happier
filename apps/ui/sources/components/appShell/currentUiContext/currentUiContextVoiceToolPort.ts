@@ -10,7 +10,7 @@ import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugin
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { voiceDictationOperation, type VoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -574,12 +574,41 @@ export function createCurrentUiContextVoiceToolPort(
                 }, isCurrent, true, undefined, releaseRetirement);
                 const deliver = resolved.onActionResult;
                 if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
-                    const event = { action: action.localId, input: admittedInput, result: outcome.result };
                     const caller = (request.context ?? input.hostAction?.context)?.actionCaller;
                     const sessionId = caller?.kind === 'session' ? caller.sessionId : null;
-                    fireAndForget(Promise.resolve().then(() => deliver(event, sessionId)), {
-                        tag: 'current-ui-action-result-delivery', logError: false,
-                    });
+                    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+                    if (!(pending.success && scope && sessionId && isPinnedCurrentUiContributedChildActionV1(
+                        CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, ACTION_INVOKE_ACTION_ID_V1, context?.sideChatUiRouteV1))) {
+                        const event = { action: action.localId, input: admittedInput, result: outcome.result };
+                        fireAndForget(Promise.resolve().then(() => deliver(event, sessionId)), {
+                            tag: 'current-ui-action-result-delivery', logError: false,
+                        });
+                    } else {
+                        // The Session receives its pending receipt now. The mounted surface receives
+                        // the terminal result through the existing exact-Home approval observer.
+                        fireAndForget((async () => {
+                            const [{ captureLazyActionAccountContext }, { waitForDeferredActionResult }] = await Promise.all([
+                                import('@/sync/ops/actions/actionAccountContext'),
+                                import('@/components/approvals/observeActionApprovalContinuation'),
+                            ]);
+                            const signal = resolved.retirementSignal;
+                            const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                            try {
+                                const settled = await waitForDeferredActionResult({
+                                    result: { ok: true, result: pending.data }, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                                    targetAction: { qualifiedActionId: formatQualifiedPluginActionId(action), callerSessionId: sessionId },
+                                    lifetime: account.accountLifetime, signal,
+                                    fetchArtifact: (artifactId, readSignal) => account.fetchArtifact(artifactId,
+                                        { signal: readSignal, prepareRecipientKeys: false }),
+                                });
+                                if (!settled.ok || signal.aborted) return;
+                                const result = PluginJsonValueV2Schema.safeParse(settled.result);
+                                if (result.success) deliver({ action: action.localId, input: admittedInput, result: result.data }, sessionId);
+                            } finally {
+                                account.dispose();
+                            }
+                        })(), { tag: 'current-ui-approved-action-result-delivery', logError: false });
+                    }
                 }
                 return outcome;
             } finally {
