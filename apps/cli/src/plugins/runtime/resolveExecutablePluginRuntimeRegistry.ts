@@ -155,8 +155,7 @@ import { createPluginNativeNotificationDelivery } from '@/notifications/activity
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createDeploymentTelemetryHost } from '@/deployments/telemetry/collectorHost';
-import { projectCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
-import { DATABASE_FINDING_EVENT_REF } from '@happier-dev/database-protocol';
+import { createCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
 import { readInstalledCollectorCaddy } from '@/deployments/telemetry/collectorDomainBridge';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -2368,15 +2367,22 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const quiesceDaemonDatabases = async (
         pluginIds: readonly string[],
     ): Promise<PluginDaemonDatabaseQuiescence> => await daemonDatabaseHost.quiesce(pluginIds);
+    const collectorDatabaseDemand = createCollectorDatabaseFindingDemand(pluginId => {
+        const materialization = resolveCurrentPluginMaterializationRef(pluginId);
+        const occurrence = readCurrentPluginOccurrenceId(pluginId);
+        return materialization && occurrence
+            ? resolveAutomationEventAdoptedDefinitionSet(materialization, occurrence, { kind: 'checkpointedPull' })
+            : null;
+    });
     const fencePluginConsumers = (pluginIds: readonly string[]): void => {
         consumerAssembly.fencePlugins(pluginIds);
-        if (pluginIds.includes(DATABASE_FINDING_EVENT_REF.pluginId)) notifyCollectorDatabaseDemand();
+        collectorDatabaseDemand.notifyChanged(pluginIds);
         targetedAdmission.refresh();
         uiResourceWatches?.retirePlugins(pluginIds);
     };
     const retirePluginConsumers = async (pluginIds: readonly string[]) => {
         const retirement = consumerAssembly.retirePlugins(pluginIds);
-        if (pluginIds.includes(DATABASE_FINDING_EVENT_REF.pluginId)) notifyCollectorDatabaseDemand();
+        collectorDatabaseDemand.notifyChanged(pluginIds);
         targetedAdmission.refresh();
         await Promise.all([
             retirement,
@@ -3501,12 +3507,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
     // Initial adoption precedes the health consumers; later adoptions reconcile
     // synchronously after the canonical source snapshot has been replaced.
     let reconcileAdoptedHealthChecks: (() => void) | undefined;
-    const collectorDatabaseDemandListeners = new Set<() => void>();
-    let suppressingCollectorDatabaseDemandReset = 0;
-    function notifyCollectorDatabaseDemand() {
-        if (suppressingCollectorDatabaseDemandReset > 0) return;
-        for (const listener of collectorDatabaseDemandListeners) listener();
-    }
     // Demand-driven SEP-3415 MCP Events transport map: zero work until a connected
     // MCP server registers or an MCP event trigger is discovered/reconciled.
     const registeredMcpEventTransports = new Map<
@@ -3614,7 +3614,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         onAdopted(pluginId) {
             reconcileAdoptedHealthChecks?.();
-            if (pluginId === DATABASE_FINDING_EVENT_REF.pluginId) notifyCollectorDatabaseDemand();
+            collectorDatabaseDemand.notifyChanged([pluginId]);
         },
     });
     const resolveAutomationEventAdoptedDefinitionSet =
@@ -4115,34 +4115,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 async read(environmentId, signal) {
                     const home = collectorDatabaseBindingHome;
                     if (!home) return [];
-                    const pluginId = DATABASE_FINDING_EVENT_REF.pluginId;
-                    const materialization = resolveCurrentPluginMaterializationRef(pluginId);
-                    const occurrence = readCurrentPluginOccurrenceId(pluginId);
-                    const owner = materialization && occurrence
-                        ? resolveAutomationEventAdoptedDefinitionSet(materialization, occurrence, { kind: 'checkpointedPull' })
-                        : null;
-                    if (!owner) return [];
-                    let adopted = owner.readPublicProjection();
-                    if (adopted.kind === 'initializing') {
-                        suppressingCollectorDatabaseDemandReset += 1;
-                        try {
-                            await owner.reconcileCatalog(signal);
-                        } finally {
-                            suppressingCollectorDatabaseDemandReset -= 1;
-                        }
-                        adopted = owner.readPublicProjection();
-                    }
-                    if (adopted.kind !== 'available') return [];
-                    const demand = projectCollectorDatabaseFindingDemand(adopted.definitions, home, telemetryMachineId);
+                    const demand = await collectorDatabaseDemand.read(home, telemetryMachineId, signal);
                     if (demand !== true && !demand.size) return [];
                     return readAssignedCollectorDatabaseBindings(environmentId, signal, demand);
                 },
                 subscribeChanged(listener) {
                     let environmentAccessAvailable = false;
-                    const invalidate = () => {
+                    const unsubscribeDemand = collectorDatabaseDemand.subscribeChanged(() => {
                         if (environmentAccessAvailable) listener({ kind: 'reset' });
-                    };
-                    collectorDatabaseDemandListeners.add(invalidate);
+                    });
                     const accountChanges = acquireRequesterAccountEncryptionCurrentness({ accountId: collectorAccountId,
                         token: collectorCredentials.token, serverBaseUrl: collectorServerHttpBaseUrl });
                     const unsubscribe = accountChanges.subscribeEnvironmentAccess(change => {
@@ -4150,7 +4131,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         listener(change);
                     });
                     return () => {
-                        collectorDatabaseDemandListeners.delete(invalidate);
+                        unsubscribeDemand();
                         unsubscribe();
                         void accountChanges.dispose();
                     };
