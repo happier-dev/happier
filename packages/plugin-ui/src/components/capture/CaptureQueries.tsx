@@ -8,7 +8,7 @@ import { Collection, type CollectionAnatomy, type CollectionDetailHeader, type C
 import { usePluginTranslation } from '../PluginUiProvider.js';
 import { Stack } from '../Layout.js';
 import { Text } from '../Text.js';
-import { captureTimeOf, displayDatabaseStatementShape } from './capturePresentation.js';
+import { captureClockOf, captureTimeOf, displayDatabaseStatementShape } from './capturePresentation.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
@@ -206,7 +206,8 @@ export function CaptureQueries(
           .filter(Boolean)
           .join(' · '),
       shape: (item: DatabaseCaptureSummaryV1) => {
-        if (statementExecutions) return captureTimeOf(locale, item.at);
+        // One request runs the statement many times in a second: the clock to the millisecond tells them apart.
+        if (statementExecutions) return captureClockOf(locale, item.at);
         if (item.kind === 'transaction') {
           switch (item.outcome) {
             case 'commit': return text('happier.plugin-ui.capture.transactionCommitted', 'Transaction · committed');

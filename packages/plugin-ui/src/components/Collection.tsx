@@ -3103,6 +3103,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The page sheet edge, less what the page's column already draws (a plugin page's column owns it, so the
   // toolbar above and the sheets below share one edge instead of the sheets insetting a second time).
   const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  // What is left from the sheet edge to the page text edge, where a list with no sheet of its own stands: the optical
+  // inset, or nothing where the column already draws the text edge (a detail's body).
+  const flatTextInsetPx = Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx - pageSheetInsetPx);
   const pageGutterInsetPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
   const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
@@ -3353,7 +3356,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       style={[pageSheetHeaderStyle, listColumnsHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider,
         paddingRight: rowValueEndPx(0, measuredAccessoryWidth) },
         // A flat page list's rows stand on the page edge (`rowInsetPx` below); its bar names their columns from there.
-        enclosingPageSheet === null && !sheetTable ? flatListColumnsHeaderStyle : null]}
+        enclosingPageSheet === null && !sheetTable ? { marginHorizontal: flatTextInsetPx } : null]}
     >
       <View style={pageRowGlyphStyle} />
       <HappierText variant="meta" tone="muted" numberOfLines={1} style={flexTextStyle}>{anatomy.columnTitles.title}</HappierText>
@@ -3363,7 +3366,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         </View>
       ))}
     </View>
-  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, measuredAccessoryWidth, sheetTable, theme.colors.divider]);
+  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, measuredAccessoryWidth, sheetTable, flatTextInsetPx, theme.colors.divider]);
   const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
@@ -3371,7 +3374,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       // rule runs between the page's text edges, as theirs do.
       style={[pageSheetHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider },
         enclosingPageSheet === null && !sheetTable
-          ? [flatListColumnsHeaderStyle, { paddingLeft: 0, paddingRight: rowValueEndPx(0, measuredAccessoryWidth) }]
+          ? [{ marginHorizontal: flatTextInsetPx, paddingLeft: 0, paddingRight: rowValueEndPx(0, measuredAccessoryWidth) }]
           : { paddingRight: rowValueEndPx(HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, measuredAccessoryWidth) }]}
     >
       <HappierText variant="meta" tone="muted" numberOfLines={1} style={flexTextStyle}>{anatomy.columnTitles.title}</HappierText>
@@ -3385,7 +3388,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${sortedField.key}` })}
       />
     </View>
-  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, enclosingPageSheet, measuredAccessoryWidth, sheetTable, sort, sortedField, theme.colors.divider]);
+  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, enclosingPageSheet, measuredAccessoryWidth, sheetTable, flatTextInsetPx, sort, sortedField, theme.colors.divider]);
   cellsRef.current = useMemo(() => {
     const cells: HappierCollectionTransitionCell[] = [];
     for (const section of sections) {
@@ -3632,7 +3635,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // A page list's rows start on their sheet's row inset; with no sheet of their own (a flat page list) on the page text
   // edge, where its headings stand (monitoring-1115 B1). Its totals row starts there too.
   const pageRowInsetPx = enclosingPageSheet === null && !sheetTable
-    ? HAPPIER_PAGE_METRICS.headingOpticalInsetPx : HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
+    ? flatTextInsetPx : HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
   const renderVisibleRows = props.renderVisibleRows;
   const visibleRowKeys = useMemo(() => renderVisibleRows === undefined ? null : new Set(model.keys), [model.keys, renderVisibleRows]);
   const renderPresentedRows = useCallback<RenderVisiblePageRows>(keys =>
@@ -3666,7 +3669,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         // A page-list's group label shares its rows' leading mark edge. Grid headings
         // retain their own card-column anatomy below.
         paddingHorizontal: catalogDirectory ? directoryHeadingInsetPx
-          : sheetTable ? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx : HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+          : sheetTable ? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx : flatTextInsetPx,
       },
       ...(catalogDirectory ? { catalogDirectory: {
         columns: directoryColumns,
@@ -4778,8 +4781,6 @@ const flexTextStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
 const listColumnsHeaderStyle: HappierPortableStyle = {
   gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx, paddingLeft: 0, marginHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
 };
-/** The same bar over a flat page list: on its rows' page-edge inset, their 1 pt ring included. */
-const flatListColumnsHeaderStyle: HappierPortableStyle = { marginHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx };
 
 /** A list row's `listColumn` cell and its bar title: one fixed width, so the column lines up down every sheet. */
 function listColumnCellStyle<Item>(field: CollectionField<Item>, textScale: number): HappierPortableStyle {

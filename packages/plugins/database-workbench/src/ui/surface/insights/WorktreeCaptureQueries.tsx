@@ -253,19 +253,20 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
     ];
     const tag = (group: QueryGroup) => group.likelyNPlusOne
       ? <Badge value={likely} tone="warning" variant="tinted" /> : null;
+    const tagged = (group: QueryGroup) => where(group) || group.likelyNPlusOne ? <Row gap="small" align="center">
+      {tag(group)}
+      {where(group) ? <Text variant="meta" tone="secondary" numberOfLines={1} value={where(group) ?? undefined} /> : null}
+    </Row> : null;
     return {
       glyph: () => null,
       loadingGlyph: false,
       title,
       titleIdentifier: true,
       titleMinWidth: 200,
-      byline: where,
+      // The tag's own box parts it from the route: no separator between them (lab dbInsights/localN1).
+      byline: tagged,
       listDetail: group => facts(group).filter(Boolean).join(' · '),
-      titleSuffix: group => where(group) || group.likelyNPlusOne ? <Row gap="small" align="center">
-        {tag(group)}
-        {where(group) ? <Text variant="meta" tone="secondary" value={where(group) ?? undefined} /> : null}
-      </Row> : null,
-      bylineLead: tag,
+      titleSuffix: tagged,
       accessibilityLabel: group => [title(group), ...facts(group), group.likelyNPlusOne ? likely : null, where(group)]
         .filter(Boolean).join(', '),
       columnTitles: { title: t('plugins.database.capture.statement', 'Statement') },
@@ -296,7 +297,6 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
       model={model}
       anatomy={anatomy}
       presentation="table"
-      scroll="page"
       collapsedGroups={noCollapsedGroups}
       loading={!baseline}
       empty={baseline ? <NoCapturedQueries source={selection.source} enabled={head.value?.worktreeSetup?.enabled}
@@ -374,16 +374,11 @@ function CaptureGroupDetail({ selection, group, isPage, onDetailIsPageChange }: 
   </Stack></ScrollArea>;
   const next = page?.nextCursor;
   const example = group.likelyNPlusOne ? group.exampleRequest : null;
-  const exampleRoute = requestRoute(group.exampleRequest);
   const statement = group.shape === null ? null : displayDatabaseStatementShape(group.shape);
   return <ScrollArea><Stack gap="large">
     {example ? <ContentInset>
-      <Stack gap="medium">
-        {exampleRoute ? <Text variant="label" value={t(
-          'plugins.database.capture.exampleRequest', 'Example request: {route}', { route: exampleRoute },
-        )} /> : null}
-        <CaptureRequestDetail selection={selection} traceId={example.traceId} example={{ shape, spanId: example.spanId }} />
-      </Stack>
+      {/* The page's facts line already names the request. */}
+      <CaptureRequestDetail selection={selection} traceId={example.traceId} example={{ shape, spanId: example.spanId }} />
     </ContentInset> : null}
     {statement ? <CodeBlock code={statement} language="sql" wrap
       copyLabel={t('plugins.database.insights.copyStatement', 'Copy statement')}
@@ -446,6 +441,9 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   const title = t('plugins.database.capture.likelyNPlusOne', 'Likely N+1');
   // What repeated, for a person: the capture's own explanation is evidence wording for agents and briefs.
   const repeated = t('plugins.database.capture.repeatDistinct', 'Repeated with different parameter values');
+  // What the figure counts: every execution's time in the request, not one row's.
+  const inDatabase = (ms: number) => t('plugins.database.capture.databaseTime', '{duration} in the database',
+    { duration: formatHappierDuration(ms, locale) });
   const findingGroup = example ? { surface: 'sheet' as const, accessibilityLabel: title } : { title };
   const repetitions = state.value.repeatedQueries.filter(query => query.kind === 'suspected_n_plus_one');
   const findings = example ? repetitions.filter(query => query.shape === example.shape && query.requestSpanId === example.spanId)
@@ -465,7 +463,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
             : example ? countInRequest(finding.summary.calls)
               : finding.normalizedShape ? `${displayDatabaseStatementShape(finding.normalizedShape)} × ${finding.summary.calls}` : finding.title}
           identifier={!example} subtitle={example && finding.summary.totalTimeMs !== undefined
-            ? `${formatHappierDuration(finding.summary.totalTimeMs, locale)} · ${repeated}` : repeated}
+            ? `${inDatabase(finding.summary.totalTimeMs)} · ${repeated}` : repeated}
           selected={detailed.length > 1 ? finding.evidenceIdentity === selectedFindingId : undefined}
           onPress={detailed.length > 1 ? () => setSelectedFindingId(finding.evidenceIdentity) : undefined} />)}
       </ItemGroup>
@@ -479,6 +477,6 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
     {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, query.shape])}
       title={example ? countInRequest(query.repetitionCount) : `${displayDatabaseStatementShape(query.shape)} × ${query.repetitionCount}`}
       identifier={!example} subtitle={example
-        ? `${formatHappierDuration(query.totalDatabaseTimeMs, locale)} · ${repeated}` : repeated} />)}
+        ? `${inDatabase(query.totalDatabaseTimeMs)} · ${repeated}` : repeated} />)}
   </ItemGroup>;
 }
