@@ -171,6 +171,7 @@ import {
   createProductionWorkflowSessionStepExecutor,
   createWorkflowSessionStepExecutor,
   renderWorkflowSessionStepInput,
+  type ProductionWorkflowConversationOwner,
   type WorkflowSessionConversation,
   type WorkflowSessionStartup,
 } from './sessionStepExecutor';
@@ -646,6 +647,17 @@ describe('workflow Session step executor', () => {
     expect(launches).toHaveLength(0);
   });
 
+  const conversationPreparation = {
+    runId: 'run-1',
+    step: { kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } },
+    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
+    execution: {},
+    executionTarget: { kind: 'session' },
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+  } satisfies Parameters<ProductionWorkflowConversationOwner['prepare']>[0];
+
   it('refuses reuse when a workflow requests skills that the retained Session did not launch with', async () => {
     const conversations = createProductionWorkflowConversationOwner({
       machineId: 'machine-1', createFreshConversation: async () => { throw new Error('must not create'); },
@@ -656,7 +668,7 @@ describe('workflow Session step executor', () => {
     const execution = WorkflowSessionAuthoringSelectionSchema.parse({ capabilitySelection: {
       skills: { v: 1, forceIncludeSkillIds: ['lint'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] },
     } });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution } as never))
+    await expect(conversations.prepare({ ...conversationPreparation, execution }))
       .rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: 'capabilitySelection' } });
   });
   it.each(['allowedTools', 'unlistedTools', 'approvalProfileId'] as const)('rejects a conflicting %s recipe for an explicit retained Session', async (field) => {
@@ -666,10 +678,10 @@ describe('workflow Session step executor', () => {
       resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo',
         runtimeSelection: { allowedTools: ['mcp__wilson-brief__*'], unlistedTools: 'deny', approvalProfileId: 'profile:old' } }),
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {
+    await expect(conversations.prepare({ ...conversationPreparation, execution: {
       conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' },
       [field]: field === 'allowedTools' ? ['Read'] : field === 'approvalProfileId' ? 'profile:new' : 'ask',
-    } } as never)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: field } });
+    } })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: field } });
   });
 
   it.each(['profile:same', null] as const)('reuses a Session with the same approval reference %s without changing it', async approvalProfileId => {
@@ -680,9 +692,9 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => retained,
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {
+    await expect(conversations.prepare({ ...conversationPreparation, execution: {
       conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' }, approvalProfileId,
-    } } as never)).resolves.toMatchObject({ kind: 'workflow_session_conversation', existing: retained });
+    } })).resolves.toMatchObject({ kind: 'workflow_session_conversation', existing: retained });
   });
 
   const reuseSelection = WorkflowSessionAuthoringSelectionSchema.parse({
@@ -704,10 +716,9 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => retained,
     });
-    const prepared = await conversations.prepare({ runId: 'run-1',
-      invocation: { logicalInvocationRecordId: 'inv-1' }, execution: { ...reuseSelection,
+    const prepared = await conversations.prepare({ ...conversationPreparation, execution: { ...reuseSelection,
         conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' },
-      } } as never);
+      } });
     expect(prepared.existing).toBe(retained);
     expect(retained.runtimeSelection).toEqual({});
   });
@@ -721,7 +732,7 @@ describe('workflow Session step executor', () => {
       resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo', runtimeSelection: {} }),
     });
     const execution = WorkflowSessionAuthoringSelectionSchema.parse({ [field]: reuseSelection[field as keyof typeof reuseSelection] });
-    const preparation = conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution } as never);
+    const preparation = conversations.prepare({ ...conversationPreparation, execution });
     await expect(preparation)
       .rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: {
         reason: field, expected: expect.objectContaining({ kind: expect.any(String) }), observed: { kind: 'unset' },
@@ -758,10 +769,10 @@ describe('workflow Session step executor', () => {
       resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo',
         runtimeSelection: { modelSelection: null, permissionMode: 'read_only' } }),
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {
+    await expect(conversations.prepare({ ...conversationPreparation, execution: {
       permissionMode: 'default', modelSelection: { v: 1, updatedAt: 1,
         ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'another-model' } },
-    } } as never)).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
+    } })).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
   });
   it('identifies absent retained delegation depth after the reuse resolver succeeds', async () => {
     const retained = { sessionId: 'retained', machineId: 'machine-1', directory: '/repo', origin: { kind: 'run_step' as const, runId: 'run-1' } };
@@ -803,8 +814,8 @@ describe('workflow Session step executor', () => {
         runtimeSelection: { sessionConfigOptionOverrides: { v: 1, updatedAt: 1,
           overrides: { reasoning: { value: 'OTHER_PRIVATE_VALUE', updatedAt: 1 } } } } }),
     });
-    const prepared = conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { sessionConfigOptionOverrides: reuseSelection.sessionConfigOptionOverrides } } as never);
+    const prepared = conversations.prepare({ ...conversationPreparation,
+      execution: { sessionConfigOptionOverrides: reuseSelection.sessionConfigOptionOverrides } });
     await expect(prepared).rejects.toMatchObject({ details: { reason: 'sessionConfigOptionOverrides',
       expected: { kind: 'object', ids: ['reasoning'] }, observed: { kind: 'object', ids: ['reasoning'] } } });
     try { await prepared; } catch (error) { expect(JSON.stringify(error)).not.toContain('PRIVATE_VALUE'); }
@@ -819,10 +830,10 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async () => retained, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => reason === 'session_unavailable' ? null : retained,
     });
-    await expect(conversations.prepare({ runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
+    await expect(conversations.prepare({ ...conversationPreparation,
       execution: origin ? { conversation: { kind: 'origin_session' } } : {},
       originSessionId: origin ? 'expected-origin' : undefined, onOriginInputOffered: async () => {},
-    } as never)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason } });
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason } });
   });
   it.each([
     ['workspace_mismatch', 'conversation_workspace_mismatch', { sessionId: 'retained', machineId: 'machine-1', directory: '/other' }, false],
@@ -3069,10 +3080,8 @@ describe('workflow Session step executor', () => {
       resolveSharedRunConversation: async (params) => { selectedScope = params; return null; },
       resolveProducerConversation: async () => null, resolveExistingSessionConversation: async () => null,
     });
-    const conversationBinding = { kind: 'shared', scopeOwnerKey: 'item-a', targetClass: 'session' };
-    await conversations.prepare({
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' }, execution: {}, conversationBinding,
-    } as never);
+    const conversationBinding = { kind: 'shared', scopeOwnerKey: 'item-a', targetClass: 'session' } as const;
+    await conversations.prepare({ ...conversationPreparation, conversationBinding });
     expect(selectedScope).toMatchObject({ conversationBinding });
   });
 
@@ -3088,16 +3097,16 @@ describe('workflow Session step executor', () => {
       }),
     });
     const params = {
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
+      ...conversationPreparation,
       execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    };
-    await expect(conversations.prepare(params as never)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable',
+    } satisfies Parameters<ProductionWorkflowConversationOwner['prepare']>[0];
+    await expect(conversations.prepare(params)).rejects.toMatchObject({ code: 'workflow_conversation_unavailable',
       details: { reason: 'agentTarget', expected: { kind: 'agent', ids: ['happier.agent.claude/claude'] },
         observed: { kind: 'agent', ids: ['happier.agent.codex/codex'] } } });
     await expect(conversations.prepare({
       ...params,
       execution: { ...params.execution, conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' } },
-    } as never)).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
+    })).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
     expect(createFreshConversation).not.toHaveBeenCalled();
   });
 
@@ -3845,22 +3854,23 @@ describe('workflow Session step executor', () => {
         directory: 'C:\\Users\\Alice\\repo\\packages\\app' }),
     });
 
-    const prepared = await conversations.prepare({
-      runId: 'run-1',
-      invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { conversation: { kind: 'shared_run' } },
-    } as never);
+    const prepare = { ...conversationPreparation, execution: { conversation: { kind: 'shared_run' } } } as const;
+    const materialize = {
+      ...prepare,
+      input: { ...prepare.step.document, values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => {},
+    };
+    const prepared = await conversations.prepare(prepare);
     expect(prepared).toMatchObject({ existing: { sessionId: 'shared-session' } });
     await expect(conversations.materialize(prepared, {
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      step: { kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
-      execution: { conversation: { kind: 'shared_run' } },
+      ...materialize,
       workspace: {
         machineId: 'machine-1',
         directory: 'c:/users/alice/repo/packages/app',
         checkoutRootPath: 'c:/users/alice/repo',
       },
-    } as never)).resolves.toMatchObject({ sessionId: 'shared-session' });
+    })).resolves.toMatchObject({ sessionId: 'shared-session' });
 
     const sibling = createProductionWorkflowConversationOwner({
       machineId: 'machine-1', createFreshConversation: vi.fn(),
@@ -3872,18 +3882,14 @@ describe('workflow Session step executor', () => {
         sessionId, machineId, directory: 'C:\\Users\\Alice2\\repo\\packages\\app',
       }),
     });
-    const siblingPrepared = await sibling.prepare({
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { conversation: { kind: 'shared_run' } },
-    } as never);
+    const siblingPrepared = await sibling.prepare(prepare);
     await expect(sibling.materialize(siblingPrepared, {
-      runId: 'run-1', invocation: { logicalInvocationRecordId: 'inv-1' },
-      execution: { conversation: { kind: 'shared_run' } },
+      ...materialize,
       workspace: {
         machineId: 'machine-1', directory: 'c:/users/alice/repo/packages/app',
         checkoutRootPath: 'c:/users/alice/repo',
       },
-    } as never)).rejects.toMatchObject({ code: 'conversation_workspace_mismatch', details: { reason: 'workspace_mismatch' } });
+    })).rejects.toMatchObject({ code: 'conversation_workspace_mismatch', details: { reason: 'workspace_mismatch' } });
   });
 
   it('rejects an existing Session with a new worktree during conversation preflight', async () => {
