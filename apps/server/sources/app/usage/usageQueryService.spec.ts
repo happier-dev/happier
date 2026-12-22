@@ -405,21 +405,22 @@ describe('captured usage query projection', () => {
         const publicQuery = UsageAnalyticsQueryRequestSchema.parse({ ...query, population: 'public_eligible_personal' });
         expect(projectUsageAnalytics(snapshot, publicQuery).scopeKeys).toBeUndefined();
     });
-    it('carries admitted accounting subject identities through folding and coverage without serializing them again', () => {
+    it('carries admitted accounting subject identities through folding and coverage without building them again', () => {
         const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 } });
         const rows = Array.from({ length: 74_212 }, (_, index) => row(`subject-${index}`, 1,
             { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
             { sessionId: `session-${index % 3_623}` }));
         const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
             priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
-        const stringify = vi.spyOn(JSON, 'stringify');
+        // Building a Session identity checks its Session id once for the key separator.
+        const scan = vi.spyOn(String.prototype, 'indexOf');
         let population: ReturnType<typeof projectUsageAnalyticsPopulation>;
         let subjectIdentities = 0;
         try {
             population = projectUsageAnalyticsPopulation(snapshot, query);
-            subjectIdentities = stringify.mock.calls.filter(([value]) => Array.isArray(value)
-                && value.length === 3 && value[0] === 'session').length;
-        } finally { stringify.mockRestore(); }
+            subjectIdentities = scan.mock.calls.filter(([part], index) => part === '\0'
+                && String(scan.mock.contexts[index]).startsWith('session-')).length;
+        } finally { scan.mockRestore(); }
         expect(population.totalContributions).toHaveLength(rows.length);
         expect(population.totalContributions.reduce<number | null>((total, row) => addUsageMeasurements(total, row.tokens.total), null)).toBe(rows.length);
         expect(subjectIdentities, 'one subject identity per admitted event, shared by fold and evidence selection').toBe(rows.length);
@@ -1105,9 +1106,10 @@ describe('captured usage query projection', () => {
             batchMs = performance.now() - startedAt;
             for (const values of sort.mock.contexts) {
                 if (!Array.isArray(values)) continue;
+                // The replay order sorts one { row, obs, crt } entry per observation.
                 const first: unknown = values[0];
-                if (first && typeof first === 'object' && 'id' in first &&
-                    String(first.id).startsWith('batch-order-') && 'observedAt' in first && !('tokens' in first)) {
+                if (first && typeof first === 'object' && 'obs' in first && 'row' in first
+                    && String((first.row as { id?: unknown }).id).startsWith('batch-order-')) {
                     orderPasses++;
                     orderedEvidence += values.length;
                 }
