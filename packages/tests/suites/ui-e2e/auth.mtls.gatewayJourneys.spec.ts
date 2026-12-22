@@ -383,7 +383,9 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     const stageGatewayTrust = async () => {
       await part('trust.proxies.add').click();
       await part('trust.proxies.item.0').fill('127.0.0.1');
-      await part('trust.forwarded-trust').click();
+      const trust = page.getByRole('switch').filter({ has: part('trust.forwarded-trust') });
+      await trust.click();
+      await expect(trust).toBeChecked();
     };
     await operatorCheckpoint('discard an unsaved gateway change without writing settings', async () => {
       await certificateHeader.click();
@@ -482,7 +484,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     if (await part('finish').isVisible()) await part('finish').click();
     await open(page, `${adminPath}/policies`);
     const changePolicy = async (enable: boolean) => {
-      await page.getByTestId('home-policy-auth-method:mtls-switch').click();
+      await page.getByTestId('home-policy-auth-method:mtls').click();
       const requestPolicyChange = async (button: Locator) => {
         const beforePress = writes.length;
         const [response] = await Promise.all([
@@ -532,7 +534,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     await certificateHeader.click();
     const newAccounts = page.getByTestId(`${certificateId}.section:newAccounts.header`);
     await newAccounts.click();
-    await page.getByTestId(`${certificateId}.section:newAccounts.body.create-switch`).click();
+    await page.getByTestId(`${certificateId}.section:newAccounts.body.create`).click();
     const enrollmentPolicy = page.waitForResponse(response => isHomeRequest(response.request(), settingsSet, 'POST'));
     await page.getByTestId(`${certificateId}.save`).click();
     expect((await enrollmentPolicy).status()).toBe(200);
