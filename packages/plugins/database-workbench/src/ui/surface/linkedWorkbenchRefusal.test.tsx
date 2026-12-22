@@ -6,6 +6,8 @@ import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
+import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchRootSubPath } from './subPath.js';
@@ -22,21 +24,27 @@ const digest = `sha256:${computeSha256HexDigest(text)}`;
 /** Only a described database's rail offers its saved queries; the unreached rail and the loading line never do. */
 const READY_ONLY = 'Saved queries';
 
-async function settledReady(rounds = 40) {
+async function settledText(expected: string, rounds = 40) {
   for (let index = 0; index < rounds; index += 1) {
-    if (document.body.textContent?.includes(READY_ONLY)) return true;
+    if (document.body.textContent?.includes(expected)) return true;
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   }
   return false;
 }
 
-async function openSavedConnection(handlers: Record<string, unknown>) {
+async function openSavedConnection(handlers: Record<string, unknown>, subPath = encodeWorkbenchRootSubPath(target, display),
+  offlineMachine?: string) {
   return createPluginUiTestkit({
     identity: { instanceId: 'saved-connection', mountNonce: 'saved-connection' },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
-    surface: renderPage,
+    surface: offlineMachine === undefined ? renderPage
+      : context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+        databaseWorkbench: { useActivityMachineOffline: (_serverId, machineId) => machineId === offlineMachine,
+          activityResource: () => { throw new Error('No database is open'); }, lastLook: () => { throw new Error('No database is open'); } },
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
     // The host hands the plugin the address after its `~run-on/<server>/<machine>/<installation>` qualifier.
-    subPath: encodeWorkbenchRootSubPath(target, display),
+    subPath,
     surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
       pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -83,7 +91,30 @@ it('keeps one describe across Machine pushes and reaches the database', async ()
     }
     await page.updateSurface({ ...surface, machineConnectionPending: false, machineExecutionReady: true });
     admit();
-    expect(await settledReady()).toBe(true);
+    expect(await settledText(READY_ONLY)).toBe(true);
     expect(watchResource).toHaveBeenCalledTimes(1);
+  } finally { await page.dispose(); }
+});
+
+// A database reached through an offline Machine names both, once. A refusal while the Machine is reachable stays a refusal:
+// the page never calls a Machine offline because its database could not be opened.
+it.each(['studio', 'another-machine'])('names the Machine only when it is the offline one (%s offline)', async offline => {
+  const worktree = { kind: 'worktree', accountId: 'owner-account', installationId: 'install', projectKey: 'billing',
+    workspace: { serverId: 'home', machineId: 'studio', workspaceId: 'billing-main', rootPath: '/code/billing' },
+    source: { kind: 'sqlite_file', path: '/code/billing/data/billing.sqlite' } } as const;
+  const refuse = async () => { throw new PluginError({ code: 'machine_unavailable', retryable: true }); };
+  const page = await openSavedConnection({ watchResource: refuse, readResource: refuse, executeAction: refuse,
+    readMachineDisplayName: async () => ({ status: 'ready' as const, displayName: 'Studio Mac' }) },
+  encodeWorkbenchRootSubPath(worktree), offline);
+  try {
+    expect(await page.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    const named = await settledText('Studio Mac is offline');
+    const text = document.body.textContent ?? '';
+    expect(named).toBe(offline === 'studio');
+    expect(text.split(' is offline')).toHaveLength(offline === 'studio' ? 2 : 1);
+    expect(text.includes('billing.sqlite is reached through this Machine')).toBe(offline === 'studio');
+    // The rail names the file the address points at either way.
+    expect(text).toContain('billing.sqlite');
+    expect(text).not.toContain('This database');
   } finally { await page.dispose(); }
 });

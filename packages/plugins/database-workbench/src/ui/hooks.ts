@@ -550,7 +550,12 @@ export function useStatementsLastLook(targetKey: string, observation: WorkbenchS
 
 const noActivity = { value: null, loading: true, error: null } as const;
 const useManualActivityRefreshInterval = () => 0;
-const useUnknownActivityMachine = () => false;
+const useUnknownMachine = () => false;
+/** Whether the host says this database's Machine cannot be reached; a host that does not say never calls it offline. */
+export function useDatabaseMachineOffline(serverId: string | undefined, machineId: string | undefined): boolean {
+    const useMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownMachine;
+    return useMachineOffline(serverId, machineId);
+}
 type ActivityRead = Extract<DatabaseStatsReadV1, { group: 'activity' }>;
 
 /** Live activity: the host's presented-demand owner refreshes it only while this view is shown. */
@@ -568,7 +573,6 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
     configuredIntervalMs: number | null, refreshOnReveal = true) {
     const intervalMs = configuredIntervalMs ?? 0;
     const instance = useWorkbenchInstance();
-    const useActivityMachineOffline = useHostDatabaseWorkbench()?.useActivityMachineOffline ?? useUnknownActivityMachine;
     const selected = useMemo(() => {
         if (!presented) return null;
         try {
@@ -576,7 +580,7 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
         } catch { return null; }
     }, [instance, targetKey, request, presented]);
     const { resource, placement } = selected ?? {};
-    const offline = useActivityMachineOffline(placement?.serverId, placement?.machineId);
+    const offline = useDatabaseMachineOffline(placement?.serverId, placement?.machineId);
     const subscribe = useCallback((listener: () => void) => resource?.subscribe(listener) ?? (() => undefined), [resource]);
     const get = useCallback(() => resource?.getSnapshot() ?? noActivity, [resource]);
     const snapshot = useSyncExternalStore(subscribe, get, get);

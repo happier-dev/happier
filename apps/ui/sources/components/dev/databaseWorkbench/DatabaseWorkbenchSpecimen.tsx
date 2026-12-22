@@ -97,7 +97,7 @@ export type DatabaseWorkbenchSpecimenState = Readonly<{
  */
 export const DATABASE_WORKBENCH_REVIEW_STATES = [
   'unverified', 'mysql', 'read-setup', 'read-setup-mysql', 'read-setup-refused', 'read-setup-binding', 'read-setup-failed',
-  'read-setup-writer', 'service-stopped', 'target-unavailable',
+  'read-setup-writer', 'service-stopped', 'target-unavailable', 'machine-offline',
 ] as const;
 type DatabaseWorkbenchReadSetupState = typeof DATABASE_WORKBENCH_REVIEW_STATES[number];
 
@@ -178,6 +178,7 @@ function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined, i
 }
 
 const NEVER = new Promise<never>(() => {});
+const OFFLINE_MACHINE = { useActivityMachineOffline: () => true };
 
 async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: DatabaseDescriptorV1, actionId: string, raw: unknown): Promise<unknown> {
   const input = raw as Record<string, unknown>;
@@ -336,7 +337,8 @@ export function DatabaseWorkbenchSpecimen(
   const { rows: rowsState, console: consoleState, stats: statsState, review } = props.state;
   const needsReadSetup = review?.startsWith('read-setup') === true;
   const serviceStopped = review === 'service-stopped';
-  const unanswering = review === 'target-unavailable';
+  const machineOffline = review === 'machine-offline';
+  const unanswering = review === 'target-unavailable' || machineOffline;
   const subPath = needsReadSetup ? railwayPath(review === 'read-setup-mysql' ? 'mysql' : 'postgresql')
     : serviceStopped ? stoppedServicePath() : unanswering ? unansweringDatabasePath() : props.subPath;
   const descriptor = props.state.review === 'unverified' ? UNVERIFIED_BILLING : props.state.review === 'mysql' ? MYSQL_BILLING : BILLING_DEV;
@@ -479,6 +481,7 @@ export function DatabaseWorkbenchSpecimen(
           hostApi={hostApi}
           launchInput={launchInput as never}
           presentation={presentation}
+          {...(machineOffline ? { databaseWorkbench: OFFLINE_MACHINE } : {})}
           {...(subPath ? { subPath } : {})}
         />
         </HappierColumnEdgeContext.Provider>

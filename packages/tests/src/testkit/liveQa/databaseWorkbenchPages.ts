@@ -141,8 +141,12 @@ export async function replayPagesUnavailable(fixture: PagesFixture, stopMachine:
             for (const colorScheme of ['light', 'dark'] as const) {
                 await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
                 await open(path);
-                const offline = page.getByText('Offline · nothing cached yet', { exact: true }).filter({ visible: true });
+                // The page names its Machine and the database once; the host's own offline line stays away.
+                const offline = page.getByText(/ is offline$/u).filter({ visible: true });
                 await expect(offline).toBeVisible({ timeout: 65_000 });
+                await expect(offline).toHaveCount(1);
+                await expect(page.getByText(/ is reached through this Machine/u).filter({ visible: true })).toBeVisible();
+                await expect(page.getByText('Offline · nothing cached yet', { exact: true }).filter({ visible: true })).toHaveCount(0);
                 await expect(page.getByRole('button', { name: 'Retry', exact: true }).filter({ visible: true })).toBeVisible();
                 assert.equal(new URL(page.url()).pathname, path);
                 fixture.report('pages-machine-offline', { viewport, colorScheme });

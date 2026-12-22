@@ -36,6 +36,7 @@ import {
 import {
   WorkbenchProvider,
   useDatabaseMachineDisplayName,
+  useDatabaseMachineOffline,
   useWorkbenchInstance,
   useWorkbenchMode,
   useWorkbenchPlace,
@@ -52,6 +53,7 @@ import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
 import { OverviewAccess, OverviewSource } from './OverviewSections.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './MachineOfflineState.js';
 import { DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
@@ -313,11 +315,20 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   filePreview?: boolean;
 }>) {
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
+  const machine = target.kind === 'worktree' ? worktreeMachine(target) : undefined;
+  const machineOffline = useDatabaseMachineOffline(machine?.serverId, machine?.machineId);
   const failure = linked.status === 'unavailable' ? linked : null;
   const recovery = useWorkbenchReadRecovery(target, workbenchReadRefusal(failure?.error),
     () => failure?.retry());
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
   if (linked.status === 'unavailable') {
+    // An offline Machine settles before anything the database could answer, so it is the page's one state (lab dbFind/offline).
+    if (machineOffline && target.kind === 'worktree') {
+      const offline = (railNamesIt: boolean) => <MachineOfflineState hostApi={context.hostApi} target={target}
+        name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={linked.retry} />;
+      return filePreview ? offline(true)
+        : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={offline} />;
+    }
     // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
     // only and its pages stay a press away (lab dbFind/offline). Read setup is the page's own flow; a file preview has
     // no page address for the rail to open.
@@ -423,8 +434,8 @@ function UnreachedWorkbenchLayout({ context, target, display, place, state }: Re
       stackedPane="detail"
       list={() => (
         <UnreachedWorkbenchRail
-          // An address written without a descriptor carries no display facts: the rail names it by its role, as the state does.
-          name={display?.label ?? translate('plugins.database.rail.unnamed', 'This database')}
+          // An address written without a descriptor carries no display facts: a file still has its name, the rest their role.
+          name={workbenchTargetName(target, display) ?? translate('plugins.database.rail.unnamed', 'This database')}
           facts={display ? databaseFacts({ engine: display.engine, origin: { label: display.origin } }) : ''}
           mode={place?.mode}
           onOpen={open}

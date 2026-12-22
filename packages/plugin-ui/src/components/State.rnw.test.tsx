@@ -829,6 +829,33 @@ describe('a host sentence about a part that cannot run now', () => {
     expect(claims).toHaveLength(0);
   });
 
+  it('lets a page that names the cause itself keep its words, claiming the host sentence and its way forward', () => {
+    let claims = 0;
+    let opened = 0;
+    const notice = {
+      sentence: 'Offline · nothing cached yet',
+      action: { label: 'Retry', onPress: () => { opened += 1; } },
+      claim: () => { claims += 1; return () => { claims -= 1; }; },
+    };
+    const mount = mountSurface(
+      <PluginUiSurfaceNoticeContext.Provider value={notice}>
+        <SurfaceState kind="unavailable" size="page" namesHostCause title="Studio Mac is offline"
+          description="billing_dev opens here again when it is back." action={{ label: 'Try again', onPress: () => undefined }} />
+      </PluginUiSurfaceNoticeContext.Provider>,
+    );
+    const text = mount.container.textContent ?? '';
+    expect(text).toContain('Studio Mac is offline');
+    expect(text).toContain('billing_dev opens here again when it is back.');
+    expect(text).not.toContain('nothing cached');
+    expect(claims).toBe(1);
+    const buttons = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="button"]'));
+    expect(buttons.map(button => button.textContent)).toEqual(['Retry']);
+    act(() => { buttons[0]!.click(); });
+    expect(opened).toBe(1);
+    mount.unmount();
+    expect(claims).toBe(0);
+  });
+
   it('draws the host\'s way forward in place of the failure state\'s own retry when retrying cannot help', () => {
     let opened = 0;
     let retried = 0;

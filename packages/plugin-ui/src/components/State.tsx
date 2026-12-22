@@ -565,6 +565,12 @@ export type SurfaceStateProps = Readonly<{
   alternative?: ReactNode;
   /** Diagnostic detail behind a collapsed "Details" disclosure on a failure. Never the sentence. */
   details?: string;
+  /**
+   * This state already names the cause the host would say (a page whose own Machine is offline, by name): it claims the
+   * host's sentence, so nothing repeats it, and keeps its own words and size with the host's recovery. Without it a
+   * failure becomes the host's one line.
+   */
+  namesHostCause?: boolean;
   /** Static states stay quiet; opt in when a lifecycle transition needs announcing. */
   accessibilitySemantics?: 'status' | 'alert';
   testID?: string;
@@ -603,10 +609,11 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
   const quietActions = useContext(PluginUiQuietStateActionContext);
   const hostSize = useStateSize(undefined);
   const authoredSize = authored.size ?? hostSize;
-  const props = hostSentence === null ? authored : {
+  const hostRecovery = hostAction === null ? { action: undefined, actionSlot: undefined }
+    : hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {};
+  const props = hostSentence === null ? authored : authored.namesHostCause ? { ...authored, ...hostRecovery } : {
     ...authored, kind: 'unavailable' as const, size: quietActions ? authoredSize : 'line' as const, title: hostSentence, titleKey: undefined,
-    ...(hostAction === null ? { action: undefined, actionSlot: undefined }
-      : hostAction ? { action: { label: hostAction.label, onPress: hostAction.onPress }, actionSlot: undefined } : {}),
+    ...hostRecovery,
     description: undefined, descriptionKey: undefined, note: undefined, noteKey: undefined, icon: undefined,
     details: authored.kind === 'loading' ? undefined : authored.details,
     body: undefined, live: undefined, actionCaption: undefined, secondaryAction: undefined, learnMore: undefined,

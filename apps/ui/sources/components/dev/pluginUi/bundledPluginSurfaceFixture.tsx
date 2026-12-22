@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type {
   PluginUiHostApi,
@@ -271,20 +272,25 @@ export function BundledPluginSurfaceMount(
       Parameters<typeof createPluginUiPrivatePresentationHost>[1],
       'palette' | 'typography'
     >;
+    /** Workbench facts the live App reads from its Machines, for a state no Machine here is in. */
+    databaseWorkbench?: Partial<HostDatabaseWorkbench>;
   }>,
 ): React.ReactElement | null {
   const { theme } = useUnistyles();
   const presentationHost = React.useMemo(
-    () =>
-      createPluginUiPrivatePresentationHost(
+    () => {
+      const host = createPluginUiPrivatePresentationHost(
         { displayName: props.displayName },
         {
           palette: projectPluginUiHostPalette(theme),
           typography: readPluginUiHostTypography(theme),
           ...props.presentation,
         },
-      ),
-    [props.displayName, props.presentation, theme],
+      );
+      return props.databaseWorkbench && host.databaseWorkbench
+        ? { ...host, databaseWorkbench: { ...host.databaseWorkbench, ...props.databaseWorkbench } } : host;
+    },
+    [props.databaseWorkbench, props.displayName, props.presentation, theme],
   );
   return React.useMemo(() => {
     if (!props.module) return null;
