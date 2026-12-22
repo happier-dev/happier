@@ -2102,6 +2102,7 @@ export function createOpenCodeServerRuntime(params: {
       task: NonNullable<ReturnType<typeof parseOpenCodeToolPart>>;
       callKey: string;
       parentSidechainId: string | null;
+      callForwarding: Promise<void> | undefined;
     }>> = [];
     for (const task of tasks) {
       const taskCallKey = buildOpenCodeToolCallKey(task.sessionID, task.callID);
@@ -2112,6 +2113,7 @@ export function createOpenCodeServerRuntime(params: {
         task,
         callKey: taskCallKey,
         parentSidechainId: resolveSidechainIdForRemoteSession(task.sessionID),
+        callForwarding: toolCallForwardingByCallKey.get(taskCallKey),
       });
     }
     await flushStreamWritersForSidechainBoundary(sidechainId).catch((flushError) => {
@@ -2120,8 +2122,8 @@ export function createOpenCodeServerRuntime(params: {
         error: flushError,
       });
     });
-    for (const { task, callKey: taskCallKey, parentSidechainId } of settledEntries) {
-      let pendingCallForwarding = toolCallForwardingByCallKey.get(taskCallKey);
+    for (const { task, callKey: taskCallKey, parentSidechainId, callForwarding } of settledEntries) {
+      let pendingCallForwarding = callForwarding ?? toolCallForwardingByCallKey.get(taskCallKey);
       if (!pendingCallForwarding) {
         const toolNameForAcp = resolveOpenCodeToolNameForAcp(normalizeString(task.tool).trim());
         const meta = buildSidechainMeta(
