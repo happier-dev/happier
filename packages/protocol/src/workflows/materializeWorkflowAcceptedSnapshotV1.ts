@@ -1230,9 +1230,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       // Choosing a role's engine does not also choose that role's profile.
       if (frozen && agentOverride && frozen.selection.profileId === undefined) delete selection.profileId;
       if (purpose === 'run' && selection.conversation?.kind === 'origin_session' && !input.context.origin?.originSessionId) return invalidInput(leaf.id);
+      // An existing Session already applied its launch Profile at startup.
       if (boundEngines) {
         for (const bound of boundEngines.selections) {
-          if (bound.selection.profileId && !frozen) {
+          if (bound.selection.profileId && !frozen && !writesIntoExistingSession(bound.selection)) {
             const portable = await resolveProfileSelection(bound.selection.profileId, bound.selection, bound.executionTarget,
               leaf.id, definition.roles, bound.role, { roleSuppliedEngine: bound.role !== undefined });
             if (!portable.ok) return portable;
@@ -1254,7 +1255,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         selectedRole = boundEngines.selections[0]?.role ?? selectedRole;
         admittedPresetSecretBindingsV1 = boundEngines.selections[0]?.admittedPresetSecretBindingsV1;
         initialTriggers = boundEngines.selections[0]?.initialTriggers;
-      } else if (!boundParticipants && !frozen && selection.profileId) {
+      } else if (!boundParticipants && !frozen && selection.profileId && !writesIntoExistingSession(selection)) {
         const portable = await resolveProfileSelection(selection.profileId, selection, executionTarget,
           leaf.id, definition.roles, selectedRole, { roleSuppliedEngine: selectedRole !== undefined });
         if (!portable.ok) return portable;
