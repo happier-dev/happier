@@ -701,7 +701,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             for (const round of rounds) {
                 if ((round.status !== 'saved' && round.status !== 'rejected') || improveReading.has(round.round)) continue;
                 improveReading.add(round.round);
-                void refreshImproved(round.round).catch(error => retainCard(errorMessage(error, 'A saved round could not be opened.')));
+                const basis = round.status === 'saved' ? round.revision : round.baseRevision;
+                void refreshImproved(round.round, initialRoundState?.displayed(round.round, basis))
+                    .catch(error => retainCard(errorMessage(error, 'A saved round could not be opened.')));
             }
             const asDrawn = improveCandidates.get(0)?.selection.opened;
             const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || 'Design';

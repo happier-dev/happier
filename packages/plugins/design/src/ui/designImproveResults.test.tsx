@@ -338,7 +338,7 @@ function improvementDeviceState() {
     return { reads, displayedRound: designDisplayedRevision({ deviceState }) };
 }
 
-it('reopens the selected round and its notes through device state', async () => {
+it('reopens the selected round and its notes with one device-state read for the whole run', async () => {
     const { reads, displayedRound } = improvementDeviceState();
     const options: Parameters<typeof mountImprovement>[1] = {
         displayedRound,
@@ -354,6 +354,7 @@ it('reopens the selected round and its notes through device state', async () => 
     expect(reopened.tabs().find(tab => tab.getAttribute('aria-selected') === 'true')?.getAttribute('aria-label')).toBe('Round 1');
     await vi.waitFor(() => expect(reopened.element.querySelector('[aria-label="Design review"]')?.textContent)
         .toContain('The new headline wraps to three lines.'));
+    expect(reads).toHaveLength(1);
     expect(reopened.modelReads()).toBe(0);
 });
 
