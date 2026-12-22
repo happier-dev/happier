@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol';
 import {
   defineProtocolObject,
   defineProtocolString,
@@ -17,9 +17,12 @@ import {
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
+import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CLI_API_TOKEN_ENV } from '@/auth/cliApiToken';
 import { createLocalInferenceService, type DaemonLocalInferenceService } from '@/daemon/inference/createLocalInferenceService';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createVoiceInferenceWorkerLifecycle } from '@/daemon/voiceInference/voiceInferenceWorker.lifecycle';
 import { BIREFNET_LITE_MODEL_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { configuration } from '@/configuration';
@@ -205,14 +208,16 @@ const reader = definePlugin({
   },
 });
 
-function rootFor(accountId: string, sessionActionOrigin: boolean) {
+function rootFor(accountId: string, requester: Requester) {
   return ExternalActionExecutionAuthorizationV1Schema.parse({
     v: 1,
     token: `root-${accountId}`,
     binding: {
       accountId,
       custodianAccountId: 'installed-account',
-      authentication: { kind: 'account', tokenEpoch: 1 },
+      ...(requester === 'pat'
+        ? { principalId: 'pat-principal', credentialId: 'pat-credential', grant: API_TOKEN_FULL_GRANT_V1 }
+        : { authentication: { kind: 'account', tokenEpoch: 1 } }),
       accountEncryptionMode: 'plain',
       serverIdentityId: 'srv_sessions_requester',
       machineId,
@@ -222,7 +227,7 @@ function rootFor(accountId: string, sessionActionOrigin: boolean) {
       requestId: `request-${accountId}`,
       requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId },
-      ...(sessionActionOrigin
+      ...(requester === 'agent'
         ? {
             sessionActionSource: { machineId, installationId: 'installation-1' },
             sessionActionOrigin: {
@@ -238,7 +243,7 @@ function rootFor(accountId: string, sessionActionOrigin: boolean) {
   });
 }
 
-type Requester = 'none' | 'member' | 'agent' | 'foreign';
+type Requester = 'none' | 'member' | 'agent' | 'foreign' | 'pat';
 type MachineWrite = Readonly<{ sessionId: string; requesterAccountId: string | null }>;
 
 async function setup(requester: Requester, options: Readonly<{
@@ -356,15 +361,34 @@ async function setup(requester: Requester, options: Readonly<{
       : undefined;
   const actorAccountId =
     requester === 'foreign' ? 'other-account' : 'requester-account';
+  const authorization = rootFor(actorAccountId, requester);
+  let requesterCurrent = true;
+  if (requester === 'pat') {
+    const isCurrent = async () => requesterCurrent;
+    Object.defineProperty(authorization, 'requesterAccountProjection', {
+      value: {
+        accountId: actorAccountId,
+        serverId: 'sessions-requester-home',
+        accountEncryptionMode: 'plain',
+        projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'plain' }),
+        readArtifact: async () => null,
+        isCurrent,
+        [requesterActionContext]: {
+          authorization,
+          credentials: requesterHeld,
+          serverHttpBaseUrl: homeUrl,
+          isCurrent,
+          resolveEncryption: async () => null,
+        } satisfies RequesterAccountActionTransportContext,
+      },
+    });
+  }
   const approvalContext =
     requester === 'none'
       ? undefined
       : {
           surface: 'agent' as const,
-          externalActionExecutionAuthorization: rootFor(
-            actorAccountId,
-            requester === 'agent',
-          ),
+          externalActionExecutionAuthorization: authorization,
           machineAdmission: {
             actorAccountId,
             machineId,
@@ -373,6 +397,7 @@ async function setup(requester: Requester, options: Readonly<{
           verifyMachineAdmissionCurrent: async () => true,
         };
   return {
+    retireRequester: () => { requesterCurrent = false; },
     sessionReads,
     homeWrites,
     machineWrites,
@@ -423,6 +448,22 @@ it('uses the admitted Agent Session Account for the cold local-inference install
   } finally {
     runtimeModuleBoundary.coldRoot = undefined;
     try { await worker.stop(); } finally { await rm(coldRoot, { recursive: true, force: true }); }
+  }
+});
+
+it('uses current admitted PAT requester custody for exact Session reads', async () => {
+  const subject = await setup('pat');
+  try {
+    const requesterSession = sessionsByToken.get(requesterCredentials.token)!;
+    const installedSession = sessionsByToken.get(installed.token)!;
+    expect(await subject.invoke('read', requesterSession)).toEqual({ found: true });
+    expect(await subject.invoke('read', installedSession)).toEqual({ found: false });
+
+    subject.retireRequester();
+    expect(await subject.invoke('read', requesterSession)).toEqual({ refused: 'plugin_sessions_not_authenticated' });
+    expect(subject.sessionReads).toEqual([requesterCredentials.token, requesterCredentials.token]);
+  } finally {
+    await subject.dispose();
   }
 });
 

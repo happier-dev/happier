@@ -69,7 +69,7 @@ import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema } from 
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readPluginInvocationRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 
 export type PluginActionsServiceSeed = Readonly<{
@@ -684,11 +684,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
     };
     const readObservationAccount = async () => {
         const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
-        const authorization = params.seed.externalActionContext?.externalActionExecutionAuthorization
-            ?? source?.externalActionExecutionAuthorization ?? source?.callerInputAuthorization;
+        const { authorization, carried } = readPluginInvocationRequester(
+            source, params.seed.externalActionContext?.externalActionExecutionAuthorization,
+        );
         const requesterId = params.seed.admittedRequesterAccountId
             ?? readAdmittedActionRequesterAccountId(source, authorization);
-        const requester = readRequesterAccountActionTransportContext(authorization)
+        const requester = carried
             ?? (authorization ? undefined : source?.requesterSessionBootstrap ?? params.seed.requesterAccount);
         const unavailable = () => createPluginActionHandlerNotStartedError({
             code: 'plugin_action_read_observation_unavailable', message: 'Read observation requires requester Account custody',

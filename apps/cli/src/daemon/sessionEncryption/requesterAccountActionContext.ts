@@ -7,6 +7,7 @@ import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAcc
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { StoredCredentials } from '@/persistence';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import type { AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -100,6 +101,19 @@ function readRequesterAccountCarrierContext(authorization?: ExternalActionExecut
     [requesterActionContext]?: RequesterAccountActionContext | RequesterAccountActionTransportContext;
   }) | undefined = authorization?.requesterAccountProjection;
   return projection?.[requesterActionContext] ?? null;
+}
+
+/**
+ * Plugin host services consume the same admitted requester as invocation attribution.
+ * A service can use only the ports present on that carrier.
+ */
+export function readPluginInvocationRequester(
+  approvalContext?: Pick<RpcActionExecutorContext, 'externalActionExecutionAuthorization' | 'callerInputAuthorization'>,
+  externalAuthorization?: ExternalActionExecutionAuthorizationV1,
+) {
+  const authorization = externalAuthorization ?? approvalContext?.externalActionExecutionAuthorization
+    ?? approvalContext?.callerInputAuthorization;
+  return { authorization, carried: readRequesterAccountCarrierContext(authorization) };
 }
 
 /** Both issuer and installed ingress expose the same admitted transport custody. */

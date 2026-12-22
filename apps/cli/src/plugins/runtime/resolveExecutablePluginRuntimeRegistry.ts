@@ -52,7 +52,7 @@ import type { SharedManagedProviderGatewayBinding } from './invocation/services/
 import type { ManagedServicesInvocationOwner } from './invocation/services/managedServicesAdapter';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import {
@@ -3778,10 +3778,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const accountTarget = typeof definition?.execution === 'object' && definition.execution !== null
             && 'target' in definition.execution && definition.execution.target === 'account';
         // SDK children consume the requester already admitted at ingress or reopened for Run replay.
+        const carriedRequester = accountTarget ? readPluginInvocationRequester(request.approvalContext).carried : null;
         const requester = request.requesterAccount ?? (accountTarget
-            ? readRequesterAccountActionContext(
-                request.approvalContext?.externalActionExecutionAuthorization ?? request.approvalContext?.callerInputAuthorization,
-            )?.savedSecretOperationContext ?? request.approvalContext?.requesterSessionBootstrap?.savedSecretOperationContext
+            ? (carriedRequester && 'savedSecretOperationContext' in carriedRequester ? carriedRequester.savedSecretOperationContext : undefined)
+                ?? request.approvalContext?.requesterSessionBootstrap?.savedSecretOperationContext
             : undefined);
         // Only this runtime's own Account may borrow its credentials: local
         // ingress, or a current custodian Machine admission. A guest admission,
@@ -4337,14 +4337,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     // Session reads use the admitted requester's custody. Only work for this
                     // runtime's own Account may borrow its ambient credential (same owner as
                     // the contributed Session read set); another person's root reads nothing.
-                    const requesterCredentials = seed.requesterAccount?.credentials;
+                    const { carried } = readPluginInvocationRequester(
+                        seed.approvalContext, seed.externalActionContext?.externalActionExecutionAuthorization,
+                    );
+                    const requester = carried ?? seed.requesterAccount;
+                    const requesterCredentials = requester?.credentials;
                     const ambientAuthority = { ...seed.approvalContext,
                         ...(seed.approvalContext?.externalActionExecutionAuthorization
                             || !seed.externalActionContext?.externalActionExecutionAuthorization ? {}
                             : { externalActionExecutionAuthorization: seed.externalActionContext.externalActionExecutionAuthorization }),
                         signal: seed.signal };
                     const isOwnRuntimeAccountWork = async () => {
-                        if (seed.requireAdmittedSessionInventoryRequester && !requesterCredentials) return false;
+                        if (seed.requireAdmittedSessionInventoryRequester && !seed.requesterAccount?.credentials) return false;
                         const installedAccountId = readAccountIdFromToken(sessionCredentials.token);
                         if (seed.requireAdmittedSessionInventoryRequester) {
                             return seed.admittedRequesterAccountId === installedAccountId
@@ -4353,8 +4357,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         return Boolean(scopedActionRuntime || params?.accountExecution)
                             || await canUseLocalRuntimeAccount(ambientAuthority, installedAccountId, sessionCredentialsServerId);
                     };
-                    const readInventoryCredentials = requesterCredentials
-                        ? async () => await seed.requesterAccount!.isCurrent(seed.signal) ? requesterCredentials : null
+                    const readInventoryCredentials = requester
+                        ? async () => await requester.isCurrent(seed.signal) ? requester.credentials : null
                         : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
                     return createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
@@ -4397,7 +4401,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         credentials: requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
                         readCredentials: readInventoryCredentials,
-                        serverUrl: seed.requesterAccount?.serverHttpBaseUrl ?? notificationServerUrl,
+                        serverUrl: requester?.serverHttpBaseUrl ?? notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
                         currentSessionId: seed.session?.id ?? null,
                         sessionScopes: binding.sessionScopes ?? Object.freeze([]),
