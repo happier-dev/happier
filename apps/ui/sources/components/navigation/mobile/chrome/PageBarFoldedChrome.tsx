@@ -8,7 +8,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { CockpitBarFoldedContext, useReportPageBarFoldsChrome } from './pageBarChromeFold';
+import { CockpitBarFoldedContext, useReportPageBarFoldsChrome, useReportPageBarShown } from './pageBarChromeFold';
 
 /**
  * A page's own bottom bar takes the phone's bottom while it is the page on screen; a modal's bar never does.
@@ -19,7 +19,9 @@ export function useClaimPhoneBottomForPageBar(shown = true): boolean {
     const inModal = useIsInsideModalBoundary();
     const presented = useLayoutPresentationActive();
     const focused = useDestinationFocus();
-    const claims = shown && phone && !inModal && presented && focused;
+    const onScreen = shown && !inModal && presented && focused;
+    const claims = onScreen && phone;
+    useReportPageBarShown(onScreen);
     useReportPageBarFoldsChrome(claims);
     return claims;
 }

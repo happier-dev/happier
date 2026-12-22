@@ -27,6 +27,8 @@ vi.hoisted(() => {
   }
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver =
     ImmediateResizeObserver;
+  // The composer's reading anchor measures text ranges, which jsdom leaves out.
+  Range.prototype.getBoundingClientRect ??= () => document.body.getBoundingClientRect();
 });
 
 vi.mock('react-native', async () => ({
@@ -90,6 +92,7 @@ const { SessionCockpitChromeRegistryProvider } =
 const { KeyboardShortcutProvider } =
   await import('@/keyboard/KeyboardShortcutProvider');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
 await import('../NewSessionScreen');
 
 afterEach(async () => {
@@ -173,5 +176,55 @@ it('lets a scrolling page under the open dock scroll its last row clear of the d
     host.remove();
     offsetHeight.mockRestore();
     shell = null;
+  }
+});
+
+async function renderDockedPage(page: React.ReactNode) {
+  await account.restore({
+    settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' },
+  });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const render = (body: React.ReactNode) => React.act(async () => root.render(
+    <NavigationContext.Provider value={createNavigationPropMock()}>
+      <HeaderHeightContext.Provider value={0}>
+        <KeyboardShortcutProvider handlers={{}}>
+          <NewSessionShellHostProvider>
+            <SessionCockpitChromeRegistryProvider>
+              <NewSessionDockedHost><HomeLikePage />{body}</NewSessionDockedHost>
+            </SessionCockpitChromeRegistryProvider>
+          </NewSessionShellHostProvider>
+        </KeyboardShortcutProvider>
+      </HeaderHeightContext.Provider>
+    </NavigationContext.Provider>,
+  ));
+  await render(page);
+  return { host, render, close: async () => {
+    await React.act(async () => root.unmount());
+    host.remove();
+    shell = null;
+  } };
+}
+
+it('keeps the frost of the open dock off the bottom bar the page shows above it', async () => {
+  // VC p298 (repo-dev, 390 and 1440): New App's footer cleared the card but stood in the card's 240 px frost,
+  // so Continue read as a blurred smudge.
+  const page = await renderDockedPage(null);
+  try {
+    await React.act(async () => page.host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    const bandTop = () => Number.parseFloat(
+      page.host.querySelector<HTMLElement>('[data-testid="new-session-docked-band"]')!.style.top);
+    await vi.waitFor(() => expect(page.host.querySelector('[data-testid="new-session-docked-band"]')).not.toBeNull());
+    const tops = [bandTop()];
+    await page.render(<PagePinnedBar testID="page-bar"><Text>Continue</Text></PagePinnedBar>);
+    tops.push(bandTop());
+    await page.render(null);
+    tops.push(bandTop());
+    // Over a page that scrolls to its end the frost dissolves upward past the dock; under a page's own bar it starts at
+    // the dock's top edge, where that bar ends.
+    expect(tops.map(Math.sign)).toEqual([-1, 0, -1]);
+  } finally {
+    await page.close();
   }
 });

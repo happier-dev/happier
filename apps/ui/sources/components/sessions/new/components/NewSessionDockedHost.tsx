@@ -18,6 +18,8 @@ import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPa
 import type { NewSessionDockMove } from './newSessionDockMove';
 import { NewSessionDockMoveFrame } from './NewSessionDockMoveFrame';
 import { DOCKED_BAND_RAMP_HEIGHT } from './dockedBandGeometry';
+import { usePageBarShown } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
+import { SCRIM_RAMP_UNDERLAP } from '@/components/ui/overlays/progressiveScrimFalloff';
 import { useFloatingComposerEntrance } from './useFloatingComposerEntrance';
 import { requestRegisteredComposerBlur } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
@@ -186,14 +188,16 @@ function DockedPill() {
  * The frost around the dock, carrying the picture of whatever the page shows. On every width it is seated on the
  * card itself (`cardTop`, the card's offset in the dock), never on what the draft stacks above it: a Bot's header
  * and the draft's actions stand in its long dissolve (owner 2026-12-15, reversing 2026-11-11 New bot 02, where the
- * header sat in a held tier that read as an opaque slab with a hard top edge).
+ * header sat in a held tier that read as an opaque slab with a hard top edge). Where the page keeps its own bottom
+ * bar, that bar stands directly on the dock: the frost stays within the dock, so the page's actions read sharp.
  */
 export function DockedBackdrop(props: Readonly<{ shown: boolean; progress: SharedValue<number>; cardTop: number; reach: Readonly<{ right: number; bottom: number }> }>) {
     const stage = useAtmosphereStageSnapshot().stage;
     const picture = useFloatingBackdropPicture(stage?.backdrop ?? null);
     const strength = useSetting('newSessionBackdropStrengthV1');
+    const rampHeight = usePageBarShown() ? props.cardTop + SCRIM_RAMP_UNDERLAP : DOCKED_BAND_RAMP_HEIGHT;
     return <ScrimBand testID="new-session-docked-band" shown={props.shown} progress={props.progress} picture={picture} strength={strength} reach={props.reach}
-        seatTop={props.cardTop} rampHeight={DOCKED_BAND_RAMP_HEIGHT} />;
+        seatTop={props.cardTop} rampHeight={rampHeight} />;
 }
 
 /** A dock moved off its seat has no page edge to dissolve into: its name line and card stand on one floating window. */
