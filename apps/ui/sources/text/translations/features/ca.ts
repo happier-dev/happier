@@ -6028,7 +6028,7 @@ const detailPageTranslations = { ca: {
                 mcp: 'Demanat mitjançant una eina connectada',
                 cli: 'Demanat des de la línia d’ordres',
                 ui: 'Demanat a l’aplicació',
-                api: 'Demanat mitjançant l’API',
+                api: 'Demanat amb un testimoni d’API',
                 plugin: 'Demanat per un connector',
                 workflowRun: 'Demanat per una execució de flux de treball',
                 system: 'Demanat per Happier',

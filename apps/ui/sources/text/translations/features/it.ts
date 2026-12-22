@@ -6035,7 +6035,7 @@ const detailPageTranslations = { it: {
                 mcp: 'Richiesto tramite uno strumento collegato',
                 cli: 'Richiesto dalla riga di comando',
                 ui: 'Richiesto nell’app',
-                api: 'Richiesto tramite l’API',
+                api: 'Richiesto tramite un token API',
                 plugin: 'Richiesto da un plugin',
                 workflowRun: 'Richiesto da un’esecuzione di workflow',
                 system: 'Richiesto da Happier',

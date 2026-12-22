@@ -62,7 +62,12 @@ export function readApprovalRequesterSurface(
   if (!request) return '';
   // The immutable caller decides first: a contributed Action a Workflow dispatched is the Run's (R21-D2).
   if ('executionOriginV1' in request && request.executionOriginV1?.caller?.kind === 'workflowRun') return 'workflow_run';
-  if (!builtIn) return request.createdBy.surface ?? '';
+  if (!builtIn) {
+    // Contributed Actions record API delivery separately from their system creator.
+    const surface = 'requestedSurface' in request ? request.requestedSurface : undefined;
+    if (surface === 'api') return surface;
+    return request.createdBy.surface ?? '';
+  }
   const approval = request as ApprovalRequest;
   if (approval.v !== 2) return approval.requestedSurface ?? '';
   return approval.requestedSurface === 'mcp' ? 'mcp' : approval.executionOriginV1.surface;
@@ -151,10 +156,10 @@ const ORIGIN_LABEL_KEYS = {
 } as const;
 
 /**
- * Origins that can lead the requester section when no Session or Agent is named. A connected tool
- * is identified by its recorded MCP channel when no individual requester is available.
+ * Origins that can lead the requester section when no Session or Agent is named.
+ * The recorded MCP and API channels identify tool requests when no individual requester is available.
  */
-const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'mcp', 'plugin', 'workflow_run']);
+const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'mcp', 'api', 'plugin', 'workflow_run']);
 
 export function approvalOriginNamesRequester(surface: string | null | undefined): boolean {
   return ORIGINS_NAMING_REQUESTER.has(surface?.trim() ?? '');

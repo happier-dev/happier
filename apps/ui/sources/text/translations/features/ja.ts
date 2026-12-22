@@ -5986,7 +5986,7 @@ const detailPageTranslations = { ja: {
                 mcp: '接続されたツール経由で依頼',
                 cli: 'コマンドラインから依頼',
                 ui: 'アプリ内で依頼',
-                api: 'API 経由で依頼',
+                api: 'API トークン経由で依頼',
                 plugin: 'プラグインが依頼',
                 workflowRun: 'ワークフロー実行が依頼',
                 system: 'Happier が依頼',

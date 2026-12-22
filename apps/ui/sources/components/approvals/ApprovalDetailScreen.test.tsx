@@ -3028,6 +3028,15 @@ describe('ApprovalDetailScreen', () => {
     expect(artifactWrites()).toHaveLength(0);
   });
 
+  it('attributes the stored API-token plugin request to its API token', async () => {
+    currentArtifact = await createApiTargetActionApprovalArtifact();
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId={currentArtifact.id} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.requester-title')).not.toBeNull());
+    expect(readRenderedText(screen)).toContain(t('detailPages.approval.origin.api'));
+    expect(readRenderedText(screen)).not.toContain(t('detailPages.approval.origin.system'));
+    expect(screen.findByTestId('approvals.reject')).not.toBeNull();
+  });
+
   it('routes an API target-action approval to its stamped daemon instead of mutating the Artifact locally', async () => {
     currentArtifact = await createApiTargetActionApprovalArtifact();
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');

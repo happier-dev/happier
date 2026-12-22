@@ -6022,7 +6022,7 @@ const detailPageTranslations = { pt: {
                 mcp: 'Pedido por uma ferramenta conectada',
                 cli: 'Pedido pela linha de comando',
                 ui: 'Pedido no app',
-                api: 'Pedido pela API',
+                api: 'Pedido por meio de um token de API',
                 plugin: 'Pedido por um plugin',
                 workflowRun: 'Pedido por uma execução de fluxo de trabalho',
                 system: 'Pedido pelo Happier',

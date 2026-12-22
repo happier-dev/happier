@@ -5926,7 +5926,7 @@ const detailPageTranslations = { 'zh-Hans': {
                 mcp: '通过已连接的工具请求',
                 cli: '从命令行请求',
                 ui: '在应用中请求',
-                api: '通过 API 请求',
+                api: '通过 API 令牌请求',
                 plugin: '由插件请求',
                 workflowRun: '由工作流运行请求',
                 system: '由 Happier 请求',

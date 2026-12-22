@@ -99,7 +99,7 @@ export const detailPageTranslationsEnglish = { en: {
                 mcp: 'Asked through a connected tool',
                 cli: 'Asked from the command line',
                 ui: 'Asked in the app',
-                api: 'Asked through the API',
+                api: 'Asked through an API token',
                 plugin: 'Asked by a plugin',
                 workflowRun: 'Asked by a Workflow Run',
                 system: 'Asked by Happier',

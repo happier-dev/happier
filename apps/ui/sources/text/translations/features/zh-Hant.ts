@@ -5947,7 +5947,7 @@ const detailPageTranslations = { 'zh-Hant': {
                 mcp: '透過已連接的工具請求',
                 cli: '從命令列請求',
                 ui: '在應用程式中請求',
-                api: '透過 API 請求',
+                api: '透過 API 權杖請求',
                 plugin: '由外掛程式請求',
                 workflowRun: '由工作流程執行請求',
                 system: '由 Happier 請求',

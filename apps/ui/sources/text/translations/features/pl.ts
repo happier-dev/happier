@@ -6051,7 +6051,7 @@ const detailPageTranslations = { pl: {
                 mcp: 'Poproszono przez połączone narzędzie',
                 cli: 'Poproszono z wiersza poleceń',
                 ui: 'Poproszono w aplikacji',
-                api: 'Poproszono przez API',
+                api: 'Poproszono za pomocą tokena API',
                 plugin: 'Poprosiła wtyczka',
                 workflowRun: 'Poprosiło uruchomienie przepływu pracy',
                 system: 'Poprosił Happier',

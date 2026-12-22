@@ -6041,7 +6041,7 @@ const detailPageTranslations = { de: {
                 mcp: 'Über ein verbundenes Tool angefragt',
                 cli: 'Über die Befehlszeile angefragt',
                 ui: 'In der App angefragt',
-                api: 'Über die API angefragt',
+                api: 'Über ein API-Token angefragt',
                 plugin: 'Von einem Plugin angefragt',
                 workflowRun: 'Von einer Workflow-Ausführung angefragt',
                 system: 'Von Happier angefragt',
