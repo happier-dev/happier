@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -33,7 +33,7 @@ async function privateContentHome(app: ReturnType<typeof fastify>) {
   const currentness = () => state.replaced ? account.currentness : account.originalCurrentness;
   app.get('/v1/account/encryption/currentness', async () => currentness());
   app.get('/v1/features/authenticated', async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
-  app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
+  app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async (request: FastifyRequest) => {
     expect(request.headers.authorization).toBe(`Bearer ${token}`);
     expect(request.body).toMatchObject({ homeId, accountId });
     state.historyReads += 1;
@@ -65,7 +65,9 @@ describe('ordinary CLI private Account content after two replacements', () => {
     const name = 'Retained secret';
     const value = 'fixture-value';
     const makeMaterials = (prepared: Awaited<ReturnType<typeof prepareSavedSecretResourceCreateForOperation>>) => {
-      const { encryptedDataKey, recipientContentPublicKeyFingerprint } = prepared.keyEnvelopes[0]!;
+      const envelope = prepared.keyEnvelopes?.[0];
+      if (!envelope) throw new Error('Expected the prepared Saved Secret recipient envelope');
+      const { encryptedDataKey, recipientContentPublicKeyFingerprint } = envelope;
       return { resources: [{
         resourceId, encryptionMode: prepared.encryptionMode, storedContent: prepared.storedContent,
         recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
