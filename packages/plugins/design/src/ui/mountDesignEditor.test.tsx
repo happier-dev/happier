@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { watchDesignAppearance } from './designAppearance.js';
 import { act } from 'react';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -2258,6 +2259,27 @@ describe('hosted Studio parity', () => {
         expect(host.querySelector('.dce-touch')).not.toBeNull();
         await resize(false);
         expect(host.querySelector('.dce-touch')).toBeNull();
+    });
+
+    it.each([['a mouse', false, null], ['a finger', true, '.dce-touch']] as const)('draws a narrow Session Details pane for %s', async (_pointer, coarse, touch) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        // System boundary: the browser reports the pane's width and its primary pointer.
+        vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: coarse && media.includes('coarse'), addEventListener() {}, removeEventListener() {} }));
+        vi.stubGlobal('innerWidth', 584);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const appearanceSource = watchDesignAppearance({
+            hostApi: { watchContext: async () => ({ dispose() {} }) }, surface: { colorScheme: 'light', theme: {} }, signal: lifetime.signal,
+        } as unknown as Parameters<typeof watchDesignAppearance>[0]);
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'details', onStatus() {},
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: createPricingWork(), canEdit: true },
+            reopen: async () => undefined as never, appearanceSource, executeAction: async () => emptyDiscussions,
+        }); });
+        expect(host.querySelector('.dce-touch') !== null).toBe(touch !== null);
+        expect(host.querySelector('.dce-dhead') !== null).toBe(touch === null);
     });
 
     it('takes the host\u2019s Back from the phone pill and presents the host\u2019s typed refusal when its Machine picker cannot open', async () => {

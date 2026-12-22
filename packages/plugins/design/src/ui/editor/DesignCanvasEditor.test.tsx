@@ -1972,6 +1972,26 @@ describe('Studio visible controls', () => {
     } finally { await text.unmount(); }
   });
 
+  it('orders the Details foot like the card and lets a viewer draw only where the drawing reaches an agent', async () => {
+    const onRefine = vi.fn();
+    const onRegenerate = vi.fn();
+    const base = { work: createPricingWork(), chrome: 'details' as const, canEdit: false, onRefine, onRegenerate, onImplement: vi.fn(async () => undefined) };
+    const details = await mount({ ...base, onSendMarkup: vi.fn() });
+    try {
+      const foot = details.container.querySelector<HTMLElement>('.dce-dfoot')!;
+      const names = () => [...foot.querySelectorAll<HTMLButtonElement>('button')].map(b => b.getAttribute('aria-label') ?? b.textContent?.trim());
+      expect(names()).toEqual(['Refine', 'More', expect.stringMatching(/^Implement/)]);
+      // One Refine: the header leaves it to the foot.
+      expect(details.container.querySelector('.dce-dhead')!.textContent).not.toContain('Refine');
+      await act(async () => foot.querySelector<HTMLButtonElement>('[aria-label=More]')!.click());
+      await act(async () => [...foot.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(b => b.textContent === 'Regenerate')!.click());
+      expect(onRegenerate).toHaveBeenCalledOnce();
+      expect(details.button('Draw')).toBeDefined();
+    } finally { await details.unmount(); }
+    const elsewhere = await mount(base);
+    try { expect(elsewhere.button('Draw')).toBeUndefined(); } finally { await elsewhere.unmount(); }
+  });
+
   it('a Layers row eye hides and shows its layer through set_styles without selecting it; a hidden row dims and keeps its eye', async () => {
     const work = createPricingWork();
     work.frames[frameId]!.layerTree = { roots: ['a', 'b'], nodes: Object.fromEntries(['a', 'b'].map(id => [id, {

@@ -5,12 +5,15 @@
  */
 import { useSyncExternalStore } from 'react';
 
+import { isHappierCoarsePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiThemeV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { DesignCommentExpressionHost } from './editor/designCollaboration.js';
 
 export type DesignAppearance = Readonly<{
   phone: boolean;
+  /** Phone-wide, but a desktop pane a mouse works in: Session Details keeps its compact chrome instead of the touch canvas. */
+  pane?: boolean;
   mode: 'light' | 'dark';
   theme: PluginUiThemeV1;
   sideChatDocked: boolean;
@@ -35,6 +38,10 @@ export type DesignAppearanceSource = Readonly<{
 /** A guest narrower than this composes for a phone: Home's layout and the editor's touch canvas both read it here. */
 export const isDesignPhoneWidth = (width: number) => width < 600;
 
+/** Below this width the Details header and frame bar no longer fit, whatever the pointer. */
+const MIN_DETAILS_WIDTH = 480;
+const isDesignPane = (width: number) => isDesignPhoneWidth(width) && width >= MIN_DETAILS_WIDTH && !isHappierCoarsePrimaryPointer();
+
 const schemeOf = (colorScheme: string | undefined) =>
   colorScheme === 'dark' ? ('dark' as const) : ('light' as const);
 
@@ -51,6 +58,7 @@ export function watchDesignAppearance(
   let postedGifRevision = context.surface.postedGifRevision;
   let current: DesignAppearance = {
     phone: isDesignPhoneWidth(view.innerWidth),
+    pane: isDesignPane(view.innerWidth),
     mode: schemeOf(context.surface.colorScheme),
     theme: context.surface.theme,
     sideChatDocked: context.surface.page?.sideChatDocked === true,
@@ -60,6 +68,7 @@ export function watchDesignAppearance(
   };
   function update(next: Partial<DesignAppearance>) {
     const phone = next.phone ?? current.phone;
+    const pane = next.pane ?? current.pane;
     const mode = next.mode ?? current.mode;
     const theme = next.theme ?? current.theme;
     const sideChatDocked = next.sideChatDocked ?? current.sideChatDocked;
@@ -68,17 +77,17 @@ export function watchDesignAppearance(
     const headerEndInsetPx = 'headerEndInsetPx' in next ? next.headerEndInsetPx : current.headerEndInsetPx;
     if (
       signal.aborted
-      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked && back === current.back && headerEndInsetPx === current.headerEndInsetPx &&
+      || (phone === current.phone && pane === current.pane && mode === current.mode && sideChatDocked === current.sideChatDocked && back === current.back && headerEndInsetPx === current.headerEndInsetPx &&
         (theme === current.theme || pluginJsonValuesEqual(theme, current.theme)) &&
         (machine === current.machine || pluginJsonValuesEqual(machine ?? null, current.machine ?? null)))
     )
       return;
-    current = { phone, mode, theme, sideChatDocked, machine, back, headerEndInsetPx };
+    current = { phone, pane, mode, theme, sideChatDocked, machine, back, headerEndInsetPx };
     for (const listener of listeners) listener();
   }
   view.addEventListener(
     'resize',
-    () => update({ phone: isDesignPhoneWidth(view.innerWidth) }),
+    () => update({ phone: isDesignPhoneWidth(view.innerWidth), pane: isDesignPane(view.innerWidth) }),
     { signal },
   );
   void (async () => {

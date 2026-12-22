@@ -639,6 +639,8 @@ describe('mounted Design panel result', () => {
             ...context, launchInput: openSurface.mock.calls[0]![1],
             surface: { ...context.surface, mount: { kind: 'embedded', role: 'detailsTab' } },
         }));
+        // As on the card, Regenerate waits in "…" beside Implement.
+        await act(async () => element.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!.click());
         await act(async () => button('Regenerate')!.click());
         await vi.waitFor(() => expect(element.querySelector('#status')?.textContent).toBe('Design panel started.'));
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.panelStart, expect.objectContaining({

@@ -473,8 +473,10 @@ const DETAILS_TOOLS = new Set<DesignCanvasTool>([
   'comment',
   'draw',
 ]);
-/** A frozen preview is looked at, never changed: select to inspect, hand to move around. */
 const VIEWER_TOOLS = new Set<DesignCanvasTool>(['select', 'hand', 'comment']);
+/** Where a drawing reaches an agent, a design a person can't edit is still theirs to draw on, as on a phone. */
+const VIEWER_DRAWING_TOOLS = new Set<DesignCanvasTool>([...VIEWER_TOOLS, 'draw']);
+/** A frozen preview is looked at, never changed: select to inspect, hand to move around. */
 const FROZEN_TOOLS = new Set<DesignCanvasTool>(['select', 'hand']);
 const FROZEN_PILL: ReadonlySet<string> = new Set(['select', 'tokens', 'layers']);
 const REPO_TOOLS = new Set<DesignCanvasTool>(TOOLS.map(([tool]) => tool).filter(tool => tool !== 'comment' && tool !== 'draw'));
@@ -616,7 +618,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [parameterFocus, setParameterFocus] = useState<DesignLibraryParameterFocus | null>(null);
   const clearParameterFocus = useCallback(() => setParameterFocus(null), []);
   const [drawer, setDrawer] = useState<{ layers: boolean; inspector: boolean }>(
-    { layers: false, inspector: Boolean(props.initialSelection) },
+    // Opening on a part shows its inspector; opening on a whole frame shows the design.
+    () => ({ layers: false, inspector: Boolean(props.initialSelection
+      && !work.frames[props.initialSelection.frameId]?.layerTree.roots.includes(props.initialSelection.layerId)) }),
   );
   const [frameMenu, setFrameMenu] = useState(false);
   const viewportRef = useRef<{ frameId: string; id: string }>(undefined);
@@ -754,7 +758,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const navFrameId = activeFrameId ?? placements[0]?.frameId ?? null;
   const { readOnlyFrameIds } = props;
   const editable = canEditWork && (navFrameId === null || !readOnlyFrameIds?.has(navFrameId));
-  const tools = editable ? collaboration ? null : REPO_TOOLS : collaboration ? VIEWER_TOOLS : FROZEN_TOOLS;
+  const tools = editable ? collaboration ? null : REPO_TOOLS : collaboration ? props.onSendMarkup ? VIEWER_DRAWING_TOOLS : VIEWER_TOOLS : FROZEN_TOOLS;
   // The owner resolves with the page it added once the Work shows it: the editor opens that page.
   const createPage = props.onCreatePage && editable ? () => {
     void Promise.resolve(props.onCreatePage?.()).then((added) => {
@@ -1642,11 +1646,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   } : undefined;
   const detailsFoot = (props.onImplement || keepImproving) && navFrameId ? (
     <div className="dce-dfoot">
-      {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={props.onRegenerate}><DesignIcon name="regenerate" />Regenerate</button> : null}
+      {/* The card's own order: Refine leads, Implement ends, and the rarer actions wait in "…" (Design Lab r8 · improve 1b). */}
+      {props.onRefine ? <button type="button" className="dce-btn secondary" onClick={() => { void props.onRefine?.(); }}><DesignIcon name="sparkle" />Refine</button> : null}
       <span className="sp" />
-      {/* The card's "…": Keep improving is its item, never another button beside Implement (Design Lab r8 · improve 1b). */}
       <DesignOverflowMenu items={[
         keepImproving ? { icon: 'improve', text: 'Keep improving…', detail: 'Judged rounds on any model, in the background', onPress: keepImproving } : null,
+        props.onRegenerate ? { icon: 'regenerate', text: 'Regenerate', onPress: props.onRegenerate } : null,
       ]} />
       {props.onImplement ? <button type="button" className="dce-btn primary" disabled={implementing} aria-busy={implementing} onClick={() => {
         setImplementing(true);
@@ -2065,7 +2070,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {editCount ? (
             <span className="dce-edits"><DesignIcon name="pen" size={13} />Your edits · {count(editCount, 'change', 'changes')}</span>
           ) : null}
-          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>Refine</button> : null}
+          {props.onRefine && !detailsFoot ? <button type="button" className="dce-btn ghost" onClick={() => { void props.onRefine?.(); }}>Refine</button> : null}
           {proposalChip}
           <ModeSwitch work={work} modeId={modeId} onMode={setModeId} />
           <button
