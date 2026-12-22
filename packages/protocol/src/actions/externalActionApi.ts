@@ -911,9 +911,13 @@ export function projectExternalActionHandoffAdmissionV1(params: Readonly<{
     sourceMachineId: trim(params.sourceMachineId), targetMachineId: trim(input.targetMachineId) });
   return admission.success ? admission.data : undefined;
 }
-/** The receiving Machine as Home admitted it for this handoff: exact recipient, custodian, role, ownership and access class. */
+/**
+ * The receiving Machine as Home admitted it for this handoff's TARGET workspace capture: exact recipient,
+ * custodian, role, ownership and the requester's effective access class, which the strict Socket RPC
+ * admission context does not carry.
+ */
 export const ExternalActionHandoffWorkspaceTargetAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
-  machineAdmission: SocketRpcMachineAdmissionContextV1Schema,
+  machineAdmission: z.strictObject({ ...SocketRpcMachineAdmissionContextV1Schema.shape, effectiveAccessClass: MachineAccessClassV1Schema }),
   ownership: z.enum(['owned', 'foreign']),
   accessClass: MachineAccessClassV1Schema,
   destinationInstallation: MachineInstallationPublicIdentityV1Schema,
@@ -927,14 +931,14 @@ export type ExternalActionHandoffWorkspaceTargetAdmissionV1 = z.infer<typeof Ext
 export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionHandoffAdmissionV1Schema, {
   sourceInstallationId: ExternalActionTargetIdV1Schema,
   targetInstallationId: ExternalActionTargetIdV1Schema,
-  /** Home's target admission for this handoff, decided once; direct Workspace Sync consumes it as-is. */
-  workspaceTargetAdmission: z.optional(ExternalActionHandoffWorkspaceTargetAdmissionV1Schema),
 })));
 export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   rootRequestId: ExternalActionRequestIdV1Schema,
   rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   handoffId: ExternalActionTargetIdV1Schema,
   holdTarget: z.optional(z.literal(true)),
+  /** The TARGET capture preflight's Home-verified admission, unchanged, on a native leaf. */
+  workspaceTargetAdmission: z.optional(ExternalActionHandoffWorkspaceTargetAdmissionV1Schema),
 }));
 
 /** Bound once by the original Workflow caller and protected by the root envelope digest. */
@@ -1902,6 +1906,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     handoffPreflight: z.optional(z.strictObject({
       rootRequestId: ExternalActionRequestIdV1Schema,
       rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+      /** Home's admission of the TARGET this preflight captures on, decided when it issues the preflight. */
+      workspaceTargetAdmission: z.optional(ExternalActionHandoffWorkspaceTargetAdmissionV1Schema),
     })),
     accountEncryptionMode: z.optional(AccountEncryptionModeSchema),
     requesterOperationRead: z.optional(z.literal(true)),
@@ -2260,9 +2266,26 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
         && value.installationId === value.handoffAdmission.targetInstallationId))) {
     context.addIssue({ code: 'custom', path: ['handoffPreflight'], message: 'Handoff preflight retains its exact original root and admitted peer' });
   }
+  const workspaceTarget = (value.handoffPreflight ?? value.handoffContinuation)?.workspaceTargetAdmission?.machineAdmission;
+  if (workspaceTarget && (value.machineId !== value.handoffAdmission?.targetMachineId
+    || value.installationId !== value.handoffAdmission.targetInstallationId
+    || workspaceTarget.machineId !== value.machineId || workspaceTarget.installationId !== value.installationId
+    || workspaceTarget.actorAccountId !== value.accountId || workspaceTarget.custodianAccountId !== value.custodianAccountId)) {
+    context.addIssue({ code: 'custom', path: ['handoffPreflight'], message: 'Workspace target admission names this exact admitted TARGET' });
+  }
 })));
 export type ExternalActionExecutionAuthorizationBindingV1 = z.infer<typeof ExternalActionExecutionAuthorizationBindingV1Schema>
   & Readonly<{ deploymentNativeAdmission?: import('../deployments/deploymentCandidatePublicationV1.js').DeploymentNativeAdmissionV1 }>;
+
+/**
+ * The one reader of Home's TARGET workspace admission for a handoff phase: the capture preflight carries it,
+ * and a native leaf carries the same verified value on its continuation. No capture means no admission.
+ */
+export function readExternalActionHandoffWorkspaceTargetAdmissionV1(
+  binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'handoffPreflight' | 'handoffContinuation'>,
+): ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined {
+  return binding.handoffPreflight?.workspaceTargetAdmission ?? binding.handoffContinuation?.workspaceTargetAdmission;
+}
 
 /** The Home selects the exact installed Session recipient before this token can seal its invocation key. */
 export const ExternalActionTokenSessionInvocationSelectionV1Schema = lazyZodSchema(() => z.strictObject({

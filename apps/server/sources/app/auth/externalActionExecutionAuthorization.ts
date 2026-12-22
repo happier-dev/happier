@@ -229,7 +229,7 @@ import { requireActiveManagedResizeInTx, readManagedIntentReportAuthority } from
 import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationMutationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isManagedPresetAcquireInputV1, ManagedAdmissionInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx, readAdmittedHandoffTargetPlacementInTx } from "@/app/machines/machineAccess";
+import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
     readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx,
     managedWorkspaceSyncStorageSelect } from '@/app/machines/managed/managedRows';
@@ -1183,10 +1183,9 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
         || !await hasCurrentSessionActionRpcSourceBindingInTx(reader, { accountId: input.accountId,
             machineId: handoff.sourceMachineId, installationId: source.installationId,
             sourceSessionId: handoff.sessionId })) return null;
-    const workspaceTargetAdmission = await readAdmittedHandoffTargetPlacementInTx(reader, target);
     return { sessionId: handoff.sessionId, sourceMachineId: handoff.sourceMachineId,
         targetMachineId: handoff.targetMachineId, sourceInstallationId: source.installationId,
-        targetInstallationId: target.installationId, ...(workspaceTargetAdmission ? { workspaceTargetAdmission } : {}) };
+        targetInstallationId: target.installationId };
 }
 
 type IssuedAcquireNativeFactPurpose = Readonly<{ kind: 'issued-managed-acquire-native-fact'; report: ManagedControllerReportV1 }>;

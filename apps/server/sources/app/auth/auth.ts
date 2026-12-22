@@ -94,7 +94,7 @@ import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/me
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
-import { hasAdmittedExternalActionHandoffScope, readAdmittedExternalActionHandoffMachineInTx } from './externalActionHandoffAdmission';
+import { hasAdmittedExternalActionHandoffScope, projectExternalActionHandoffWorkspaceTargetAdmission, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionHandoffPeerInTx } from './externalActionHandoffAdmission';
 import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readWorkspaceSyncAdmissionInTx } from './workspaceSyncAdmission';
 import type { WorkflowExternalActionAdmission } from './externalActionExecutionAuthorization';
@@ -1593,16 +1593,20 @@ class AuthModule {
             throw refuse('root', 'invalid_token');
         }
         const admittedPeer = await inReadSnapshot(async tx => {
-            const machine = await readAdmittedExternalActionHandoffMachineInTx(tx, root, phase.machineId);
-            if (!machine) return null;
+            const peer = await readAdmittedExternalActionHandoffPeerInTx(tx, root, phase.machineId);
+            if (!peer) return null;
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx,
-                { machineId: machine.machineId, actorAccountId: root.accountId });
-            return { machine, effectiveAccessClass };
+                { machineId: peer.machine.machineId, actorAccountId: root.accountId });
+            return { ...peer, effectiveAccessClass };
         });
         if (!admittedPeer) throw refuse('machine', 'target_unavailable');
-        const { machine, effectiveAccessClass } = admittedPeer;
+        const { machine, installation, effectiveAccessClass } = admittedPeer;
         const { restrictedTarget: _originalAccessClass, sessionCredentialGrants: _originalCredentialGrants, ...originalBinding } = root;
         const restrictedTarget = readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        // The TARGET preflight admits the workspace capture; it carries the admission this issuance just decided.
+        const workspaceTargetAdmission = phase.kind === 'preflight' && machine.machineId === root.handoffAdmission.targetMachineId
+            ? projectExternalActionHandoffWorkspaceTargetAdmission(machine, installation, restrictedTarget ? 'restricted' : 'full')
+            : undefined;
         const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...originalBinding,
             machineId: machine.machineId, installationId: machine.installationId, custodianAccountId: machine.custodianAccountId,
             ...(restrictedTarget ? { restrictedTarget } : {}),
@@ -1610,7 +1614,8 @@ class AuthModule {
             actionId: phase.actionId, target: { kind: 'machine', machineId: machine.machineId },
             requestEnvelopeDigest: phase.requestEnvelopeDigest,
             ...(phase.kind === 'preflight'
-                ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest } }
+                ? { handoffPreflight: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
+                    ...(workspaceTargetAdmission ? { workspaceTargetAdmission } : {}) } }
                 : { handoffContinuation: { rootRequestId: root.requestId, rootRequestEnvelopeDigest: root.requestEnvelopeDigest,
                     handoffId: phase.handoffId, ...(phase.holdTarget ? { holdTarget: true as const } : {}) } }) });
         if (!hasAdmittedExternalActionHandoffScope(binding)) throw refuse('scope');

@@ -16672,7 +16672,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it.each(['target preflight', 'own Git seed', 'foreign Git seed', 'foreign Manage'] as const)('verifies an ordinary HOST source writer handoff root for %s', async purpose => {
+    it.each(['target preflight', 'own Git seed', 'foreign Git seed'] as const)('verifies an ordinary HOST source writer handoff root for %s', async purpose => {
         const fixture = await createFixture({ qualifiedPat: false });
         const callerInputConstraints = { models: [{ agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'allowed-model' }],
             permissionModes: ['default' as const] };
@@ -16694,14 +16694,10 @@ describe("external Action execution authorization", () => {
         const targetParent = await createMachine(targetCustodian.id, parentKey);
         for (const [machine, custodian] of [[source, sourceCustodian], ...(purpose !== 'own Git seed'
             ? [[target, targetCustodian] as const] : [])] as const) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-            actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: fixture.account.id },
-            level: purpose === 'foreign Manage' && machine === target ? 'admin' : 'view' }));
+            actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const sourceAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: source.id, requiredRole: 'use' });
         const targetAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: target.id, requiredRole: 'use' });
         if (sourceAdmission.kind !== 'admitted' || targetAdmission.kind !== 'admitted') throw new Error('Current ordinary SOURCE and shared TARGET required');
-        // A published X-Wing recipient travels with the admitted target; an unpublished one is simply absent.
-        const targetXWing = new Uint8Array(1216).fill(76);
-        if (purpose === 'foreign Manage') await db.machine.update({ where: { id: target.id }, data: { installationXWingPublicKey: targetXWing } });
         const { kind: _sourceKind, ...sourceContextAdmission } = sourceAdmission;
         const { kind: _targetKind, ...targetContextAdmission } = targetAdmission;
         if (purpose === 'target preflight') expect(await resolveMachineAdmission({ actorAccountId: fixture.account.id,
@@ -16746,16 +16742,8 @@ describe("external Action execution authorization", () => {
                 headers: { authorization: `Bearer ${pat.token}` }, payload: { v: 1, machineId: source.id, envelope } });
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
-            expect(root.binding.handoffAdmission).toMatchObject({ workspaceTargetAdmission: {
-                machineAdmission: targetContextAdmission,
-                ownership: targetCustodian.id === fixture.account.id ? 'owned' : 'foreign',
-                accessClass: target.accessClass,
-                destinationInstallation: { machineId: target.id, installationId: target.installationId,
-                    installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') },
-            } });
-            expect(root.binding.handoffAdmission?.workspaceTargetAdmission?.installationRecipient).toEqual(purpose === 'foreign Manage'
-                ? { installationXWingPublicKey: Buffer.from(targetXWing).toString('base64url') } : undefined);
-            if (purpose === 'foreign Manage') return;
+            // Home decides the TARGET's workspace admission when it issues the capture preflight, never on the root.
+            expect(root.binding.handoffAdmission).not.toHaveProperty('workspaceTargetAdmission');
             const sourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: root.binding.requestId, accountServerId: homeId,
                 sourceMachineId: source.id, sourceSessionId: session.id, sourceRootPath: '/source',
                 sourceContext: { machineAdmission: sourceContextAdmission, callerAuthority: 'account_automation', callerInputConstraints } });
@@ -17134,8 +17122,15 @@ describe("external Action execution authorization", () => {
         } });
         const child = await createCustodianMachine(targetKey);
         const parent = await createCustodianMachine(parentKey);
-        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: child.id,
-            principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
+        expect(child.accessClass).toBe('full');
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: child.id,
+            principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        if (scope === 'scoped') {
+            // Restricted selection is disabled on this Home. Rehydrate the class on the
+            // saved grant so the Plain actor is Restricted on a physically Full Machine.
+            await db.machineGrant.update({ where: { machineId_accountId: { machineId: child.id, accountId: fixture.account.id } },
+                data: { accessClass: 'restricted' } });
+        }
         expect(await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: parent.id })).toMatchObject({ kind: 'denied' });
         const admitted = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: child.id, requiredRole: 'use' });
         expect(admitted).toMatchObject({ kind: 'admitted', role: 'use' });
@@ -19006,10 +19001,33 @@ describe("external Action execution authorization", () => {
             expect(await preflightRpc(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)).toBeNull();
             // The TARGET workspace capture is the family's one effectful phase. Home binds
             // the phase inside its private carrier and admits it on the TARGET only.
+            expect(destination.accessClass).toBe('full');
+            // A published X-Wing recipient travels with the admitted TARGET.
+            const destinationXWing = new Uint8Array(1216).fill(76);
+            await db.machine.update({ where: { id: destination.id }, data: { installationXWingPublicKey: destinationXWing } });
+            // The real View grant was written above. Restore the retained Restricted
+            // value since Restricted selection is disabled in this Home fixture.
+            const destinationGrant = { machineId_accountId: { machineId: destination.id, accountId: fixture.account.id } };
+            await db.machineGrant.update({ where: destinationGrant, data: { accessClass: 'restricted' } });
             const captureCarrier = { kind: 'requester_session_handoff_workspace_capture_v1', input: { ...admission,
-                operationId: root.binding.requestId, targetPath: '/workspace/project' } };
-            expect((await issuePreflight({ ...preflightBody, envelope: { ...preflightBody.envelope,
-                input: captureCarrier } })).statusCode).toBe(200);
+                operationId: root.binding.requestId, accountServerId: homeId, sourceRootPath: '/workspace/source',
+                targetPath: '/workspace/project', workspaceAction: createFixtureCopyOnceWorkspaceAction() } };
+            const captureResponse = await issuePreflight({ ...preflightBody, envelope: { ...preflightBody.envelope,
+                input: captureCarrier } });
+            expect(captureResponse.statusCode, captureResponse.body).toBe(200);
+            const capture = ExternalActionExecutionAuthorizationV1Schema.parse(captureResponse.json());
+            expect(capture.binding.handoffPreflight).toMatchObject({ workspaceTargetAdmission: {
+                accessClass: 'restricted', ownership: 'foreign',
+                machineAdmission: { actorAccountId: fixture.account.id, custodianAccountId: custodian.id,
+                    machineId: destination.id, installationId: destination.installationId, role: 'use', effectiveAccessClass: 'restricted' },
+                destinationInstallation: { machineId: destination.id, installationId: destination.installationId,
+                    installationPublicKey: Buffer.from(destinationKeys.publicKey).toString('base64url') },
+                installationRecipient: { installationXWingPublicKey: Buffer.from(destinationXWing).toString('base64url') },
+            } });
+            // Each TARGET preflight carries the class Home admitted when it issued that preflight.
+            expect(preflight.binding.handoffPreflight?.workspaceTargetAdmission?.accessClass).toBe('full');
+            expect(root.binding.handoffAdmission).not.toHaveProperty('workspaceTargetAdmission');
+            await db.machineGrant.update({ where: destinationGrant, data: { accessClass: 'full' } });
             expect((await issuePreflight({ ...preflightBody, envelope: { ...preflightBody.envelope,
                 input: { ...captureCarrier, input: { ...captureCarrier.input, sessionId: 'another-session' } } } })).statusCode).toBe(403);
             expect(await preflightRpc(RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3)).not.toBeNull();
