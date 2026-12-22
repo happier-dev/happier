@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 
 import { SUPPORTED_LANGUAGE_CODES } from '../../sources/text/_all';
-import { actionPresentationTranslations } from '../../sources/text/translations/actionPresentationTranslations';
+import { en } from '../../sources/text/translations/en';
+import { fr } from '../../sources/text/translations/fr';
 
 import { applyTranslations, extractLiterals, findRoundTripMismatches, isDoNotTranslate } from './localeLiterals';
 import { addLocaleBlock, findSatelliteReferences, replaceLocaleBlock } from './satelliteModules';
@@ -126,15 +127,15 @@ describe('satellite translation modules', () => {
     it('retains localized callable leaves in shared Action copy without falling back to English', () => {
         const titleInput = { actionId: 'artifact.public_link.create', source: 'Fallback title', subject: 'Example document' };
         const roleInput = { actionId: 'roles.override.set', source: 'Fallback summary', role: { name: 'Example role', kind: 'session' } };
-        const french = actionPresentationTranslations.fr;
+        const french = fr.actionPresentation;
         expect(containsTranslatableCopy(french)).toBe(true);
         expect(containsTranslatableCopy({ title: '', summary: ' · ' })).toBe(false);
         expect(french.title(titleInput)).toContain(titleInput.subject);
         expect(french.title(titleInput)).not.toBe(titleInput.source);
-        expect(french.title(titleInput)).not.toBe(actionPresentationTranslations.en.title(titleInput));
+        expect(french.title(titleInput)).not.toBe(en.actionPresentation.title(titleInput));
         expect(french.summary(roleInput)).toContain(roleInput.role.name);
         expect(french.summary(roleInput)).not.toBe(roleInput.source);
-        expect(french.summary(roleInput)).not.toBe(actionPresentationTranslations.en.summary(roleInput));
+        expect(french.summary(roleInput)).not.toBe(en.actionPresentation.summary(roleInput));
     });
 
     // A locale that exists only in `<locale>.ts` renders English for every domain that was moved
