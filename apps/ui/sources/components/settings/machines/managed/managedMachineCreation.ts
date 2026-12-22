@@ -54,6 +54,19 @@ export type ManagedMachineCreationProgress =
         continueWithoutSetupAvailable?: boolean }>;
 
 /** A throw keeps its owner's typed code; only a codeless one settles as the generic code, its first cause in the private diagnostic. */
+export type ManagedMachineCreationRetryAction = 'setup' | 'installation' | 'creation';
+
+/** Selects the single recovery continuation for a failed creation progress snapshot. */
+export function selectManagedMachineCreationRetryAction(
+    progress: ManagedMachineCreationProgress | undefined,
+): ManagedMachineCreationRetryAction {
+    if (progress?.kind === 'failed') {
+        if (progress.retrySetupAvailable === true) return 'setup';
+        if (progress.retryInstallationAvailable === true) return 'installation';
+    }
+    return 'creation';
+}
+
 export function managedCreationThrownFailure(error: unknown): Extract<ManagedMachineCreationProgress, { kind: 'failed' }> {
     const code = readActionErrorCodeV1(error) ?? 'managed_creation_failed';
     const failureCause = projectActionFailureCauseV1(error);

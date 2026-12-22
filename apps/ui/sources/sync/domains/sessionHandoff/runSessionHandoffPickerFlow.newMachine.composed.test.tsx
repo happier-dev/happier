@@ -50,7 +50,7 @@ const frontDoor =
   await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { createManagedMachineSelectionDraft } =
   await import('@/sync/domains/state/newSessionManagedMachineDraft');
-await import('@/components/settings/machines/managed/managedMachineCreation');
+const managedCreation = await import('@/components/settings/machines/managed/managedMachineCreation');
 const { SessionHandoffPickerModal } =
   await import('@/components/sessions/handoff/SessionHandoffPickerModal');
 const { SessionHandoffProgressModal: ProgressModal } =
@@ -298,5 +298,124 @@ describe('handoff to a new machine that could not be created', () => {
       return;
     }
     await screen.unmount();
+  });
+
+  it('selects setup recovery over installation and creation from the managed creation producer', async () => {
+    const controller = {
+      machineId: 'controller',
+      installationId: 'installation',
+    };
+    const launch = {
+      provider: { pluginId: 'custom.compute', localId: 'native' },
+      schemaVersion: 1,
+      name: 'Boat · Node 22',
+      choices: {},
+    };
+    const draft = createManagedMachineSelectionDraft({
+      enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+      selection: {
+        kind: 'one-off',
+        homeId: 'home',
+        launch,
+        controller,
+        retention: { kind: 'until-delete' },
+        wakeOnAcceptedMessage: false,
+      },
+      receipt: {
+        launch,
+        controller,
+        optionStatus: 'current',
+        prerequisites: [],
+        billing: { location: 'local', stoppedBilling: 'not-billed' },
+        retentionCapabilities: {
+          supportedIntents: ['start', 'stop', 'delete'],
+        },
+        retention: { kind: 'until-delete' },
+        wakeOnAcceptedMessage: false,
+      },
+    });
+    const machine: ManagedMachineFullV1 = {
+      id: 'managed-setup',
+      homeId: 'home',
+      custodianAccountId: 'account',
+      controller,
+      launch,
+      allocation: 'bound',
+      resource: { contributionRef: launch.provider, schemaVersion: 1, value: { nativeId: 'guest' } },
+      creationState: 'active',
+      desired: 'start',
+      desiredWhen: 'now',
+      intentRevision: 1,
+      retention: { kind: 'until-delete' },
+      wakeOnAcceptedMessage: false,
+      enrolledMachineId: 'enrolled',
+      preset: { id: 'preset-1', revision: 1, contentEncryptionMode: 'plain' },
+      machineSetup: {
+        setup: { scripts: [{ body: 'echo setup' }] },
+        state: 'failed',
+        errorCode: 'setup_failed',
+      },
+    };
+    const operation: ActionOperationSnapshotV1 = {
+      version: 1,
+      operationId: 'creation-ok',
+      revision: 2,
+      actionId: 'machines.managed.acquire',
+      state: 'succeeded',
+      scope: { accountId: 'account', machineId: controller.machineId },
+      title: 'Create guest',
+      createdAt: 1,
+      startedAt: 1,
+      settledAt: 2,
+      cancellation: 'supported',
+      domainRef: { kind: 'managedMachine', id: machine.id, controller },
+    };
+    const settings = ActionsSettingsV1Schema.parse({
+      v: 1,
+      approvalWaivedSurfaces: {
+        'machines.managed.acquire': ['ui'],
+        'machines.managed.get': ['ui'],
+        'machines.managed.bootstrap.retry': ['ui'],
+        'action.operations.get': ['ui'],
+      },
+    });
+    const retryInstallation = vi.fn();
+    const executor = createUiActionExecutorBoundary(
+      createActionExecutorBoundaryFixture({
+        readActionsSettings: () => settings,
+        managedMachineAction: async (request) => {
+          if (request.actionId === 'machines.managed.get') return machine;
+          if (request.actionId === 'machines.managed.bootstrap.retry') {
+            retryInstallation(request.input);
+            return { managedId: machine.id, operation: { operationId: 'unexpected' } };
+          }
+          return { managedId: machine.id, operation: { operationId: operation.operationId } };
+        },
+        actionOperationAction: async () => ({ kind: 'found', operation }),
+      }),
+      'account',
+      settings,
+    );
+    vi.spyOn(frontDoor, 'createFrontDoorActionExecute').mockReturnValue(
+      frontDoor.createFrontDoorActionExecute(executor),
+    );
+    const observed: Array<Parameters<typeof managedCreation.selectManagedMachineCreationRetryAction>[0]> = [];
+    const acquired = await managedCreation.runManagedMachineCreation({
+      draft,
+      acquisition: { requestId: 'req-setup', selection: draft.selection },
+      scope: { serverId: 'server', accountId: 'account' },
+      signal: new AbortController().signal,
+      isCurrent: () => true,
+      onAcquisitionChange: () => {},
+      onProgress: (progress) => { observed.push(progress); },
+      onApprovalPending: () => { throw new Error('Unexpected approval'); },
+    });
+    expect(acquired).toMatchObject({ kind: 'failed', code: 'setup_failed' });
+    const terminal = observed.at(-1);
+    expect(terminal).toMatchObject({ kind: 'failed', retrySetupAvailable: true });
+    expect(managedCreation.selectManagedMachineCreationRetryAction(terminal)).toBe('setup');
+    expect(managedCreation.selectManagedMachineCreationRetryAction({ kind: 'failed', code: 'x', retryInstallationAvailable: true })).toBe('installation');
+    expect(managedCreation.selectManagedMachineCreationRetryAction({ kind: 'failed', code: 'x' })).toBe('creation');
+    expect(retryInstallation).not.toHaveBeenCalled();
   });
 });

@@ -3,6 +3,7 @@ import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/
 
 import type { ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import { selectManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
 import {
   isManagedCreationInterrupted,
   managedCreationStages,
@@ -130,11 +131,11 @@ export function presentNewSessionManagedRun(
   );
   if (!run) return null;
   if (run.failure) {
+    const retryAction = selectManagedMachineCreationRetryAction(progress);
     const onRetry =
-      progress.kind === 'failed' && progress.retrySetupAvailable === true
+      retryAction === 'setup'
         ? draft.retrySetup
-        : progress.kind === 'failed' &&
-            progress.retryInstallationAvailable === true
+        : retryAction === 'installation'
           ? draft.retryInstallation
           : draft.retryCreation;
     // Only the producer's mark that an optional setup stage failed on a joined machine offers going on without it;
