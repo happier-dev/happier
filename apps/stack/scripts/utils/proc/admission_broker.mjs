@@ -517,12 +517,13 @@ export function createAdmissionBroker({ root,
     const projects = isFullCoherence(item) ? normalizeIdentityProjects(item.projects) : [];
     return JSON.stringify(['memory.peak', resourceClass, scope, projects]);
   }
-  // The generic focused class carries both small package checks and whole
-  // server + daemon E2Es. Prefer the same component and command once measured.
+  // Focused classes carry both unit tests and heavier wrappers. Use the
+  // command's own successful peaks once measured, retaining a cold fallback.
   function focusedPeakKey(item) {
-    if ((item.resourceClass ?? item.className) !== 'focused-validation') return;
+    const resourceClass = item.resourceClass ?? item.className;
+    if (!FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) return;
     const key = item.identityKey ?? identityKey(item);
-    return key && JSON.stringify(['memory.peak', 'focused-validation', key, []]);
+    return key && JSON.stringify(['memory.peak', resourceClass, key, []]);
   }
   function recordedScopePeakKiB(item) {
     const history = recordedIdentityPeaks();

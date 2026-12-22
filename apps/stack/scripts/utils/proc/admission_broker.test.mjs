@@ -2226,28 +2226,33 @@ test('live emergency credits only resident pages after payload start', linux, as
   await first.release();
 });
 
-test('focused package checks use their own kernel peak after a slow E2E without shrinking cold offers', linux, async t => {
+for (const [resourceClass, component, other] of [
+  ['focused-validation', 'packages/protocol', 'packages/tests'],
+  ['focused-validation-ui', 'apps/ui', 'apps/ui'],
+  ['focused-validation-cli', 'apps/cli', 'apps/cli'],
+]) test(`${resourceClass} keeps a slow command's kernel peak off measured unit runs without shrinking cold offers`, linux, async t => {
   let peakKiB = 4583516;
   const { root, broker, memoryReaders } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 14_000_000, totalMemoryKiB: 22_547_208 }),
     readSlotMemoryPeakBytes: () => peakKiB * 1024,
   });
-  const identity = { className: 'validation', resourceClass: 'focused-validation', entry: 'vitest', projects: ['.'] };
-  async function complete(component) {
-    const slot = await (await acquire(root, 1048576, t, { ...identity, component })).admit();
+  const identity = { className: 'validation', resourceClass, component, entry: 'vitest', projects: ['.'] };
+  const heavy = { ...identity, component: other, entry: other === component ? 'node scripts/runVitestShards.mjs' : 'vitest' };
+  async function complete(request) {
+    const slot = await (await acquire(root, 1048576, t, request)).admit();
     await slot.report({ kind: 'slot-completed', status: 0 });
     await slot.release();
     while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
   }
-  await complete('packages/tests');
+  await complete(heavy);
   peakKiB = 1069844;
-  await complete('packages/protocol');
+  await complete(identity);
   await broker.close();
   const successor = createAdmissionBroker({ root, ...memoryReaders, readCpuCapacity: () => 128, readCpuPressure: () => 0 });
   await successor.start();
   t.after(() => successor.close());
-  for (const [component, expected] of [['packages/protocol', 1069844], ['packages/tests', 4583516], ['apps/server', 4583516]]) {
-    const request = { ...identity, component, floorKiB: 1048576 };
+  for (const [command, expected] of [[identity, 1069844], [heavy, 4583516], [{ ...identity, entry: 'node unknown.mjs' }, 4583516]]) {
+    const request = { ...command, floorKiB: 1048576 };
     const sample = await requestAdmissionSample(root, { kind: 'sample', identity: request });
     assert.equal(sample.identityFloorKiB, expected, component);
     const slot = await (await acquire(root, request.floorKiB, t, { ...request, noWait: true })).admit();
