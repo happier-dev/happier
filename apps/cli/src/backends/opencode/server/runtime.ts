@@ -1958,6 +1958,7 @@ export function createOpenCodeServerRuntime(params: {
     if (!idleSignalSeen) return;
     if (completedProviderEventSequence < nextProviderEventSequence) return;
     if (resolveOnIdleInFlight) return;
+    const ownedTurn = turnDeferred;
     resolveOnIdleInFlight = true;
     try {
       await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
@@ -1996,7 +1997,7 @@ export function createOpenCodeServerRuntime(params: {
         || turnStreamedAssistantMessageIds.size === 0
       ) {
         await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
-        if (!turnDeferred || !turnPromptActive) return;
+        if (turnDeferred !== ownedTurn || !turnPromptActive) return;
       }
 
       // Ensure Task sidechain imports are committed before the turn completes, otherwise
@@ -2024,6 +2025,7 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
+      if (turnDeferred !== ownedTurn || !turnPromptActive) return;
       if (!turnTerminalAssistantEvidenceSeen || turnRequiresPostToolAssistantCompletion) {
         scheduleIdleWithoutTerminalAssistantFallback();
         return;
