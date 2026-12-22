@@ -4,7 +4,7 @@ import '@/boot/configureZodLocale';
 import './vitestDomTextEncoding';
 import './vitestDomBlob';
 import * as React from 'react';
-import { afterAll, afterEach, beforeEach, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, TestRunner, vi } from 'vitest';
 
 import { installVitestRnShim, loadVitestModuleForNodeRequire } from './vitestRnShim';
 import { getVitestNodeBuiltin } from './vitestNodeBuiltins';
@@ -14,6 +14,7 @@ import { createReanimatedModuleMock } from './testkit/mocks/reanimated';
 import { createReactNavigationNativeMock } from './testkit/mocks/reactNavigation';
 import { installShippedNativeFrameScheduler } from './testkit/legend/shippedNativeLegendRuntime';
 import { resolveRunnerTestTimeoutMs } from './testkit/runnerTestTimeout';
+import { createRunnerWaitFor } from './testkit/runnerWaitFor';
 import {
     hasBundledPluginUiArtifactsConsumer,
     loadBundledPluginUiArtifacts,
@@ -23,12 +24,8 @@ import {
 // boundary in every Node suite, before their modules or effects can schedule work.
 installShippedNativeFrameScheduler();
 
-// A bare `vi.waitFor` carries the library's own 1 s deadline: a second, shorter cutoff than the case's `testTimeout`.
-// Lazy chunks and Home reads routinely need longer on a loaded runner, so a wait that names no timeout inherits the
-// runner's case budget. An explicit per-call timeout still wins.
-const waitForWithLibraryDefault = vi.waitFor.bind(vi);
-vi.waitFor = ((callback, options) => waitForWithLibraryDefault(callback,
-    typeof options === 'number' ? options : { timeout: resolveRunnerTestTimeoutMs(), ...options })) as typeof vi.waitFor;
+vi.waitFor = createRunnerWaitFor(vi.waitFor.bind(vi), resolveRunnerTestTimeoutMs,
+    () => TestRunner.getCurrentTest()?.context.signal);
 
 // UI tests should not inherit embedded build-policy gating (set in CI).
 // Clear it by default so feature tests can opt-in explicitly per case.
