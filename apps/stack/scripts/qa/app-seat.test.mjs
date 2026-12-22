@@ -17,6 +17,7 @@ test('App seat placement prefers a roomy worker and preserves explicit targeting
   mkdirSync(bin);
   for (const [command, body] of Object.entries({
     ssh: `for arg; do case "$arg" in nl1|nl3|nl4|nl2) host=$arg;; esac; command=$arg; done
+if [ -n "$TEST_EXCLUDED_PROBE" ] && [ "$host" = nl2 ]; then touch "$TEST_EXCLUDED_PROBE"; fi
 if [ "\${TEST_FALLBACK:-}" = yes ] && [ "$host" != nl4 ]; then exit 1; fi
 export TEST_HOST=$host
 checking_disk=false
@@ -58,10 +59,12 @@ fi
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000000 0 %s 0%% /\n' "$free"`,
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
   const config = join(root, 'dev-targets.json');
-  writeFileSync(config, JSON.stringify({ version: 3, targets: ['nl1', 'nl3', 'nl4', 'nl2'].map(name => ({
+  const targets = ['nl1', 'nl3', 'nl4', 'nl2'].map(name => ({
     name, platform: 'posix', ssh: name, repoDir: new URL('../../../../', import.meta.url).pathname,
     cliHomeDir: join(root, name), hostDiskFloorBytes: 20_000_000_000,
-  })) }));
+  }));
+  const configure = commandExecution => writeFileSync(config, JSON.stringify({ version: 3, targets, commandExecution }));
+  configure();
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config };
   const flow = (...args) => spawnSync('bash', [launcher, 'placement', ...args], { cwd: root, env, encoding: 'utf8' });
   assert.equal(flow().stdout.trim(), 'nl3');
@@ -98,6 +101,29 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000
   assert.equal(flow('--target=nl4').stdout.trim(), 'nl4');
   env.TEST_FALLBACK = 'yes';
   assert.equal(flow().stdout.trim(), 'nl4');
+
+  delete env.TEST_FALLBACK;
+  env.TEST_OTHER = 'yes';
+  env.TEST_EXCLUDED_PROBE = join(root, 'excluded-probe');
+  configure({ mode: 'auto', targets: ['nl1', 'nl3', 'nl4'] });
+  assert.equal(flow().stdout.trim(), 'nl3', 'a roomy worker outside the routing pool is ineligible');
+  const excluded = flow('--target=nl2');
+  assert.equal(excluded.status, 1, excluded.stderr);
+  assert.match(excluded.stderr, /nl2 is excluded by commandExecution routing/);
+  assert.match(excluded.stderr, /code: 'HSTACK_SEAT_ROUTING_EXCLUDED'/);
+  assert.equal(existsSync(env.TEST_EXCLUDED_PROBE), false, 'excluded workers never reach the SSH probe');
+  const configured = (...args) => spawnSync(process.execPath, [
+    new URL('./app-seat-placement.mjs', import.meta.url).pathname, ...args,
+  ], { cwd: root, env, encoding: 'utf8' });
+  assert.deepEqual(configured('configured').stdout.trim().split('\n').map(line => line.split('\t')[0]), ['nl1', 'nl3', 'nl4']);
+  const registered = configured('registered', 'nl2');
+  assert.equal(registered.status, 0, registered.stderr);
+  assert.equal(registered.stdout.split('\t')[0], 'nl2', 'existing seats remain addressable off the routing pool');
+
+  configure({ mode: 'prefer-target', target: 'nl1' });
+  assert.equal(flow().stdout.trim(), 'nl1');
+  configure({ mode: 'local' });
+  assert.equal(configured('configured').stdout, '');
 });
 
 test('seat placement leaves 10 GB of live host memory after the measured peak for each mode', t => {
@@ -700,6 +726,8 @@ test('one command starts a paired bed at the revision acquired by the worker and
   const named = flow('start', '--only=app', '--home=https://nl1.test:9480', '--home-stack=home-x', 'named');
   assert.equal(named.status, 0, named.stderr || named.stdout);
   assert.deepEqual(named.stdout.split('\n').filter(line => line.includes(nextRevision)), [`SOURCE ${nextRevision} overlay=none`]);
+  const savedConfig = JSON.parse(readFileSync(config, 'utf8'));
+  writeFileSync(config, JSON.stringify({ ...savedConfig, commandExecution: { mode: 'local' } }));
   const list = flow('list');
   assert.equal(list.status, 0, list.stderr);
   assert.match(list.stdout, /nl1\s+demo\s+both\s+active\s+7s\s+https:\/\/nl1\.test:9480\s+https:\/\/nl1\.test:9481/);

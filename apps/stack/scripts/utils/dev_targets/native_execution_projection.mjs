@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
+import { commandExecutionUsesTarget, DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy } from './config.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolveDevTargetServicePlans } from './service_placement.mjs';
 import { resolveMutagenSessionName, resolveSourceReplicaDir } from './mutagen_project.mjs';
@@ -79,11 +79,6 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
     ? resolveCommandRepositoryConfig(config, { repoRoot, executorRepoRoot })
     : parseDevTargetsConfig(config);
   const policy = resolveDevTargetExecutionPolicy(normalized).commands;
-  const selectedNames = policy.mode === 'auto'
-    ? new Set(policy.targets)
-    : policy.mode === 'prefer-target'
-      ? new Set([policy.target])
-      : new Set();
   const targets = normalized.targets.filter((target) => target.platform === 'posix');
   const syncRuntime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir: repoRoot || undefined, env });
   const lines = [
@@ -113,7 +108,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
       assignment(`${prefix}_executor_repo_dir`, target.executorRepoDir ?? target.repoDir),
       assignment(`${prefix}_cli_home`, target.cliHomeDir),
       assignment(`${prefix}_remote_path`, target.remotePath?.join(':') ?? ''),
-      assignment(`${prefix}_automatic`, selectedNames.has(target.name) ? '1' : '0'),
+      assignment(`${prefix}_automatic`, commandExecutionUsesTarget(policy, target.name) ? '1' : '0'),
       assignment(`${prefix}_auto_resource_classes`, target.autoResourceClasses?.join(' ') ?? '*'),
       assignment(`${prefix}_host_disk_floor_bytes`, target.hostDiskFloorBytes),
     );

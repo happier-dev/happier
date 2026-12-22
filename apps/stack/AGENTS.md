@@ -89,8 +89,11 @@ bash apps/stack/scripts/qa/app-seat.sh list --owner=<lane>
 bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 ```
 
-Placement probes registered native Linux workers for user systemd, cgroup v2,
-and Tailscale Serve access. The room required for a new seat is based on the
+Placement probes native Linux workers in the `commandExecution` routing pool
+for user systemd, cgroup v2, and Tailscale Serve access. A placement or launch
+pinned to a worker outside that pool reports `HSTACK_SEAT_ROUTING_EXCLUDED`.
+List, stop, and port reclaim can still reach registered workers after routing
+excludes them. The room required for a new seat is based on the
 highest measured cgroup memory peak for its mode across the workers. Home
 with `--with-ui` uses the paired Home and App
 measurement. Use `placement --only=home` or `placement --only=app` to check a

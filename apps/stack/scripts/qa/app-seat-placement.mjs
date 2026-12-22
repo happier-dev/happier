@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
-import { loadDevTargetExecutionConfig } from '../utils/dev_targets/config.mjs';
+import { commandExecutionUsesTarget, loadDevTargetExecutionConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
 import { hostMemoryEmergencyKiB } from '../utils/proc/admission_memory.mjs';
 import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
@@ -25,10 +25,21 @@ if (operation !== 'configured' && !Object.hasOwn(observedSeatPeakBytes, mode)) {
 const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
 const { stackName } = resolveRepoStackIdentity({ repoRoot: dirname(commonDir) });
 const { config, path } = await loadDevTargetExecutionConfig({ stackName });
-const targets = config.targets.filter(target => (!targetName || target.name === targetName)
+const registeredTargets = config.targets.filter(target => (!targetName || target.name === targetName)
   && target.platform === 'posix' && !target.managedRuntime && !target.limaInstance);
 
-if (targetName && !targets.length) throw new Error(`App seat target ${targetName} is not a configured native POSIX worker`);
+if (targetName && !registeredTargets.length) throw new Error(`App seat target ${targetName} is not a configured native POSIX worker`);
+
+let targets = registeredTargets;
+if (operation !== 'registered') {
+  const { commands } = resolveDevTargetExecutionPolicy(config);
+  targets = registeredTargets.filter(target => commandExecutionUsesTarget(commands, target.name));
+  if (targetName && !targets.length) {
+    throw Object.assign(new Error(`App seat target ${targetName} is excluded by commandExecution routing`), {
+      code: 'HSTACK_SEAT_ROUTING_EXCLUDED',
+    });
+  }
+}
 
 const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 function transport(target) {
@@ -87,7 +98,7 @@ async function probe(target, requiredKiB) {
   }
 }
 
-if (operation === 'configured') {
+if (operation === 'configured' || operation === 'registered') {
   for (const target of targets) console.log([...fields(target), target.executorRepoDir ?? target.repoDir].join('\t'));
 } else {
   const requiredKiB = Math.ceil(observedSeatPeakBytes[mode] / 1024);

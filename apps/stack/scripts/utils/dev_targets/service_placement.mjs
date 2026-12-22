@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy, writeDevTargetsConfigFile } from './config.mjs';
+import { commandExecutionUsesTarget, loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { getRepoDir, getRootDir } from '../paths/paths.mjs';
@@ -300,11 +300,6 @@ async function selectControlledTarget({ loaded, config, qa, retained, authorityL
 
 function requestedPlacement(placement, requested) {
   return requested ? placement : { mode: 'disabled' };
-}
-
-function commandExecutionUsesTarget(commands, targetName) {
-  if (commands.mode === 'prefer-target') return commands.target === targetName;
-  return commands.mode === 'auto' && commands.targets.includes(targetName);
 }
 
 export function resolveDevTargetServicePlans({ targets, policy, requested }) {

@@ -539,6 +539,11 @@ export function resolveDevTargetExecutionPolicy(
   };
 }
 
+export function commandExecutionUsesTarget(commands, targetName) {
+  if (commands.mode === 'prefer-target') return commands.target === targetName;
+  return commands.mode === 'auto' && commands.targets.includes(targetName);
+}
+
 export function resolveDevTargetsConfigPath({ stackName, env = process.env,
   useExecutionOverride = true, explicitStack = false } = {}) {
   const path = useExecutionOverride ? env.HAPPIER_EXEC_CONFIG_PATH : undefined;

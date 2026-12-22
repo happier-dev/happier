@@ -119,7 +119,7 @@ if [[ $mode == placement ]]; then
 fi
 if [[ $mode == reclaim-ports ]]; then
   [[ -n "$target_override" && -z "$owner" && $# -gt 0 ]] || fail 'Pass one target and the exact ingress ports to reclaim'
-  target=$(node "$placement" configured "$target_override")
+  target=$(node "$placement" registered "$target_override")
   IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir <<< "$target"
   remote reclaim-ports "$target_home" "${orphan_stacks[@]}" -- "$@"
   exit
@@ -132,7 +132,7 @@ if [[ $mode == list || $mode == stop ]]; then
     [[ $# == 0 ]] || fail 'list takes no positional arguments'
     printf 'TARGET\tLABEL\tKIND\tSTATE\tIDLE (JOURNAL)\tHOME\tAPP\n'
   fi
-  targets=$(node "$placement" configured "$target_override")
+  targets=$(node "$placement" registered "$target_override")
   [[ -n "$targets" ]] || fail 'No configured seat workers'
   if [[ $mode == stop && -z "$target_override" ]]; then
     found=
