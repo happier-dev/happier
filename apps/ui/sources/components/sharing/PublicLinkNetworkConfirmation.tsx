@@ -1,10 +1,14 @@
 import * as React from 'react';
 import type { UiSurfaceNetworkPolicyV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Switch } from '@/components/ui/forms/Switch';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Text } from '@/components/ui/text/Text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { CustomModalInjectedProps } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { t } from '@/text';
 
 type PublicLinkNetworkConsequence = Readonly<{
@@ -35,10 +39,12 @@ export function describePublicLinkNetworkConsequence(value: PublicLinkNetworkCon
 /** The off choice's words, shared by the link card's options and an original Action approval. */
 export function describePublicLinkNetworkChoice(label?: string): Readonly<{ title: string; description: string }> {
     return { title: t('session.collaboration.pane.linkNetworkOff'),
-        description: [label, t('session.collaboration.pane.linkNetworkConsequence')].filter(Boolean).join(' · ') };
+        // A label that is already a sentence is followed by the next one; a fact ("2 of 3 visuals") takes the dot.
+        description: [label, t('session.collaboration.pane.linkNetworkConsequence')].filter(Boolean)
+            .join(label && /[.。]$/u.test(label) ? ' ' : ' · ') };
 }
 
-/** The off switch itself; the card and the approval row each place it in their own anatomy. */
+/** The off switch itself; the link card and the confirmation each place it in their own anatomy. */
 export function PublicLinkNetworkSwitch(props: Readonly<{
     networkOff: boolean; onNetworkOffChange: (off: boolean) => void; disabled?: boolean;
 }>) {
@@ -46,36 +52,54 @@ export function PublicLinkNetworkSwitch(props: Readonly<{
         value={props.networkOff} onValueChange={props.onNetworkOffChange} disabled={props.disabled} />;
 }
 
-/** The same consequence and off choice in Share and in an original Action approval. */
-export function PublicLinkNetworkChoice(props: Readonly<{
-    label?: string; networkOff: boolean; onNetworkOffChange: (off: boolean) => void; disabled?: boolean;
-}>) {
-    const copy = describePublicLinkNetworkChoice(props.label);
-    return <Item title={copy.title} subtitle={copy.description} accessoryLayout="adaptive"
-        rightElement={<PublicLinkNetworkSwitch networkOff={props.networkOff} onNetworkOffChange={props.onNetworkOffChange}
-            disabled={props.disabled} />} />;
-}
-
+/**
+ * The question before a link is issued or updated with visuals that can reach the network: the effect in full, the off
+ * switch, then Cancel and Continue in the card's own footer.
+ */
 export function PublicLinkNetworkConfirmation(props: Readonly<{
     label: string; available: boolean; initiallyOff: boolean;
     defaultOff?: boolean;
     /** Something else the link will show to anyone who has it. */
     disclosure?: string | null;
     onConfirm: (networkOff: boolean) => void; onClose: () => void;
-}>) {
+}> & Partial<Pick<CustomModalInjectedProps, 'setChrome'>>) {
     const [networkOff, setNetworkOff] = React.useState(props.defaultOff ?? props.initiallyOff);
-    return <ItemGroup title={t('session.sharing.publicLink')} description={props.disclosure ?? undefined}>
-        <PublicLinkNetworkChoice label={props.label} networkOff={networkOff} onNetworkOffChange={setNetworkOff}
-            disabled={props.initiallyOff} />
-        <SectionButtonRow>
-            {/* One primary per view: issuing the link. Cancel stays quiet. */}
-            <RoundButton display="secondary" title={t('common.cancel')} onPress={props.onClose} />
-            <RoundButton testID="public-link-network-confirm" title={t('common.continue')}
-                disabled={!props.available && !networkOff} onPress={() => {
-                    if (!props.available && !networkOff) return;
-                    props.onConfirm(networkOff);
-                    props.onClose();
-                }} />
-        </SectionButtonRow>
-    </ItemGroup>;
+    const copy = describePublicLinkNetworkChoice(props.label);
+    const blocked = !props.available && !networkOff;
+    const cancel = useEventCallback(() => props.onClose());
+    const confirm = useEventCallback(() => {
+        if (blocked) return;
+        props.onConfirm(networkOff);
+        props.onClose();
+    });
+    const footer = React.useMemo(() => (
+        <ModalCardFooterActions cancel={{ onPress: cancel }}>
+            <RoundButton testID="public-link-network-confirm" title={t('common.continue')} disabled={blocked} onPress={confirm} />
+        </ModalCardFooterActions>
+    ), [blocked, cancel, confirm]);
+    const chrome = React.useMemo(() => ({
+        kind: 'card' as const, title: t('session.sharing.publicLink'), phonePresentation: 'sheet' as const, footer,
+    }), [footer]);
+    useModalCardChrome(props.setChrome, chrome);
+    return <View style={styles.body}>
+        {props.disclosure ? <Text variant="body" style={styles.text}>{props.disclosure}</Text> : null}
+        <View style={styles.choice}>
+            <View style={styles.words}>
+                <Text variant="body" emphasis="medium" style={styles.text}>{copy.title}</Text>
+                <Text variant="meta" style={styles.consequence}>{copy.description}</Text>
+            </View>
+            <PublicLinkNetworkSwitch networkOff={networkOff} onNetworkOffChange={setNetworkOff} disabled={props.initiallyOff} />
+        </View>
+        {/* Without card chrome (an embedding host), the footer ends the body. */}
+        {props.setChrome ? null : footer}
+    </View>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    // Card chrome pads only its header and footer; the body aligns with the title's edge.
+    body: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16, gap: theme.space.s12 },
+    choice: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
+    words: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+    text: { color: theme.colors.text.primary },
+    consequence: { color: theme.colors.text.secondary },
+}));

@@ -130,7 +130,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
         Modal.show({ component: PublicLinkNetworkConfirmation,
             props: { label: photoNetworkLabel, available: true, initiallyOff: false, defaultOff: true,
                 onConfirm: (off: boolean) => { void updatePreview(off ? 'embedded' : 'linked_unsplash'); } },
-            chrome: { kind: 'card', header: 'none', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
+            chrome: { kind: 'card', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
         });
     };
     const readAudit = async () => {

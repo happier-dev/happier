@@ -80,7 +80,7 @@ export async function preparePublicLinkApproval(input: Readonly<{
         const cancel = () => { settle(null); if (modalId) Modal.hide(modalId); };
         modalId = Modal.show({ component: PublicLinkNetworkConfirmation,
             props: { label, available, initiallyOff, disclosure, onConfirm: (off: boolean) => settle(off) },
-            chrome: { kind: 'card', header: 'none', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
+            chrome: { kind: 'card', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
             onHostUnmount: () => settle(null), onRequestClose: () => settle(null),
         });
         input.signal.addEventListener('abort', cancel, { once: true });
