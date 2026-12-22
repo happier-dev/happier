@@ -274,6 +274,32 @@ describe('PluginListingScreen', () => {
         expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector'
             && node.props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
     });
+    describe('with no Machine in the Home', () => {
+        const noMachine = async () => {
+            const { t } = await import('@/text');
+            const prompt = t('settingsPlugins.targetSelection.noMachine');
+            state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false, installTargetPrompt: prompt,
+                readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
+            return prompt;
+        };
+        const consentOf = (screen: Awaited<ReturnType<typeof renderListing>>) => {
+            const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
+            return (Array.isArray(consent) ? consent : [consent]).join('');
+        };
+        it('leaves the Machine line to the page notice, so the consent says only where the code comes from', async () => {
+            const prompt = await noMachine();
+            const screen = await renderListing();
+            expect(consentOf(screen).length).toBeGreaterThan(0);
+            expect(consentOf(screen)).not.toContain(prompt);
+        });
+        it('keeps the Machine line on the consent in a pane, which has no notice', async () => {
+            const prompt = await noMachine();
+            const { PluginListingView } = await import('./PluginListingScreen');
+            const screen = await renderSettingsView(<PluginListingView sourceId="marketplace:curated" pluginId="acme.tools"
+                presentation="pane" state={state.value as never} />);
+            expect(consentOf(screen)).toContain(prompt);
+        });
+    });
     it('says the catalog does not list the contents when the listing declares none', async () => {
         const { t } = await import('@/text');
         state.value = screenState({ discoverEntries: [{ ...listing, contributions: [] }] });
