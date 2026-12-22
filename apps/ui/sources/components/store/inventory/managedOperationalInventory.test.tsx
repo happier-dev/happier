@@ -139,6 +139,35 @@ it('lists configured Backups through the shared App page in Installed and Machin
     expect(reads()).toHaveLength(4);
     expect(account.home.requests.filter(request => request.path.includes('/backups')
         || request.path.startsWith('/v1/deployments/environments/'))).toEqual([]);
+
+    const { collectManagedInventoryAttention } = await import('./inventoryAttention');
+    const { createServiceHealthNoticeArtifactFixture } = await import('@/dev/testkit/fixtures/usageNoticeFixtures');
+    const { patchInboxArtifactOrder, readInboxArtifactEntry, projectInboxArtifactItems } = await import('@/sync/domains/artifacts/inboxArtifacts');
+    const { environment } = details[0]!;
+    const makeCondition = (id: string, environmentId: string, check: 'verify' | 'prune', recovered = false) =>
+        createServiceHealthNoticeArtifactFixture(environment.serverId, { id, ownerAccountId: scope.accountId, sourceServerId: environment.serverId,
+            header: { source: { kind: 'host', topic: 'service_health', subject: { kind: 'backup', environmentId, check } },
+                page: { kind: 'host', page: 'environment', environment: { serverId: environment.serverId,
+                    projectSourceId: environment.projectSourceId, environmentId } }, type: 'update',
+                healthPhase: recovered ? 'recovered' : 'open', resolved: false } });
+    const attention = (artifacts: readonly ReturnType<typeof makeCondition>[]) => {
+        const admitted = projectInboxArtifactItems(patchInboxArtifactOrder([], artifacts.flatMap(artifact => {
+            const next = readInboxArtifactEntry(artifact);
+            return next ? [{ next }] : [];
+        })), scope.accountId);
+        return collectManagedInventoryAttention({ query, rows: hook.getCurrent().rows,
+            notices: admitted.openAccountNotices, machines: [], capabilities: [] });
+    };
+    const verify = makeCondition('open-verify', environment.id, 'verify');
+    const prune = makeCondition('open-prune', environment.id, 'prune');
+    const other = makeCondition('other-verify', 'unconfigured', 'verify');
+    expect(attention([verify, prune, other]).map(entry => entry.key).sort()).toEqual([
+        `notice:${environment.serverId}:open-prune`, `notice:${environment.serverId}:open-verify`,
+    ]);
+    const recovered = makeCondition(verify.id, environment.id, 'verify', true);
+    expect(attention([recovered, prune, other])).toMatchObject([{ kind: 'notice',
+        row: { key: row.key }, href: expect.stringContaining(prune.id) }]);
+    expect(account.home.requests.filter(request => request.path.includes('/backups'))).toEqual([]);
     await hook.unmount();
 });
 
