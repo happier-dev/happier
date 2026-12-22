@@ -422,6 +422,7 @@ function presentationHost(
     renderCodeBlock: () => null,
     renderPopover: () => null,
     renderIcon: () => null,
+    renderListSelectionMark: ({ selected }) => <Text testID={`selection-mark:${selected ? 'on' : 'off'}`}>{selected ? 'x' : 'o'}</Text>,
   };
 }
 
@@ -1818,6 +1819,25 @@ describe('Collection table', () => {
       expect(store.getSnapshot().count).toBe(0);
       expect(store.getSnapshot().isSelectionMode).toBe(false);
       expect(view.query('row:b')!.closest('[data-happier-selection-mode="true"]')).toBeNull();
+      view.unmount();
+    },
+  );
+
+  it.each(['table', 'list'] as const)(
+    'marks the rows of a %s in selection mode, so a chosen row reads apart from the open one',
+    async (presentation) => {
+      const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+      const view = mount({ presentation, openKey: 'b', selection: { multiple: { store } } });
+      view.measure(1440);
+      // Before selection mode the open row is the only state shown, and no row draws a mark.
+      expect(view.queryAll('selection-mark:on').length + view.queryAll('selection-mark:off').length).toBe(0);
+      act(() => { store.enter('a'); });
+      // Every row leads with the list's selection mark (Visual Check p311): checked for the chosen row only.
+      expect(view.queryAll('selection-mark:on')).toHaveLength(1);
+      expect(view.queryAll('selection-mark:off')).toHaveLength(2);
+      expect(view.query('row:a')!.closest('[data-happier-selection-mode="true"]')).not.toBeNull();
+      act(() => { store.exit(); });
+      expect(view.queryAll('selection-mark:on').length + view.queryAll('selection-mark:off').length).toBe(0);
       view.unmount();
     },
   );

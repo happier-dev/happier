@@ -123,6 +123,7 @@ import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
 import { DetailsPane, DetailsPaneBody, PushedDetailHeader, PushedDetailLeadContextInternal, useDetailsPanePlacement, usePushedDetailPageInternal, type PushedDetailHeaderPlacementInternal } from './DetailsPane.js';
 import { CollectionRowNeedsYouHighlightInViewport } from './CollectionRowNeedsYouHighlight.js';
+import { HappierCheckboxMark } from './Checkbox.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import type { NavigationListDestination } from './NavigationList.js';
 import { CollectionDetailHeadingFocusContext, useCollectionDetailHeadingFocusInternal } from './Focus.js';
@@ -2722,6 +2723,20 @@ function CollectionChoiceMark(): ReactElement {
   return <HappierRadioMark selected={selection?.selected === true} disabled={selection?.activatable === false} theme={theme} />;
 }
 
+/** The anatomy's glyph column holds the selection mark alone: no badge, and no control in the glyph's place. */
+function withSelectionModeMarks<Item>(anatomy: HostCollectionAnatomy<Item>): HostCollectionAnatomy<Item> {
+  const { glyphBadge: _glyphBadge, leadingControl: _leadingControl, ...rest } = anatomy;
+  return { ...rest, glyph: () => <CollectionSelectionMark />, loadingGlyph: true };
+}
+
+function CollectionSelectionMark(): ReactElement {
+  const selection = useContext(ListItemSelectionContext);
+  const renderMark = useOptionalPluginUiPresentationHost()?.renderListSelectionMark;
+  const selected = selection?.selected === true;
+  return <View pointerEvents="none">{renderMark ? renderMark({ selected })
+    : <HappierCheckboxMark state={selected ? 'checked' : 'unchecked'} />}</View>;
+}
+
 export type HostCollectionProps<Item> = CollectionProps<Item> & Readonly<{
   anatomy: HostCollectionAnatomy<Item>;
   /** Keep nested rows and their disclosure when the Collection draws responsive list rows. */
@@ -2749,12 +2764,17 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const { fields: shownFields, pinnedKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
   const chosenAnatomy = useMemo<HostCollectionAnatomy<Item>>(() => shownFields === props.anatomy.fields ? props.anatomy
     : { ...props.anatomy, fields: shownFields }, [props.anatomy, shownFields]);
-  const anatomy = useMemo<HostCollectionAnatomy<Item>>(() => singleChoice === undefined ? chosenAnatomy : {
+  // In selection mode every row leads with the selection mark in the glyph's column (a table gains that column while
+  // the mode lasts); a grid card marks its chosen cards with its ring instead.
+  const selectionModeMarks = useListMultiSelectionStoreSnapshot(props.selection?.multiple?.store ?? null).isSelectionMode
+    && !ringMarksChoice;
+  const anatomy = useMemo<HostCollectionAnatomy<Item>>(() => singleChoice === undefined ? selectionModeMarks
+    ? withSelectionModeMarks(chosenAnatomy) : chosenAnatomy : {
     ...chosenAnatomy,
     destination: undefined,
     ...(ringMarksChoice ? {} : { glyph: () => <CollectionChoiceMark /> }),
     reason: (item) => singleChoice.unavailableReason?.(item) ?? chosenAnatomy.reason?.(item),
-  }, [chosenAnatomy, ringMarksChoice, singleChoice?.unavailableReason, singleChoice === undefined]);
+  }, [chosenAnatomy, ringMarksChoice, selectionModeMarks, singleChoice?.unavailableReason, singleChoice === undefined]);
   const translate = usePluginTranslation();
   const accessibility = useHappierUiAccessibility();
   const typography = useOptionalHappierUiTypography();

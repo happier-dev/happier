@@ -86,7 +86,9 @@ export function useHappierSearchDisclosure(
       // A menu that closed may have left focus in what it opened, or where the person pressed: it stays there.
       if (returning === 'released' && Platform.OS === 'web'
         && document.activeElement !== null && document.activeElement !== document.body) return;
-      instance.focus?.();
+      // The magnifier takes focus once the commit that mounted it is over: focus moved inside that commit never reaches
+      // the control as a focus event, so its keyboard ring never drew (J28, Visual Check p311).
+      queueMicrotask(() => { if (toggleInstance.current === instance) instance.focus?.(); });
     },
     [],
   );

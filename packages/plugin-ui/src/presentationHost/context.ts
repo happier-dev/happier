@@ -713,6 +713,12 @@ export type PluginUiPresentationHost = Readonly<{
    */
   renderCheckboxMark?(input: Readonly<{ state: 'checked' | 'unchecked' | 'mixed'; size: 'regular' | 'compact' }>): ReactNode;
   /**
+   * The mark the host's own lists lead every row with while they are in selection mode (checked for a chosen row), so
+   * a package collection in selection mode reads like the host's. Decorative: the row owns the press and the state.
+   * Absent, the package draws its checkbox mark.
+   */
+  renderListSelectionMark?(input: Readonly<{ selected: boolean }>): ReactNode;
+  /**
    * The host product's own mark (Happier), for content the host itself holds rather than a package's source (a
    * personal task). Decorative: an adjacent label names the content. Absent, `BrandMark host` draws the mounted
    * plugin's brand.

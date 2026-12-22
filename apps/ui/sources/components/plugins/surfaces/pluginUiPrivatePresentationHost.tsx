@@ -45,7 +45,7 @@ import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareShee
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { SelectionCheckGlyph, type SelectionCheckSize, type SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
+import { ListSelectionMark, SelectionCheckGlyph, type SelectionCheckSize, type SelectionCheckState } from '@/components/ui/selection/SelectionCheckGlyph';
 import { HeaderLogo } from '@/components/ui/navigation/HeaderLogo';
 import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTransportProps, VoiceCompactTranscriptProps } from '@happier-dev/plugin-ui';
 import { PaneHeaderScrollScope, PaneHeaderShade, usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
@@ -764,6 +764,10 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     /** The checkbox mark of core's own list and tree rows, so a plugin checkbox is the same mark. */
     renderCheckboxMark(input: Readonly<{ state: SelectionCheckState; size: SelectionCheckSize }>) {
         return <SelectionCheckGlyph state={input.state} size={input.size} />;
+    },
+    /** The mark core's own lists lead each row with in selection mode, so a plugin collection's chosen rows read the same. */
+    renderListSelectionMark(input: Readonly<{ selected: boolean }>) {
+        return <ListSelectionMark selected={input.selected} />;
     },
     /** Happier's own mark (the app's logo, light and dark), for content Happier holds itself, such as a personal task. */
     renderHostMark(input: Readonly<{ pixelSize: number; testID?: string }>) {
