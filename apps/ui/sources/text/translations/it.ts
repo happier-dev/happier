@@ -3546,6 +3546,9 @@ export const it: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'In attesa delle chiavi di crittografia di questo computer',
+        waitForAccountEncryptionSetup: 'In attesa della configurazione della crittografia dell’account',
+        waitForAccountEncryptionRepair: 'In attesa del ripristino della crittografia dell’account',
         title: "Dettagli ammessi",
         recipe: "Ricetta ammessa",
         recipeAbsent: "Non sono stati registrati dettagli privati ammessi.",

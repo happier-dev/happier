@@ -3575,6 +3575,9 @@ export const ru: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'Ожидание ключей шифрования этого компьютера',
+        waitForAccountEncryptionSetup: 'Ожидание настройки шифрования аккаунта',
+        waitForAccountEncryptionRepair: 'Ожидание восстановления шифрования аккаунта',
         title: "Сведения о принятии",
         recipe: "Принятый рецепт",
         recipeAbsent: "Приватные сведения о принятии не были сохранены.",

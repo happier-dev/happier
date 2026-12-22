@@ -3533,6 +3533,9 @@ export const zhHans: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: '正在等待此计算机的加密密钥',
+        waitForAccountEncryptionSetup: '正在等待账户加密设置',
+        waitForAccountEncryptionRepair: '正在等待修复账户加密',
         title: "已接纳详情",
         recipe: "已接纳配方",
         recipeAbsent: "未记录已接纳的私密详情。",

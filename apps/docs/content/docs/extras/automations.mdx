@@ -133,6 +133,11 @@ trigger reader, with the retained encrypted case requiring your review below.
 Current clients use the V3 Automation transport; this data compatibility does
 not require a V2 route.
 
+In current 0.3 development source, an older encrypted Workflow Run can stay
+queued while the Account or selected Machine prepares its encryption keys.
+Open that Run to see what it is waiting for. It can start when its writer is
+ready, and **Cancel** remains available while it waits.
+
 In current 0.3 development source, an older encrypted Workflow attached to an
 encrypted Session on a now-plain Account pauses as **Needs your review** in
 Workflows. Open its trigger to review it on a device that still has the old

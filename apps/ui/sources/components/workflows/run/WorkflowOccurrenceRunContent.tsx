@@ -525,7 +525,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const router = useRouter();
     const { automationId, runId } = props.target;
     const detail = useWorkflowOccurrenceRunDetail(props);
-    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
+    const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, readinessHold, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
     const preExecutionFailure = privateContent?.failureDetail.kind === 'available'
         ? formatWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
     const problemMessage = preExecutionFailure ?? runProblem?.message;
@@ -550,6 +550,13 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
             runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
+    const heldMachineId = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : null;
+    const heldMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', heldMachineId ?? '');
+    const readinessMessage = readinessHold?.reason === 'machine_delivery_pending'
+        ? t('automations.detail.runDetail.waitForMachineEncryption')
+        : readinessHold?.recipientReason === 'encryption_setup_required'
+            ? t('automations.detail.runDetail.waitForAccountEncryptionSetup')
+            : readinessHold ? t('automations.detail.runDetail.waitForAccountEncryptionRepair') : null;
 
     if (scopeUnavailable) return <SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
         title={t('workflows.destination.history.loadFailedTitle')} reason={t('workflows.destination.history.loadFailedBody')} />;
@@ -629,6 +636,11 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             description={t('automationPages.run.statusDescription')}
                         >
                             <Item title={formatAutomationRunStateLabel(run)} showChevron={false} mode="info" />
+                            {readinessMessage ? (
+                                <Item testID="automation-run-detail-readiness-hold" title={readinessMessage}
+                                    detail={heldMachine ? getMachineDisplayName(heldMachine) : heldMachineId ?? undefined}
+                                    showChevron={false} mode="info" />
+                            ) : null}
                             {problemMessage ? (
                                 <Item title={problemMessage} subtitleLines={0} showChevron={false} mode="info" />
                             ) : null}

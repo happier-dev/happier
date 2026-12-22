@@ -1,5 +1,5 @@
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
-import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema, type AutomationRunReadinessHoldV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { parseAutomationStoredDefinitionExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -438,6 +438,7 @@ type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state'> & Readonly<{
     state: string;
     events?: readonly AutomationRunEventRow[];
     hostedDataViewArtifactId?: string;
+    retainedReadinessHold?: AutomationRunReadinessHoldV1;
 }>;
 
 /** Sole public projection of immutable Run cause. */
@@ -539,6 +540,7 @@ export function toAutomationRunV3DetailApiDto(
         executionNativeCallId: item.executionNativeCallId,
         executionNativeSidechainId: item.executionNativeSidechainId,
         events: projectRunEvents(item.events),
+        ...(item.retainedReadinessHold ? { retainedReadinessHold: item.retainedReadinessHold } : {}),
         ...(item.cloudJobKind === 'data_view_run' ? { hostedDataViewRun: true as const } : {}),
         ...(item.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: item.hostedDataViewArtifactId }),
     };

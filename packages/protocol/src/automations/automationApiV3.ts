@@ -1,3 +1,4 @@
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
@@ -1719,6 +1720,13 @@ function addWorkflowRunCorrespondenceIssue(value: Readonly<{ id: string; workflo
   }
 }
 
+/** Presentation-only hold produced by Home for an admitted, unstarted retained Run. */
+export const AutomationRunReadinessHoldV1Schema = lazyZodSchema(() => z.discriminatedUnion('reason', [
+  z.strictObject({ reason: z.literal('recipient_unavailable'), recipientReason: AccountRecipientEnvelopeUnavailableReasonSchema }),
+  z.strictObject({ reason: z.literal('machine_delivery_pending'), machineId: IDENTIFIER_SCHEMA }),
+]));
+export type AutomationRunReadinessHoldV1 = z.infer<typeof AutomationRunReadinessHoldV1Schema>;
+
 export const AutomationV3RunDetailSchema = lazyZodSchema(() => z.strictObject({
   ...AutomationV3RunListItemShape,
   /** The route exposes this only for Runs admitted with a hosted Data View. */
@@ -1751,6 +1759,7 @@ export const AutomationV3RunDetailSchema = lazyZodSchema(() => z.strictObject({
   replyHandoffRecoverable: z.optional(z.nullable(z.boolean())),
   /** Committed lifecycle transitions in ascending time order. */
   events: z.array(AutomationV3RunEventSchema).check(z.maxLength(AUTOMATION_V3_RUN_DETAIL_MAX_EVENTS)),
+  retainedReadinessHold: z.optional(AutomationRunReadinessHoldV1Schema),
   /** Exact private Run failure detail; never emitted by list or mutation projections. */
   errorDetailEnvelope: z.optional(z.nullable(z.string().check(z.minLength(1), maxCodeUnits(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES)))),
 }).check(z.superRefine((value, context) => {

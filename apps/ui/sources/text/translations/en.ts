@@ -3132,6 +3132,9 @@ const enAutomations = {
       },
     },
     runDetail: {
+      waitForMachineEncryption: 'Waiting for this Machine’s encryption keys',
+      waitForAccountEncryptionSetup: 'Waiting for Account encryption setup',
+      waitForAccountEncryptionRepair: 'Waiting for Account encryption repair',
       title: 'Admitted details',
       recipe: 'Admitted recipe',
       recipeAbsent: 'No admitted private detail was recorded.',

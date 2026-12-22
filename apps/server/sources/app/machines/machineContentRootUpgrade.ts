@@ -29,6 +29,7 @@ import {
     PluginInstallationPublisherProofError,
     verifyPluginInstallationPublisherHeader,
 } from "@/app/plugins/installations/publisherProof";
+import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import type { Tx } from "@/storage/inTx";
 import { isMachineContentRootUpgradeReady } from "./machineContentRootReadiness";
 import { ownPersistentMachineContentReaderWhere, readCurrentMachinePredecessorInstallationInTx, readMachinePredecessorInstallationInTx } from "./machinePredecessorInstallations";
@@ -151,8 +152,13 @@ export async function machineContentRootUpgradeInTx(
 
     const write = async (value: MachineContentRootUpgradeSlotV1): Promise<Result> => {
         await tx.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: value }, select: { id: true } });
-        await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: value.phase } });
-        if (value.phase === "ready" && isInitialAccountPqBindingProof(enrollment)) await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+        const cursor = await markAccountChanged(tx, { accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: value.phase } });
+        if (value.phase === "ready") {
+            if (isInitialAccountPqBindingProof(enrollment)) await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
+            await publishRetainedWorkflowRunReadinessWakesInTx(tx, {
+                accountId, machine: { machineId, installationId: installation.installationId }, cursor,
+            });
+        }
         return { status: 200, phase: value.phase };
     };
 

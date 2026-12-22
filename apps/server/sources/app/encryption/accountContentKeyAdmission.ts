@@ -1,5 +1,6 @@
 import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
@@ -641,9 +642,10 @@ export async function admitAccountPqEnrollmentInTx(
     }, expected);
     if (!enrollment) return { status: "conflict" };
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
-    await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
+    const cursor = await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
     const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
     if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    await publishRetainedWorkflowRunReadinessWakesInTx(tx, { accountId, cursor });
     return { status: "enrolled", enrollment };
 }
 

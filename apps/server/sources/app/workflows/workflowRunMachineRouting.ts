@@ -1,5 +1,6 @@
 import { buildAutomationRunMachineWakeUpdate, emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { automationRunClaimExclusionsCte } from '@/app/automations/automationRunClaimEligibility';
+import { RETAINED_AUTOMATION_RUN_EXECUTION_INPUT_V2_JSON_PREFIX } from '@/app/automations/automationStoredContentRead';
 import { db } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from './workflowRunAttention';
@@ -11,8 +12,23 @@ import type { Socket } from 'socket.io';
 import { log } from '@/utils/logging/log';
 
 type AdmittedWorkflowMachineTarget = Pick<Extract<MachineAdmission, { kind: 'admitted' }>, 'machineId' | 'custodianAccountId'>;
+type CurrentWorkflowRunMachineTarget = AdmittedWorkflowMachineTarget & Readonly<{ installationId: string | null }>;
 type WorkflowWakeRun = Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0]['run']
     & Readonly<{ triggerId?: string | null; causeKind?: string | null }>;
+type Timestamp = Date | number | bigint;
+type WorkflowWakeRow = Readonly<Omit<WorkflowWakeRun, 'scheduledAt' | 'startedAt' | 'finishedAt' | 'updatedAt' | 'state'> & {
+    scheduledAt: Timestamp; startedAt: Timestamp | null; finishedAt: Timestamp | null; updatedAt: Timestamp;
+    machineId: string;
+}>;
+
+function projectQueuedWorkflowWakeRun(row: WorkflowWakeRow): WorkflowWakeRun {
+    const timestamp = (value: Timestamp) => value instanceof Date ? value : new Date(Number(value));
+    return {
+        ...row, state: 'queued', scheduledAt: timestamp(row.scheduledAt), updatedAt: timestamp(row.updatedAt),
+        startedAt: row.startedAt === null ? null : timestamp(row.startedAt),
+        finishedAt: row.finishedAt === null ? null : timestamp(row.finishedAt),
+    };
+}
 
 function isTeamArmedRule(rule: Readonly<{ scopeSessionId: string | null; armedWorkflowGrant: unknown }> | null): boolean {
     if (!rule || rule.scopeSessionId !== null || !rule.armedWorkflowGrant) return false;
@@ -104,6 +120,42 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
     });
 }
 
+/** Reopen the ordinary worker claim after Account enrollment or its installed Machine's acknowledgement. */
+export async function publishRetainedWorkflowRunReadinessWakesInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    cursor: { resolveCursor(): number };
+    machine?: Readonly<{ machineId: string; installationId: string }>;
+}>) {
+    const id = workflowRunSqlIdentifier;
+    const prefix = RETAINED_AUTOMATION_RUN_EXECUTION_INPUT_V2_JSON_PREFIX;
+    const rows = await tx.$queryRaw<WorkflowWakeRow[]>(prismaRuntime.sql`
+        WITH ranked AS (
+            SELECT r.${id('id')}, r.${id('automationId')}, r.${id('triggerId')}, r.${id('causeKind')},
+                r.${id('scheduledAt')}, r.${id('startedAt')}, r.${id('finishedAt')}, r.${id('updatedAt')},
+                r.${id('claimedByMachineId')}, r.${id('attempt')}, a.${id('machineId')},
+                ROW_NUMBER() OVER (PARTITION BY a.${id('machineId')} ORDER BY r.${id('dueAt')}, r.${id('id')}) AS ordinal
+            FROM ${id('AutomationRun')} r
+            JOIN ${id('AutomationRunAssignment')} a ON a.${id('runId')} = r.${id('id')}
+            JOIN ${id('Machine')} m ON m.${id('id')} = a.${id('machineId')} AND m.${id('accountId')} = r.${id('accountId')}
+            WHERE r.${id('accountId')} = ${params.accountId} AND r.${id('originKind')} = 'automation'
+                AND r.${id('state')} = 'queued' AND r.${id('attempt')} = 0 AND r.${id('cloudJobKind')} IS NULL
+                AND r.${id('workflowCustodyState')} IS NULL AND r.${id('workflowAcceptedSnapshotEnvelope')} IS NULL
+                AND (r.${id('causeKind')} = 'manual' OR (r.${id('causeKind')} = 'trigger' AND r.${id('causeTriggerKind')} = 'schedule'))
+                AND (r.${id('executionInputEnvelope')} IS NULL OR SUBSTR(r.${id('executionInputEnvelope')}, 1, LENGTH(${prefix})) = ${prefix})
+                AND m.${id('installationId')} IS NOT NULL AND m.${id('revokedAt')} IS NULL AND m.${id('replacedByMachineId')} IS NULL
+                AND (a.${id('admittedMachineInstallationId')} IS NULL OR a.${id('admittedMachineInstallationId')} = m.${id('installationId')})
+                ${params.machine ? prismaRuntime.sql`AND a.${id('machineId')} = ${params.machine.machineId}
+                    AND m.${id('installationId')} = ${params.machine.installationId}` : prismaRuntime.empty}
+        ) SELECT * FROM ranked WHERE ordinal = 1`);
+    for (const row of rows) {
+        await publishWorkflowRunMachineWakeInTx(tx, {
+            ...params,
+            admittedTargets: [{ machineId: row.machineId, custodianAccountId: params.accountId }],
+            run: projectQueuedWorkflowWakeRun(row),
+        });
+    }
+}
+
 /** Send one claim hint per frozen route after a rule frees capacity. The worker claim still selects the Run. */
 export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -112,10 +164,8 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
     capRaised?: boolean;
 }>) {
     const id = workflowRunSqlIdentifier;
-    type Timestamp = Date | number | bigint;
-    type WakeRow = Readonly<Omit<WorkflowWakeRun, 'scheduledAt' | 'startedAt' | 'finishedAt' | 'updatedAt' | 'state'> & {
-        scheduledAt: Timestamp; startedAt: Timestamp | null; finishedAt: Timestamp | null; updatedAt: Timestamp;
-        machineId: string; accountId: string; installationId: string | null; admittedMachineInstallationId: string | null;
+    type WakeRow = WorkflowWakeRow & Readonly<{
+        accountId: string; installationId: string | null; admittedMachineInstallationId: string | null;
     }>;
     const teamArmed = isTeamArmedRule(await tx.automation.findUnique({ where: { id: params.automationId },
         select: { scopeSessionId: true, armedWorkflowGrant: true } }));
@@ -142,7 +192,6 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
                 AND NOT EXISTS (SELECT 1 FROM claim_exclusions e WHERE (e.kind = 'rule' AND e.id = r.${id('automationId')})
                     OR (e.kind = 'trigger' AND e.id = r.${id('triggerId')}))
         ) SELECT * FROM ranked WHERE ordinal = 1`);
-    const timestamp = (value: Timestamp) => value instanceof Date ? value : new Date(Number(value));
     const continuedIds = teamArmed ? rows.filter(row => row.attempt > 0).map(row => row.id) : [];
     const approvedContinuations = await readApprovedFirstStartIds(tx, continuedIds);
     const emittedRoutes = new Set<string>();
@@ -154,25 +203,23 @@ export async function publishQueuedAutomationRuleMachineWakesInTx(tx: Tx, params
         const route = JSON.stringify([target.machineId, wake.teamArmedFirstStart ? row.id : wake]);
         if (emittedRoutes.has(route)) continue;
         emittedRoutes.add(route);
-        await publishWorkflowRunMachineWakeInTx(tx, { ...params, teamArmed: teamFirstStart, admittedTargets: [target], run: {
-            ...row, state: 'queued', scheduledAt: timestamp(row.scheduledAt), updatedAt: timestamp(row.updatedAt),
-            startedAt: row.startedAt === null ? null : timestamp(row.startedAt),
-            finishedAt: row.finishedAt === null ? null : timestamp(row.finishedAt),
-        } });
+        await publishWorkflowRunMachineWakeInTx(tx, {
+            ...params, teamArmed: teamFirstStart, admittedTargets: [target], run: projectQueuedWorkflowWakeRun(row),
+        });
     }
 }
 
 function workflowRunAdmittedMachineTarget(accountId: string, assignment: Readonly<{ admittedMachineInstallationId: string | null }>,
-    machine: Readonly<{ id: string; accountId: string; installationId: string | null }> | undefined): AdmittedWorkflowMachineTarget | null {
+    machine: Readonly<{ id: string; accountId: string; installationId: string | null }> | undefined): CurrentWorkflowRunMachineTarget | null {
     if (!machine || (assignment.admittedMachineInstallationId === null
         ? machine.accountId !== accountId
         : machine.installationId !== assignment.admittedMachineInstallationId)) return null;
-    return { machineId: machine.id, custodianAccountId: machine.accountId };
+    return { machineId: machine.id, custodianAccountId: machine.accountId, installationId: machine.installationId };
 }
 
-async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly<{
+export async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly<{
     accountId: string; run: Readonly<{ id: string }>;
-}>): Promise<AdmittedWorkflowMachineTarget[]> {
+}>): Promise<CurrentWorkflowRunMachineTarget[]> {
     const id = workflowRunSqlIdentifier;
     type TargetRow = Readonly<{
         machineId: string;
@@ -188,7 +235,7 @@ async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly<{
         WHERE a.${id('runId')} = ${params.run.id}
           AND m.${id('revokedAt')} IS NULL
           AND m.${id('replacedByMachineId')} IS NULL`);
-    const targets: AdmittedWorkflowMachineTarget[] = [];
+    const targets: CurrentWorkflowRunMachineTarget[] = [];
     for (const row of rows) {
         const target = workflowRunAdmittedMachineTarget(
             params.accountId,

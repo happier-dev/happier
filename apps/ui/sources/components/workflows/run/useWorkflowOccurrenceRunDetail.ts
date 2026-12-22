@@ -145,6 +145,10 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         || (directHome !== null && resolution.kind === 'resolving');
     const loadFailure = loadFailureState.generation === routeGeneration ? loadFailureState.value : false;
     const loadFailed = loadFailure !== false;
+    const readinessHold = directDetailIsCurrent && directDetail.detail.state === 'queued'
+        ? directDetail.detail.retainedReadinessHold : undefined;
+    const heldMachineId = React.useRef<string | undefined>(undefined);
+    heldMachineId.current = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : undefined;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = loadFailed || directDetail === null;
     const cancelling = cancellingState.generation === routeGeneration && cancellingState.value;
@@ -243,7 +247,11 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         return subscribeVisibleWorkflowRunListInvalidation({
             lifetime: accountLifetime,
             runId,
-            occurrence: { automationId, readNotCurrent: () => readNotCurrent.current },
+            occurrence: {
+                automationId,
+                readNotCurrent: () => readNotCurrent.current,
+                getHeldMachineId: () => heldMachineId.current,
+            },
             sourceArtifactIds: () => {
                 const summary = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, accountLifetime.scope)]?.summary;
                 return summary?.sourceArtifactId ? [summary.sourceArtifactId] : [];
@@ -330,7 +338,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         }
     }, [accountLifetime, automationId, isCurrentRoute, props.serverId, refresh, routeGeneration, runId]);
 
-    return { accountLifetime, scopeUnavailable, run, runProblem, privateContent, conversationTrigger,
+    return { accountLifetime, scopeUnavailable, run, runProblem, privateContent, conversationTrigger, readinessHold,
         currentDetail: directDetailIsCurrent ? directDetail : null,
         loading, loadFailed, loadFailureCode: loadFailure === false ? null : loadFailure.code, cancelling, retryingReplyHandoff, redeliveringResult,
         refresh, handleCancel, handleRetryReplyHandoff, handleDeliverResultAgain };

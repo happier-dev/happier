@@ -3556,6 +3556,9 @@ export const ca: TranslationStructure = {
                 },
             },
             runDetail: {
+              waitForMachineEncryption: 'Esperant les claus de xifratge d’aquesta màquina',
+              waitForAccountEncryptionSetup: 'Esperant la configuració del xifratge del compte',
+              waitForAccountEncryptionRepair: 'Esperant la reparació del xifratge del compte',
                 title: 'Detalls admesos',
                 recipe: 'Recepta admesa',
                 recipeAbsent: 'No s\'han registrat detalls privats admesos.',

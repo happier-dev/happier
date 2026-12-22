@@ -1537,6 +1537,41 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
+    it('keeps the queued Run cancellable and clears its wait on the selected Machine acknowledgement', async () => {
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { storage } = await import('@/sync/domains/state/storage');
+        routeParamsState.serverId = serverId;
+        const machineId = 'machine-1';
+        const readinessRow = 'automation-run-detail-readiness-hold';
+        const queuedRun = run({ state: 'queued', errorCode: null, attempt: 0, executionDispatchState: null, executionAttempt: 0 });
+        storage.getState().applyMachines([createMachineFixture({
+            id: machineId, metadata: { displayName: 'Build box', host: 'build', platform: 'linux', happyCliVersion: '0.3',
+                happyHomeDir: '/home/test', homeDir: '/home/test' },
+        })]);
+        harness.answer(serverId, DETAIL_PATH, { body: { ...detail(queuedRun),
+            retainedReadinessHold: { reason: 'machine_delivery_pending', machineId },
+        } });
+        const screen = await open(queuedRun);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(readinessRow)?.props).toMatchObject({
+            title: 'automations.detail.runDetail.waitForMachineEncryption', detail: 'Build box',
+        }));
+        expect(screen.findByProps({ title: 'common.cancel' }).props.onPress).toEqual(expect.any(Function));
+        const requestCount = harness.requestsFor(DETAIL_PATH).length;
+        const publishAcknowledgement = (entityId: string) => publishHomeAccountChange(serverId, [entityId], {
+            feedPageConsumed: true, changeKinds: ['machine'], automationRunsAffect: false,
+        });
+        await act(async () => publishAcknowledgement('unrelated-machine'));
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(requestCount);
+
+        harness.answer(serverId, DETAIL_PATH, { body: detail(queuedRun) });
+        await act(async () => publishAcknowledgement(machineId));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(readinessRow)).toBeNull());
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(requestCount + 1);
+        expect(screen.findByProps({ title: 'common.cancel' }).props.onPress).toEqual(expect.any(Function));
+        await act(async () => publishAcknowledgement(machineId));
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(requestCount + 1);
+    });
+
     it('shows the requester’s typed failure when the occurrence never started a step', async () => {
         const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
         const screen = await respond(row, {

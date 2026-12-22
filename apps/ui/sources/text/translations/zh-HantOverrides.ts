@@ -2699,6 +2699,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 },
             },
             runDetail: {
+              waitForMachineEncryption: '正在等待此電腦的加密金鑰',
+              waitForAccountEncryptionSetup: '正在等待帳號加密設定',
+              waitForAccountEncryptionRepair: '正在等待修復帳號加密',
                 title: '已接納詳細資料',
                 recipe: '已接納配方',
                 recipeAbsent: '未記錄已接納的私密詳細資料。',

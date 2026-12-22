@@ -917,6 +917,14 @@ recipient, the exact claim settles the unstarted Run as failed. The Run owner
 reads `recipient_key_unavailable` and the next step to restore Account encryption
 on the executing Machine, then start a new Run. The failed Run is terminal.
 
+A retained encrypted scheduled or manual Run stays queued and cancellable when
+its first writer is still waiting for the Account recipient or its admitted
+Machine’s key delivery. The exact Run detail carries Home’s current reason.
+Account enrollment wakes the workers on the admitted routes to check the
+waiting Runs. A selected Machine’s verified acknowledgement refreshes the
+open detail and wakes that Machine’s worker. A ready writer can publish the current Run snapshot
+while another installation still delays the Account-wide write switch.
+
 With the protected writer profile active, the Run’s authorized Team census
 carries each Account’s signed current recipient. The writer verifies it against
 the captured Home and seals for the existing Run purpose. The fenced commit

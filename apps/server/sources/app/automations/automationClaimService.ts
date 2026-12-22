@@ -39,7 +39,8 @@ import {
     fetchAutomationAccountCurrentnessWitnessTx,
     projectAutomationAccountCurrentnessWitnessFromFence,
 } from "./automationAccountCurrentness";
-import { freezeAutomationRunInput } from "./automationRunAdmissionService";
+import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
+import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
 import { readAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import {
     automationRunCauseSelect,
@@ -50,7 +51,6 @@ import {
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
     validateRetainedAutomationRunExecutionInputV2OuterForMode,
-    readRetainedAutomationRunExecutionInputForWorkflowAdmission,
 } from "./automationStoredContentRead";
 import {
     decodeAutomationRunCause,
@@ -581,42 +581,6 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         ...pagination,
         select: automationClaimCandidateSelect,
     });
-}
-
-/** Prepares first-freeze bytes; only the existing claim CAS may commit them. */
-async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
-    accountId: string;
-    candidate: Prisma.AutomationRunGetPayload<{ select: typeof automationClaimCandidateSelect }>;
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
-}>) {
-    const candidate = params.candidate;
-    if (!isAutomationCauseRow(candidate)) return null;
-    const cause = decodeAutomationRunCause(candidate);
-    if (!cause) return null;
-    const definition = await tx.automation.findFirst({
-        where: { id: candidate.automationId, accountId: params.accountId },
-        select: { targetType: true, templateVersion: true, templateCiphertext: true },
-    });
-    if (!definition) return null;
-    const frozen = freezeAutomationRunInput({
-        definition,
-        cause,
-        assignmentMachineIds: candidate.assignments.map(assignment => assignment.machineId),
-        triggerEvidenceEnvelope: null,
-        recipeFeaturePolicy: params.recipeFeaturePolicy,
-    });
-    if (frozen.kind !== "available") return null;
-    const available = frozen.workflowDefinitionEnvelope !== null
-        ? validateAutomationStoredContentEnvelopeOuterForMode({
-            raw: frozen.workflowDefinitionEnvelope, mode: params.accountCurrentness.mode,
-        }).kind === "available"
-        : readRetainedAutomationRunExecutionInputForWorkflowAdmission({
-            raw: frozen.executionInputEnvelope, mode: params.accountCurrentness.mode,
-            retainedV2OriginKind: retainedV2OriginKindForRun(candidate),
-        }) !== null;
-    if (!available) return null;
-    return frozen;
 }
 
 async function projectClaimedRunWithTriggerCurrentness(
@@ -1170,6 +1134,7 @@ export async function claimAutomationRun(params: {
             }
         };
 
+        let retainedReadinessHold: Awaited<ReturnType<typeof readRetainedAutomationRunHoldInTx>> | undefined;
         while (candidates.length > 0) {
         for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
             let candidate = candidates[candidateIndex]!;
@@ -1314,7 +1279,8 @@ export async function claimAutomationRun(params: {
             let firstFreeze: Awaited<ReturnType<typeof prepareUnstartedPredecessorInputTx>> = null;
             if ((params.scope === "workflow" || params.scope === "execution") && candidate.workflowCustodyState === null && candidate.executionInputEnvelope === null) {
                 firstFreeze = await prepareUnstartedPredecessorInputTx(tx, {
-                    accountId: params.accountId, candidate, accountCurrentness: preclaimCurrentness, recipeFeaturePolicy,
+                    accountId: params.accountId, candidate, accountMode: preclaimCurrentness.mode, recipeFeaturePolicy,
+                    assignmentMachineIds: candidate.assignments.map(assignment => assignment.machineId),
                 });
                 if (!firstFreeze) continue;
                 candidate = { ...candidate, executionInputEnvelope: firstFreeze.executionInputEnvelope,
@@ -1330,12 +1296,19 @@ export async function claimAutomationRun(params: {
                     ? "action-v1"
                     : "legacy";
             const actionRecipe = candidateRecipeKind === "action-v1";
-            const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null && candidate.executionInputEnvelope !== null
+            const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null
                 && (params.scope === "workflow" || params.scope === "execution")
-                ? readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: candidate.executionInputEnvelope,
-                    mode: preclaimCurrentness.mode, retainedV2OriginKind: retainedV2OriginKindForRun(candidate) }) : null;
+                ? firstFreeze?.predecessorInput ?? readRetainedAutomationRunInput(candidate, preclaimCurrentness.mode) : null;
             if (!actionRecipe && candidate.workflowCustodyState === null
                 && (params.scope === "workflow" || params.scope === "execution") && !predecessorInput) continue;
+            if (predecessorInput && isUnstartedRetainedAutomationRun(candidate, preclaimCurrentness.mode)) {
+                if (retainedReadinessHold === undefined) {
+                    const machine = machineCustodianAccountId === params.accountId && machineInstallationId
+                        ? { machineId: params.machineId, installationId: machineInstallationId } : undefined;
+                    retainedReadinessHold = await readRetainedAutomationRunHoldInTx(tx, { accountId: params.accountId, machine });
+                }
+                if (retainedReadinessHold) continue;
+            }
             // Causal depth is first-admission input. Once accepted, the Run's
             // immutable snapshot owns it; reclaim must survive source deletion.
             // The worker still revalidates accepted authorization before effects.

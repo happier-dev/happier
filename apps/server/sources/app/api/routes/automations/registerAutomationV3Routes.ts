@@ -1552,12 +1552,11 @@ export function registerAutomationV3Routes(
         if (!run) {
             return reply.code(404).send({ error: "automation_run_not_found" });
         }
-        const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
-        if (!accountCurrentness) {
+        if (run.accountMode === null) {
             return sendStoredContentFailure(reply);
         }
         try {
-            return reply.send(toAutomationRunV3DetailApiDto(run, accountCurrentness.mode));
+            return reply.send(toAutomationRunV3DetailApiDto(run, run.accountMode));
         } catch (error) {
             if (error instanceof AutomationStoredContentReadError) {
                 return sendStoredContentFailure(reply);

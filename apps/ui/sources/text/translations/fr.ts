@@ -3559,6 +3559,9 @@ export const fr: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'En attente des clés de chiffrement de cette machine',
+        waitForAccountEncryptionSetup: 'En attente de la configuration du chiffrement du compte',
+        waitForAccountEncryptionRepair: 'En attente de la réparation du chiffrement du compte',
         title: "Détails admis",
         recipe: "Recette admise",
         recipeAbsent: "Aucun détail privé admis n’a été enregistré.",

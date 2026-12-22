@@ -3766,6 +3766,9 @@ export const pt: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'Aguardando as chaves de criptografia deste computador',
+        waitForAccountEncryptionSetup: 'Aguardando a configuração da criptografia da conta',
+        waitForAccountEncryptionRepair: 'Aguardando o reparo da criptografia da conta',
         title: "Detalhes admitidos",
         recipe: "Receita admitida",
         recipeAbsent: "Nenhum detalhe privado admitido foi registrado.",

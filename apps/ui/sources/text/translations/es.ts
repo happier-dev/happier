@@ -3732,6 +3732,9 @@ export const es: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'Esperando las claves de cifrado de este equipo',
+        waitForAccountEncryptionSetup: 'Esperando la configuración del cifrado de la cuenta',
+        waitForAccountEncryptionRepair: 'Esperando la reparación del cifrado de la cuenta',
         title: "Detalles admitidos",
         recipe: "Receta admitida",
         recipeAbsent: "No se registraron detalles privados admitidos.",

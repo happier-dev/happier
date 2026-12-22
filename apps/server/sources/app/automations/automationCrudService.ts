@@ -19,7 +19,7 @@ import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationI
     type AutomationMutationPublication } from './automationSharedWorkflowSummaries';
 import type { Prisma } from "@prisma/client";
 
-import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/workflowRunMachineRouting';
+import { publishQueuedAutomationRuleMachineWakesInTx, readWorkflowRunMachineTargetsInTx } from '@/app/workflows/workflowRunMachineRouting';
 import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
@@ -96,7 +96,8 @@ import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
-import { admitAutomationRunTx, causeCarriesOccurrenceEvidence } from "./automationRunAdmissionService";
+import { admitAutomationRunTx, causeCarriesOccurrenceEvidence, prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
+import { resolveAutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
 import { resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
@@ -120,7 +121,7 @@ import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
-import { fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness, fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
     automationDefinitionListItemSelect,
@@ -161,12 +162,15 @@ import {
     validateAutomationTriggerDefinitionEnvelopeOuterForMode,
     validateAutomationRunFailureDetailEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
+import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { readAdmittedTriggerDefinition, updateAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
     isAutomationCauseRow,
     projectAutomationOriginRun,
+    retainedV2OriginKindForRun,
+    type CauseRow,
 } from "./automationRunCauseCodec";
 import {
     validateSessionLifecycleExecutionTargetInequality,
@@ -7879,33 +7883,61 @@ export async function getAutomationRun(params: {
     automationId: string;
     runId: string;
 }): Promise<AutomationRunDetailItem | null> {
-    const row = await db.automationRun.findFirst({
-        where: {
-            id: params.runId,
-            accountId: params.accountId,
-            automationId: params.automationId,
-            originKind: "automation",
-            causeKind: { not: null },
-        },
-        select: automationRunDetailSelect,
+    return inReadSnapshot(async tx => {
+        const row = await tx.automationRun.findFirst({
+            where: {
+                id: params.runId,
+                accountId: params.accountId,
+                automationId: params.automationId,
+                originKind: "automation",
+                causeKind: { not: null },
+            },
+            select: { ...automationRunDetailSelect, account: { select: automationAccountCurrentnessSelect } },
+        });
+        if (!row) return null;
+        const { account, resultEnvelopeBytes, cloudDataViewId, cloudDataViewRevision, ...run } = row;
+        const accountMode = deriveAutomationAccountCurrentnessWitness(account)?.mode ?? null;
+        const [currentTrigger, hostedView, retainedReadinessHold] = await Promise.all([
+            row.triggerId === null ? null : tx.automationTrigger.findFirst({
+                where: { id: row.triggerId, deletedAt: null },
+                select: { id: true },
+            }),
+            // Use the publication frozen at Run admission, rather than the mutable schedule target.
+            cloudDataViewId === null || cloudDataViewRevision === null ? null : tx.dataView.findFirst({
+                where: { id: cloudDataViewId, revision: cloudDataViewRevision, accountId: params.accountId },
+                select: { viewArtifactId: true },
+            }),
+            accountMode === 'e2ee' && isUnstartedRetainedAutomationRun(run, accountMode)
+                ? readAutomationRunDetailReadinessHoldInTx(tx, params.accountId, run) : null,
+        ]);
+        return {
+            ...run,
+            accountMode,
+            resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes),
+            triggerRetired: row.triggerId !== null && currentTrigger === null,
+            ...(hostedView ? { hostedDataViewArtifactId: hostedView.viewArtifactId } : {}),
+            ...(retainedReadinessHold ? { retainedReadinessHold } : {}),
+        } as AutomationRunDetailItem;
     });
-    if (!row) return null;
-    const { resultEnvelopeBytes, cloudDataViewId, cloudDataViewRevision, ...run } = row;
-    const [currentTrigger, hostedView] = await Promise.all([
-        row.triggerId === null ? null : db.automationTrigger.findFirst({
-            where: { id: row.triggerId, deletedAt: null },
-            select: { id: true },
-        }),
-        // Use the publication frozen at Run admission, rather than the mutable schedule target.
-        cloudDataViewId === null || cloudDataViewRevision === null ? null : db.dataView.findFirst({
-            where: { id: cloudDataViewId, revision: cloudDataViewRevision, accountId: params.accountId },
-            select: { viewArtifactId: true },
-        }),
-    ]);
-    return {
-        ...run,
-        resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes),
-        triggerRetired: row.triggerId !== null && currentTrigger === null,
-        ...(hostedView ? { hostedDataViewArtifactId: hostedView.viewArtifactId } : {}),
-    } as AutomationRunDetailItem;
+}
+
+async function readAutomationRunDetailReadinessHoldInTx(
+    tx: Tx,
+    accountId: string,
+    run: CauseRow & Readonly<{ id: string; automationId: string | null; executionInputEnvelope: string | null }>,
+) {
+    if (run.executionInputEnvelope === null ? !retainedV2OriginKindForRun(run) : !readRetainedAutomationRunInput(run, 'e2ee')) return null;
+    const targets = await readWorkflowRunMachineTargetsInTx(tx, { accountId, run });
+    if (run.executionInputEnvelope === null) {
+        const prepared = await prepareUnstartedPredecessorInputTx(tx, {
+            accountId, candidate: run, accountMode: 'e2ee',
+            assignmentMachineIds: targets.map(target => target.machineId),
+            recipeFeaturePolicy: await resolveAutomationRecipeFeaturePolicy({ tx }),
+        });
+        if (!prepared?.predecessorInput) return null;
+    }
+    const selected = targets.length === 1 ? targets[0] : undefined;
+    const machine = selected?.custodianAccountId === accountId && selected.installationId
+        ? { machineId: selected.machineId, installationId: selected.installationId } : undefined;
+    return await readRetainedAutomationRunHoldInTx(tx, { accountId, machine });
 }

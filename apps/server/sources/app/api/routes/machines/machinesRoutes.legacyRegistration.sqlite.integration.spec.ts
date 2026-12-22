@@ -38,7 +38,9 @@ import {
     createPluginInstallationManifestPublisherSigningInputV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
 } from "@happier-dev/protocol/plugins/installations/manifests";
+import type { Socket } from "socket.io";
 import { auth } from "@/app/auth/auth";
+import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -575,6 +577,9 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             where: { id: runId },
             select: { scheduledAt: true, dueAt: true, legacyManualIdempotencyKey: true },
         })).toEqual({ scheduledAt: admittedAt, dueAt, legacyManualIdempotencyKey: null });
+        const holder = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const listPath = `/v3/automations/${automationId}/runs`;
+        const headers = { authorization: `Bearer ${holder}` };
         // 20260816231000_add_event_automations_v1 set revision zero and copied the padded, truncated Run/Automation ID.
         const [migrated] = await db.$queryRaw<Array<{ occurrenceKey: string }>>`
             UPDATE "AutomationRun"
@@ -588,13 +593,45 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const { occurrenceKey } = migrated;
         expect(occurrenceKey.endsWith("b")).toBe(true);
         expect(AutomationOccurrenceKeyV1Schema.safeParse(occurrenceKey).success).toBe(false);
+        const beforeEnrollment = await app.inject({ method: "GET", url: `${listPath}/${runId}`, headers });
+        expect(beforeEnrollment.statusCode, beforeEnrollment.body).toBe(200);
+        expect.soft(AutomationV3RunDetailSchema.parse(beforeEnrollment.json())).toMatchObject({
+            id: runId, state: "queued", attempt: 0,
+            retainedReadinessHold: { reason: "recipient_unavailable", recipientReason: "encryption_setup_required" },
+        });
+        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+        const installationId = f.proposal().installationId;
+        const origin = "https://machine-cutover.test";
+        onTestFinished(installAxiosFastifyAdapter({ app, origin }));
+        const identity = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId, createdAt: Date.now(),
+            publicKey: encode(f.installation.publicKey), privateKey: encode(f.installation.secretKey) });
+        const client = runWithServerHttpBaseUrl(origin, () => createAutomationClaimClient({ token: holder,
+            createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: f.id }) }));
+        const claim = () => client.claimRun({ machineId: f.id, scope: "execution", leaseDurationMs: 30_000 });
+        expect((await claim()).run, "An unenrolled Account cannot lease this retained scheduled Run").toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+            select: { state: true, attempt: true, executionInputEnvelope: true },
+        })).toEqual({ state: "queued", attempt: 0, executionInputEnvelope: null });
+        const observeClaimWakes = (targetMachineId: string) => {
+            const updates: UpdatePayload[] = [];
+            const socket = { data: {}, emit(event: string, payload: UpdatePayload) {
+                if (event === "update" && payload.body.t === "automation-run-updated") updates.push(payload);
+            } } as unknown as Socket;
+            const connection: ClientConnection = { connectionType: "machine-scoped", userId: f.account.id, machineId: targetMachineId, socket };
+            eventRouter.addConnection(f.account.id, connection);
+            onTestFinished(() => eventRouter.removeConnection(f.account.id, connection));
+            return updates;
+        };
+        const selectedWakes = observeClaimWakes(f.id);
+        const nearbyMachineWakes = observeClaimWakes(offline.id);
+        const pendingWake = expect.objectContaining({
+            t: "automation-run-updated", runId, state: "queued", attempt: 0, targetMachineId: f.id,
+        });
         const enrollment = await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
+        expect.soft(selectedWakes.map(({ body }) => body), "Account enrollment wakes the original scheduled Run once").toEqual([pendingWake]);
+        expect(nearbyMachineWakes).toEqual([]);
         const binding = enrollment.binding;
         const { homeId, accountId } = binding;
-        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
-        const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
-        const listPath = `/v3/automations/${automationId}/runs`;
-        const headers = { authorization: `Bearer ${holder}` };
         const [listed, detailed] = await Promise.all([
             app.inject({ method: "GET", url: listPath, headers }),
             app.inject({ method: "GET", url: `${listPath}/${runId}`, headers }),
@@ -608,7 +645,9 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         } };
         expect(AutomationV3RunListResponseSchema.parse(listed.json()).runs).toMatchObject([expectedRun]);
         const detail = AutomationV3RunDetailSchema.parse(detailed.json());
-        expect(detail).toMatchObject({ ...expectedRun, executionInputEnvelope: null });
+        expect.soft(detail).toMatchObject({ ...expectedRun, retainedReadinessHold: {
+            reason: "machine_delivery_pending", machineId: f.id,
+        } });
         const originWhere = encodeAutomationRunCause(detail.cause);
         expect(await db.automationRun.findFirstOrThrow({
             where: { id: runId, accountId, automationId, originKind: "automation", ...originWhere },
@@ -621,7 +660,6 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const post = (body: object, bearer = f.legacyBearer) => app.inject({
             method: "POST", url: path, headers: { authorization: `Bearer ${bearer}` }, payload: body,
         });
-        const installationId = f.proposal().installationId;
         const installationSeed = randomBytes(32);
         const installationRecipient = await createXWingDraft11Recipient(installationSeed);
         onTestFinished(() => { installationSeed.fill(0); installationRecipient.secretKey.fill(0); });
@@ -643,25 +681,38 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(delivery.statusCode, delivery.body).toBe(200);
         expect(delivery.json()).toEqual({ phase: "delivered" });
 
+        const readWriteStamp = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId },
+            select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At;
+        expect(await readWriteStamp()).toBeNull();
+        const storage = (body: object) => app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload: body,
+            headers: { authorization: `Bearer ${holder}`, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                signPluginInstallationPublisherHeader({ identity, machineId: f.id, method: "POST", path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body }) } });
+        const runDetailPath = `/v3/automations/${automationId}/runs/${runId}`;
+        const beforeAck = await app.inject({ method: "GET", url: runDetailPath, headers });
+        expect(beforeAck.statusCode, beforeAck.body).toBe(200);
+        expect.soft(AutomationV3RunDetailSchema.parse(beforeAck.json())).toMatchObject({
+            id: runId, state: "queued", attempt: 0,
+            retainedReadinessHold: { reason: "machine_delivery_pending", machineId: f.id },
+        });
+        expect(beforeEnrollment.headers.etag).toEqual(expect.any(String));
+        expect(beforeAck.headers.etag).toEqual(expect.any(String));
+        expect.soft(beforeAck.headers.etag).not.toEqual(beforeEnrollment.headers.etag);
+        expect((await claim()).run, "An enrolled Account still needs the selected Machine delivery").toBeNull();
         const ack = { op: "acknowledge", delivery: sealed.delivery,
             installationSignature: encode(tweetnacl.sign.detached(
                 createMachineContentRootAcknowledgementInputV1(sealed.delivery), f.installation.secretKey)) };
         const acknowledged = await post(ack);
         expect(acknowledged.statusCode, acknowledged.body).toBe(200);
         expect(acknowledged.json()).toEqual({ phase: "ready" });
-        const readWriteStamp = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId },
-            select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At;
-        expect(await readWriteStamp()).toBeNull();
-        const origin = "https://machine-cutover.test";
-        onTestFinished(installAxiosFastifyAdapter({ app, origin }));
-        const identity = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId, createdAt: Date.now(),
-            publicKey: encode(f.installation.publicKey), privateKey: encode(f.installation.secretKey) });
-        const client = runWithServerHttpBaseUrl(origin, () => createAutomationClaimClient({ token: holder,
-            createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: f.id }) }));
-        const storage = (body: object) => app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload: body,
-            headers: { authorization: `Bearer ${holder}`, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
-                signPluginInstallationPublisherHeader({ identity, machineId: f.id, method: "POST", path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body }) } });
-        const response = await client.claimRun({ machineId: f.id, scope: "workflow", leaseDurationMs: 30_000 });
+        expect(selectedWakes.map(({ body }) => body)).toEqual([pendingWake, pendingWake]);
+        expect(nearbyMachineWakes).toEqual([]);
+        const afterAck = await app.inject({ method: "GET", url: runDetailPath,
+            headers: { ...headers, "if-none-match": beforeAck.headers.etag } });
+        expect(afterAck.statusCode, afterAck.body).toBe(200);
+        const readyDetail = AutomationV3RunDetailSchema.parse(afterAck.json());
+        expect(readyDetail).toMatchObject({ id: runId, state: "queued", attempt: 0 });
+        expect(readyDetail).not.toHaveProperty("retainedReadinessHold");
+        const response = await claim();
         expect(response.run, "the ready selected Machine receives the original retained occurrence").toMatchObject({
             id: runId, attempt: 1, cause: expectedRun.cause,
         });

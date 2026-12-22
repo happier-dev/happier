@@ -3404,6 +3404,9 @@ export const de: TranslationStructure = {
                 },
             },
             runDetail: {
+              waitForMachineEncryption: 'Warten auf die Schlüssel dieses Computers',
+              waitForAccountEncryptionSetup: 'Warten auf die Einrichtung der Kontoverschlüsselung',
+              waitForAccountEncryptionRepair: 'Warten auf die Reparatur der Kontoverschlüsselung',
                 title: 'Zugelassene Details',
                 recipe: 'Zugelassenes Rezept',
                 recipeAbsent: 'Es wurden keine zugelassenen privaten Details aufgezeichnet.',

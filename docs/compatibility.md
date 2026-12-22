@@ -16251,6 +16251,13 @@ mutation envelopes and every nested capture remain closed; old strict developmen
 readers reject new fields, so matching Protocol, daemon, SDK and UI readers reload
 together. No released wire epoch, new Action or persisted index is introduced.
 
+The unreleased 0.3 exact Automation Run detail adds optional
+`retainedReadinessHold` for an unstarted retained encrypted Run. The closed
+response requires matching Protocol, Home and App versions during development.
+The current App also reads detail responses that omit the hold. The inspected
+0.2 frontier at `d34cd24dad2` has no exact V3 Automation Run detail contract.
+Stored Run records and encryption envelopes keep their existing formats.
+
 The unreleased 0.3 mounted Workflow trigger snapshot adds optional
 `roleOverrides` and `visibleTeamId`, using the existing trigger-context schemas.
 The snapshot and its nested mutation envelopes remain closed. Matching Protocol

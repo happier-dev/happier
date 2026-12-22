@@ -45,7 +45,10 @@ import {
     HostedGrowthPlacementPlanError,
     requireHostedGrowthPlacementPlanInTx,
 } from "@/app/plans/accountPlanEntitlement";
-import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
+import {
+    readRetainedAutomationRunExecutionInputForWorkflowAdmission,
+    validateAutomationStoredContentEnvelopeOuterForMode,
+} from "./automationStoredContentRead";
 import {
     resolveAutomationRecipeFeaturePolicy,
     type AutomationRecipeFeaturePolicy,
@@ -66,8 +69,10 @@ import type { WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowP
 import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
+    isAutomationCauseRow,
     projectAutomationOriginRun,
     retainedV2OriginKindForRun,
+    type CauseRow,
 } from "./automationRunCauseCodec";
 import {
     type AutomationRunItem,
@@ -543,6 +548,44 @@ export function freezeAutomationRunInput(params: Readonly<{
         })),
         workflowDefinitionEnvelope: null,
     };
+}
+
+/** Prepares first-freeze bytes; only the existing claim CAS may commit them. */
+export async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    candidate: CauseRow & Readonly<{ automationId: string | null }>;
+    accountMode: "plain" | "e2ee";
+    assignmentMachineIds: readonly string[];
+    recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
+}>) {
+    const candidate = params.candidate;
+    if (!isAutomationCauseRow(candidate)) return null;
+    const cause = decodeAutomationRunCause(candidate);
+    if (!cause) return null;
+    const definition = await tx.automation.findFirst({
+        where: { id: candidate.automationId, accountId: params.accountId },
+        select: { targetType: true, templateVersion: true, templateCiphertext: true },
+    });
+    if (!definition) return null;
+    const frozen = freezeAutomationRunInput({
+        definition,
+        cause,
+        assignmentMachineIds: params.assignmentMachineIds,
+        triggerEvidenceEnvelope: null,
+        recipeFeaturePolicy: params.recipeFeaturePolicy,
+    });
+    if (frozen.kind !== "available") return null;
+    if (frozen.workflowDefinitionEnvelope !== null) {
+        const definition = validateAutomationStoredContentEnvelopeOuterForMode({
+            raw: frozen.workflowDefinitionEnvelope, mode: params.accountMode,
+        });
+        return definition.kind === "available" ? { ...frozen, predecessorInput: null } : null;
+    }
+    const predecessorInput = readRetainedAutomationRunExecutionInputForWorkflowAdmission({
+        raw: frozen.executionInputEnvelope, mode: params.accountMode,
+        retainedV2OriginKind: retainedV2OriginKindForRun(candidate),
+    });
+    return predecessorInput ? { ...frozen, predecessorInput } : null;
 }
 
 function prepareAutomationRunAdmission(params: Readonly<{

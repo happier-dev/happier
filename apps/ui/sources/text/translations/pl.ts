@@ -3572,6 +3572,9 @@ export const pl: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'Oczekiwanie na klucze szyfrowania tego komputera',
+        waitForAccountEncryptionSetup: 'Oczekiwanie na konfigurację szyfrowania konta',
+        waitForAccountEncryptionRepair: 'Oczekiwanie na naprawę szyfrowania konta',
         title: "Szczegóły przyjęcia",
         recipe: "Przyjęta recepta",
         recipeAbsent: "Nie zapisano prywatnych szczegółów przyjęcia.",

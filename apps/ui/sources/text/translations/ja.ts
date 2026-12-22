@@ -3711,6 +3711,9 @@ export const ja: TranslationStructure = {
         },
       },
       runDetail: {
+        waitForMachineEncryption: 'このマシンの暗号化キーを待っています',
+        waitForAccountEncryptionSetup: 'アカウントの暗号化設定を待っています',
+        waitForAccountEncryptionRepair: 'アカウントの暗号化の修復を待っています',
         title: "受理済みの詳細",
         recipe: "受理済みレシピ",
         recipeAbsent: "受理済みの非公開詳細は記録されていません。",
