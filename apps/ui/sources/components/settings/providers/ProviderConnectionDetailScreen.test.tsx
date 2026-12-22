@@ -207,24 +207,25 @@ function connection(overrides: Record<string, unknown> = {}) {
 }
 
 /** Opens a purpose chooser's menu and chooses its one Refresh through the menu's own select contract. */
-async function refreshPurposeTargets(screen: Awaited<ReturnType<typeof renderScreen>>, chooserTestID: string): Promise<void> {
+async function refreshPurposeTargets(
+    screen: Awaited<ReturnType<typeof renderScreen>>,
+    chooserTestID: string,
+    assertRefreshed?: () => void,
+): Promise<void> {
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-    // The open popover's placement listens to the browser window, which this web-mode unit test lacks.
-    const hadWindow = 'window' in globalThis;
-    if (!hadWindow) Object.assign(globalThis, { window: { addEventListener: () => {}, removeEventListener: () => {} } });
     const menu = () => screen.findAllByType(DropdownMenu).find((node) => node.props.testID === `${chooserTestID}:menu` && node.props.open === true);
-    try {
+    const reloadItem = () => (menu()?.props.items as ReadonlyArray<{ id: string; loading?: boolean; testID?: string }> | undefined)
+        ?.find((item) => item.testID === `${chooserTestID}:reload`);
+    await withPopoverWebGlobals(async () => {
         await pressAndFlush(screen.findAllByType(Item).find((item) => item.props.testID === chooserTestID));
-        await waitForHomeGovernance(() => expect(menu()).toBeDefined());
-        const reload = (menu()!.props.items as ReadonlyArray<{ id: string; testID?: string }>)
-            .find((item) => item.testID === `${chooserTestID}:reload`);
-        expect(reload).toBeDefined();
-        await act(async () => { menu()!.props.onSelect(reload!.id); });
-        await flushHookEffects();
+        await waitForHomeGovernance(() => expect(reloadItem()).toBeDefined());
+        await act(async () => { menu()!.props.onSelect(reloadItem()!.id); });
+        await waitForHomeGovernance(() => {
+            expect(reloadItem()?.loading).toBe(false);
+            assertRefreshed?.();
+        });
         await act(async () => { menu()?.props.onOpenChange(false); });
-    } finally {
-        if (!hadWindow) delete (globalThis as { window?: unknown }).window;
-    }
+    });
 }
 
 type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
@@ -3492,9 +3493,9 @@ describe('ProviderConnectionDetailScreen', () => {
         const profileReads = () => account.home.requests.filter(request => request.serverId === account.serverId
             && request.path.split('?')[0] === '/v1/account/profile').length;
         const before = profileReads();
-        await refreshPurposeTargets(screen, 'provider-connection-managed-purpose-chooser:telemetry');
-
-        await waitForHomeGovernance(() => expect(profileReads()).toBeGreaterThan(before));
+        await refreshPurposeTargets(screen, 'provider-connection-managed-purpose-chooser:telemetry', () => {
+            expect(profileReads()).toBeGreaterThan(before);
+        });
     });
 
     it('requires a structured target for required purposes and cancellation performs no write', async () => {
@@ -4151,6 +4152,9 @@ describe('ProviderConnectionDetailScreen', () => {
                 source.billingCredential ? { ...source, billingCredential: { ...source.billingCredential, slotId: billingSlotId } } : source) } });
             return installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
                 source: { kind: 'contribution', contributionKey: OPENROUTER },
+                // These cases exercise Machine demand and responses. A loopback endpoint
+                // is reachable only through the Machine that owns the connection.
+                endpointOverrides: [{ endpointTemplateId: 'openrouter-openai-chat', baseUrl: 'http://127.0.0.1:8080/api/v1' }],
                 role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }), accountApiKeyRef });
         }
         const usageRequests = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH);
