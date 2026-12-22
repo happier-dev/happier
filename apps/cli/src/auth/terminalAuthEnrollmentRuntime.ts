@@ -17,7 +17,6 @@ import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accoun
 import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { borrowServerHttpRuntimeHomeTunnel } from '@/api/client/serverHttpBaseUrl';
-import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
@@ -75,7 +74,6 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   descriptorOrTarget: HomeConnectionDescriptorV1 | ResolvedHomeTarget,
   preferredTransportOrDeps: HomeCarrierPreferredTransport | TerminalAuthEnrollmentRuntimeDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
-  routeProfile?: Parameters<typeof resolveServerProfileApiUrl>[0],
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility,
 ): Promise<AcquiredTerminalAuthEnrollmentRuntime> {
   if ('descriptor' in descriptorOrTarget && !descriptorOrTarget.descriptor) {
@@ -146,10 +144,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
 
   if (result.kind === 'https') {
     const irohAttempt = irohFailureReason ? { outcome: 'unavailable' as const, reason: irohFailureReason } : undefined;
-    const runtimeOrigin = routeProfile ? resolveServerProfileApiUrl(routeProfile, {
-      canonicalAuthUrl: descriptor.canonicalServerUrl,
-      applicationUrl: result.runtimeOrigin,
-    }) : result.runtimeOrigin;
+    const runtimeOrigin = 'descriptor' in descriptorOrTarget ? descriptorOrTarget.applicationUrl : result.runtimeOrigin;
     const observation = await observeHttpsHome(runtimeOrigin, descriptor, signal).catch(async (error: unknown) => {
       await shutdownCreatedSession().catch(() => undefined);
       throw error;

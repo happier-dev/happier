@@ -155,7 +155,7 @@ export async function validateStoredAuthTokenAgainstActiveServer(
 
   let acquired: Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>;
   try {
-    acquired = await acquireTerminalAuthEnrollmentRuntime(target.descriptor, target.preferredTransport, signal);
+    acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
   } catch (error) {
     signal?.throwIfAborted();
     if (!(error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError)) throw error;

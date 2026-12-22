@@ -82,7 +82,7 @@ export function readExactProfileHomeMachineRelayUrls(
  * Only authenticated publication may subsequently establish Home authority. */
 export async function resolveCurrentDaemonHomeProfile(): Promise<ServerProfile> {
   const { target, profile } = await resolveCurrentCliHomeTargetWithProfile();
-  if (profile) return withCliInvocationHomeEndpoints(profile);
+  if (profile) return profile;
   return await setServerProfileEndpointsById({
     id: configuration.activeServerId,
     serverUrl: target.canonicalAuthUrl,

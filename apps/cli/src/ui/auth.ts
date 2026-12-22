@@ -1026,7 +1026,7 @@ async function authAndPrepareMachineIfNeeded(
             ? await resolveCurrentCliHomeTarget()
             : await resolveCurrentCliHomeTarget().catch(() => null);
         const acquired = target?.descriptor
-            ? await acquireTerminalAuthEnrollmentRuntime(target.descriptor, target.preferredTransport, opts.signal)
+            ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, opts.signal)
             : null;
         if (acquired && !acquired.ok) {
             throw new Error('Unable to reach the selected Home through an authenticated enrollment carrier');

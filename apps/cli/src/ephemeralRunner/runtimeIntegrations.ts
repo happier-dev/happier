@@ -35,7 +35,8 @@ import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { resolvePeerMediationTrustRoots } from '@/daemon/peer/mediation/resolvePeerMediationTrustRoots';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithCredentialRedirectRefusal, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { openExactSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
@@ -305,13 +306,13 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
   let activeRuntimeOrigin: string | null = null;
   const dependencies: EphemeralRunnerDependencies<RunnerLaunchManifestV1, Materialized, Preparation> = {
     createConnection: async ({ home, binding, activationSecretKey, installation, signal }) => {
-      const acquired = await acquireTerminalAuthEnrollmentRuntime(
-        home,
-        undefined,
-        signal,
-        input.homeRouteProfile,
-        input.homeRouteProfile ? 'standard_only' : undefined,
-      );
+      const routeProfile = input.homeRouteProfile;
+      const target = routeProfile && resolveHomeTargetFromDescriptor({ descriptor: home, authority: 'trusted_enrollment' });
+      const acquired = routeProfile && target
+        ? await acquireTerminalAuthEnrollmentRuntime({
+          ...target, applicationUrl: resolveServerProfileApiUrl(routeProfile, target),
+        }, undefined, signal, 'standard_only')
+        : await acquireTerminalAuthEnrollmentRuntime(home, undefined, signal);
       if (!acquired.ok) throw new Error(`runner_home_${acquired.reason}`);
       const installationSecretKey = decodeBase64(installation.privateKey, 'base64url');
       let handedOff = false;
