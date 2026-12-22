@@ -2450,20 +2450,20 @@ test('Git gate client forwards its scratch floor and restores its disk charge on
     const root = fixture.native.admissionRoot;
     const scratchRoot = join(fixture.root, 'gate-scratch');
     await mkdir(scratchRoot);
-    let availableKiB = 22_000_000;
-    const originalSpawnSync = childProcess.spawnSync;
-    t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
-      if (command !== 'df' || args[1] !== scratchRoot && args[1] !== fixture.root) {
-        return originalSpawnSync(command, args, options);
-      }
-      const available = args[1] === scratchRoot ? availableKiB : 40_000_000;
-      return { status: 0, stdout: `fixture 50000000 0 ${available} 0% ${args[1]}\n` };
+    let scratchAvailableBytes = 22_528_000_000;
+    // Gate scratch and the checkout are separate filesystems in this fixture.
+    const observeFilesystem = path => ({
+      device: path === scratchRoot ? 'gate-scratch' : 'checkout',
+      availableBytes: path === scratchRoot ? scratchAvailableBytes : 40_960_000_000,
+      totalBytes: 51_200_000_000,
     });
-    syncBuiltinESMExports();
-    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const diskOptions = request => ({ ...request, commandClass: request.resourceClass, observeFilesystem });
     const startBroker = async () => {
       const broker = createAdmissionBroker({ root, readCpuCapacity: () => 128,
-        sampleResources: async () => ({ availableMemoryKiB: 32 * 1024 ** 2, totalMemoryKiB: 32 * 1024 ** 2 }) });
+        readRotationalDisk: () => false, readIoFullPressure: () => 0,
+        sampleResources: async () => ({ availableMemoryKiB: 32 * 1024 ** 2, totalMemoryKiB: 32 * 1024 ** 2 }),
+        admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+        checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
       await broker.start();
       t.after(() => broker.close());
       return broker;
@@ -2502,13 +2502,13 @@ test('Git gate client forwards its scratch floor and restores its disk charge on
         'the live client reports the offer-time disk wait');
       // Widen the observation while the first callback still owns its recovered
       // socket. An arrival triggers the next offer without releasing that slot.
-      availableKiB = 24_000_000;
+      scratchAvailableBytes = 24_576_000_000;
       await admissionClient.runAdmittedTask({ ...options, className: 'focused-validation', noWait: false,
         env: buildNativeAdmissionFixtureEnv(), signal }, () => {});
       assert.equal(await second, 'second entered');
       release.resolve();
       await first;
-      availableKiB = 22_000_000;
+      scratchAvailableBytes = 22_528_000_000;
       await admissionClient.runAdmittedTask({ ...options, className: 'focused-validation',
         env: buildNativeAdmissionFixtureEnv(), signal }, async () => {
         assert.equal(await admissionClient.runAdmittedTask(gate, () => 'gate entered'), 'gate entered');
