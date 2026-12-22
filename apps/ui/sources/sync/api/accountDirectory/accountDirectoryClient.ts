@@ -126,6 +126,20 @@ async function readErrorCode(response: Response): Promise<AccountDirectoryErrorC
     }
 }
 
+async function readDirectoryResponse<T>(response: Response, path: string, schema: z.ZodMiniType<T>): Promise<T> {
+    if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
+    const parsed = schema.safeParse(await response.json());
+    if (!parsed.success) throw new Error(`Invalid Account Service response for ${path}`);
+    return parsed.data;
+}
+
+/** Reads the Account projected for a newly redeemed credential before its local custody is committed. */
+export async function readDirectoryAccountForSignIn(request: ServerFetch, signal?: AbortSignal): Promise<AccountDirectoryMeResponseV1> {
+    const path = ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1;
+    const response = await request(path, { signal }, { includeAuth: true, retry: 'none' });
+    return await readDirectoryResponse(response, path, AccountDirectoryMeResponseV1Schema);
+}
+
 export type AccountDirectoryClient = ReturnType<typeof createAccountDirectoryClient>;
 
 export function createAccountDirectoryClient(
@@ -155,14 +169,8 @@ export function createAccountDirectoryClient(
             { includeAuth: Boolean(credentials), retry: 'none', ...(onIssued ? { onIssued } : {}) },
         ));
     };
-    const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> => {
-        const response = await requestResponse(path, init);
-        if (!response.ok) throw new AccountDirectoryRequestError(response.status, await readErrorCode(response));
-        const payload: unknown = await response.json();
-        const parsed = schema.safeParse(payload);
-        if (!parsed.success) throw new Error(`Invalid Account Service response for ${path}`);
-        return parsed.data;
-    };
+    const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> =>
+        await readDirectoryResponse(await requestResponse(path, init), path, schema);
 
     async function privateLabels() {
         const credentials = await custody.read();

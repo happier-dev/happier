@@ -2499,7 +2499,7 @@ async function getAccountDirectoryCredentialsForTarget(
     return record.kind === 'absent' ? record : { kind: record.kind };
 }
 
-export async function readEmailPasswordSignInCustody(target: Readonly<{
+export async function readAccountSignInCustody(target: Readonly<{
     endpointUrl: string;
     canonicalServerUrl: string;
     serverIdentityId: string;

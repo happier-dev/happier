@@ -7,6 +7,7 @@ import {
     isDataKeyAuthCredentials,
     deriveRecoveryContentKey,
     readAccountE2eeCustody,
+    readAccountSignInCustody,
     TokenStorage,
     parseAccountContinuationIntent,
     type AccountDirectoryCredentialRetention,
@@ -28,8 +29,9 @@ import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
 import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
@@ -694,6 +696,18 @@ export const accountDirectoryAuthClient = {
                 throw new Error('Account Service returned non-Directory credentials');
             }
             input.signal?.throwIfAborted();
+            const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint({
+                ...target, credentials, signal: input.signal,
+            }), input.signal);
+            if (account.encryptionMode === 'plain') {
+                // A recovery proof can authenticate a Plain Account. Keep its signer separate from content custody.
+                const custody = await readAccountSignInCustody({ ...target, credentialTarget: 'account_directory' });
+                admitReportedAccountMode({ reported: account.encryptionMode, custody });
+                input.signal?.throwIfAborted();
+                return await commitAccountDirectoryCredentials(
+                    { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId }, credentials,
+                );
+            }
             let rotatedMaterial: Readonly<{ recoveryLocator: string; legacyContentKey: string }> | undefined;
             if (input.locator) {
                 // History uses a Home credential for the Account this same key just proved.

@@ -1,4 +1,4 @@
-import { readEmailPasswordSignInCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountSignInCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -60,7 +60,7 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
     assertCurrent();
     if (prelogin.kind === 'plain_password') {
         // Prelogin names no Account, so the target's active custody governs password disclosure.
-        const custody = await readEmailPasswordSignInCustody({
+        const custody = await readAccountSignInCustody({
             endpointUrl: input.target.endpointUrl,
             canonicalServerUrl: input.target.canonicalServerUrl,
             serverIdentityId: input.target.serverIdentityId,
