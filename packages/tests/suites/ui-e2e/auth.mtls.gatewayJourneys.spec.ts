@@ -1001,6 +1001,19 @@ test('Plan 2 F4 | keep the certificate when it is the last usable sign-in method
     expect(refused.status()).toBe(409);
     expect(await refused.json()).toMatchObject({ error: 'identity-management-denied', reason: 'last_login_method' });
     expect(certificateAccountState(home)).toEqual(original);
+
+    const recovery = await gatewayBrowser(browser, 'A');
+    try {
+      const returning = await recovery.newPage();
+      await open(returning);
+      const recoveredAccountId = await confirmCertificateSignIn(
+        returning, () => certificateChoice(returning).click(), navigationTimeout,
+      );
+      expect(recoveredAccountId).toBe(accountId);
+      expect(certificateAccountState(home)).toEqual(original);
+    } finally {
+      await recovery.close();
+    }
   } catch (error) {
     throw appendBrowserDiagnostics(error, diagnostics());
   } finally {
