@@ -2372,6 +2372,8 @@ export function createAdmissionBroker({ root,
         }
         continue;
       }
+      disk ??= await diskForTurn(item);
+      if (!disk) continue;
       if (item.capacityHeadWatch) {
         // Preserve the turn from edge to fresh acquire. Even a ready watch
         // does not acquire workspace locks, disk reservations or a slot.
@@ -2383,8 +2385,6 @@ export function createAdmissionBroker({ root,
         }
         continue;
       }
-      disk ??= await diskForTurn(item);
-      if (!disk) continue;
       let backfill;
       if (surplus) {
         backfill = { borrowedKiB: 0, headStartInMs: null };

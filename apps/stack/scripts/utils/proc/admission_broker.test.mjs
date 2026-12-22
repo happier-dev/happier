@@ -6768,6 +6768,51 @@ for (const size of [12, 256]) test(`host emergency scales with MemTotal on a ${s
   await (await (await acquire(root, room, t, { noWait: true })).admit()).release();
 });
 
+for (const rotational of [false, true]) test(
+  `a protected exact head leaves room for a warm checkout when its cold install no longer fits (rotational=${rotational})`,
+  { ...linux, timeout: 5000 }, async t => {
+    const clock = captureRecoveryClock(t);
+    const minimumFreeBytes = 8_600_000_000;
+    const warm = minimumFreeBytes + workerDiskAdditionalBytes('validation');
+    let availableBytes = warm;
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'worker', availableBytes }) });
+    const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk, readCpuPressure: () => 0,
+      readIoFullPressure: () => 0, readRotationalDisk: () => rotational });
+    const revisionInstall = revisionInstallDiskDemand(root, { HAPPIER_STACK_PM_CACHE_BASE_DIR: root });
+    availableBytes += revisionInstall.requiredAdditionalBytes;
+    const holder = await (await acquire(root, 70, t, { className: 'compilation' })).admit();
+    const watch = await request(root, { kind: 'watch', capacity: true });
+    t.after(() => watch.socket.destroy());
+    const { capacityWatchId } = await watch.next();
+    const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+    const offer = id => acquire(root, 60, t, { resourceClass: 'focused-validation', noWait: true, minimumFreeBytes,
+      arrivedAt: id === 'cold' ? arrivedAt : arrivedAt + 1, queueFirst: true, diskScratch: root,
+      capacityWatchId, capacityHeadId: id, capacityOfferId: id, ...(id === 'cold' ? { revisionInstall } : {}) });
+    for (const id of ['cold', 'warm']) {
+      const refusal = await (await offer(id)).next();
+      assert.equal(refusal.reason, 'HSTACK_MEMORY_BUSY');
+      assert.equal(refusal.capacityHeadHeld, true);
+    }
+
+    availableBytes = warm;
+    await holder.release();
+    await clock.tick();
+    const waiting = async () => (await requestAdmissionSample(root, { kind: 'sample', includeQueue: true })).queue.waiting;
+    assert.deepEqual((await watch.next()).capacityOfferIds, ['warm']);
+    assert.equal((await waiting()).find(row => row.arrivedAt === arrivedAt)?.waitCheck, 'disk');
+    const checkout = await (await offer('warm')).admit();
+    availableBytes += revisionInstall.requiredAdditionalBytes;
+    await clock.tick();
+    const [contended] = await waiting();
+    assert.equal(contended.waitCheck, 'disk');
+    assert.equal(contended.diskGate, rotational ? 'rotational-writer' : undefined);
+    await checkout.release();
+    assert.deepEqual((await watch.next()).capacityOfferIds, ['cold']);
+    assert.deepEqual((await waiting()).map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'awaiting-reacquire']]);
+    await (await (await offer('cold')).admit()).release();
+  });
+
 test('a protected capacity head stays on its watch when memory gives way to disk pressure',
   { ...linux, timeout: 5000 }, async t => {
     const clock = captureRecoveryClock(t);
