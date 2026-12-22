@@ -1,4 +1,5 @@
 import type { BackendTargetRefV1, ExecutionRunRetentionPolicy, ReviewFinding } from '@happier-dev/protocol';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ReviewAssumptionSchema } from '@happier-dev/protocol/reviews/ReviewAssumption';
 import { ReviewFindingSchema } from '@happier-dev/protocol/reviews/ReviewFinding';
@@ -15,19 +16,15 @@ import type {
   ExecutionRunStructuredMeta,
 } from '../../executionRuns/profiles/ExecutionRunIntentProfile';
 import { ReviewFollowUpIntentInputSchema } from '../followUp/reviewFollowUpIntentInput';
+import { decodeNativeOutputOptionalNulls } from '../../executionRuns/profiles/shared/nativeOutputSchema';
 import { parseTrailingJsonObject } from '../../executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewScopeAttribution } from './scopeAttribution';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
 
-function stripOptionalModelNulls(value: unknown, shape: Readonly<Record<string, {
-  safeParse(value: unknown): Readonly<{ success: boolean }>;
-}>>) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const record = { ...value } as Record<string, unknown>;
-  for (const [key, schema] of Object.entries(shape)) {
-    if (record[key] === null && schema.safeParse(undefined).success) delete record[key];
-  }
-  return record;
+function decodeReviewModelValue(value: unknown, schema: z.core.$ZodType) {
+  // Retained Review output includes opaque extension fields outside the native prompt contract.
+  const portable = zodSchemaToJsonSchemaObject(schema, { target: 'draft-7', unrepresentable: 'any' });
+  return decodeNativeOutputOptionalNulls(value, portable);
 }
 
 /**
@@ -40,7 +37,7 @@ function parseModelFinding(value: unknown) {
   const { comment: _modelComment, scopeAttribution: _modelScopeAttribution, ...finding } = value as Record<string, unknown>;
   // Models use an empty patch to report that no replacement was proposed.
   if (finding.patch === '') delete finding.patch;
-  const parsed = ReviewFindingSchema.safeParse(stripOptionalModelNulls(finding, ReviewFindingSchema.shape));
+  const parsed = ReviewFindingSchema.safeParse(decodeReviewModelValue(finding, ReviewFindingSchema));
   return parsed.success ? { ...parsed, data: redactTranscriptSecretsExcept(parsed.data,
     ['id', 'severity', 'category', 'filePath', 'startLine', 'endLine', 'confidence']) } : parsed;
 }
@@ -116,13 +113,13 @@ function normalizeReviewContent(params: Readonly<{
 
   const questions = Array.isArray(questionsRaw)
     ? questionsRaw.flatMap((item) => {
-      const parsedQuestion = ReviewQuestionSchema.safeParse(stripOptionalModelNulls(item, ReviewQuestionSchema.shape));
+      const parsedQuestion = ReviewQuestionSchema.safeParse(decodeReviewModelValue(item, ReviewQuestionSchema));
       return parsedQuestion.success ? [redactModelNote(parsedQuestion.data)] : [];
     })
     : [];
   const assumptions = Array.isArray(assumptionsRaw)
     ? assumptionsRaw.flatMap((item) => {
-      const parsedAssumption = ReviewAssumptionSchema.safeParse(stripOptionalModelNulls(item, ReviewAssumptionSchema.shape));
+      const parsedAssumption = ReviewAssumptionSchema.safeParse(decodeReviewModelValue(item, ReviewAssumptionSchema));
       return parsedAssumption.success ? [redactModelNote(parsedAssumption.data)] : [];
     })
     : [];
@@ -225,13 +222,13 @@ export function normalizeStrictJsonReviewOutput(params: Readonly<{
       : undefined;
     const questions = Array.isArray(questionsRaw)
       ? questionsRaw.flatMap((item) => {
-        const parsedQuestion = ReviewQuestionSchema.safeParse(stripOptionalModelNulls(item, ReviewQuestionSchema.shape));
+        const parsedQuestion = ReviewQuestionSchema.safeParse(decodeReviewModelValue(item, ReviewQuestionSchema));
         return parsedQuestion.success ? [redactModelNote(parsedQuestion.data)] : [];
       })
       : undefined;
     const assumptions = Array.isArray(assumptionsRaw)
       ? assumptionsRaw.flatMap((item) => {
-        const parsedAssumption = ReviewAssumptionSchema.safeParse(stripOptionalModelNulls(item, ReviewAssumptionSchema.shape));
+        const parsedAssumption = ReviewAssumptionSchema.safeParse(decodeReviewModelValue(item, ReviewAssumptionSchema));
         return parsedAssumption.success ? [redactModelNote(parsedAssumption.data)] : [];
       })
       : undefined;

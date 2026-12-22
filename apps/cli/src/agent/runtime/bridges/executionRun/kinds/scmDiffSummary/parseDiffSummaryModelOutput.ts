@@ -2,7 +2,7 @@ import { ScmDiffSummaryModelOutputSchema, normalizeScmDiffSummaryModelOutput } f
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { buildClosedNativeOutputSchema } from '@/agent/executionRuns/profiles/shared/nativeOutputSchema';
+import { buildClosedNativeOutputSchema, decodeNativeOutputOptionalNulls } from '@/agent/executionRuns/profiles/shared/nativeOutputSchema';
 import type { ScmDiffSummaryModelOutput } from '@happier-dev/protocol';
 
 import { parseTrailingJsonObject } from '@/agent/executionRuns/profiles/shared/parseTrailingJsonObject';
@@ -18,22 +18,6 @@ function readPortableOutputSchema() {
 let nativeOutputSchema: PluginJsonSchemaV2 | undefined;
 export function buildNativeDiffSummaryOutputSchema() {
   return nativeOutputSchema ??= buildClosedNativeOutputSchema(readPortableOutputSchema());
-}
-
-/** Decode the native null marker only at optional fields in the model's actual contract. */
-function omitOptionalModelNulls(value: unknown, schema: PluginJsonSchemaV2): unknown {
-  if (Array.isArray(value) && schema.items && !Array.isArray(schema.items)) {
-    const itemSchema = schema.items;
-    return value.map(item => omitOptionalModelNulls(item, itemSchema));
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !schema.properties) return value;
-  const fields = schema.properties;
-  return Object.fromEntries(Object.entries(value).flatMap(([key, field]) => {
-    const fieldSchema = Object.hasOwn(fields, key) ? fields[key] : undefined;
-    if (!fieldSchema) return [[key, field]];
-    if (field === null && !schema.required?.includes(key)) return [];
-    return [[key, omitOptionalModelNulls(field, fieldSchema)]];
-  }));
 }
 
 export function parseDiffSummaryModelOutput(
@@ -57,7 +41,7 @@ export function parseDiffSummaryModelOutput(
 
   let result = ScmDiffSummaryModelOutputSchema.safeParse(parsed);
   if (!result.success) {
-    result = ScmDiffSummaryModelOutputSchema.safeParse(omitOptionalModelNulls(parsed, readPortableOutputSchema()));
+    result = ScmDiffSummaryModelOutputSchema.safeParse(decodeNativeOutputOptionalNulls(parsed, readPortableOutputSchema()));
   }
   if (!result.success) return null;
   try {
