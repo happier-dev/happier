@@ -1,6 +1,4 @@
 import type { AuthCredentialLifecycleResult, HomeCredentialTarget } from '@/auth/context/AuthContext';
-import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
-import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { TokenStorage, type AuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { Modal } from '@/modal';
@@ -83,7 +81,6 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
      * an account service names that service, so the Home's own reminder is never touched.
      */
     reminderTarget?: RecoveryKeyReminderTarget;
-    pqEnrollmentHome?: CreatedAccountHome;
     signal?: AbortSignal;
     loginWithCredentials: (
         credentials: AuthCredentials,
@@ -147,9 +144,6 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
     }
 
     if (params.outcome.recoverySecret) {
-        if (params.pqEnrollmentHome) {
-            scheduleCreatedAccountPqEnrollment(params.pqEnrollmentHome, params.outcome.credentials.token);
-        }
         // Once native provision returned a recovery key, the Account already
         // exists. A host transition caused by publishing its credentials must
         // not cancel the one canonical disclosure. Only Save/Later completes

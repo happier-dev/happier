@@ -335,11 +335,6 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 onAuthenticated={async (outcome) => {
                     await completeEmailPasswordAuthentication({
                         outcome,
-                        pqEnrollmentHome: {
-                            ...resolvedTarget,
-                            ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
-                            ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
-                        },
                         target: {
                             serverUrl: resolvedTarget.canonicalServerUrl,
                             serverId: resolvedTarget.serverId ?? resolvedTarget.serverIdentityId,

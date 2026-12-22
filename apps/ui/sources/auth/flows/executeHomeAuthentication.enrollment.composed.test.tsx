@@ -2,10 +2,12 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, expect, it, vi } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionRequestV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { AccountPqEnrollmentMutationRequestV1Schema, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -14,22 +16,31 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 installTokenStorageWebPlatformMocks();
 const browserStorage = installLocalStorageMock();
 const browserStorageBackend = globalThis.localStorage;
 afterAll(() => browserStorage.restore());
 await initializeAuthRouteRuntimeForTests();
 
-it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls the generated-key Account once through the applied Home (%s)', async (entry) => {
+it.each([
+    ['generated-key', 'switch'],
+    ['generated-key', 'cold'],
+    ['generated-key', 'same-Home descriptor reapply'],
+    ['email-password', 'switch'],
+] as const)('enrolls the %s Account once on its exact Home (%s)', async (method, entry) => {
     const reapplyDescriptor = entry === 'same-Home descriptor reapply';
-    const fixtureKey = reapplyDescriptor ? 'descriptor-reapply' : entry;
-    const homeId = `srv_first_create_${fixtureKey}`;
-    const serverUrl = `https://first-create-${fixtureKey}.example.test`;
-    const accountId = `created-${entry}`;
+    const journey = `${method}-${reapplyDescriptor ? 'descriptor-reapply' : entry}`;
+    const homeId = `srv_first_create_${journey.replaceAll('-', '_')}`;
+    const serverUrl = `https://first-create-${journey}.example.test`;
+    const accountId = `created-${journey}`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'created-sign-in' });
     const previousAccountId = 'previous-account';
     const previous = { token: createAccountTokenForTests(previousAccountId) };
@@ -42,11 +53,12 @@ it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls th
         method: { id: 'key_challenge', enabledActions: [provision] }, action: provision,
         execution: { kind: 'generated_key' }, authority: { purpose: 'home', target }, intendedHome: target,
     } satisfies WelcomeAuthenticationMethod;
-    let registered: { publicKey: string; contentPublicKey: string } | undefined;
+    type RegisteredKeys = { publicKey: string; contentPublicKey: string };
+    let registered: RegisteredKeys | undefined;
     let prepareRequestCount = 0;
     let enrollRequestCount = 0;
     let verifiedEnrollment = false;
-    const replyToFirstPrepare = createDeferred<void>();
+    const releasePrepare = createDeferred<void>();
     const replyToAuthenticatedFeatures = createDeferred<void>();
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch(async (input, init) => {
@@ -71,9 +83,15 @@ it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls th
                 audience: { origin: serverUrl, serverIdentityId: homeId } });
         }
         if (pathname === '/v1/auth') {
-            const body = JSON.parse(String(init?.body)) as { publicKey: string; contentPublicKey: string };
+            const body = JSON.parse(String(init?.body)) as RegisteredKeys;
             registered = { publicKey: body.publicKey, contentPublicKey: body.contentPublicKey };
             return Response.json({ token });
+        }
+        if (pathname === NATIVE_AUTH_EMAIL_PROVISION_PATH_V1) {
+            const body = NativeEmailPasswordProvisionRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            if (body.account.mode !== 'e2ee') throw new Error('Expected the verified mailbox to provision an encrypted Account');
+            registered = body.account.proof;
+            return Response.json({ token, accountId, teamId: null });
         }
         if (pathname === '/v1/account/encryption/currentness') {
             if (previousSignIn) return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -88,12 +106,13 @@ it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls th
         if (pathname === '/v1/account/encryption') {
             if (init?.method !== 'PATCH') return Response.json({ mode: previousSignIn ? 'plain' : 'e2ee', updatedAt: 1 });
             if (!registered) throw new Error('Enrollment ran before the Home registered the Account');
+            expect(origin).toBe(serverUrl);
             expect(new Headers(init.headers).get('authorization') === `Bearer ${token}`).toBe(true);
             const body = AccountPqEnrollmentMutationRequestV1Schema.parse(JSON.parse(String(init.body)));
             const facts = { homeId, accountId, ed25519Pk: encodeBase64(decodeBase64(registered.publicKey), 'base64url'), predecessorInstallations: [] };
             if (body.operation === 'prepare_pq_enrollment') {
                 prepareRequestCount += 1;
-                if (reapplyDescriptor && prepareRequestCount === 1) await replyToFirstPrepare.promise;
+                await releasePrepare.promise;
                 return Response.json({ status: 'ready', ...facts });
             }
             const enrollment = {
@@ -112,9 +131,12 @@ it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls th
     });
 
     vi.stubGlobal('localStorage', browserStorageBackend);
-    vi.stubGlobal('document', { documentElement: { classList: {
-        contains: (name: string) => entry === 'switch' && name === 'launch-planet', remove: () => {},
-    } } });
+    const hasLaunchCurtain = method === 'generated-key' && entry === 'switch';
+    if (hasLaunchCurtain) {
+        vi.stubGlobal('document', { documentElement: { classList: {
+            contains: (name: string) => name === 'launch-planet', remove: () => {},
+        } } });
+    }
     const releaseLaunch = holdLaunchCurtain();
     const profiles = await import('@/sync/domains/server/serverProfiles');
     const connection = await import('@/sync/runtime/orchestration/connectionManager');
@@ -130,16 +152,46 @@ it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls th
         await connection.restoreConnectionToActiveServer(previous);
     }
 
-    const screen = await renderScreen(<AuthProvider initialCredentials={entry === 'switch' ? previous : null}>{null}</AuthProvider>);
+    const onAuthenticated = vi.fn();
+    let authSurface: React.ReactElement | null = null;
+    if (method === 'email-password') {
+        installPasswordKdfWorkerBoundary();
+        const { HomeAuthenticationFlow } = await import('@/components/account/auth/HomeAuthenticationFlow');
+        const { ModalProvider } = await import('@/modal');
+        const { authenticationActions } = projectAuthEntryMethodCapabilities({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            actions: [{ kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyed',
+                origin: 'home', presentation: { displayName: 'Email and password' } }],
+        });
+        authSurface = <ModalProvider><HomeAuthenticationFlow target={target} actions={authenticationActions} returnTo="/"
+            nativeAdmission={{ kind: 'native_email_verification', token: 'V'.repeat(43) }}
+            onAuthenticated={onAuthenticated} onBack={() => {}} /></ModalProvider>;
+    }
+    const screen = await renderScreen(<AuthProvider initialCredentials={entry === 'switch' ? previous : null}>{authSurface}</AuthProvider>);
     try {
+        if (method === 'email-password') {
+            await screen.pressByTestIdAsync('home-auth-email_password-provision-keyed');
+            await act(async () => {
+                screen.changeTextByTestId('email-password-email', 'person@example.test');
+                screen.changeTextByTestId('email-password-password', 'a sufficiently long password');
+                screen.changeTextByTestId('email-password-confirm', 'a sufficiently long password');
+            });
+            await screen.pressByTestIdAsync('email-password-create');
+            await vi.waitFor(() => expect(registered, 'The native provision request must reach the Home').toBeDefined());
+            await vi.waitFor(() => expect(screen.findByTestId('recovery-key-later')).not.toBeNull());
+            await screen.pressByTestIdAsync('recovery-key-later');
+            await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce());
+        }
         await act(async () => {
             const auth = getCurrentAuth();
             if (!auth) throw new Error('Expected the signed-out App to mount');
-            await executeHomeAuthentication({ request, loginWithCredentials: auth.loginWithCredentials, returnTo: '/', keyChallengeV2Available: true });
+            if (method === 'generated-key') {
+                await executeHomeAuthentication({ request, loginWithCredentials: auth.loginWithCredentials, returnTo: '/', keyChallengeV2Available: true });
+            }
             await connection.switchConnectionToActiveServer();
         });
         expect(getCurrentAuth()?.credentials?.token === token).toBe(true);
-        if (entry === 'switch') expect(prepareRequestCount).toBe(0);
+        if (hasLaunchCurtain) expect(prepareRequestCount).toBe(0);
         finishLaunchCurtain();
         if (reapplyDescriptor) {
             // Let launch work reach its HTTP boundary even while exact Features is held.
@@ -161,15 +213,17 @@ it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls th
                     expect(connection.getAppliedActiveServerSnapshot().generation).toBeGreaterThan(first.generation);
                 });
             });
-            replyToFirstPrepare.resolve();
+        } else {
+            await vi.waitFor(() => expect(prepareRequestCount).toBeGreaterThan(0));
         }
+        releasePrepare.resolve();
         await vi.waitFor(() => expect(verifiedEnrollment).toBe(true));
         expect({ prepare: prepareRequestCount, enroll: enrollRequestCount }).toEqual({ prepare: 1, enroll: 1 });
     } finally {
-        replyToFirstPrepare.resolve();
         replyToAuthenticatedFeatures.resolve();
         finishLaunchCurtain();
         releaseLaunch();
+        releasePrepare.resolve();
         await screen.unmount();
         await connection.disconnectActiveServerConnection();
         vi.unstubAllGlobals();

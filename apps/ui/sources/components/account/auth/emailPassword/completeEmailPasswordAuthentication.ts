@@ -1,5 +1,4 @@
 import type { AuthCredentialLifecycleResult, HomeCredentialTarget } from '@/auth/context/AuthContext';
-import type { CreatedAccountHome } from '@/auth/flows/enrollCreatedAccountPq';
 import type { AuthCredentials, RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
 import { completeHomeCredentialAuthentication, type HomeCredentialAuthenticationCompletion } from '@/components/account/auth/completeHomeCredentialAuthentication';
 
@@ -15,7 +14,6 @@ export async function completeEmailPasswordAuthentication(params: Readonly<{
      * an account service names that service, so the Home's own reminder is never touched.
      */
     reminderTarget?: RecoveryKeyReminderTarget;
-    pqEnrollmentHome?: CreatedAccountHome;
     signal?: AbortSignal;
     loginWithCredentials: (
         credentials: AuthCredentials,
