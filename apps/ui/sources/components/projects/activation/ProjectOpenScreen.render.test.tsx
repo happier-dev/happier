@@ -718,6 +718,34 @@ describe('Project Open rendered choices', () => {
         expect(banner?.props.description).toBe(t('projects.open.failedHint'));
         expect(banner?.props.details).toEqual(['project_open_unavailable', 'Error']);
     });
+    it('offers the GitHub connection as the refusal button when the Machine says only a connected account can read the repository', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const { GITHUB_CONNECTED_SERVICE_ROUTE } = await import('@/sync/domains/connectedServices/githubConnectedServiceRoute');
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await act(async () => { writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId,
+            patch: { result: { kind: 'refused', code: 'REMOTE_AUTH_REQUIRED',
+                remediation: { kind: 'auth_required', action: 'connect_github', label: 'Connect a GitHub account with repository access.' } } } }); });
+        const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        expect(banner?.props.description).toBe('Connect a GitHub account with repository access.');
+        expect(banner?.props.action?.label).toBe(t('files.sourceControlOperations.update.publishRepository.remediation.connectGitHub'));
+        routerSpies.navigation.length = 0;
+        await act(async () => { banner!.props.action.onPress(); });
+        expect(routerSpies.navigation).toEqual([GITHUB_CONNECTED_SERVICE_ROUTE]);
+    });
+    it('offers no connection button for a refusal that does not ask for one', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await act(async () => { writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId,
+            patch: { result: { kind: 'refused', code: 'REMOTE_AUTH_REQUIRED', remediation: { kind: 'auth_required', action: 'authenticate_gh' } } } }); });
+        const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        expect(banner?.props.action).toBeUndefined();
+    });
     it('explains an unverified Home or Machine target and retains the Open draft', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const seeded = await seedOpenDraft(draftId);
@@ -791,7 +819,7 @@ describe('Project Open rendered choices', () => {
             : t('projects.open.githubRateLimited'));
         expect(banner?.props.description).toBe(connect ? t('projects.open.githubConnectHint') : undefined);
         expect(banner?.props.details).toContain('REMOTE_RATE_LIMITED');
-        expect(banner?.props.action).toBeUndefined();
+        expect(banner?.props.action?.label).toBe(connect ? t('files.sourceControlOperations.update.publishRepository.remediation.connectGitHub') : undefined);
     });
     it('selects a Machine and renders the named Use group without materializing a checkout', async () => {
         // The platform, router and applied Home are boundaries; the store, draft,
