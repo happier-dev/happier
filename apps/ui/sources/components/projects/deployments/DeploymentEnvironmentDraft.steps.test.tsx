@@ -323,10 +323,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(frame().runHead?.title).toBeTruthy());
       expect(screen.findByTestId('project-deployments.environment.run.title')).toBeNull();
       expect(saved).toEqual([]);
-      // The Environment page is one press away, in the footer while it deploys as once it is live (R5 E3: no jump).
-      expect(frame().secondary?.testID).toBe('project-deployments.draft.openEnvironment');
-      await act(async () => frame().secondary!.press());
-      expect(saved).toEqual([['created-environment', { projectSourceId: 'created-project' }]]);
+      // While it deploys the sheet offers Close and Cancel deploy; the Environment page comes with the result (R6-LIVE N1).
+      expect(frame().primary.title).toBe(translate('common.close'));
+      expect(frame().secondary).toMatchObject({ testID: 'newApp.deploy.live.cancel',
+        title: translate('projects.deployments.receipt.cancelAnyway') });
 
       // Back from Where leaves the draft for the host's previous step.
       expect(onExit).not.toHaveBeenCalled();
@@ -1395,13 +1395,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const notice = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused')?.props;
       await settle(() => expect(notice()).toBeDefined());
       // It says what was refused and that the Environment stands, never that saving failed or that nothing was created.
-      expect(notice()).toMatchObject({ title: translate('newApp.deploy.discardFailed') });
+      // The sheet's title names the stop; the line under it says why, without saying it twice (R6-LIVE N2).
+      expect(frame().runHead?.title).toBe(translate('newApp.deploy.discardFailed'));
+      expect(notice()!.reason).toBeUndefined();
       if (code) expect(notice()!.diagnosticCode).toBe(code);
       // The whole message: it claims nothing about what runs, which no refusal establishes (SEC-BATCH-AK K6).
       const stillSaved = translate('newApp.deploy.discardStillSaved', { name: 'Production', project: 'Field notes' });
-      if (refusal === 'lost connection') expect(notice()!.reason).toBe(translate('newApp.deploy.discardUnconfirmed', { name: 'Production' }));
-      else if (refusal === 'changed revision') expect(notice()!.reason).toBe(`${translate('newApp.deploy.discardChanged')} ${stillSaved}`);
-      else expect(notice()!.reason).toMatch(new RegExp(`${stillSaved.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u'));
+      if (refusal === 'lost connection') expect(notice()!.title).toBe(translate('newApp.deploy.discardUnconfirmed', { name: 'Production' }));
+      else if (refusal === 'changed revision') expect(notice()!.title).toBe(`${translate('newApp.deploy.discardChanged')} ${stillSaved}`);
+      else expect(notice()!.title).toMatch(new RegExp(`${stillSaved.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}$`, 'u'));
       expect(frame()).toMatchObject({ refused: false, created: true });
       expect(frame().secondary).toBeNull();
       // The way on is the Environment itself; Deploy is not offered again beside it.

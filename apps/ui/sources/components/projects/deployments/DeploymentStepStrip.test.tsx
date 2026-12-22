@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeploymentStepV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+import type { ReactTestInstance } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -19,6 +20,7 @@ afterEach(() => {
   standardCleanup();
 });
 
+const { t } = await import('@/text');
 const { DeploymentStepStrip, formatActiveStepElapsed, normalizeCancelledSteps } = await import('./DeploymentStepStrip');
 
 const STEPS: readonly DeploymentStepV1[] = [
@@ -27,12 +29,11 @@ const STEPS: readonly DeploymentStepV1[] = [
   { id: 'deploy', label: 'Deploy', state: 'pending' },
 ];
 
-describe('DeploymentStepStrip on a phone (R8 D3)', () => {
+describe('DeploymentStepStrip in full', () => {
   it('names every step under its own glyph, so a done step never reads as the current one', async () => {
     const screen = await renderScreen(
       <DeploymentStepStrip
         variant="full"
-        narrow
         steps={STEPS}
         testID="strip"
       />,
@@ -72,7 +73,6 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
       expect(badgeTexts('build')).toContain('2');
       expect(badgeTexts('migrate')).toContain('!');
       expect(badgeTexts('route')).toContain('4');
-      // Wide renders durations; narrow omits them.
       const syncTexts = screen.findByTestId('strip.sync')!
         .findAll((node) => typeof node.props?.children === 'string')
         .map((node) => node.props.children as string);
@@ -134,7 +134,7 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
 });
 
 describe('DeploymentStepStrip dots (a run surface on a phone, machine-pick-1204 t-running-390)', () => {
-  const texts = (node: { findAll: (predicate: (n: { props?: { children?: unknown } }) => boolean) => Array<{ props: { children: unknown } }> }) =>
+  const texts = (node: ReactTestInstance) =>
     node.findAll((n) => typeof n.props?.children === 'string').map((n) => n.props.children as string);
 
   it('draws one dot per step and names only the step being waited on, with its time', async () => {
@@ -154,6 +154,28 @@ describe('DeploymentStepStrip dots (a run surface on a phone, machine-pick-1204 
     } finally {
       await screen.unmount();
     }
+  });
+
+  it('names the step a canceled run stopped at, and a finished run\'s step that was skipped (R6-LIVE D-4, D-5)', async () => {
+    const stopped = await renderScreen(<DeploymentStepStrip variant="dots" dimmed testID="strip" steps={[
+      { id: 'pull', label: 'Acquire images', state: 'cancelled', durationMs: 26_000 },
+      { id: 'start', label: 'Start containers', state: 'pending' },
+    ]} />);
+    expect(texts(stopped.findByTestId('strip.caption')!).join('')).toBe('Acquire images · 26s');
+    await stopped.unmount();
+    const steps: readonly DeploymentStepV1[] = [
+      { id: 'start', label: 'Start containers', state: 'succeeded', durationMs: 2_000 },
+      { id: 'health', label: 'Check health', state: 'skipped' },
+    ];
+    const skipped = t('projects.deployments.stateSkipped');
+    const dots = await renderScreen(<DeploymentStepStrip variant="dots" testID="strip" steps={steps} />);
+    expect(texts(dots.findByTestId('strip.caption')!).join('')).toBe(`Check health · ${skipped}`);
+    await dots.unmount();
+    const full = await renderScreen(<DeploymentStepStrip variant="full" testID="strip" steps={steps} />);
+    // A step that did not apply is said, never numbered like one still to come.
+    expect(texts(full.findByTestId('strip.health.badge')!)).toEqual([]);
+    expect(full.findByTestId('strip.health.skipped')?.props.children).toBe(skipped);
+    await full.unmount();
   });
 
   it('names a failed step with its time, so the failure reads on the strip and not only in the cause', async () => {

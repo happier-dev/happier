@@ -18,6 +18,8 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -41,6 +43,7 @@ import {
   deploymentStateLabel,
   deploymentStateNotice,
   formatDeploymentClockTime,
+  readDeploymentRefusalRecovery,
   readDeploymentMachineOfflineSinceMs,
   readDeploymentMachineOnline,
 } from './deploymentPresentation';
@@ -108,6 +111,11 @@ type FirstDeployCardProps = Readonly<{
   earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
   /** The running deploy's Stop, as the receipt offers it (lab dt10 "Cancel"); approvals go to the host. */
   onApprovalRequested?: (artifactId: string) => void;
+  /**
+   * The host's Deploy call has not answered yet. Until it does, an unconfirmed receipt can still settle (a Cancel on its
+   * way), so the card keeps showing the run (R6-LIVE D-2).
+   */
+  answering?: boolean;
   /** Optional .rcard .cap4 caption band (machine offline f-e6, provider build f-e7, Happier Cloud f-e8 AO seam). */
   runCaption?: DeploymentCardRun['caption'];
   /** Optional handler for f-e15 "Add an address" on a live machine without an address; defaults to onOpenEnvironment. */
@@ -123,12 +131,33 @@ type FirstDeployCardProps = Readonly<{
   onFramedHead?: (head: DeploymentFirstDeployFramedHead | null) => void;
 }>;
 
-/** What a flow sheet's head says for a framed card's run: its title, and its lead as the subtitle (lab f-e1, f-e3, f-e9). */
+/**
+ * A framed card's way on for its sheet's footer (lab f-e1, f-e3, f-e9): while it deploys, Close leaves it running beside
+ * Cancel deploy; a deploy that needs a look leads to its Environment; one that ended needs nothing more.
+ */
+export function deploymentFirstDeployFooter(phase: DeploymentFirstDeployPhase): Readonly<{
+  primary: 'close' | 'openEnvironment' | 'done'; secondary: 'cancelDeploy' | 'openEnvironment' | 'close';
+}> {
+  switch (phase) {
+    case 'deploying': return { primary: 'close', secondary: 'cancelDeploy' };
+    case 'failed':
+    case 'unconfirmed': return { primary: 'openEnvironment', secondary: 'close' };
+    case 'cancelled':
+    case 'live': return { primary: 'done', secondary: 'openEnvironment' };
+  }
+}
+
+/**
+ * What a flow sheet says for a framed card: its run's title, its lead as the subtitle (lab f-e1, f-e3, f-e9), and the
+ * Cancel its footer carries.
+ */
 export type DeploymentFirstDeployFramedHead = Readonly<{
   /** "Deploying storefront", "Couldn’t deploy", "Deploy canceled". */
   title: string;
   /** Running, who builds what ("vps-ams deploys main at b81e0d4"); settled, what happened. */
   lead: string | null;
+  /** The running deploy's Cancel: busy from its press until the deploy settles. Null once nothing runs. */
+  cancel: Readonly<{ busy: boolean; disabled: boolean; press: () => void }> | null;
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
@@ -205,7 +234,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const phase: DeploymentFirstDeployPhase =
     latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled'
       : offlineMidRun ? 'deploying'
-      : latest?.state === 'outcome_unknown' ? 'unconfirmed' : running ? 'deploying' : 'live';
+      : latest?.state === 'outcome_unknown' ? props.answering ? 'deploying' : 'unconfirmed' : running ? 'deploying' : 'live';
   // A canceled redeploy leaves the earlier deploy serving: it keeps its receipt and address (R8 D2).
   const serving = firstDeployCardServes({ phase, latestId: latest?.id ?? null, activeId, activeReceipt: activeReceipt !== null });
   const liveAddress =
@@ -218,8 +247,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   React.useEffect(() => {
     if (admitted) onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
   }, [onPhase, admitted, phase, liveUrl]);
-  // The running deploy's own receipt carries whether it can still stop; its one card action is Cancel (lab dt10).
-  // Open environment stays in the dialog's footer in every phase, so it never moves between card and footer (R5 E3).
+  // The running deploy's own receipt carries whether it can still stop (lab dt10). A sheet's footer carries that Cancel.
   const runningRead = useReceiptRead(controller, props.environmentId, phase === 'deploying' ? latest?.id ?? null : null, demand);
   const runningReceipt = runningRead.snapshot.value;
   const cancellation = useDeploymentCancellation({
@@ -295,16 +323,21 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     return null;
   })();
   const effectiveRunCaption = props.runCaption ?? derivedRunCaption;
+  const framed = props.framedInModal === true;
+  const latestFacts = latest ? readOpenedDeploymentHistoryReceiptFactsV1(latest) : null;
   const run = ((): DeploymentCardRun | null => {
-    if (phase === 'live' || phase === 'unconfirmed' || !controller) return null;
+    if (phase === 'live' || !controller) return null;
     if (phase === 'cancelled' && serving) return null;
-    const kind = phase === 'cancelled' ? 'cancelled' : phase === 'failed' ? 'failed' : 'running';
+    const kind = phase === 'deploying' ? 'running' : phase;
     const words = kind === 'cancelled'
       ? {
           title: t('projects.deployments.deployCanceledLine'),
-          lead: t('projects.deployments.deployCanceledBody', { name: subject.appName ?? subject.environmentTitle }),
+          // The Environment is what stays, as every other stop names it.
+          lead: t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle }),
         }
-      : deploymentCardRunWords(latest, kind, latest?.failure ?? null);
+      : kind === 'unconfirmed'
+        ? { title: deploymentStateLabel('outcome_unknown'), lead: deploymentStateNotice('outcome_unknown', latest?.failure ?? null)?.text ?? null }
+        : deploymentCardRunWords(latest, kind, latest?.failure ?? null);
     // Running, the card is about the app Setup named, and its facts line says who builds which branch at which commit
     // (lab dt10: "Deploying storefront" / "Cloudflare builds main at 7f3e2b1"); History's revision title is the fallback.
     const version = latest?.source ? deploymentRevisionLabel(latest.source) : null;
@@ -312,6 +345,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       title: subject.appName ? t('newApp.deploy.liveDeploying', { name: subject.appName }) : words.title,
       lead: builder && subject.what ? t(builder.machine ? 'newApp.deploy.liveMachineDeploys' : 'newApp.deploy.livePlatformBuilds',
         { builder: builder.name, what: subject.what, version }) : words.lead,
+    } : kind === 'failed' && framed && subject.appName && latest?.operation === 'deploy' ? {
+      title: t('projects.deployments.receipt.couldntDeployApp', { app: subject.appName }), lead: words.lead,
     } : words;
     // The history attempt carries its steps once recorded; until then the running receipt's own steps (a Machine build's
     // Clone and Build) show, or the 4-step platform strip for a provider-side build (f-e7).
@@ -342,7 +377,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
           deploymentId={latest.id}
           demand={demand}
           running={kind === 'running'}
-          facts={readOpenedDeploymentHistoryReceiptFactsV1(latest)}
+          facts={latestFacts}
           readLogs={readLogs}
           lines={RUN_LOG_LINES}
           logLineStart={props.logLineStart}
@@ -358,18 +393,30 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       ...(kind === 'cancelled' ? { dimmed: true } : {}),
       ...(effectiveRunCaption ? { caption: effectiveRunCaption } : {}),
       band,
-      action: kind === 'running' ? cancel : null,
+      action: kind === 'running' && !framed ? cancel : null,
     };
   })();
-  const framed = props.framedInModal === true;
-  // Framed, the run's header is the sheet's head (UI-FIDELITY-R4 R4-3); the card keeps its steps, log and Cancel.
-  const headTitle = framed && run ? run.title : null;
-  const headLead = framed && run ? run.lead ?? null : null;
+  // A canceled redeploy leaves the earlier deploy serving: the head (or, unframed, the line) says both.
+  const servingVersion = phase === 'cancelled' && serving
+    ? history.result.items.find(item => item.id === activeId)?.source : undefined;
+  const stillServing = servingVersion ? t('projects.deployments.deployCanceledServing', { version: deploymentRevisionLabel(servingVersion) }) : null;
+  // Framed, the run's header is the sheet's head (UI-FIDELITY-R4 R4-3) and its Cancel the footer's (R6-LIVE N1); the card
+  // keeps its steps and log.
+  const canceledServing = phase === 'cancelled' && serving;
+  const headTitle = !framed ? null : run ? run.title : canceledServing ? t('projects.deployments.deployCanceledLine') : null;
+  const headLead = !framed ? null : run ? run.lead ?? null : canceledServing ? stillServing : null;
   const { onFramedHead } = props;
+  const canceling = cancellation.press.running || cancellation.cancelRequested;
+  // A deploy that can no longer stop isn't offered the press again; another refusal can be tried again.
+  const tooLate = cancellation.cancelRefusal?.code === 'deployment_cancel_too_late';
+  const cancelDisabled = !canceling && (!cancellation.canCancel || cancellation.press.reviewPending || tooLate);
+  const offersCancel = phase === 'deploying';
+  const pressCancel = useEventCallback(cancellation.pressCancel);
   React.useEffect(() => {
-    onFramedHead?.(headTitle === null ? null : { title: headTitle, lead: headLead });
-  }, [onFramedHead, headTitle, headLead]);
-  if (phase === 'unconfirmed') {
+    onFramedHead?.(headTitle === null ? null : { title: headTitle, lead: headLead,
+      cancel: offersCancel ? { busy: canceling, disabled: cancelDisabled, press: pressCancel } : null });
+  }, [onFramedHead, headTitle, headLead, offersCancel, canceling, cancelDisabled, pressCancel]);
+  if (phase === 'unconfirmed' && !framed) {
     // Happier lost the deploy's outcome (a Cancel the provider never confirmed): said as its receipt says it, never as
     // Serving now (R6 D12).
     return <SurfaceStateCard testID="newApp.deploy.live.unconfirmed" size="line" kind="warning"
@@ -378,13 +425,9 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   }
   // The person's own Cancel says canceled. A first deploy leaves nothing serving and keeps the dimmed step strip and
   // stop log inside the card (f-e3); a redeploy leaves the earlier deploy serving under the stop line (R5 E7, R8 D2).
-  const servingVersion = phase === 'cancelled' && serving
-    ? history.result.items.find(item => item.id === activeId)?.source : undefined;
-  const cancelledLine = phase === 'cancelled' && serving ? (
+  const cancelledLine = canceledServing ? (
     <SurfaceStateCard testID="newApp.deploy.live.cancelled" size="line" kind="empty" iconName="stop-circle"
-      title={t('projects.deployments.deployCanceledLine')}
-      reason={servingVersion ? t('projects.deployments.deployCanceledServing', { version: deploymentRevisionLabel(servingVersion) })
-        : undefined} />
+      title={t('projects.deployments.deployCanceledLine')} reason={stillServing} />
   ) : null;
   const healthWarming = Boolean(
     serving
@@ -451,6 +494,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       address={cardAddress}
       noAddress={serving && !activeReceipt?.content.platform ? {
         machine: servingMachineName,
+        healthy: deploymentEnvironmentHealthKind(detail?.healthAggregate) === 'up',
         onAddAddress: props.onAddAddress ?? props.onOpenEnvironment,
         testIDPrefix: 'newApp.deploy.live',
       } : null}
@@ -477,6 +521,26 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       } : undefined}
     />
   );
+  if (framed) {
+    // A refused or late Cancel is said where the deploy goes on, with the reason its owner recorded (R6-LIVE D-1).
+    const { cancelRefusal } = cancellation;
+    const refusedWhy = cancelRefusal ? readDeploymentRefusalRecovery(cancelRefusal.code, cancelRefusal.failure?.details, undefined,
+      undefined, { failureCause: cancelRefusal.failure?.failureCause })?.remedy
+      ?? (cancelRefusal.failure ? presentActionFailureOutcome(cancelRefusal.failure, 'deployment').reason : null) : null;
+    // A run that stopped before it recorded a step or a log has nothing to box: the head says it all.
+    const empty = run !== null && run.kind !== 'running' && run.steps.length === 0 && !latestFacts?.logs.length;
+    // One host in every phase, so the steps and the log stay mounted while the deploy goes from running to its end.
+    return (
+      <View testID={phase === 'cancelled' ? 'newApp.deploy.live.cancelled' : phase === 'unconfirmed' ? 'newApp.deploy.live.unconfirmed' : undefined}
+        style={{ gap: theme.space.s12 }}>
+        {empty ? null : receiptCard}
+        {phase === 'deploying' && cancelRefusal ? (
+          <SurfaceStateCard testID="newApp.deploy.live.cancelRefused" size="line" kind="error" accessibilitySemantics="alert"
+            title={t('projects.deployments.cancelFailedTitle')} reason={refusedWhy} diagnosticCode={cancelRefusal.code} />
+        ) : null}
+      </View>
+    );
+  }
   if (phase === 'cancelled' && !serving) {
     return <View testID="newApp.deploy.live.cancelled">{receiptCard}</View>;
   }

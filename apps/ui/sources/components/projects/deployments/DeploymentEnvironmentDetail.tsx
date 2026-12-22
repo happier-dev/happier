@@ -110,6 +110,7 @@ import {
   deploymentEnvironmentHealthPresentation,
   deploymentHealthFact,
   deploymentEnvironmentAttention,
+  deploymentEnvironmentHealthKind,
   deploymentMissingHealthCheckDetail,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
@@ -1643,6 +1644,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                       // Serving on its Machine with no address: the same line and Add address the deploy result shows.
                       noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun ? {
                         machine: machineLabel,
+                        healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
                         onAddAddress: () => openTab('domains'),
                         testIDPrefix: 'project-deployments.environment.serving',
                       } : null}

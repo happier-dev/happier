@@ -43,6 +43,9 @@ export function normalizeCancelledSteps(steps: readonly DeploymentStepV1[]): rea
   return changed ? normalized : steps;
 }
 
+/** A step that did not apply (a health check nobody set up) says so, instead of standing open like one still to come. */
+const skippedStep = (steps: readonly DeploymentStepV1[]) => steps.find((step) => step.state === 'skipped') ?? null;
+
 /** The step a person is waiting on: the one running, failed or unconfirmed. */
 export function currentStep(
   steps: readonly DeploymentStepV1[],
@@ -79,8 +82,7 @@ export function deploymentStepCaption(
  * One projection of a deployment's steps (lab `dk-strip`, `siaR3` Q8 strip), drawn where a deploy is summarized: the
  * rail row (`compact`: a glyph per step, joined) and the Environment's deploy card (`full`: one equal track per step
  * that fills as the step does, its glyph, name and time beneath). Done tracks settle to quiet ink, the running one
- * carries the only spinner, a failed one its state colour. On a phone the tracks keep their glyphs and the step being
- * waited on is named beneath them. The receipt page draws its own step rows instead, so the
+ * carries the only spinner, a failed one its state colour. A phone draws `dots`, with the step it is at named beside them. The receipt page draws its own step rows instead, so the
  * same steps never appear twice on one page.
  */
 export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
@@ -101,8 +103,6 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
     testID: string;
     /** A compact strip that stands alone (a phone's serving receipt) carries its own caption. */
     captioned?: boolean;
-    /** A full strip on a phone: the tracks keep their glyphs; the step being waited on is named beneath. */
-    narrow?: boolean;
     /** Dimmed presentation for a cancelled deploy (deploy-flow-final-1203 f-e3). */
     dimmed?: boolean;
     /** When the active step started (for live m:ss ticking under the running step when durationMs is absent). */
@@ -114,7 +114,6 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
       <DeploymentStepTracks
         steps={props.steps}
         testID={props.testID}
-        narrow={props.narrow === true}
         dimmed={props.dimmed === true}
         content={props.fit === 'content'}
         activeStepStartedAtMs={props.activeStepStartedAtMs ?? null}
@@ -122,7 +121,8 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
     );
   }
   if (props.variant === 'dots') {
-    return <DeploymentStepDots steps={props.steps} testID={props.testID} activeStepStartedAtMs={props.activeStepStartedAtMs ?? null} />;
+    return <DeploymentStepDots steps={props.steps} testID={props.testID} dimmed={props.dimmed === true}
+      activeStepStartedAtMs={props.activeStepStartedAtMs ?? null} />;
   }
   const caption = props.captioned ? deploymentStepCaption(props.steps) : null;
   return (
@@ -155,7 +155,7 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
   );
 });
 
-type TrackTone = 'pending' | 'done' | 'now' | 'failed' | 'stopped';
+type TrackTone = 'pending' | 'done' | 'now' | 'failed' | 'unknown' | 'stopped' | 'skipped';
 
 function trackTone(step: DeploymentStepV1): TrackTone {
   switch (step.state) {
@@ -164,12 +164,15 @@ function trackTone(step: DeploymentStepV1): TrackTone {
     case 'running':
       return 'now';
     case 'failed':
-    case 'outcome_unknown':
       return 'failed';
+    // It may still finish: it needs a look, not a failure's colour.
+    case 'outcome_unknown':
+      return 'unknown';
     case 'cancelled':
       return 'stopped';
-    case 'pending':
     case 'skipped':
+      return 'skipped';
+    case 'pending':
       return 'pending';
   }
 }
@@ -185,7 +188,7 @@ function ActiveStepElapsed(props: Readonly<{ startedAtMs: number; testID?: strin
 }
 
 function DeploymentStepTracks(
-  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean; dimmed: boolean; content: boolean; activeStepStartedAtMs: number | null }>,
+  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; dimmed: boolean; content: boolean; activeStepStartedAtMs: number | null }>,
 ) {
   const { theme } = useUnistyles();
   // Numbered circles with a hairline through their centres, label + tabular duration centred beneath
@@ -229,11 +232,14 @@ function DeploymentStepTracks(
                     tone === 'done' ? styles.badgeDone
                       : tone === 'now' ? styles.badgeRun
                         : tone === 'failed' ? styles.badgeFail
+                          : tone === 'unknown' ? styles.badgeUnknown
                           : styles.badgeTodo,
                   ]}
                 >
                   {tone === 'done' ? (
                     <Icon name="check" size={12} color={theme.colors.text.secondary} />
+                  ) : tone === 'skipped' ? (
+                    <Icon name="minus" size={12} color={theme.colors.text.tertiary} />
                   ) : (
                     <Text
                       numberOfLines={1}
@@ -241,10 +247,11 @@ function DeploymentStepTracks(
                         styles.badgeText,
                         tone === 'now' ? styles.badgeTextRun
                           : tone === 'failed' ? styles.badgeTextFail
+                            : tone === 'unknown' ? styles.badgeTextUnknown
                             : styles.badgeTextTodo,
                       ]}
                     >
-                      {tone === 'failed' ? '!' : String(index + 1)}
+                      {tone === 'failed' ? '!' : tone === 'unknown' ? '?' : String(index + 1)}
                     </Text>
                   )}
                 </View>
@@ -265,13 +272,14 @@ function DeploymentStepTracks(
                   tone === 'done' ? styles.labelDone
                     : tone === 'now' ? styles.labelNow
                       : tone === 'failed' ? styles.labelFail
+                        : tone === 'unknown' ? styles.labelUnknown
                         : tone === 'stopped' ? styles.labelStopped
                           : null,
                 ]}
               >
                 {step.label}
               </Text>
-              {!props.narrow && tone === 'now' ? (
+              {tone === 'now' ? (
                 step.durationMs !== undefined ? (
                   <Text
                     numberOfLines={1}
@@ -282,11 +290,15 @@ function DeploymentStepTracks(
                   </Text>
                 ) : props.activeStepStartedAtMs !== null ? (
                   <ActiveStepElapsed
-                    startedAtMs={props.activeStepStartedAtMs}
+                    startedAtMs={step.startedAtMs ?? props.activeStepStartedAtMs}
                     testID={`${props.testID}.${step.id}.duration`}
                   />
                 ) : null
-              ) : !props.narrow && step.durationMs !== undefined ? (
+              ) : tone === 'skipped' ? (
+                <Text numberOfLines={1} style={styles.duration} testID={`${props.testID}.${step.id}.skipped`}>
+                  {t('projects.deployments.stateSkipped')}
+                </Text>
+              ) : step.durationMs !== undefined ? (
                 <Text
                   numberOfLines={1}
                   style={styles.duration}
@@ -310,12 +322,14 @@ function ActiveStepElapsedWords(props: Readonly<{ label: string; startedAtMs: nu
 }
 
 function DeploymentStepDots(
-  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; activeStepStartedAtMs: number | null }>,
+  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; dimmed: boolean; activeStepStartedAtMs: number | null }>,
 ) {
-  const current = currentStep(props.steps);
-  const failed = current !== null && trackTone(current) === 'failed';
+  // A canceled run names the step it stopped at, as it names the one it runs; a finished one only a step that was skipped.
+  const current = currentStep(props.steps) ?? props.steps.find((step) => step.state === 'cancelled') ?? skippedStep(props.steps);
+  const currentTone = current ? trackTone(current) : null;
   return (
-    <View testID={props.testID} accessibilityRole="list" accessibilityLabel={t('projects.deployments.steps')} style={styles.dots}>
+    <View testID={props.testID} accessibilityRole="list" accessibilityLabel={t('projects.deployments.steps')}
+      style={[styles.dots, props.dimmed ? styles.tracksDimmed : null]}>
       {props.steps.map((step, index) => {
         const tone = trackTone(step);
         return (
@@ -324,16 +338,18 @@ function DeploymentStepDots(
               trackTone(props.steps[index - 1]!) === 'done' ? styles.railDone : styles.railPending]} /> : null}
             <View testID={`${props.testID}.${step.id}.dot`} accessibilityLabel={`${step.label}: ${deploymentStepWorkStatus(step).word}`}
               style={[styles.dot, tone === 'done' ? styles.dotDone : tone === 'now' ? styles.dotNow
-                : tone === 'failed' ? styles.dotFailed : styles.dotTodo]} />
+                : tone === 'failed' ? styles.dotFailed : tone === 'unknown' ? styles.dotUnknown : styles.dotTodo]} />
           </React.Fragment>
         );
       })}
       {current ? (
-        <Text testID={`${props.testID}.caption`} numberOfLines={1} style={[styles.dotsCaption, failed ? styles.labelFail : null]}>
-          {current.durationMs !== undefined
+        <Text testID={`${props.testID}.caption`} numberOfLines={1} style={[styles.dotsCaption, currentTone === 'failed' ? styles.labelFail
+          : currentTone === 'unknown' ? styles.labelUnknown : null]}>
+          {current.state === 'skipped' ? `${current.label} · ${t('projects.deployments.stateSkipped')}`
+            : current.durationMs !== undefined
             ? `${current.label} · ${formatActiveStepElapsed(current.durationMs)}`
             : current.state === 'running' && props.activeStepStartedAtMs !== null
-              ? <ActiveStepElapsedWords label={current.label} startedAtMs={props.activeStepStartedAtMs} />
+              ? <ActiveStepElapsedWords label={current.label} startedAtMs={current.startedAtMs ?? props.activeStepStartedAtMs} />
               : current.label}
         </Text>
       ) : null}
@@ -420,6 +436,9 @@ const styles = StyleSheet.create((theme) => ({
   dotFailed: {
     backgroundColor: theme.colors.state.danger.textForeground,
   },
+  dotUnknown: {
+    backgroundColor: theme.colors.state.warning.foreground,
+  },
   dotTodo: {
     backgroundColor: theme.colors.border.strong,
   },
@@ -481,6 +500,11 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.state.danger.textForeground,
     backgroundColor: theme.colors.surface.float,
   },
+  badgeUnknown: {
+    borderWidth: 1,
+    borderColor: theme.colors.state.warning.foreground,
+    backgroundColor: theme.colors.surface.float,
+  },
   badgeText: {
     ...Typography.variant('micro'),
     lineHeight: theme.space.s12,
@@ -512,6 +536,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   labelFail: {
     color: theme.colors.state.danger.textForeground,
+    ...Typography.default('semiBold'),
+  },
+  badgeTextUnknown: {
+    color: theme.colors.state.warning.textForeground,
+    ...Typography.default('semiBold'),
+  },
+  labelUnknown: {
+    color: theme.colors.state.warning.textForeground,
     ...Typography.default('semiBold'),
   },
   labelStopped: {

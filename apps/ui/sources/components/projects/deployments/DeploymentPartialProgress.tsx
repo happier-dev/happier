@@ -66,10 +66,10 @@ export function DeploymentPartialProgress(props: Readonly<{
   // The person's own Cancel on the deploy's review: nothing failed, the Environment is saved and deploys when they say.
   if (progress.phase === 'deploy' && isActionApprovalDeclinedErrorCode(props.failure.errorCode)) {
     // The same unboxed stop line as every other stop (R5 E7), with a calm stop glyph: it is said, never boxed like a field.
+    const canceledBody = t('projects.deployments.deployCanceledBody', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') });
     return <View testID={testID}>
       <SurfaceStateCard testID={`${testID}.canceled`} size="line" kind="empty" iconName="stop-circle"
-        title={t('projects.deployments.deployCanceledTitle')}
-        reason={t('projects.deployments.deployCanceledBody', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') })} />
+        {...(props.framedInModal ? { title: canceledBody } : { title: t('projects.deployments.deployCanceledTitle'), reason: canceledBody })} />
     </View>;
   }
   // Partial platform deploy sheet (f-e12): platform created the project, then its first build failed.
@@ -211,13 +211,15 @@ export function DeploymentPartialProgress(props: Readonly<{
       onPress: () => props.onOpenRecovery?.(registry.nextAction.destination) } : undefined;
   // One stop look (R5 E7): the shared state line stands unboxed, as name taken and Git access do; only what the producer
   // made is a sheet of rows under it.
+  const stopped = t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
+    : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
+    : progress.phase === 'environment' ? 'projects.deployments.createFailedTitle'
+    : 'projects.deployments.settingChangeFailedTitle');
+  const reason = [remedy, saved, skippedRestores].filter(Boolean).join(' ') || undefined;
+  // The sheet's title already says the deploy failed: the line gives its reason only. Another failed step names itself.
+  const told = props.framedInModal && progress.phase === 'deploy' && reason ? { title: reason } : { title: stopped, reason };
   return <View testID={testID} style={styles.stop}>
-    <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error"
-      title={t(progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
-        : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
-        : progress.phase === 'environment' ? 'projects.deployments.createFailedTitle'
-        : 'projects.deployments.settingChangeFailedTitle')}
-      reason={[remedy, saved, skippedRestores].filter(Boolean).join(' ') || undefined}
+    <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error" {...told}
       diagnosticCode={props.failure.errorCode ?? null}
       diagnosticDetail={outcome.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || null}
       {...(nextStep ? { action: nextStep } : {})} />

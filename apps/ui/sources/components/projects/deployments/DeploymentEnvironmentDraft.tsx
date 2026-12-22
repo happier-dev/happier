@@ -49,7 +49,7 @@ import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/do
 import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter, useDeployWhereAccountLines } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
-import { DeploymentFirstDeployCard, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
+import { DeploymentFirstDeployCard, deploymentFirstDeployFooter, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentRecord } from './useEnvironmentName';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -364,15 +364,18 @@ export type DeploymentDraftFrame = Readonly<{
    * the title that names the app (UI-FIDELITY-R4 R4-3).
    */
   route?: string | null;
-  /** Once handed off, the deploy card's run heading, which the host says as its title and subtitle (lab f-e1, f-e9). */
+  /**
+   * Once handed off, what the host says as its title and subtitle: the deploy card's run heading (lab f-e1, f-e9), or the
+   * stop by its name when the deploy never reached that card (R6-LIVE N2).
+   */
   runHead?: DeploymentFirstDeployFramedHead | null;
   primary: Readonly<{ title: string; disabled: boolean; loading: boolean; testID: string }>;
   /** After the press (`deploying`): the Environment's deploy card is the step; live, it names the address it went live at. */
   handoff: Readonly<{ phase: DeploymentFirstDeployPhase; address: string | null }> | null;
   /** Brings Deploy's ask into view while it asks; the host calls it once the footer that answers the ask is drawn. */
   revealAsk?: (() => void) | null;
-  /** A quieter action beside the primary (the live card's Open environment). */
-  secondary: Readonly<{ title: string; testID: string; press: () => void }> | null;
+  /** A quieter action beside the primary (the running deploy's Cancel, the live card's Open environment). */
+  secondary: Readonly<{ title: string; testID: string; press: () => void; loading?: boolean; disabled?: boolean }> | null;
   press: () => void;
   back: () => void;
   /** Change on the summary's Runs on: back to Where, dropping a prepared review. */
@@ -1458,7 +1461,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : checkoutLocation.destination.trim() ? t('errors.invalidFormat') : null
       : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
       : definitionWaitingFor ?? projectWaiting ?? platformWaiting;
-    const deployFailed = handoffPhase?.phase === 'failed';
+    const handoffFooter = handoffPhase ? deploymentFirstDeployFooter(handoffPhase.phase) : null;
     // A greyed Save says why (UI-FIDELITY-R2 F5b): the first thing still missing, in the order the page asks for it.
     const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
       : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
@@ -1488,9 +1491,9 @@ export const DeploymentEnvironmentDraft = React.memo(
       });
     });
     const pressStep = useEventCallback(() => {
-      // The deploy card is the step now: Done leaves it running (it keeps going), as closing the dialog does. A failed deploy's
-      // primary is its recovery: the Environment, where its log, its fix and Deploy again are (R6 D13).
-      if (draftStep === 'deploying') { if (deployFailed) openHandoffEnvironment(); else props.onDiscard(); return; }
+      // The deploy card is the step now: Close leaves it running (it keeps going), as closing the dialog does. A failed or
+      // unconfirmed deploy's primary is the Environment, where its log, its fix and Deploy again are (R6 D13).
+      if (draftStep === 'deploying') { if (handoffFooter?.primary === 'openEnvironment') openHandoffEnvironment(); else props.onDiscard(); return; }
       if (draftStep !== 'where') { void save(); return; }
       if (!whereReady) return;
       if (connectServerSelected) {
@@ -1594,9 +1597,10 @@ export const DeploymentEnvironmentDraft = React.memo(
               // The Home needs a purchase this app cannot make here: Deploy waits rather than fail on press.
               || (alwaysOn.waitsForPurchase && !partialEnvironment && !createOutcomeUnknown),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
-        : draftStep === 'deploying' ? deployFailed ? { title: t('projects.deployments.openEnvironment'), disabled: false, loading: false,
-          testID: 'project-deployments.draft.openEnvironment' }
-          : { title: t('common.done'), disabled: false, loading: false, testID: 'project-deployments.draft.done' }
+        : draftStep === 'deploying' ? handoffFooter?.primary === 'openEnvironment' ? { title: t('projects.deployments.openEnvironment'),
+          disabled: false, loading: false, testID: 'project-deployments.draft.openEnvironment' }
+          : { title: t(handoffFooter?.primary === 'close' ? 'common.close' : 'common.done'), disabled: false, loading: false,
+            testID: 'project-deployments.draft.done' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
     const runsOnKind = onPlatform && platformTarget ? 'platform' : chosen ? 'machine' : null;
     const runsOnTitle = onPlatform && platformTarget ? platformTarget.title : chosen ? machineName(chosen.id) : null;
@@ -1671,6 +1675,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     // by its platform alone, never "Vercel on Vercel" (R10 D4).
     const routeResource = namedResource ?? (deployAsk?.existing ? askResource : null) ?? (onPlatform ? null : name.trim() || null);
     const handoffCard = handoff !== null;
+    // The press created the Environment (or more) and then something refused: the hand-off replaces Setup, and its title
+    // names the stop over what went where (R6-LIVE N2); the line under it says why.
+    const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
+    const stopTitle = !handedOffRefused || refusal?.kind !== 'refused' ? null
+      : createOutcomeUnknown ? t('projects.deployments.stateUnknown')
+      : refusedDiscard ? t('newApp.deploy.discardFailed')
+      : partial?.phase === 'deploy' && isActionApprovalDeclinedErrorCode(refusal.code) ? t('projects.deployments.deployCanceledTitle')
+      : appName ? t('projects.deployments.receipt.couldntDeployApp', { app: appName }) : t('projects.deployments.deployFailedTitle');
+    const deployCancel = handoffFooter?.secondary === 'cancelDeploy' ? runHead?.cancel ?? null : null;
+    const leaveHandoff = useEventCallback(() => props.onDiscard());
     const handoffRoute = runsOnTitle ? routeResource ? t('newApp.deploy.setupTitle', { name: routeResource, target: runsOnTitle })
       : runsOnTitle : null;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
@@ -1686,22 +1700,25 @@ export const DeploymentEnvironmentDraft = React.memo(
       // After Create, choosing a checkout folder or answering Deploy's review: the Environment exists, so the footer never
       // says nothing changes, and the screen fits what it asks instead of keeping Setup's height (R5 E4).
       created: copyRestore !== null || partialEnvironment || createOutcomeUnknown || checkoutLocation.request !== null || reviewingDeploy,
-      handedOff: draftStep === 'deploying' || (draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused'),
+      handedOff: draftStep === 'deploying' || handedOffRefused,
       route: handoffRoute,
-      runHead: handoffCard ? runHead : null,
+      runHead: handoffCard ? runHead : stopTitle ? { title: stopTitle, lead: null, cancel: null } : null,
       primary: { title: primary.title, disabled: copyRestore !== null || primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoffPhase,
-      // The Environment page is the quieter way on (Done is the primary), in the footer in every phase so it never moves
-      // between the card and the footer; the deploying card's own action is Cancel (lab dt10, R5 E3). Failed, it is the
-      // primary itself (R6 D13), so it is not said twice.
+      // Beside Close, a running deploy offers its Cancel, in place and busy until the deploy settles; with the result the
+      // Environment page is the quieter way on, or the primary itself when it needs a look (lab f-e1, f-e3, f-e9).
       // While Deploy's review asks in place, the ask is the step: its press and Back answer it, nothing beside them.
-      secondary: handoffPhase && !deployFailed && !stepReview ? { title: t('projects.deployments.openEnvironment'),
-        testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
+      secondary: handoffFooter && !stepReview ? handoffFooter.secondary === 'cancelDeploy'
+        ? { title: t('projects.deployments.receipt.cancelAnyway'), testID: 'newApp.deploy.live.cancel',
+          press: deployCancel?.press ?? NO_PRESS, loading: deployCancel?.busy ?? false, disabled: deployCancel === null || deployCancel.busy || deployCancel.disabled }
+        : handoffFooter.secondary === 'close'
+          ? { title: t('common.close'), testID: 'project-deployments.draft.close', press: leaveHandoff }
+          : { title: t('projects.deployments.openEnvironment'), testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
         : discardTitle ? { title: discardTitle,
           testID: 'project-deployments.draft.deployAsk.discard', press: pressDiscard } : null,
       revealAsk: askShown ? revealAsk : null,
       press: pressStep, back: backStep, toWhere,
-    }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [handoffPhase, handoffFooter?.primary, handoffFooter?.secondary, deployCancel, leaveHandoff, stopTitle, handedOffRefused, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview, copyRestore,
       discardTitle, pressDiscard, askShown, revealAsk, handoffRoute, handoffCard, runHead]);
     const stepsHost = React.useRef(props.steps);
@@ -1771,7 +1788,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The shared deployment failure presenter gives the reason (any refusal but a taken name) and the technical details.
     const platformOutcome = platformRefusal?.failure ? presentActionFailureOutcome(platformRefusal.failure, 'deployment') : null;
     const partialProgress = !createOutcomeUnknown && partial && refusal?.kind === 'refused' && refusal.failure && !platformRefusal && !refusedDiscard
-      ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure}
+      ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure} framedInModal={stepped}
         environmentTitle={name.trim() || t('projects.deployments.newEnvironment')} /> : null;
     // One notice per cause: a chosen Machine that stopped answering is said once, by its own notice, in place of the
     // target refusal and the setup failure that both come from it (journey-deploy revFail).
@@ -1796,6 +1813,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformRefusalReason = platformRefusalCopy && (linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
       : platformRefusalCopy.specific ? platformRefusalCopy.description
       : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description);
+    const stepRefusalReason = draftRefusal ? withSaved(refusedVariableKey
+      ? t('session.actionsDraft.validation.requiredField', { field: refusedVariableKey })
+      : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(draftRefusal.code, definition)) : undefined;
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
@@ -1858,8 +1878,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             // card doesn't either. After a conflict someone else changed it, perhaps by deploying: only opening it shows
             // what Discard would delete (SEC-BATCH-AK K6).
             <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
-              title={t('newApp.deploy.discardFailed')}
-              reason={isActionOutcomeUnknownErrorCodeV1(refusal.code)
+              // The sheet's title says the Discard failed; the line says why and what is left (R6-LIVE N2).
+              title={isActionOutcomeUnknownErrorCodeV1(refusal.code)
                 ? t('newApp.deploy.discardUnconfirmed', { name: discardName })
                 : [discardConflict ? t('newApp.deploy.discardChanged')
                   : refusal.reason === 'other' ? null : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition),
@@ -1871,10 +1891,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             // Setup's one stop anatomy (R4 N5): the shared state line, its remedy, the code behind Details. The choices
             // it names are the ones on Setup beneath it.
             <SurfaceStateCard testID="project-deployments.draft.refused" size="line" kind="error"
-              title={t('projects.deployments.createFailedTitle')}
-              reason={withSaved(refusedVariableKey
-                ? t('session.actionsDraft.validation.requiredField', { field: refusedVariableKey })
-                : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition))}
+              // Once the Environment exists the sheet's title names the stop, so the line gives its reason only.
+              title={(handedOffRefused ? stepRefusalReason : null) ?? t('projects.deployments.createFailedTitle')}
+              {...(handedOffRefused ? {} : { reason: stepRefusalReason })}
               diagnosticCode={refusal.code} />
           ) : refusal && refusal.kind === 'refused' ? (
             <AttentionBanner
@@ -2220,16 +2239,34 @@ export const DeploymentEnvironmentDraft = React.memo(
                     setDomainHostnames(current => ({ ...current, [key]: hostname }));
                     if (key === refusedDomainKey) setRefusal(null);
                   }} />
-              ) : definitionKind === 'image' ? <>
+              ) : definitionKind === 'image' && stepped ? (
+              /* Stepped Setup: the image and its port are one pair of flow fields on the sheet's left edge, as Start
+                 command | Port are (deploy-flow-final f-d1); each says what it takes under its box. */
+              <HappierFieldRow testID="project-deployments.draft.pair.image">
+                {[
+                  <HappierField key="image" testID="project-deployments.draft.imageName.row" label={t('managedMachines.config.image')}
+                    hint={t('newApp.builtImageSubtitle')} readOnly={setupReadOnly} theme={pluginTheme}>
+                    <FieldTextInput testID="project-deployments.draft.imageName" accessibilityLabel={t('managedMachines.config.image')}
+                      value={imageName} onChangeText={setImageName} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />
+                  </HappierField>,
+                  <HappierField key="port" testID="project-deployments.draft.imagePort.row" label={t('projects.deployments.domainFieldPort')}
+                    hint={t('newApp.deploy.imagePortDescription')} readOnly={setupReadOnly} theme={pluginTheme}>
+                    <FieldTextInput testID="project-deployments.draft.imagePort" accessibilityLabel={t('projects.deployments.domainFieldPort')}
+                      value={imagePort} onChangeText={setImagePort} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off"
+                      keyboardType="number-pad" />
+                  </HappierField>,
+                ]}
+              </HappierFieldRow>
+            ) : definitionKind === 'image' ? <>
               {/* Each field says what it takes, as the source tile and journey-deploy imgCfg do (DESIGN-ACCEPT-3). */}
               <Item title={t('managedMachines.config.image')} subtitle={t('newApp.builtImageSubtitle')}
-                accessoryLayout={stepped ? 'adaptive' : 'stacked'} showChevron={false}
+                accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.imageName"
                   accessibilityLabel={t('managedMachines.config.image')} value={imageName}
                   onChangeText={setImageName} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />}
               />
               <Item title={t('projects.deployments.domainFieldPort')} subtitle={t('newApp.deploy.imagePortDescription')}
-                accessoryLayout={stepped ? 'adaptive' : 'stacked'} showChevron={false}
+                accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.imagePort"
                   accessibilityLabel={t('projects.deployments.domainFieldPort')} value={imagePort}
                   onChangeText={setImagePort} editable={!setupReadOnly} monospace autoCapitalize="none" autoComplete="off" />}
@@ -2589,7 +2626,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const handoffBuilder = chosen && (!onPlatform || uploadBuiltOnMachine) ? { name: machineName(chosen.id), machine: !onPlatform }
       : onPlatform && runsOnTitle ? { name: runsOnTitle, machine: false } : null;
     const handoffSubject = { appName, builder: handoffBuilder, what: sourceIsRepository ? branch : null,
-      environmentTitle: name.trim() || t('projects.deployments.newEnvironment') };
+      // Use <Environment> deploys that Environment, not the one Setup was naming.
+      environmentTitle: (handoff?.redeploy ? askEnvironment.name : null) ?? (name.trim() || t('projects.deployments.newEnvironment')) };
     const stepResult = stepped && resultLine ? (
       <ItemGroup surface="none" header="none" testID="project-deployments.draft.result">
         <BareSectionContent>
@@ -2757,8 +2795,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       );
     };
 
-    // The press created the Environment (or more) and then something refused: Setup hands off like a deploy does.
-    const handedOffRefused = stepped && draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused';
     const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
       <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
         {(checkoutLocation.request || reviewingCheckout) && checkoutProviderNotice && platformTarget
@@ -2772,7 +2808,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {/* Its stop lines stand on the dialog's text edge, as a section's lines do (R6 D10). */}
-        {partialProgress ?? (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
+        {partialProgress ? <ItemGroup surface="none" header="none">{partialProgress}</ItemGroup> : (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
           {machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>}
         </ItemGroup> : null)}
         {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line
@@ -2844,7 +2880,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
-                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead}
+                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead} answering={saving}
                   footerLogOutlet={props.steps?.footerLogOutlet}
                   {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>
@@ -3035,6 +3071,7 @@ function targetTileColumns(count: number): number {
 }
 
 const HOST_APPLY_IDLE = Object.freeze({ pending: false, error: null });
+const NO_PRESS = () => {};
 const HANDOFF_DEPLOYING = Object.freeze({ phase: 'deploying' as const, address: null });
 const NO_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = [];
 const HOME_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = ['gitIntegration'];

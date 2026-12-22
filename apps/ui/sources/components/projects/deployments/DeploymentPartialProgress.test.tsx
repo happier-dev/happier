@@ -64,6 +64,17 @@ it('names what a refused deploy already made by its name, not its id', async () 
   expect(screen.getTextContent()).toContain('Production');
 });
 
+it('in a sheet whose title names the stop, the line gives the reason and what is saved, not the stop again (R6-LIVE N2)', async () => {
+  const { t } = await import('@/text');
+  const failure = { errorCode: 'deployment_docker_daemon_unavailable', error: 'deployment_docker_daemon_unavailable' };
+  const screen = await renderScreen(<DeploymentPartialProgress testID="first-deploy" environmentTitle="Production" framedInModal
+    progress={{ kind: 'partial', phase: 'deploy', environmentId: 'saved-app', savedSecrets: [], errorCode: failure.errorCode }} failure={failure} />);
+  const text = screen.getTextContent();
+  expect(text).toContain(readDeploymentRefusalRecoveryV1(failure.errorCode)!.remedy);
+  expect(text).toContain(t('projects.deployments.deployEnvironmentSaved', { name: 'Production' }));
+  expect(text).not.toContain(t('projects.deployments.deployFailedTitle'));
+});
+
 it('renders the f-e12 partial platform sheet with title, lead, strip, danger log, three facts, and footer actions (Fix 9)', async () => {
   const onClose = vi.fn();
   const onOpenEnvironment = vi.fn();

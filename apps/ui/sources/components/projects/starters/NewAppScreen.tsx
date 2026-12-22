@@ -38,6 +38,7 @@ import {
   type NewAppSessionDraftDoor as Door,
 } from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -913,7 +914,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : null :
     (deployStep === 'where' || deployStep === 'configure') && deployFrame?.waitingFor ? deployFrame.waitingFor :
     deployStep === 'where' ? t('newApp.deploy.nothingCreated') :
-    deployStep === 'deploying' ? deployFrame?.handoff?.phase === 'deploying' ? t('newApp.keepsGoing') : null :
+    // A Cancel on its way stops what would keep going.
+    deployStep === 'deploying' ? deployFrame?.handoff?.phase === 'deploying'
+      ? deployFrame.runHead?.cancel?.busy ? t('newApp.cancelingNote') : t('newApp.keepsGoing') : null :
     // Setup: the named press is the answer, so the footer says nothing changes before it; after a refusal, that nothing
     // was created; once something exists, its own notice says what (lab dt8).
     deployStep === 'configure' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
@@ -1402,6 +1405,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     // Once the press made something and was refused, the hand-off is its own screen: it fits what happened instead of
     // keeping Setup's height over an empty band (DESIGN-ACCEPT-WIZARD-1201 #1).
     : deployStep === 'configure' && deployFrame?.created ? 'deploy:handoff'
+    // The result is a screen of its own: it fits what it says, once, instead of keeping the run's height (R6-LIVE N8).
+    : deployStep === 'deploying' && deployFrame?.handoff && deployFrame.handoff.phase !== 'deploying' ? 'deploy:result'
     : deployStep ? `deploy:${deployStep}` : step;
   const headingTitle = settledHeading?.title ?? t('newApp.title');
   const headingDescription = settledHeading?.description || null;
@@ -1504,6 +1509,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   ))}
                   {deploySecondary ? (
                     <RoundButton testID={deploySecondary.testID} display="secondary" title={deploySecondary.title}
+                      loading={deploySecondary.loading ?? false} disabled={deploySecondary.disabled ?? false}
                       onPress={() => deploySecondaryRef.current?.press()} />
                   ) : null}
                   {primary ? (
@@ -1525,6 +1531,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       dialog,
       deploySecondary?.title,
       deploySecondary?.testID,
+      deploySecondary?.loading,
+      deploySecondary?.disabled,
       ownServerLive,
       revealDeployAsk,
       phone,
@@ -1567,9 +1575,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         <PluginSurfaceProjectionDemand accountScope={scope} presents="allInstallations" sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}
           enabled={step === 'start' || step === 'auto'} />
         {dialog ? (
-          <PageFrame testID="newApp.body" content="sections" style={{ paddingHorizontal: flowGutter, paddingBottom: 0 }}>
-            <RoundButtonSizeScope size="normal">{body}</RoundButtonSizeScope>
-          </PageFrame>
+          // The card scrolls the body, so no ItemList starts the contained list scope here: its sections stand on the
+          // flow gutter with the fields and footer, never a section inset further in (deploy-flow-final f-b1–f-e15).
+          <ListPresentationProvider value="page" pageInsets="contained">
+            <PageFrame testID="newApp.body" content="sections" style={{ paddingHorizontal: flowGutter, paddingBottom: 0 }}>
+              <RoundButtonSizeScope size="normal">{body}</RoundButtonSizeScope>
+            </PageFrame>
+          </ListPresentationProvider>
         ) : (
           <ItemList ref={bodyScrollRef} testID="newApp.body" style={styles.list}>{body}</ItemList>
         )}
@@ -1594,6 +1606,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                     style={phone ? styles.phoneFooterAction : undefined}
                     title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
                 ))}
+                {deploySecondary ? (
+                  <RoundButton testID={deploySecondary.testID} size="normal" display="secondary"
+                    style={phone ? styles.phoneFooterAction : undefined}
+                    title={deploySecondary.title} loading={deploySecondary.loading ?? false} disabled={deploySecondary.disabled ?? false}
+                    onPress={deploySecondary.press} />
+                ) : null}
                 {primary ? (
                   <RoundButton
                     testID={primary.testID}
