@@ -435,7 +435,7 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
   const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
   const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
   const { plugin } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
-  const { savedBuiltinHealthCheckActionId } = await import('../../../../../../packages/plugins/machine-services/src/actionIds');
+  const { HEALTH_CHECK_NOW_ACTION_REF } = await import('../../../../../../packages/plugins/machine-services/src/actionIds');
   const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
   const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
   const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
@@ -479,8 +479,8 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
   } });
   const parsed = ingestPluginManifestV2(plugin.manifest);
   if (!parsed.ok) throw new Error('Expected the bundled Machine Services manifest');
-  const declaration = parsed.manifest.contributes.actions.find(action => action.id === savedBuiltinHealthCheckActionId('http'));
-  if (!declaration) throw new Error('Expected the saved HTTP Action');
+  const declaration = parsed.manifest.contributes.actions.find(action => action.id === HEALTH_CHECK_NOW_ACTION_REF.localId);
+  if (!declaration) throw new Error('Expected the saved observer Check Action');
   const { inputSchema: _input, resultSchema: _result, ...action } = declaration;
   const { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
   const qualified = buildQualifiedPluginContributionKey({ pluginId: parsed.manifest.id, localId: action.id });
