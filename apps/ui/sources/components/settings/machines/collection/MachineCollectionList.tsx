@@ -226,6 +226,7 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 testID={row.kind === 'managed' ? `settings.machines.managed.${row.serverId}.${row.managedId}` : `settings.machines.row.${row.serverId}.${row.machineId}`}
                 title={row.titleParts.name}
                 titleQualifier={row.titleParts.hint}
+                titleQualifierWhole
                 // One line with or without a qualifier: a wrapping name ("Docker container") drew under its end word.
                 titleLines={1}
                 detail={railWord ?? undefined}

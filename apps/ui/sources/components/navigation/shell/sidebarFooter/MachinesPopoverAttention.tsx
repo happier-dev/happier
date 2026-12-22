@@ -20,7 +20,7 @@ import { beginMachinePageTabIntent } from '@/components/machines/page/machinePag
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { Item } from '@/components/ui/lists/Item';
+import { Item, ItemTitleQualifier } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -62,6 +62,9 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { entry, expanded, onOpen } = props;
+    const name = entry.titleParts?.name ?? entry.name;
+    const shortId = entry.titleParts?.hint;
+    const qualifier = shortId ? `· ${shortId}` : null;
     const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId }, props.presented);
     const reason = selectHeadlineReason(entry.attention)!;
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
@@ -82,8 +85,9 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
                 accessibilityRole="button"
                 accessibilityLabel={`${entry.name}, ${word}`}
                 accessibilityExpanded={expanded}
-                title={entry.titleParts?.name ?? entry.name}
-                titleQualifier={entry.titleParts?.hint}
+                title={name}
+                titleQualifier={qualifier}
+                titleQualifierWhole
                 titleStyle={styles.name}
                 titleLines={1}
                 leftElement={<Icon name={glyph} size={20} color={theme.colors.text.secondary} />}
@@ -120,8 +124,11 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
                             testID={`${id}.open`}
                             size="small"
                             display="ghost"
-                            // "Open <machine>" keeps every word: a long name moves it under the action instead of shortening it.
-                            title={t('allMachines.openMachine', { machine: entry.name })}
+                            title={t('allMachines.openMachine', { machine: name })}
+                            accessibilityLabel={t('allMachines.openMachine', { machine: entry.name })}
+                            trailing={qualifier ? <ItemTitleQualifier whole>{qualifier}</ItemTitleQualifier> : undefined}
+                            style={styles.openAction}
+                            textStyle={styles.openActionName}
                             onPress={() => onOpen(machinePageHref({ door: 'rail', target }), 'SidebarMachines.needsYouOpen')}
                         />
                     </View>
@@ -294,6 +301,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    openAction: {
+        maxWidth: '100%',
+    },
+    openActionName: {
+        minWidth: 0,
+        flexShrink: 1,
     },
     folded: {
         marginLeft: ROW_TEXT_EDGE,

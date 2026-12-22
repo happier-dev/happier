@@ -709,15 +709,15 @@ describe('SidebarMachinesPopoverContent', () => {
 
         for (const id of ids) {
             const testID = `sidebar-machines-needs-you.${HOME}.${id}.header`;
-            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, id.slice(0, 4)]));
+            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, `· ${id.slice(0, 4)}`]));
         }
         await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
         expect.soft(readRow(`sidebar-machines-offline.row.machine:${HOME}:${offline.id}`))
-            .toEqual(expect.arrayContaining([name, offline.id.slice(0, 4)]));
+            .toEqual(expect.arrayContaining([name, `· ${offline.id.slice(0, 4)}`]));
         await screen.pressByTestIdAsync('sidebar-machines-search');
         for (const id of ids) {
             const testID = `sidebar-machines-row.${HOME}.${id}`;
-            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, id.slice(0, 4)]));
+            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, `· ${id.slice(0, 4)}`]));
         }
     });
 

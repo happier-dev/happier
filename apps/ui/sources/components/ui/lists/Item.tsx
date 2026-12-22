@@ -199,6 +199,8 @@ export interface ItemProps {
      * same-named machines apart). It stays whole while the title shortens.
      */
     titleQualifier?: string | null;
+    /** Keep a short distinguishing identifier whole while the title gives up space. */
+    titleQualifierWhole?: boolean;
     /**
      * The title line's end-aligned meta (a where-summary, a count): tabular, never truncated. The title gives way
      * first; when the two cannot share the line (`resolveHappierRowTitleMetaPlacement`) the meta wraps under the
@@ -785,13 +787,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
-    // Measured whole: the out-of-flow measure has no line to take half of.
-    titleQualifierMeasure: {
-        maxWidth: undefined,
-    },
     titleQualifier: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+        flexShrink: 0,
+    },
+    titleQualifierTruncated: {
         // The title keeps its whole name up to the title floor first (`ITEM_TITLE_META_TITLE_MIN_PX`, owner choice
         // "floor" 2026-11-18); the qualifier then shows what fits, never more than half the line.
         flexShrink: 1,
@@ -994,6 +995,7 @@ function ItemRow(props: ItemProps & Readonly<{
         bottomElementOutsidePressable = false,
         titleAccessory,
         titleQualifier,
+        titleQualifierWhole = false,
         titleMeta,
         contentAlign,
         subtitleLeading,
@@ -1440,6 +1442,7 @@ function ItemRow(props: ItemProps & Readonly<{
     // (owner choice "floor", UI refinements 2026-11-18 14:58Z); layout reports whole pixels, so the name needs one pixel
     // more than its measured width not to clip.
     const hasTitleQualifier = Boolean(titleQualifier);
+    const preservesTitleQualifier = hasTitleQualifier && titleQualifierWhole;
     const [titleLayoutWidthPx, setTitleLayoutWidthPx] = React.useState<number | null>(null);
     const titleLayoutWidthRef = React.useRef<number | null>(null);
     const handleTitleFloorMeasureLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -1455,8 +1458,9 @@ function ItemRow(props: ItemProps & Readonly<{
     const titleFloorStyle = React.useMemo(() => titleFloorPx === null ? null : { minWidth: titleFloorPx }, [titleFloorPx]);
     // Reserve the floor and the inline qualifier, then let the name take the rest up to its measured width.
     const qualifiedTitleStyle = React.useMemo(
-        () => titleLayoutWidthPx === null ? null : { ...titleFloorStyle, flexBasis: 0, flexGrow: 1, maxWidth: titleLayoutWidthPx },
-        [titleFloorStyle, titleLayoutWidthPx],
+        () => titleLayoutWidthPx === null || preservesTitleQualifier
+            ? null : { ...titleFloorStyle, flexBasis: 0, flexGrow: 1, maxWidth: titleLayoutWidthPx },
+        [preservesTitleQualifier, titleFloorStyle, titleLayoutWidthPx],
     );
     // A passive end (facts that only draw: a folded Project's "2 environments", a state word) gives way to the name:
     // the content column holds the title floor, so the end facts ellipsize first. Controls never yield this way.
@@ -1890,7 +1894,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const qualifiedTitleLines = titleLines ?? (titleQualifier ? 1 : catalogGeometry ? undefined : columnDescribedRow ? 1 : titleHighlightQuery ? HIGHLIGHTED_TITLE_MAX_LINES : resolveItemTitleMaxLines(Boolean(subtitle), { page: isPageRow, hasAccessory: true })) ?? undefined;
     const titleTrailing = titleQualifier ? (
         <>
-            <Text numberOfLines={1} style={styles.titleQualifier}>{titleQualifier}</Text>
+            <ItemTitleQualifier whole={preservesTitleQualifier}>{titleQualifier}</ItemTitleQualifier>
             {titleAccessory}
         </>
     ) : measuresFieldLabel && titleAccessory != null ? (
@@ -2138,7 +2142,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             }}
                             aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                             <Text style={[styles.title, titleSizeStyle, titleStyle]} numberOfLines={1}>{title}</Text>
-                            {titleQualifier ? <Text numberOfLines={1} style={[styles.titleQualifier, styles.titleQualifierMeasure]}>{titleQualifier}</Text> : null}
+                            {titleQualifier ? <ItemTitleQualifier whole>{titleQualifier}</ItemTitleQualifier> : null}
                         </View>
                     </>
                 ) : (typeof title === 'string' || typeof title === 'number') && titleTrailing ? (
@@ -2343,13 +2347,19 @@ function ItemRow(props: ItemProps & Readonly<{
                 <View style={[styles.inlineMarkRow, styles.detailMeasure]} onLayout={handleTitleMeasureLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     <Text style={[styles.title, titleSizeStyle, titleStyle]} numberOfLines={1}>{title as string | number}</Text>
-                    <Text numberOfLines={1} style={[styles.titleQualifier, styles.titleQualifierMeasure]}>{titleQualifier}</Text>
+                    <ItemTitleQualifier whole>{titleQualifier}</ItemTitleQualifier>
                 </View>
             ) : measuresTitle ? (
                 <Text style={[styles.title, titleSizeStyle, titleStyle, styles.detailMeasure]} numberOfLines={1} onLayout={handleTitleMeasureLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{title as string | number}</Text>
             ) : null}
-            {(titleQualifier || passiveFactsFloor) && (typeof title === 'string' || typeof title === 'number') ? (
+            {preservesTitleQualifier && passiveFactsFloor ? (
+                <View style={[styles.inlineMarkRow, styles.detailMeasure]} onLayout={handleTitleFloorMeasureLayout}
+                    aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                    <Text style={[styles.title, titleSizeStyle, titleStyle]} numberOfLines={1}>{title}</Text>
+                    <ItemTitleQualifier whole>{titleQualifier}</ItemTitleQualifier>
+                </View>
+            ) : ((titleQualifier && !preservesTitleQualifier) || passiveFactsFloor) && (typeof title === 'string' || typeof title === 'number') ? (
                 <Text style={[styles.title, titleSizeStyle, titleStyle, styles.detailMeasure]} numberOfLines={1}
                     onLayout={handleTitleFloorMeasureLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{title}</Text>
@@ -2424,6 +2434,7 @@ function ItemRow(props: ItemProps & Readonly<{
         inlineQualifier,
         qualifiedTitleLines,
         qualifiedTitleStyle,
+        preservesTitleQualifier,
         handleTitleFloorMeasureLayout,
         passiveFactsFloor,
         centerContentStyle,
@@ -2856,6 +2867,17 @@ function ItemRow(props: ItemProps & Readonly<{
  * A list row. In a bare section (`SectionRowBleedContext`) it reaches past the section's content by its bleed, so its
  * mark and text keep the section's edge while its fills and dividers reach into the margin.
  */
+export function ItemTitleQualifier({ children, whole = false }: Readonly<{
+    children: string | null | undefined;
+    whole?: boolean;
+}>) {
+    return (
+        <Text numberOfLines={1} style={[stylesheet.titleQualifier, whole ? null : stylesheet.titleQualifierTruncated]}>
+            {children}
+        </Text>
+    );
+}
+
 export const Item = React.memo<ItemProps>((props) => {
     const sectionBleed = useSectionRowBleedStyle();
     // A page directory row draws the same edges on its own fill (`DIRECTORY_ROW_EDGES`): its cells may stand in

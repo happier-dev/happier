@@ -558,12 +558,13 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
             rowRole="item"
             testID={`sidebar-machines-row.${row.serverId}.${id}`}
             title={row.titleParts.name}
-            titleQualifier={row.titleParts.hint}
+            titleQualifier={row.titleParts.hint && `· ${row.titleParts.hint}`}
+            titleQualifierWhole
             titleRef={nameRef}
             // A roster row keeps the name on its one line, as the list column does.
             titleLines={1}
             subtitle={<Text style={styles.rowLine} numberOfLines={1}>{line}</Text>}
-            rightElement={columns ?? undefined}
+            titleMeta={columns ?? undefined}
             accessibilityLabel={[row.title, tag, work].filter(Boolean).join(', ')}
             icon={(
                 <MachineResourceLiveDemand machineKeys={[{ serverId: row.serverId, machineId }]} detail="summary"
@@ -653,7 +654,8 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
                                 accessibilityLabel={row.title}
                                 onPress={() => props.onOpenRow(row)}
                                 title={row.titleParts.name}
-                                titleQualifier={row.titleParts.hint}
+                                titleQualifier={row.titleParts.hint && `· ${row.titleParts.hint}`}
+                                titleQualifierWhole
                                 titleStyle={styles.offlineName}
                                 titleLines={1}
                                 leftElement={<Icon name={resolveMachineKindGlyph({ isThisComputer: false, platform: row.platform })} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
