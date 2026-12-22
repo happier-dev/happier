@@ -43,6 +43,20 @@ const MtlsEnrollmentClaimAuthorizationSchema = z.strictObject({
 
 export type MtlsBrowserScope = Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsEnrollmentClaimPurposeSchema> }>;
 
+export const MtlsIdentityClaimPurposeSchema = z.enum(["account_identity_connect", "account_identity_replace"]);
+
+const MtlsIdentityClaimAuthorizationSchema = z.strictObject({
+    purpose: MtlsIdentityClaimPurposeSchema,
+    accountId: z.string().check(z.minLength(1)),
+    expectedIdentityId: z.nullable(z.string().check(z.minLength(1))),
+    proofHash: MtlsProofHashSchema,
+});
+
+type MtlsClaimScope = MtlsBrowserScope | Readonly<{
+    purpose: z.infer<typeof MtlsIdentityClaimPurposeSchema>;
+    accountId: string;
+}>;
+
 const MtlsBrowserHandoffSchema = z.strictObject({
     purpose: z.literal("native_mtls_handoff"),
     stage: z.enum(["prepared", "browser_started"]),
@@ -62,7 +76,11 @@ const MtlsAuthenticationClaimSchema = z.strictObject({
     purpose: z.literal("native_authentication_claim"),
     identity: MtlsIdentityClaimSchema,
     returnTo: z.optional(z.string().check(z.minLength(1))),
-    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema]),
+    authorization: z.union([
+        MtlsBrowserClaimAuthorizationSchema,
+        MtlsEnrollmentClaimAuthorizationSchema,
+        MtlsIdentityClaimAuthorizationSchema,
+    ]),
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(z.strictObject({
         teamId: z.string().check(z.minLength(1)),
@@ -239,7 +257,8 @@ export async function completeMtlsBrowserHandoffInTx(
 export async function createMtlsAccountClaimCodeInTx(tx: Tx, input: Readonly<{
     env: NodeJS.ProcessEnv;
     identity: MtlsAuthenticationClaim["identity"];
-    authorization: z.infer<typeof MtlsEnrollmentClaimAuthorizationSchema>;
+    authorization: z.infer<typeof MtlsEnrollmentClaimAuthorizationSchema>
+        | z.infer<typeof MtlsIdentityClaimAuthorizationSchema>;
     ttlMs: number;
 }>): Promise<string> {
     const value = MtlsAuthenticationClaimSchema.parse({
@@ -262,7 +281,7 @@ export async function acquireMtlsAuthenticationClaimInTx(
         env: NodeJS.ProcessEnv;
         code: string;
         proof: string;
-        scope?: MtlsBrowserScope;
+        scope?: MtlsClaimScope;
         admissionReference?: string;
     }>,
 ): Promise<AcquiredMtlsAuthenticationClaim | null> {
@@ -279,6 +298,7 @@ export async function acquireMtlsAuthenticationClaimInTx(
     if (!parsed.success || parsed.data.securityBinding !== resolveMtlsSecurityBinding(params.env)) return null;
     const authorization = parsed.data.authorization;
     if (authorization.purpose !== scope.purpose || !proofHashMatches(params.proof, authorization.proofHash)) return null;
+    if ("accountId" in authorization && (!("accountId" in scope) || authorization.accountId !== scope.accountId)) return null;
     const team = parsed.data.team;
     if ((team?.admissionReference ?? undefined) !== params.admissionReference) return null;
     return { key, value: row.value, claim: parsed.data };

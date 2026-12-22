@@ -14,7 +14,9 @@ import { storageSql } from '@/storage/storageSql';
 import type { PreparedIdentityConnection } from './identityProviders/types';
 import { buildLinkedIdentityManagementProjectionInTx } from './accountLinkedIdentityManagement';
 import { isAccountIdentityEligibleForGenericPresentation } from '@/app/auth/methods/registry';
+import { readSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
+import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from '@/app/home/settings/homeSettings';
 import type { PreparedAccountAvatarBootstrap } from '@/app/account/profile/accountAvatar';
 
 export type IdentityManagementDeniedReason = 'required_by_team' | 'last_login_method' | 'management_unavailable';
@@ -31,9 +33,12 @@ export class IdentityManagementDeniedError extends Error {
 
 async function readIdentityManagementInTx(tx: Tx, input: { accountId: string; provider: string }) {
     const provider = input.provider.trim().toLowerCase();
+    const generation = readSignInPolicyGeneration();
+    const home = await readHomeConfigSnapshotInTx(tx);
     const projection = await buildLinkedIdentityManagementProjectionInTx(tx, {
         accountId: input.accountId,
-        env: process.env,
+        env: buildHomeLoginEligibilityEnv(home, generation),
+        homeGovernancePolicy: home.homeGovernancePolicy,
     });
     return projection.find((item) => item.providerId === provider) ?? null;
 }
@@ -350,6 +355,33 @@ export async function applyMtlsIdentityChangesInTx(
     }
     // The projected certificate status is still connected for every affected Account.
     return changed.map(({ current }) => current.accountId).sort();
+}
+
+export async function readMtlsIdentityForAccountInTx(tx: Tx, accountId: string): Promise<MtlsIdentityChange['current'] | null> {
+    return await tx.accountIdentity.findUnique({
+        where: { accountId_provider: { accountId, provider: 'mtls' } },
+        select: mtlsIdentitySnapshotSelect,
+    });
+}
+
+export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    expectedIdentityId: string | null;
+    identity: MtlsIdentityChange['next'];
+}>): Promise<void> {
+    await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], 'exclusive');
+    const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
+    if ((current?.id ?? null) !== input.expectedIdentityId) throw new MtlsIdentitySnapshotStaleError();
+    if (current?.providerUserId === input.identity.providerUserId) {
+        await applyMtlsIdentityChangesInTx(tx, [{ current, next: input.identity }]);
+        return;
+    }
+    await linkIdentityInTx(tx, {
+        accountId: input.accountId,
+        provider: 'mtls',
+        ...input.identity,
+        showOnProfile: false,
+    });
 }
 
 export async function unlinkIdentityInTx(tx: Tx, input: { accountId: string; provider: string; clearMatchingUsername?: string | null }): Promise<void> {

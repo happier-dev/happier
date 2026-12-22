@@ -1,34 +1,32 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { githubConnect } from "@/app/auth/providers/github/githubConnect";
+import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
+import { Context } from "@/context";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createApiServer } from "../../apiServer";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { enableAuthentication } from "../../utils/enableAuthentication";
+import { enableErrorHandlers } from "../../utils/enableErrorHandlers";
+import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { connectConnectExternalRoutes } from "./connectRoutes.connectExternal";
 
 describe("external identity disconnect route", () => {
     let harness: LightSqliteHarness;
 
-    beforeAll(async () => {
+    beforeEach(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-external-identity-disconnect-",
-            initAuth: false,
+            initAuth: true,
             initEncrypt: true,
             initFiles: false,
         });
     }, 120_000);
 
-    afterAll(async () => await harness.close());
-
-    afterEach(async () => {
-        harness.resetEnv();
-        await db.teamIdentityConnection.deleteMany();
-        await db.identityProviderInstance.deleteMany();
-        await db.teamMembership.deleteMany();
-        await db.team.deleteMany();
-        await db.accountPasswordCredential.deleteMany();
-        await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
-    });
+    afterEach(async () => await harness.close());
 
     it("returns the current lifecycle denial when disconnecting the last login method", async () => {
         harness.resetEnv({
@@ -66,6 +64,70 @@ describe("external identity disconnect route", () => {
             });
         });
         await expect(db.accountIdentity.count({ where: { accountId: account.id } })).resolves.toBe(1);
+    });
+
+    it("keeps a certificate that is the last login method under the live Home settings and disconnects it once another method is usable", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: undefined,
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "id",
+            GITHUB_CLIENT_SECRET: "secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+        });
+        const owner = await db.account.create({ data: { publicKey: "home-owner-key", homeRole: "owner" } });
+        expect(await setHomeSettings({
+            actorAccountId: owner.id,
+            write: { expectedRevision: 0, values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } },
+        })).toMatchObject({ status: "applied" });
+        const app = createApiServer().withTypeProvider<ZodTypeProvider>();
+        try {
+            enableSchemaValidation(app);
+            enableErrorHandlers(app);
+            enableAuthentication(app);
+            registerMtlsAuthRoutes(app);
+            connectConnectExternalRoutes(app);
+            await app.ready();
+
+            const subject = "certificate-user@example.test";
+            const login = await app.inject({
+                method: "POST",
+                url: "/v1/auth/mtls",
+                headers: { "x-happier-client-cert-email": subject },
+                remoteAddress: "127.0.0.1",
+            });
+            expect(login.statusCode, login.body).toBe(200);
+            const certificate = await db.accountIdentity.findFirstOrThrow({
+                where: { provider: "mtls", providerUserId: subject },
+                select: { id: true, accountId: true },
+            });
+            const disconnect = () => app.inject({
+                method: "DELETE", url: "/v1/connect/external/mtls",
+                headers: { authorization: `Bearer ${login.json<{ token: string }>().token}` },
+            });
+            const refused = await disconnect();
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ reason: "last_login_method" });
+            await expect(db.accountIdentity.count({ where: { id: certificate.id } })).resolves.toBe(1);
+
+            await githubConnect(Context.create(certificate.accountId), { id: 12345, login: "octocat" }, "synthetic-github-token");
+            const allowed = await disconnect();
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            await expect(db.accountIdentity.findMany({
+                where: { accountId: certificate.accountId }, select: { provider: true },
+            })).resolves.toEqual([{ provider: "github" }]);
+        } finally {
+            await app.close();
+        }
     });
 
     it("disconnects an existing identity whose deployment runtime was removed", async () => {

@@ -839,6 +839,69 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
+    it("binds confirmation to the signed-in Account and replaces only its certificate lifetime", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_upn",
+        });
+        const [account, other] = await db.account.createManyAndReturn({ data: [
+            { publicKey: null, encryptionMode: "plain" },
+            { publicKey: null, encryptionMode: "plain" },
+        ] });
+        const token = (id: string) => auth.createToken(id, undefined, {
+            signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        });
+        const headers = { authorization: `Bearer ${await token(account!.id)}` };
+        const otherHeaders = { authorization: `Bearer ${await token(other!.id)}` };
+        const app = createTestApp();
+        enableAuthentication(app);
+        registerMtlsAuthRoutes(app);
+        const proof = "account-link-initiator-proof";
+        const prepare = (upn: string, intent: "connect" | "replace" = "connect") => app.inject({
+            method: "POST",
+            url: "/v1/auth/mtls",
+            headers: { ...headers, "x-happier-client-cert-upn": upn, "x-happier-client-cert-email": "shared@example.com" },
+            payload: { purpose: `account_identity_${intent}`, proofHash: createHash("sha256").update(proof).digest("hex") },
+        });
+        const confirm = (code: string, intent: "connect" | "replace" = "connect", confirmationHeaders = headers, verifier = proof) => app.inject({
+            method: "POST", url: "/v1/auth/mtls/claim", headers: confirmationHeaders,
+            payload: { code, purpose: `account_identity_${intent}`, proof: verifier },
+        });
+        const first = await prepare("first@example.com");
+        expect(first.statusCode, first.body).toBe(200);
+        expect(first.json()).toMatchObject({ intent: "connect", identity: { displayName: "first@example.com" } });
+        expect(await db.accountIdentity.count()).toBe(0);
+        const pending = first.json().pending;
+        expect((await confirm(pending, "connect", otherHeaders)).statusCode).toBe(401);
+        expect((await confirm(pending, "connect", headers, "wrong-verifier")).statusCode).toBe(401);
+        const proofless = await app.inject({
+            method: "POST", url: "/v1/auth/mtls/claim", headers,
+            payload: { code: pending, purpose: "account_identity_connect" },
+        });
+        expect(proofless.statusCode, proofless.body).toBe(400);
+        expect(proofless.json()).toEqual({ error: "invalid-code" });
+        expect((await confirm(pending)).json()).toEqual({ success: true, connected: true });
+        const linked = await db.accountIdentity.findFirstOrThrow({ where: { accountId: account!.id } });
+        expect((await prepare("second@example.com")).statusCode).toBe(409);
+        const stale = await prepare("stale@example.com", "replace");
+        const replacement = await prepare("second@example.com", "replace");
+        expect(replacement.json()).toMatchObject({ intent: "replace", identity: { displayName: "second@example.com" } });
+        expect((await confirm(replacement.json().pending)).statusCode).toBe(401);
+        expect((await confirm(replacement.json().pending, "replace")).statusCode).toBe(200);
+        expect((await confirm(stale.json().pending, "replace")).statusCode).toBe(409);
+        expect((await confirm(replacement.json().pending, "replace")).statusCode).toBe(401);
+        const replaced = await db.accountIdentity.findFirstOrThrow({ where: { accountId: account!.id } });
+        expect(replaced).toMatchObject({ providerUserId: "second@example.com", showOnProfile: false });
+        expect(replaced.id).not.toBe(linked.id);
+        expect(await db.accountIdentity.count()).toBe(1);
+        expect(await db.account.count()).toBe(2);
+    });
+
     it("returns restore-required when the mTLS identity maps to an e2ee account", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",

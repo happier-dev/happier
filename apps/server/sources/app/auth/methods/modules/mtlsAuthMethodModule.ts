@@ -8,6 +8,7 @@ import { isMtlsForwardedAuthenticationEnabled, isMtlsLoginEnabled } from "@/app/
 export const mtlsAuthMethodModule: AuthMethodModule = Object.freeze({
     id: "mtls",
     accountIdentityProviderId: "mtls",
+    allowsExternalIdentityDisconnect: true,
     resolveAuthMethod: ({ env }) => {
         const mtlsEnv = readAuthMtlsFeatureEnv(env);
         const gateEnabled = isMtlsLoginEnabled(env);
