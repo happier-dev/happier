@@ -163,7 +163,6 @@ async function cmdNew({ rootDir, argv, emit = true }) {
   const forcePort = flags.has('--force-port');
   const dbProviderOptionPresent = kv.has('--db-provider') || kv.has('--db');
   const dbProviderRaw = (kv.has('--db-provider') ? kv.get('--db-provider') : kv.get('--db') ?? '').toString().trim().toLowerCase();
-  const databaseUrlOverride = (kv.get('--database-url') ?? '').toString().trim();
 
   // argv here is already "args after 'new'", so the first positional is the stack name.
   let stackName = stackNameFromArg(positionals, 0);
@@ -251,6 +250,9 @@ async function cmdNew({ rootDir, argv, emit = true }) {
     );
   }
   const effectiveDbProvider = dbProviderResolution.provider;
+  // Placed creation receives its database configuration on a private stdin pipe.
+  const databaseUrlOverride = (kv.get('--database-url')
+    ?? (flags.has('--database-url-stdin') ? readFileSync(0, 'utf8') : '')).trim();
   if (effectiveDbProvider === 'mysql' && !databaseUrlOverride) {
     throw new Error(
       `[stack] mysql support requires an explicit DATABASE_URL.\n` +

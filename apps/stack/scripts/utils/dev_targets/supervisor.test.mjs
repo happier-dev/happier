@@ -3253,7 +3253,7 @@ test('remote service startup retires the prior Stack in a visible finite phase b
     assert.doesNotMatch(workerCall.args.at(-1), /stack stop/);
     assert.match(
       calls[workerCallIndex].args.at(-1),
-      /stack new .*--if-missing[\s\S]*programs\.project[\s\S]*stack dev/,
+      /programs\.project[\s\S]*stack dev/,
       'the supervisor must launch the public remote command that initializes the target Stack before dev',
     );
     const tunnelCall = calls.find((call) => (

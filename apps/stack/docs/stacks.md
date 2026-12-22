@@ -945,6 +945,8 @@ Set `HAPPIER_STACK_REMOTE_SERVER_ENV_FILE` or `HAPPIER_STACK_REMOTE_DAEMON_ENV_F
 
 SQLite `DATABASE_URL=file:...` values belong to the host that owns the retained database and are not projected from the controller. The target keeps its existing local database URL. Network database URLs, including PostgreSQL URLs, remain explicit operator settings and are projected.
 
+Creating a placed Server Light Stack with PostgreSQL requires `DATABASE_URL` in the operator Stack env. The worker passes that projected value to Stack creation through standard input.
+
 Known input-file settings (including `NODE_EXTRA_CA_CERTS`, scoped Git CA paths and `HAPPIER_MANAGED_NODE_BIN`) and `NODE_PATH` directories must be readable on the target; relative paths use its repository directory. Missing paths yield `remote_stack_env_path_unavailable` and stop lifecycle retries. A missing `HAPPIER_MANAGED_NODE_BIN` error names its configured target path and tells you to remove or correct the override in the controller stack env before starting again; it does not fall back to another runtime. Other file-setting failures name only the variable, keeping its value private. Provision files on the target and configure their target paths here; files are not copied.
 
 To remove keys:

@@ -79,7 +79,7 @@ export async function createEnvFileExclusive({ envPath, content }) {
   return await withEnvFileLock(envPath, async () => {
     await mkdir(dirname(envPath), { recursive: true });
     try {
-      await writeFile(envPath, normalizeNextEnvContent(content), { encoding: 'utf-8', flag: 'wx' });
+      await writeFile(envPath, normalizeNextEnvContent(content), { encoding: 'utf-8', flag: 'wx', mode: 0o600 });
       return true;
     } catch (error) {
       if (error?.code === 'EEXIST') return false;

@@ -2885,6 +2885,7 @@ const REMOTE_STACK_ENV_FILE_KEYS = {
 
 // The placed source selection supplies its tooling pin in the worker launcher.
 const REMOTE_STACK_TOOLING_PIN = 'HAPPIER_STACK_COMMITTED_TOOLING_REPO';
+const REMOTE_STACK_SOURCE_NODE_ARGS = ['--conditions=happier-source', '--import=./packages/cli-common/registerSourceRuntime.mjs'];
 
 const REMOTE_STACK_PLACEMENT_ENV_KEYS = new Set([
   REMOTE_STACK_TOOLING_PIN,
@@ -3031,28 +3032,29 @@ async function readWorkerStackEnvironmentFiles(files, parseDotenv) {
 
 function buildRemoteStackEnvironmentCommands(target, {
   operatorPaths, stackEnvPath, projectOperatorEnvironment, stackEnvLines, workerFiles,
+  stackName, stackServerComponent, stackDbProvider, runtimeMode,
 }) {
   const windows = target.platform === 'windows';
   // The frame is ASCII so Windows PowerShell can pipe it to Node using its default encoding.
   const readFrame = 'set +x; unset stackEnvironment; IFS= read -r stackEnvironment';
   const checkExit = 'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }';
   const pipeFrame = windows ? '$stackEnvironment | ' : `printf '%s' "$stackEnvironment" | `;
-  // Both programs come from the controller, like the surrounding SSH command.
-  // Streaming the programs too keeps the Windows process invocation short and
+  // The program comes from the controller, like the surrounding SSH command.
+  // Streaming the program too keeps the Windows process invocation short and
   // lets a new controller use an already-selected worker Stack checkout.
-  const nodeWithFrame = program => {
-    const source = [
-      'try {',
-      "  const { frame, programs } = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'));",
-      `  eval(programs.${program});`,
-      '} catch { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; }',
-    ].join(' ');
-    return pipeFrame + 'node -e ' + (windows ? powershellNativeArgument(source) : posixQuote(source));
-  };
-  const refusal = refuseRemoteStackEnvironmentPath.toString();
+  const source = [
+    'try {',
+    "  const { frame, programs } = JSON.parse(Buffer.from(require('node:fs').readFileSync(0, 'utf8').trim(), 'base64').toString('utf8'));",
+    '  eval(programs.project);',
+    '} catch { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; }',
+  ].join(' ');
+  const nodeWithFrame = pipeFrame + 'node -e ' + (windows ? powershellNativeArgument(source) : posixQuote(source));
+  const stackNewArgs = [
+    ...(runtimeMode === 'source-snapshot' ? REMOTE_STACK_SOURCE_NODE_ARGS : []),
+    './apps/stack/bin/hstack.mjs', 'stack', 'new', stackName,
+    `--server=${stackServerComponent}`, `--db-provider=${stackDbProvider}`, `--repo=${target.repoDir}`,
+    '--no-copy-auth', '--non-interactive', '--if-missing'];
   const pathCheck = [
-    refusal,
-    "const fs = require('node:fs');",
     'for (const entry of frame.paths) {',
     '  try {',
     '    fs.accessSync(entry.path, fs.constants.R_OK);',
@@ -3067,13 +3069,17 @@ function buildRemoteStackEnvironmentCommands(target, {
     '}',
   ].join('\n');
   const project = [
-    refusal,
+    refuseRemoteStackEnvironmentPath.toString(),
+    "const fs = require('node:fs');",
+    pathCheck,
     selectRemoteOperatorStackEnvironment.toString(),
     readWorkerStackEnvironmentFiles.toString(),
     "import('./apps/stack/scripts/utils/env/env_file.mjs').then(async ({ ensureEnvFileMutated }) => {",
     '  const updates = frame.lines.map(entry => {',
     "    const equals = entry.indexOf('='); return { key: entry.slice(0, equals), value: entry.slice(equals + 1) };",
     '  });',
+    // Only the operator's stdin projection authorizes the database at creation.
+    '  const operatorDatabaseUrl = updates.findLast(({ key }) => key === "DATABASE_URL")?.value;',
     '  const files = frame.workerFiles;',
     '  if (files.length) {',
     "    const { parseDotenv } = await import('./apps/stack/scripts/utils/env/dotenv.mjs');",
@@ -3081,18 +3087,33 @@ function buildRemoteStackEnvironmentCommands(target, {
     '    if (workerEntries === null) { process.exitCode = 1; return; }',
     `    const excluded = new Set([...${JSON.stringify([...REMOTE_STACK_PLACEMENT_ENV_KEYS])}, ...updates.map(({ key }) => key)]);`,
     '    for (const [key, value] of selectRemoteOperatorStackEnvironment(workerEntries, excluded)) updates.push({ key, value });',
-    `    if (process.platform !== "win32") await require('node:fs/promises').chmod(${JSON.stringify(stackEnvPath)}, 0o600);`,
     '  }',
-    `  await ensureEnvFileMutated({ envPath: ${JSON.stringify(stackEnvPath)}, updates, removeKeys: [${JSON.stringify(REMOTE_STACK_TOOLING_PIN)}], retainKeys: ${JSON.stringify(projectOperatorEnvironment ? REMOTE_STACK_RETAINED_ENV_KEYS : null)} });`,
+    `  const envPath = ${JSON.stringify(stackEnvPath)};`,
+    '  if (!fs.existsSync(envPath)) {',
+    "    const { spawnSync } = require('node:child_process');",
+    `    const args = ${JSON.stringify(stackNewArgs)};`,
+    '    if (operatorDatabaseUrl) args.push("--database-url-stdin");',
+    '    const result = spawnSync(process.execPath, args, { input: operatorDatabaseUrl ?? "", stdio: ["pipe", "inherit", "inherit"] });',
+    '    if (result.error) throw result.error;',
+    '    if (result.status !== 0) { process.exitCode = result.status ?? 1; return; }',
+    '  }',
+    '  if ((files.length || operatorDatabaseUrl) && process.platform !== "win32") await fs.promises.chmod(envPath, 0o600);',
+    `  await ensureEnvFileMutated({ envPath, updates, removeKeys: [${JSON.stringify(REMOTE_STACK_TOOLING_PIN)}], retainKeys: ${JSON.stringify(projectOperatorEnvironment ? REMOTE_STACK_RETAINED_ENV_KEYS : null)} });`,
     '}).catch(() => { process.stderr.write("[dev-targets] Stack environment projection failed.\\n"); process.exitCode = 1; });',
   ].join('\n');
   return {
     payload: {
       frame: { lines: stackEnvLines, paths: operatorPaths, workerFiles },
-      programs: { ...(operatorPaths.length ? { pathCheck } : {}), project },
+      programs: { project },
     },
-    beforeInit: [...(windows ? [] : [readFrame]), ...(operatorPaths.length ? [nodeWithFrame('pathCheck'), ...(windows ? [checkExit] : [])] : [])],
-    afterInit: [nodeWithFrame('project'), ...(windows ? [checkExit, 'Remove-Variable stackEnvironment'] : ['unset stackEnvironment'])],
+    startup: [
+      ...(windows ? [] : [readFrame]),
+      nodeWithFrame,
+      ...(windows ? [checkExit, 'Remove-Variable stackEnvironment'] : ['unset stackEnvironment']),
+      ...(runtimeMode === 'source-snapshot' ? [windows
+        ? `$env:HAPPIER_STACK_REPO_DIR = ${powershellQuote(target.repoDir)}`
+        : `export HAPPIER_STACK_REPO_DIR=${posixQuote(target.repoDir)}`] : []),
+    ],
   };
 }
 
@@ -3350,34 +3371,11 @@ function buildPosixRemoteStackPrelude(target, invocation) {
   ];
 }
 
-function buildWindowsRemoteStackInitializationCommands(target, invocation, projection) {
-  const launcher = remoteStackLauncher(invocation);
-  return [
-    ...projection.beforeInit,
-    `${launcher} stack new ${powershellQuote(invocation.stackName)} --server=${powershellQuote(invocation.stackServerComponent)} --db-provider=${powershellQuote(invocation.stackDbProvider)} --repo=${powershellQuote(target.repoDir)} --no-copy-auth --non-interactive --if-missing`,
-    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
-    ...projection.afterInit,
-    ...(invocation.runtimeMode === 'source-snapshot' ? [`$env:HAPPIER_STACK_REPO_DIR = ${powershellQuote(target.repoDir)}`] : []),
-  ];
-}
-
-function buildPosixRemoteStackInitializationCommands(target, invocation, projection) {
-  const launcher = remoteStackLauncher(invocation);
-  return [
-    ...projection.beforeInit,
-    // `stack new --if-missing` only checks this env file; skip its process when
-    // it exists (a whole Stack CLI start on the host, after a reload's retirement).
-    `test -f ${posixQuote(invocation.stackEnvPath)} || ${launcher} stack new ${posixQuote(invocation.stackName)} --server=${posixQuote(invocation.stackServerComponent)} --db-provider=${posixQuote(invocation.stackDbProvider)} --repo=${posixQuote(target.repoDir)} --no-copy-auth --non-interactive --if-missing`,
-    ...projection.afterInit,
-    ...(invocation.runtimeMode === 'source-snapshot' ? [`export HAPPIER_STACK_REPO_DIR=${posixQuote(target.repoDir)}`] : []),
-  ];
-}
-
 function remoteStackLauncher(invocation, { quiet = false, scriptPath } = {}) {
   // Resolve tooling imports against the selected root before Node links the
   // entry. Stack entry points retain their existing dependency admission.
   if (invocation.runtimeMode === 'source-snapshot') {
-    return `node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs ${scriptPath ?? './apps/stack/bin/hstack.mjs'}`;
+    return `node ${REMOTE_STACK_SOURCE_NODE_ARGS.join(' ')} ${scriptPath ?? './apps/stack/bin/hstack.mjs'}`;
   }
   return scriptPath ? `node ${scriptPath}` : `pnpm ${quiet ? '--silent ' : ''}--filter @happier-dev/stack run`;
 }
@@ -3427,7 +3425,7 @@ export function buildRemoteStackCommand(target, options) {
     // even when the Stack launch options or paths make the script long.
     const startupScript = prependRemotePath(target, [
       ...buildWindowsRemoteStackPrelude(target, invocation),
-      ...buildWindowsRemoteStackInitializationCommands(target, invocation, projection),
+      ...projection.startup,
       `${remoteStackLauncher(invocation)} stack ${usesRetainedRemoteStackState(invocation.runtimeMode) ? 'start' : 'dev'} ${powershellQuote(invocation.stackName)} --background ${invocation.devArgs.map(formatPowerShellDevArg).join(' ')}`,
       'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
       remoteStackObserverInvocation(target, invocation, true),
@@ -3444,7 +3442,7 @@ export function buildRemoteStackCommand(target, options) {
   }
   const command = wrapRemoteScript(target, [
     ...buildPosixRemoteStackPrelude(target, invocation),
-    ...buildPosixRemoteStackInitializationCommands(target, invocation, projection),
+    ...projection.startup,
     `${remoteStackLauncher(invocation)} stack ${usesRetainedRemoteStackState(invocation.runtimeMode) ? 'start' : 'dev'} ${posixQuote(invocation.stackName)} --background ${invocation.devArgs.map(formatPosixDevArg).join(' ')}`,
     `exec ${remoteStackObserverInvocation(target, invocation, true)}`,
   ].join('; '));

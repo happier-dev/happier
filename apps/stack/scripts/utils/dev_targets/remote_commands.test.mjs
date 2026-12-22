@@ -3294,12 +3294,19 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   writeFileSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), '');
   mkdirSync(join(repoDir, 'packages/cli-common'), { recursive: true });
   writeFileSync(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
-  // The remote JavaScript executable is an OS/process boundary; Stack argument
-  // selection and shell error propagation remain the real command owner.
+  // Substitute the launched Stack process while keeping argument selection
+  // and exit propagation in the real command owner.
   // Source builders admit their finite work themselves; startup must not hold
   // an outer payload envelope while those builders acquire their leases.
-  writeFileSync(join(binDir, 'node'), `#!/bin/sh\ncase "$3" in ./apps/stack/bin/hstack.mjs) shift 2 ;; *) exec '${process.execPath}' "$@" ;; esac\nprintf '%s\\n' "$*" >> '${recorded}'\nif [ "$3" = new ] && [ "\${FAIL_NEW:-0}" = 1 ]; then exit 23; fi\nif [ "$3" = start ]; then [ -z "\${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN:-}" ] || exit 99; fi\n`);
-  chmodSync(join(binDir, 'node'), 0o755);
+  const stackBin = join(repoDir, 'apps/stack/bin/hstack.mjs');
+  mkdirSync(dirname(stackBin), { recursive: true });
+  writeFileSync(stackBin, `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(recorded)}, args.join(' ') + '\\n');
+    if (args[1] === 'new' && process.env.FAIL_NEW === '1') process.exit(23);
+    if (args[1] === 'start' && process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) process.exit(99);
+  `);
   chmodSync(launcher, 0o755);
   writeFakeBin({ root, name: 'uname', content: '#!/bin/sh\nprintf "Linux\\n"\n' });
   writeFakeBin({ root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
@@ -3314,10 +3321,10 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   });
   const env = buildNativeAdmissionFixtureEnv();
   await runRemoteStackFixture(invocation, { env });
-  const invocations = readFileSync(recorded, 'utf8').trim().split('\n').filter(line => line.includes('hstack.mjs stack '));
+  const invocations = readFileSync(recorded, 'utf8').trim().split('\n');
   assert.equal(invocations.length, 2);
-  assert.match(invocations[0], /^\.\/apps\/stack\/bin\/hstack\.mjs stack new agent-qa /);
-  assert.match(invocations[1], /^\.\/apps\/stack\/bin\/hstack\.mjs stack start agent-qa .*--runtime=source/);
+  assert.match(invocations[0], /^stack new agent-qa /);
+  assert.match(invocations[1], /^stack start agent-qa .*--runtime=source/);
   const { stackEnvPath } = commandPolicy.resolveRemoteStackStatePaths(target, { stackName: 'agent-qa', runtimeMode: 'source-snapshot' });
   rmSync(stackEnvPath);
   writeFileSync(recorded, '');
@@ -3329,8 +3336,8 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   writeFileSync(stackEnvPath, '');
   writeFileSync(recorded, '');
   await runRemoteStackFixture(invocation, { env: { ...env, FAIL_NEW: '1' } });
-  const existing = readFileSync(recorded, 'utf8').trim().split('\n').filter(line => line.includes('hstack.mjs stack '));
-  assert.deepEqual(existing.map(line => line.split(' ')[2]), ['start']);
+  const existing = readFileSync(recorded, 'utf8').trim().split('\n');
+  assert.deepEqual(existing.map(line => line.split(' ')[1]), ['start']);
 });
 
 test('source snapshot identity probe observes selected and loaded component identities and fails closed', async (t) => {
@@ -3425,22 +3432,21 @@ test('source snapshot server placement exports its UI unless borrowed or disable
     assert.match(decode(buildRemoteStackCommand(target, { ...options, services: { server: false, expo: false, daemon: true } })), /--no-ui/);
   }
   const fixture = await createTempFixture(t, { prefix: 'hstack-remote-export-mode-' });
-  const target = { ...posix, repoDir: fixture.path('repo with spaces'), cliHomeDir: fixture.path('home'), remotePath: [fixture.path('bin')] };
+  const target = { ...posix, repoDir: fixture.path('repo with spaces'), cliHomeDir: fixture.path('home'), remotePath: [] };
   mkdirSync(target.repoDir, { recursive: true });
   const envModule = join(target.repoDir, 'apps/stack/scripts/utils/env/env_file.mjs');
   mkdirSync(dirname(envModule), { recursive: true });
   writeFileSync(envModule, `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
   // Replace only the external Stack process: execute the real remote shell and
   // pass its argv through the same parser, UI policy and server-env owners.
-  writeFakeBin({ root: fixture.root, name: 'node', content: `#!${process.execPath}
-const args = process.argv.slice(2);
-if (args[0] === '-e') {
-  process.exitCode = require('node:child_process').spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
-} else {
-  const script = args.indexOf('./apps/stack/bin/hstack.mjs');
-  if (script >= 0 && args[script + 2] === 'start') process.stdout.write(JSON.stringify(args.slice(script)));
-}
-` });
+  const stackBin = join(target.repoDir, 'apps/stack/bin/hstack.mjs');
+  mkdirSync(dirname(stackBin), { recursive: true });
+  writeFileSync(stackBin, `if (process.argv[3] === 'start') process.stdout.write(JSON.stringify(process.argv.slice(2)));\n`);
+  mkdirSync(join(target.repoDir, 'packages/cli-common'), { recursive: true });
+  writeFileSync(join(target.repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
+  const observer = join(target.repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs');
+  mkdirSync(dirname(observer), { recursive: true });
+  writeFileSync(observer, '');
   const paths = resolveRemoteStackStatePaths(target, options);
   const uiDir = join(paths.stackBaseDir, 'source-runtime/ui');
   for (const launch of [{}, { reuseSourceRuntime: true, sourceUiLaunch: { uiDir } }, { refreshSourceRuntime: true }]) {
@@ -4716,7 +4722,6 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
     new RegExp(`pnpm --filter @happier-dev/stack run stack dev .*${posixRemoteStack}.* --background --no-server --no-ui --no-browser --no-dev-targets --watch`),
   );
   assert.doesNotMatch(command, /--restart/);
-  assert.match(command, new RegExp(`stack new .*${posixRemoteStack}.*--if-missing`));
   assert.match(command, /programs\.project/);
   assert.match(command, /HAPPIER_HOME_DIR/);
   assert.match(command, /HAPPIER_STACK_HOME_DIR/);
@@ -4750,7 +4755,6 @@ test('remote daemon command reuses the Stack dev owner and adopts a last-green d
   );
   assert.doesNotMatch(decodedPowerShell, /stack stop/);
   assert.doesNotMatch(decodedPowerShell, /--restart/);
-  assert.match(decodedPowerShell, new RegExp(`stack new '${windowsRemoteStack}'.*--if-missing`));
   assert.match(decodedPowerShell, /programs\.project/);
 });
 
@@ -4777,13 +4781,7 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   assert.doesNotMatch(workerCommand, /HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES/);
   assert.doesNotMatch(workerCommand, /stack stop/);
   assert.match(workerCommand, /HAPPIER_STACK_HOME_DIR/);
-  assert.match(workerCommand, new RegExp(`stack new .*${posixRemoteStack}.*--if-missing`));
-  assert.match(workerCommand, /programs\.project/);
-  assert.ok(
-    workerCommand.indexOf('stack new') < workerCommand.indexOf('programs.project')
-      && workerCommand.indexOf('programs.project') < workerCommand.indexOf('stack dev'),
-    'the Stack lifecycle owner must create-or-preserve, then project target configuration, before dev',
-  );
+  assert.match(workerCommand, /programs\.project[\s\S]*stack dev/);
   assert.doesNotMatch(workerCommand, /printf '%s\\n'.*stack-state/);
   assert.match(workerCommand, new RegExp(`stack dev .*${posixRemoteStack}`));
 
@@ -4802,13 +4800,7 @@ test('remote lifecycle retirement is a separate lightweight command before the l
   const { input: windowsWorkerInput } = buildRemoteStackCommand(windows, options);
   const decodedWindowsWorker = windowsStackScript(windowsWorkerInput);
   assert.match(decodedWindowsWorker, /\$env:HAPPIER_STACK_HOME_DIR/);
-  assert.match(decodedWindowsWorker, new RegExp(`stack new '${windowsRemoteStack}'.*--if-missing`));
-  assert.match(decodedWindowsWorker, /programs\.project/);
-  assert.ok(
-    decodedWindowsWorker.indexOf('stack new') < decodedWindowsWorker.indexOf('programs.project')
-      && decodedWindowsWorker.indexOf('programs.project') < decodedWindowsWorker.indexOf('stack dev'),
-    'the Windows worker must initialize through Stack before dev',
-  );
+  assert.match(decodedWindowsWorker, /programs\.project[\s\S]*stack dev/);
   assert.doesNotMatch(decodedWindowsWorker, /Set-Content -LiteralPath \$stackEnvPath/);
 });
 

@@ -1,12 +1,14 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
+import { ensureMinimalMonorepoLayout } from '../../testkit/core/minimal_monorepo_layout.mjs';
 import { buildRemoteStackCommand, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 import { parseEnvToObject } from '../env/dotenv.mjs';
 
@@ -27,6 +29,8 @@ async function remoteEnvironmentFixture(t) {
   // process boundary and has its own real-runtime coverage.
   await mkdir(fixture.path('repo/apps/stack/scripts/utils/dev_targets'), { recursive: true });
   await writeFile(fixture.path('repo/apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), '');
+  await mkdir(fixture.path('repo/apps/stack/bin'));
+  await writeFile(fixture.path('repo/apps/stack/bin/hstack.mjs'), '');
   await symlink(new URL('../env', import.meta.url), fixture.path('repo/apps/stack/scripts/utils/env'), 'dir');
   const options = { stackName: 'operator-env', services: { daemon: true }, serverUrl: 'http://127.0.0.1:43001',
     env: { HAPPIER_STACK_ENV_FILE: fixture.path('controller.env'), SHELL_ONLY_SETTING: 'inherited' } };
@@ -232,7 +236,7 @@ test('operator values are not assumed to be paths, while every module search dir
   });
 });
 
-test('Windows placed command carries operator env, protects placement, and checks files before initialization', async t => {
+test('Windows placed command carries operator env privately and protects placement', async t => {
   const { target, options } = await remoteEnvironmentFixture(t);
   await writeFile(options.env.HAPPIER_STACK_ENV_FILE, 'OPERATOR_SETTING=windows\nnode_extra_ca_certs=C:/trust/ca.pem\nHAPPIER_STACK_REPO_DIR=C:/controller\nhappier_stack_repo_dir=C:/controller-lower\n');
   const { command: encoded, input } = buildRemoteStackCommand({ ...target, platform: 'windows',
@@ -250,8 +254,7 @@ test('Windows placed command carries operator env, protects placement, and check
   assert.equal(command.includes('trust'), false);
   assert.equal(command.includes(input.trim()), false);
   assert.match(command, /\[Console\]::ReadLine\(\)/);
-  assert.equal(startupScript.includes('programs.pathCheck'), true);
-  assert.equal(startupScript.indexOf('programs.pathCheck') < startupScript.indexOf('stack new'), true);
+  assert.match(startupScript, /programs\.project[\s\S]*stack start/);
 });
 
 test('operator SQLite paths stay target-owned while network database URLs are projected', async t => {
@@ -270,4 +273,81 @@ test('operator SQLite paths stay target-owned while network database URLs are pr
   await runPlacedStack(buildRemoteStackCommand(target, options));
   observed = parseEnvToObject(await readFile(fixture.path('service.env'), 'utf8'));
   assert.equal(observed.DATABASE_URL, networkDatabaseUrl, 'network database configuration still reaches the placed service');
+});
+
+test('a fresh placed Server Light initializes from the explicit PostgreSQL configuration', async t => {
+  const { fixture, target, options } = await remoteEnvironmentFixture(t);
+  const operatorEnv = options.env.HAPPIER_STACK_ENV_FILE;
+  const serviceEnv = fixture.path('service.env');
+  const workerEnv = fixture.path('worker-only.env');
+  const operatorPassword = randomUUID();
+  const workerPassword = randomUUID();
+  const operatorUrl = `postgresql://fixture:${operatorPassword}@operator.example.test/happier?sslmode=require&connect_timeout=3`;
+  const workerUrl = `postgresql://fixture:${workerPassword}@worker.example.test/happier`;
+  const stackOptions = {
+    ...options, services: { server: true }, runtimeMode: 'source-snapshot',
+    remoteServerPort: 43001, publicServerUrl: 'http://127.0.0.1:43001',
+    remoteServerRuntimeConfig: { serverComponentName: 'happier-server-light', dbProvider: 'postgres', environment: {} },
+  };
+  await ensureMinimalMonorepoLayout(target.repoDir, { includeServerPrisma: true });
+  await mkdir(fixture.path('repo/packages/cli-common'), { recursive: true });
+  await writeFile(fixture.path('repo/packages/cli-common/registerSourceRuntime.mjs'), 'globalThis.placedStackSourceRegistrarLoaded = true;');
+  // Keep the real Stack creation and replace only the downstream service start.
+  await writeFile(fixture.path('repo/apps/stack/bin/hstack.mjs'), `
+    import { readFile, writeFile } from 'node:fs/promises';
+    const [, , , operation, stackName] = process.argv;
+    if (globalThis.placedStackSourceRegistrarLoaded !== true) process.exit(94);
+    if (operation === 'new') {
+      if (process.argv.some(arg => arg.includes('postgresql://'))) process.exit(93);
+      process.argv.splice(2, 1);
+      await import(${JSON.stringify(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href)});
+      await import(${JSON.stringify(new URL('../../stack.mjs', import.meta.url).href)});
+    } else if (operation === 'start') {
+      const { resolveStackEnvPath } = await import(${JSON.stringify(new URL('../paths/paths.mjs', import.meta.url).href)});
+      await writeFile(${JSON.stringify(serviceEnv)}, await readFile(resolveStackEnvPath(stackName).envPath));
+    }
+  `);
+
+  const start = overrides => runPlacedStack(buildRemoteStackCommand(target, { ...stackOptions, ...overrides }));
+  await writeFile(operatorEnv, '');
+  await start({
+    stackName: 'fresh-sqlite',
+    remoteServerRuntimeConfig: { serverComponentName: 'happier-server-light', dbProvider: 'sqlite', environment: {} },
+  });
+  assert.equal(parseEnvToObject(await readFile(serviceEnv, 'utf8')).HAPPIER_DB_PROVIDER, 'sqlite');
+  const { stackEnvPath } = resolveRemoteStackStatePaths(target, stackOptions);
+  await assert.rejects(start(), error => {
+    assert.match(error.stderr, /postgres requires an explicit --database-url/);
+    return error.code === 1;
+  });
+  await assert.rejects(readFile(stackEnvPath), { code: 'ENOENT' });
+
+  const workerInput = `HAPPIER_STACK_REMOTE_SERVER_ENV_FILE=${workerEnv}\n`;
+  await writeFile(workerEnv, `DATABASE_URL=${workerUrl}\n`);
+  await writeFile(operatorEnv, `${workerInput}DATABASE_URL=${operatorUrl}\n`);
+  const invocation = buildRemoteStackCommand(target, stackOptions);
+  assert.equal(invocation.command.includes(operatorPassword), false);
+  assert.equal(invocation.command.includes(invocation.input.trim()), false);
+  const result = await runPlacedStack(invocation).catch(error => {
+    assert.fail(`fresh placed PostgreSQL startup exited ${error.code}\n${error.stderr}`);
+  });
+  assert.equal((result.stdout + result.stderr).includes(operatorPassword), false);
+  assert.equal((result.stdout + result.stderr).includes(workerPassword), false);
+  const created = parseEnvToObject(await readFile(serviceEnv, 'utf8'));
+  assert.equal(created.HAPPIER_DB_PROVIDER, 'postgres');
+  assert.equal(created.DATABASE_URL === operatorUrl, true, 'explicit controller configuration wins');
+  assert.equal(created.HAPPIER_SERVER_LIGHT_DATA_DIR, join(dirname(stackEnvPath), 'server-light'));
+  assert.equal((await stat(stackEnvPath)).mode & 0o777, 0o600);
+
+  await writeFile(operatorEnv, workerInput);
+  const workerOnlyStack = { stackName: 'fresh-worker-postgres' };
+  const { stackEnvPath: workerOnlyStackEnv } = resolveRemoteStackStatePaths(target, { ...stackOptions, ...workerOnlyStack });
+  await assert.rejects(start(workerOnlyStack), {
+    code: 1,
+    stderr: /postgres requires an explicit --database-url/,
+  }, 'a worker-only URL cannot authorize fresh creation');
+  await assert.rejects(readFile(workerOnlyStackEnv), { code: 'ENOENT' });
+  await start();
+  assert.equal(parseEnvToObject(await readFile(serviceEnv, 'utf8')).DATABASE_URL === workerUrl, true,
+    'an existing Stack still consumes the current environment projection');
 });
