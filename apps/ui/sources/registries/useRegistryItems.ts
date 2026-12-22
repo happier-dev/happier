@@ -50,7 +50,7 @@ const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], prev
 const EMPTY_PAGES: readonly DisplayPage[] = [];
 const EMPTY_CURATION: readonly CurationPage[] = [];
 export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: readonly string[]; query?: string;
-    contributionFamily?: RegistryContributionFamilyV1 }, enabled = true, scope?: ServerAccountScope) {
+    contributionFamily?: RegistryContributionFamilyV1 }, enabled = true, scope?: ServerAccountScope, interactiveSearch?: true) {
     const selection = useRegistryListSourceSelection(request.kind, enabled, request.sourceIds, scope);
     const input = { ...request, sourceIds: selection.sourceIds };
     const revision = selection.revision;
@@ -95,6 +95,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
         }
         return refreshed;
     }, revision, enabled, { scope, resolving: selection.resolving, sourceIds: input.sourceIds,
+        searchQuery: interactiveSearch ? request.query ?? '' : undefined,
         failures: value => pagesFor(value) ?? EMPTY_PAGES,
         async resumeContinuations(sourceIds): Promise<readonly string[]> {
             const continuations = sourceIds.filter(id => pages.some(page =>
@@ -107,26 +108,36 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
     // Loading/error publications do not change catalog content. Keep this
     // producer's array stable while the same admitted pages remain displayed.
     const items = React.useMemo(() => pages.flatMap(page => page.items), [pages]);
-    const paging = React.useRef<Promise<void> | null>(null);
+    const paging = React.useRef<{ operation: Promise<void>; controller: AbortController } | null>(null);
     const currentFirstPage = React.useRef(read.value);
     currentFirstPage.current = read.value;
+    const sourceKey = JSON.stringify(input.sourceIds);
+    React.useEffect(() => {
+        if (!interactiveSearch) return;
+        return () => {
+            const previous = paging.current;
+            paging.current = null;
+            previous?.controller.abort();
+        };
+    }, [interactiveSearch, input.query]);
     const loadContinuation = React.useCallback(async (sourceIds?: readonly string[], intent: 'more' | 'retry' | 'recover' = 'more') => {
         const first = read.value;
         while (paging.current) {
             if (intent !== 'recover') return;
             // Another source's More owns this in-flight batch. Recovery still
             // owns its denied source and consumes that cursor after settlement.
-            await paging.current.catch(() => undefined);
+            await paging.current.operation.catch(() => undefined);
         }
-        if (currentFirstPage.current !== first || !read.execution.isCurrent()) return;
+        if (first === null || currentFirstPage.current !== first || !read.execution.isCurrent()) return;
         const continuing = pages.filter(page => page.nextCursor !== null
             && (sourceIds === undefined ? page.status.state === 'ok' : sourceIds.includes(page.sourceId)));
+        const controller = new AbortController();
         const operation = (async () => {
             const following = await Promise.all(continuing.map(async page => {
                 const result = await read.execution.execute('registries.items.list', {
                     ...input, sourceIds: [page.sourceId], cursor: page.nextCursor,
                     ...(intent === 'retry' ? { refresh: true } : {}),
-                }, { externalActionTarget: read.externalActionTarget });
+                }, { externalActionTarget: read.externalActionTarget, signal: controller.signal });
                 if (!result.ok) {
                     const failure = new RegistryActionFailure(result);
                     if (failure.status) return [{ ...page, status: failure.status }];
@@ -134,7 +145,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
                 }
                 return project(result.result as ListResult, [page]).pages;
             }));
-            if (currentFirstPage.current !== first || !read.execution.isCurrent()) return;
+            if (controller.signal.aborted || currentFirstPage.current !== first || !read.execution.isCurrent()) return;
             const bySource = new Map(following.flat().map(page => [page.sourceId, page]));
             setMore(held => ({ first, pages: (held && held.first === first ? held.pages : pages).map(page => {
                 const next = bySource.get(page.sourceId);
@@ -149,13 +160,16 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
                 return { ...next, items: [...items.values()] };
             }) }));
         })();
-        paging.current = operation;
+        const active = { operation, controller };
+        paging.current = active;
         try {
             await operation;
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
         } finally {
-            paging.current = null;
+            if (paging.current === active) paging.current = null;
         }
-    }, [input.kind, JSON.stringify(input.sourceIds), input.query, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
+    }, [input.kind, sourceKey, input.query, input.contributionFamily, pages, read.execution.execute, read.execution.isCurrent, read.value, read.externalActionTarget]);
     const nextPage = React.useCallback(() => loadContinuation(), [loadContinuation]);
     const curation = read.value?.curation ?? EMPTY_CURATION;
     return React.useMemo(() => ({ items, pages, curation, hasValue: read.value !== null, loading: read.loading, stale: read.stale,

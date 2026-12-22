@@ -2,6 +2,7 @@ import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
+import { scheduleSearchQuery } from '@happier-dev/plugin-sdk/async';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
@@ -186,9 +187,25 @@ export function invalidateUiRegistrySourcesMemoV1(scope: Readonly<{ serverId: st
     invalidateUiRegistryReadMemoV1(scope, 'registries.sources.list', input);
 }
 
+function waitForRegistrySearch(signal: AbortSignal | undefined): Promise<void> {
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        const cancel = scheduleSearchQuery(() => {
+            signal?.removeEventListener('abort', abort);
+            resolve();
+        });
+        function abort() {
+            cancel();
+            reject(signal?.reason);
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
-    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[]; githubSkillAction?: true }>) {
+    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[];
+        githubSkillAction?: true; debounceRegistryQuery?: true }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
     const assertAccountStillCurrent = () => {
@@ -415,9 +432,13 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const reusable = cached?.pages.every(page => page.status.state === 'ok' || page.status.state === 'unreachable' || page.status.state === 'rate_limited'
                     && (page.status.retryAt === undefined || page.status.retryAt > Date.now()));
                 if (cached && !args.refresh && reusable) return project(cached);
+                if (options?.debounceRegistryQuery && source.format === 'open-vsx' && query?.trim() && !input.cursor && !args.refresh) {
+                    await waitForRegistrySearch(context.signal);
+                }
                 const runList = async (readSignal: AbortSignal | undefined): Promise<{ pages: RegistryListPageV1[] }> => {
                     const listHost = buildRegistryHost(readSignal, allSources).host;
                     const next = await listHost.execute(actionId, input) as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[typeof actionId]['parse']>;
+                    readSignal?.throwIfAborted();
                     const previous = new Map(cached?.pages.map(page => [page.sourceId, page]));
                     const value = { pages: next.pages.map(page => {
                         const prior = previous.get(page.sourceId);
@@ -548,7 +569,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
 }
 
 export function createUiRegistryActionExecuteV1(account: LazyActionAccountContext,
-    port: PromptLibraryStackActionPortV1): NonNullable<ActionExecutorDeps['registryActionExecute']> {
+    port: PromptLibraryStackActionPortV1, debounceRegistryQuery?: true): NonNullable<ActionExecutorDeps['registryActionExecute']> {
     return async ({ actionId, input, context }) => {
         const list = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1
             ? REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_LIST_ACTION_ID_V1].parse(input) : undefined;
@@ -561,7 +582,7 @@ export function createUiRegistryActionExecuteV1(account: LazyActionAccountContex
         const retrySourceIds = listRefresh ? list.sourceIds : itemRefresh && item ? [item.sourceId] : undefined;
         return (await composeUiRegistryHostV1(account, port, context, {
             explicitRefresh: itemRefresh || actionId === 'registries.updates.check' || listRefresh,
-            retrySourceIds,
+            retrySourceIds, debounceRegistryQuery,
         })).executeAdmitted(actionId, admitted);
     };
 }

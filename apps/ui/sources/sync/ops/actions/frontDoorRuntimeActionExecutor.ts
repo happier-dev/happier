@@ -30,7 +30,7 @@ export type FrontDoorRuntimeActionExecutor = FrontDoorRuntimeActionExecute & Rea
 export type UiActionOperation = Pick<UiActionExecutorContext,
   'signal' | 'presentUserConfirmation' | 'defaultSessionId' | 'actionRequestId' | 'onTransportIssued' | 'isPluginSettingsIntentCurrent' | 'sessionMessageDisplayText'
   | 'executionRunTargetMachineId' | 'executionRunLaunchOrigin' | 'externalActionTarget' | 'openRoute' | 'voiceSpeechSource' | 'reviewPublicProfilePreparedAction' | 'capturePublicProfilePreview' | 'publicProfilePreviewAdmission'
-  | 'reviewNativeSignInLaunch' | 'rollbackResponseRecovery' | 'deliverDeploymentInventoryArtifacts'> & Readonly<{
+  | 'reviewNativeSignInLaunch' | 'rollbackResponseRecovery' | 'deliverDeploymentInventoryArtifacts' | 'debounceRegistryQuery'> & Readonly<{
     confirmed?: true;
   }>;
 

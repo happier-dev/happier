@@ -105,7 +105,8 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
         return STORE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
             && (kind !== 'provider' && kind !== 'software' || allowsNullSource));
     }, [props.kind, filters.kind, filters.source, sourceIds]);
-    const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget, scope }), [query, sourceIds, props.softwareTarget, scope]);
+    const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget, scope, interactiveSearch: true }),
+        [query, sourceIds, props.softwareTarget, scope]);
     const render = (lists: StoreSearchLists) => <StoreSearchResults {...props} query={query} setQuery={setQuery}
         draft={{ filters, setFilters }} lists={lists} catalog={catalog}
         corpusIncomplete={sources.loading || !sources.hasValue || sources.error !== null} />;
