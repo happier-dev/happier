@@ -8,7 +8,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfilePreparedRequestV1 } from '../account/publicProfilePublication.js';
 import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
-  AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
+  ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
@@ -119,6 +119,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
   'account.identity.disconnect',
+  ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1,
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
   ...Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
   ...HOME_IDENTITY_ACTION_IDS_V1,
@@ -173,6 +174,7 @@ export type HomeDomainActionIdV1 =
   | typeof CUSTOMER_REFERRAL_CLAIM_ACTION_ID
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
+  | typeof ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1
   | HomeGovernanceActionIdV1
   | typeof COMMUNITY_INDEX_ACTION_IDS_V1[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1]
   | HomeIdentityActionIdV1
@@ -229,9 +231,11 @@ export function isHomeClearInputActionSpecV1(spec: Readonly<{
   sideEffectClass?: string;
   serverTransport?: unknown;
 }>): boolean {
+  // A UUID selects the current Account's root. The Action policy still governs approval.
+  const signedRootRevoke = spec.id === ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1;
   return spec.surfaces.api === true
-    && spec.safety === 'safe'
-    && (spec.sideEffectClass === 'read' || HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1.has(spec.id))
+    && (signedRootRevoke || (spec.safety === 'safe'
+      && (spec.sideEffectClass === 'read' || HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1.has(spec.id))))
     && spec.serverTransport !== undefined
     && isHomeDomainActionIdV1(spec.id);
 }

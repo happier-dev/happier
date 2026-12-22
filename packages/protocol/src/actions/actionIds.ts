@@ -615,6 +615,7 @@ export const ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 = 'account.signIns.list' as cons
 export const ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 = 'account.signIns.revoke' as const;
 export const ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 = 'account.signIns.revokeLegacy' as const;
 export const ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1 = 'account.apiTokens.list' as const;
+export const ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 = 'account.apiTokens.revoke' as const;
 
 /** Explicit Session controls use the Account App, without a mounted Session view. */
 export function isSessionClientControlActionId(value: string): boolean {
@@ -1385,7 +1386,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1,
     ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1,
     ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1,
-    'account.apiTokens.revoke',
+    ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1,
     'account.apiTokens.revokeAll',
   ],
   identity_github_apps: MANAGED_GITHUB_APP_ACTION_IDS_V1,

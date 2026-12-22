@@ -1,3 +1,4 @@
+import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   AccountIdentityConnectActionInputV1Schema,
   AccountIdentityConnectActionOutputV1Schema,
@@ -483,7 +484,7 @@ function createAccountSecurityActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'account.apiTokens.revoke', executionPlacement: 'account', approval: {result: 'required'},
+    id: ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, executionPlacement: 'account', approval: {result: 'required'},
     confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true,
     bindings: { mcpToolName: 'account_api_tokens_revoke' },
     title: 'Revoke API token',

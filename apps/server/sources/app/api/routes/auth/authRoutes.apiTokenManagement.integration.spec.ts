@@ -52,6 +52,7 @@ import { getOrCreateServerIdentityId, initializeServerIdentityCache } from "@/ap
 import { resolveCurrentSessionPublishersFromServer } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
+import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -442,6 +443,32 @@ describe("authRoutes (API-token management) (integration)", () => {
             await app.close();
             await db.artifact.deleteMany({ where: { accountId: owner.accountId } });
         }
+    });
+
+    it("opens approval for a signed root revoke by id without a Machine", async () => {
+        const actionId = ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1;
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+            signIn: { replaces: { tokenEpoch: account.tokenEpoch } } });
+        const tokenId = randomUUID();
+        const root = await auth.createApiToken({
+            accountId: account.id, tokenId, label: await preparePlainAccountApiTokenLabel(account.id, "Root to revoke"),
+        });
+        const app = createTestApp();
+        registerExternalActionRoutes(app);
+        try {
+            const revoke = () => app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers: bearer(signed),
+                payload: { v: 1, input: { tokenId } },
+            });
+            const readSelf = () => app.inject({
+                method: "GET", url: "/v1/auth/api-tokens/self", headers: bearer(root.token),
+            });
+            const response = await revoke();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: "approval_required" } });
+            expect((await readSelf()).statusCode).toBe(200);
+        } finally { await app.close(); }
     });
 
     it("does not grant child API-token issuance to a Restricted installation", async () => {

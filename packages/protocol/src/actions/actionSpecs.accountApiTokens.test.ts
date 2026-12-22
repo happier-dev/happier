@@ -11,6 +11,7 @@ import { getActionSpec, PublicActionIdSchema, SignedRootActionIdSchema } from '.
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
+import { isHomeClearInputActionSpecV1 } from './homeDomainActionFamily.js';
 
 const operations = [
   ['account.apiTokens.create', 'present_user', ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1],
@@ -21,6 +22,13 @@ const operations = [
 ] as const;
 
 describe('Account API-token Action admission', () => {
+  it('routes root revoke by id to Home with its existing approval requirement', () => {
+    const spec = getActionSpec('account.apiTokens.revoke');
+
+    expect(isHomeClearInputActionSpecV1(spec)).toBe(true);
+    expect(spec.approval).toMatchObject({ result: 'required' });
+  });
+
   it('admits signed token lifecycle requests while retaining token API exclusion', () => {
     for (const [id] of operations) {
       expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(true);
