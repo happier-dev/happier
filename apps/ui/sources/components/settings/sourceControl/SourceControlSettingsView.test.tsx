@@ -736,4 +736,29 @@ describe('SourceControlSettingsView', () => {
         await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.defaultRunner'); });
         expect(runnerRows().length).toBeGreaterThan(0);
     });
+
+    it('announces a runner row as expanded only while its choices are open', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS } = await import('../llmTasks/backgroundTasksSettings');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        const header = () => screen.findByTestId(`background-tasks-${BACKGROUND_TASKS_SETTINGS.settings.defaultRunner.anchor}`);
+        expect(header()?.props.accessibilityState?.expanded).toBe(false);
+        await act(async () => { screen.pressRowByTitle('settingsBackgroundTasks.defaultRunner'); });
+        expect(header()?.props.accessibilityState?.expanded).toBe(true);
+    });
+
+    it('lists the session title generator directly above the Session titles runner', async () => {
+        const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
+        const { BACKGROUND_TASKS_SETTINGS } = await import('../llmTasks/backgroundTasksSettings');
+        const screen = await renderView(<BackgroundTasksSettingsView />);
+        const refs = BACKGROUND_TASKS_SETTINGS.settings;
+        const rowIds = [
+            'background-tasks-session-title-generator',
+            ...[refs.sessionTitleRunner, refs.commitMessageRunner, refs.voiceCleanupRunner, refs.memoryRunner].map((ref) => `background-tasks-${ref.anchor}`),
+        ];
+        const order = screen.findAll((node) => rowIds.includes(String(node.props?.testID ?? '')))
+            .map((node) => String(node.props.testID));
+        const seen = [...new Set(order)];
+        expect(seen[seen.indexOf('background-tasks-session-title-generator') + 1]).toBe(`background-tasks-${refs.sessionTitleRunner.anchor}`);
+    });
 });
