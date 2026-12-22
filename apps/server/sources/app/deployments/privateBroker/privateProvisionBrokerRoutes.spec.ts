@@ -452,6 +452,7 @@ describe('private provision broker arm route', () => {
         const bootstrapEnded = deferredSignal();
         let guestSawCancellation = false;
         const requests: Request[] = [];
+        const guestCommands: string[][] = [];
         const missingAllocation = scenario === 'expired allocation never found' || scenario === 'expired allocation with provider error';
         const providerFetch = vi.fn<typeof fetch>(async (input, init) => {
             const request = new Request(input, init);
@@ -513,6 +514,7 @@ describe('private provision broker arm route', () => {
                 const process = JSON.parse(new TextDecoder().decode(bytes.subarray(5, 5 + size))) as {
                     process?: { cmd?: string; args?: string[] };
                 };
+                guestCommands.push([process.process?.cmd ?? '', ...(process.process?.args ?? [])]);
                 const output = process.process?.cmd === 'sh' && process.process.args?.[1]?.includes("'auth' 'enroll-remote'")
                     ? { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
                         homeServerIdentityId: homeId, machineId: expectedMachineId,
@@ -785,6 +787,11 @@ describe('private provision broker arm route', () => {
                     if (homeStop) {
                         expect(errors).toEqual([]);
                         expect(held).toMatchObject({ status: 'running', accountId });
+                        // The funded guest's daemon starts after its Home registration, as on the Home-native path.
+                        // Registration carries stdin (`sh -c '… auth enroll-remote …'`); daemon start runs as plain argv.
+                        const enrolledAt = guestCommands.findIndex(argv => argv[0] === 'sh' && argv[2]?.includes("'auth' 'enroll-remote'"));
+                        expect(enrolledAt).toBeGreaterThanOrEqual(0);
+                        expect(guestCommands.slice(enrolledAt + 1).map(argv => argv.slice(1))).toContainEqual(['daemon', 'start', '--json']);
                         const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: arm.managedId } });
                         expect(machine).toMatchObject({ allocation: 'bound', desired: 'start', controllerMachineId: null });
                         const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });

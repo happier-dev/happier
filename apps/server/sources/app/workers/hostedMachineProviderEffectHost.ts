@@ -13,7 +13,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
-import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
+import { createHappierJsonExecutorFromTextRunner, runManagedBootstrapRegistration } from '@happier-dev/cli-common/systemTasks';
 import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { readManagedSshTrustedHostKey } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { AcquireResultV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -309,4 +309,10 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
         throw new ManagedMachineNativeRefusal('provider_unavailable');
     }
     return { nativeResource, installationPublicKey: publicKey };
+}
+
+/** One hosted guest bootstrap for the Home-native and Broker-funded paths: register with the Home, then start the daemon. */
+export async function runHostedGuestBootstrap(params: Parameters<typeof runManagedBootstrapRegistration>[0]): Promise<void> {
+    await runManagedBootstrapRegistration(params);
+    await params.executor.runHappierJson(['daemon', 'start', '--json'], { signal: params.signal, includeStdoutInError: false });
 }

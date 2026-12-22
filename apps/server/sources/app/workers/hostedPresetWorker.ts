@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import tweetnacl from 'tweetnacl';
-import { openHostedProvider, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { openHostedProvider, openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import {
@@ -32,7 +32,7 @@ import { AcquireResultV1Schema, SharedSavedSecretRefV1Schema } from '@happier-de
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { runManagedBootstrapRegistration, type HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
+import type { HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import {
@@ -1830,7 +1830,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
                     const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
                     if (descriptor?.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
-                    await runManagedBootstrapRegistration({
+                    await runHostedGuestBootstrap({
                         executor: nativeExecutor, homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
                         managedEnrollment: { homeId, managedId: enrollment.managedId, requestId: candidate.runId,
                             expectedIntentRevision: enrollment.nativeRegistrationIntentRevision },
@@ -1839,7 +1839,6 @@ export function startHostedPresetWorker(options: Readonly<{
                             homeId, runId: candidate.runId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
                         })),
                     });
-                    await nativeExecutor.runHappierJson(['daemon', 'start', '--json'], { signal, includeStdoutInError: false });
                 }
             } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.hostedLifecycle?.state === 'archived') {
                 // Replayed archived Run (e.g. worker restart mid-restore): NEVER power-start a destroyed VM.

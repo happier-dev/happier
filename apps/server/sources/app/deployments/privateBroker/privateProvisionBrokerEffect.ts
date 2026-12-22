@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 
-import { runManagedBootstrapRegistration } from '@happier-dev/cli-common/systemTasks';
 import { serializeArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -34,7 +33,7 @@ import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerObservationV
 import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
-import { openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
+import { openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
 
 import { openPrivateProvisionBrokerE2bPoolCredential } from './privateProvisionBrokerPoolCredential';
 import type { PrivateProvisionFundingGrant, PrivateProvisionPersistedOperation } from './privateProvisionBrokerStore';
@@ -334,7 +333,7 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
         || createCanonicalJsonSigningInput(provisioned.installation) !== createCanonicalJsonSigningInput(verified.receipt.installation)) {
         return null;
     }
-    await runManagedBootstrapRegistration({
+    await runHostedGuestBootstrap({
         executor: provisioned.nativeExecutor,
         homeTargetInput: { kind: 'descriptor', descriptor: home.descriptor, authority: 'trusted_enrollment' },
         managedEnrollment: {
