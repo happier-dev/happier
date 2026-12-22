@@ -1475,6 +1475,28 @@ describe('Home Discussion resource transport', () => {
     expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
       `${taskPath}/messages`, taskPath, standalonePath, '/v1/discussions', `${taskPath}/messages`,
     ]);
+
+    for (const [actionId, input] of [
+      ['discussion.list', {}], ['discussion.get', getInput], ['discussion.read', readInput],
+      ['discussion.attachment.read', { ...readInput, blobId: '8578de54-3f59-4d6d-8293-ff6e4682fd10' }],
+    ] as const) {
+      const controller = new AbortController();
+      const awaitingHistory = Promise.withResolvers<void>();
+      axiosPost.mockImplementationOnce(async (_url, _body, options) => {
+        if (options?.signal !== controller.signal) throw new Error('Expected the read signal on the history request');
+        return await new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+          awaitingHistory.resolve();
+        });
+      });
+      const outcome = opening({ actionId, input, context, signal: controller.signal });
+      await Promise.race([awaitingHistory.promise, outcome.then(() => {
+        throw new Error('The Discussion finished before requesting its retained history');
+      })]);
+      controller.abort();
+      await expect.soft(outcome, `${actionId} cancelled during retained history`)
+        .resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+    }
   });
 
   it('opens encrypted exact content from its authorized key context and accepts an earlier Home response', async () => {

@@ -93,6 +93,12 @@ class DiscussionRequestError extends Error {
   constructor(readonly code: string) { super(code); }
 }
 
+function projectDiscussionActionFailure(error: unknown) {
+  if (error instanceof DiscussionRequestError) return failure(error.code);
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return failure(error.code);
+  return failure('outcome_unknown');
+}
+
 function cryptoContext(key: ResourceDataKey): SessionStoredContentCryptoContext {
   return key.mode === 'plain' ? { mode: 'plain', ctx: null }
     : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
@@ -258,7 +264,12 @@ export function createDiscussionActionDeps(options: Readonly<{
         const authorization = transport.authorizationFor('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
         return authorization.ok ? authorization.headers : null;
       },
-    }, use);
+    }, async history => {
+      try { return await use(history); }
+      finally {
+        if (signal?.aborted) throw new DiscussionRequestError('cancelled');
+      }
+    });
   }
 
   type DiscussionInvocation = Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0];
@@ -732,9 +743,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       return value;
     } catch (error) {
-      if (error instanceof DiscussionRequestError) return failure(error.code);
-      if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return failure(error.code);
-      return failure('outcome_unknown');
+      return projectDiscussionActionFailure(error);
     }
   };
   const discussionAction = (input: DiscussionInvocation, openedAttachment?: OpenedDiscussionAttachment) => {
@@ -743,7 +752,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       return executeDiscussionAction(input, transport, openedAttachment);
     }
     return withDiscussionReadHistory(transport, input.signal,
-      history => executeDiscussionAction(input, transport, undefined, history));
+      history => executeDiscussionAction(input, transport, undefined, history)).catch(projectDiscussionActionFailure);
   };
   const preparedDiscussionAction = Object.assign(discussionAction, {
     prepareInput: async ({ actionId, input, context, readAnswerPolicy }: Parameters<NonNullable<NonNullable<ActionExecutorDeps['discussionAction']>['prepareInput']>>[0]) => {
