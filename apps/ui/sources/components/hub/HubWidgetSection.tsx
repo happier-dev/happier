@@ -113,7 +113,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     );
     // A widget whose plugin is not here says that once, in its body.
     const source = groupNamesValue ? bodyCaption ?? undefined
-        : groupFollowSource ?? bodyCaption ?? defaultCaption ?? (descriptor ? pluginName : undefined);
+        : groupFollowSource ?? bodyCaption ?? defaultCaption ?? (descriptor && definition.kind !== 'builtin' ? pluginName : undefined);
     const savedSize = props.size ?? 'medium';
     // Carried, the card keeps its mark and says its source and the size it keeps (lab wgdnd 1).
     const carried = useWidgetCarriedIdentity({ kind: 'widget', mark: descriptor?.icon ?? 'squares-four',

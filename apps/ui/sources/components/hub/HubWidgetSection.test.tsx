@@ -9,6 +9,7 @@ import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
+import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import {
     PluginPageLaunchInputScope, usePluginPageLaunch, usePluginPageLaunchInputStaging,
 } from '@/components/plugins/pages/pluginPageNavigation';
@@ -95,6 +96,23 @@ describe('Home widget Open', () => {
         const screen = await renderScreen(home());
         expect(screen.findByTestId('home-widget.frame.open')).toBeNull();
         expect(boundary.navigated).toEqual([]);
+    });
+});
+
+describe('Home widget source', () => {
+    it('omits source provenance from Local services before its body opens', async () => {
+        const definition = { kind: 'builtin', id: 'local_services_app' } as const;
+        const descriptor = readWidgetDescriptor(null, definition);
+        if (!descriptor) throw new Error('Local services must be in the Home widget catalog');
+
+        const screen = await renderScreen(<Projection><HubWidgetSection widget={descriptor}
+            instance={{ v: 1, id: 'local-services', definition, bindings: {} }}
+            frameStyle="card" menu={null} tracker={createNearViewportTracker({ quantum: 40, initialViewportHeight: 0 })}
+            testID="home-local-services" /></Projection>);
+
+        expect(screen.getTextContent()).toContain(descriptor.title);
+        expect(screen.getTextContent()).not.toContain('widgetAdd.builtIn');
+        expect(screen.getTextContent()).not.toContain('settingsAccount.thisHomeTitle');
     });
 });
 

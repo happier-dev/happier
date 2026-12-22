@@ -15,7 +15,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 afterEach(() => standardCleanup());
 
 // The first import loads the page graph; keep that cold load outside every test's deadline.
-const { HomeHubSectionList, resolveHomeHubFirstRunLeadId } = await import('./HomeHubSectionList');
+const { HomeHubSectionList, resolveHomeHubCardPresentation, resolveHomeHubFirstRunLeadId } = await import('./HomeHubSectionList');
 const { PageColumnProvider, useDeclaredPageColumn, usePageColumn } = await import('@/components/ui/lists/listPresentation');
 const { useLayoutMaxWidth } = await import('@/components/ui/layout/layout');
 const { PAGE_COLUMN_MAX_WIDTH_PX } = await import('@/components/ui/layout/contentWidthMode');
@@ -167,6 +167,26 @@ describe('HomeHubSectionList (the column contract)', () => {
         ]);
     });
 
+    it('uses the saved Small presentation when the desktop trio stacks on a phone', async () => {
+        const gridId = 'home-hub.cards:root';
+        const screen = await renderScreen(
+            <HomeHubSectionList
+                sections={[builtin('automations'), widget('your-home', 'small'), widget('services', 'small')]}
+                renderSection={(section, _index, placement) => section.id === 'your-home'
+                    ? resolveHomeHubCardPresentation('small', placement).size
+                    : null}
+            />,
+        );
+        const measure = async (width: number) => {
+            const grid = screen.findAll(node => node.props?.testID === gridId && typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => grid.props.onLayout({ nativeEvent: { layout: { width, height: 844 } } }));
+        };
+        await measure(1440);
+        expect(screen.getTextContent()).toBe('medium');
+        await measure(390);
+        expect(screen.getTextContent()).toBe('small');
+    });
+
     it('lets the lead card (Machines with no machine yet, 58d AF1) lead the cards on its own row, Get set up after them; the rest keep their order', async () => {
         const sections = [builtin('start'), builtin('setup'), widget('capacity'), widget('triage'), widget('machines', 'small'),
             widget('services', 'small'), builtin('automations')];
@@ -178,14 +198,13 @@ describe('HomeHubSectionList (the column contract)', () => {
                 renderSection={(section, _index, placement) => `block:${section.id}${placement.leads ? ':leads' : ''}${placement.inRowOfThree ? ':regular' : ''}`}
             />,
         );
-        // The small it left behind (Local services) keeps the regular height a row of smalls takes.
-        // Composer, then where agents run, then the cards; what Get set up still asks waits below them.
-        expect(screen.getTextContent()).toBe('block:start block:machines:leads block:capacity block:triage block:services:regular block:automations:regular block:setup');
         // Machines owns its row; the two smalls left behind are no row of three, so everything after pairs up two-up.
         expect(await cardWidths(screen, 'home-hub.cards:after:start')).toEqual([
             ['block:machines:leads', '100%'],
             ...['capacity', 'triage', 'services:regular', 'automations:regular'].map(id => [`block:${id}`, '50%']),
         ]);
+        // Composer, then where agents run, then the cards; what Get set up still asks waits below them.
+        expect(screen.getTextContent()).toBe('block:start block:machines:leads block:capacity block:triage block:services:regular block:automations:regular block:setup');
         expect(JSON.stringify(sections)).toBe(saved);
         // Without a lead (a machine exists) the saved order and rows return unchanged.
         const plain = await renderList(sections);

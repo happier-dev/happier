@@ -175,7 +175,8 @@ function CardRow(props: Readonly<{ slot: Extract<Slot, { kind: 'cards' }>; leadC
                             <CardGridCell key={entry.section.id} span={span} columns={segment.kind === 'threeUp' ? 3 : HOME_HUB_CARD_ROW_COLUMNS} startRow={index === 0}>
                                 {renderSection(entry.section, entry.index, {
                                     ownsRow,
-                                    inRowOfThree: segment.kind === 'threeUp' || (segment.smallsAtRegularHeight === true && joinsSmallRow(entry.section)),
+                                    inRowOfThree: columns > 1 && (segment.kind === 'threeUp'
+                                        || (segment.smallsAtRegularHeight === true && joinsSmallRow(entry.section))),
                                     leads,
                                 })}
                             </CardGridCell>
