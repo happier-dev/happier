@@ -1,7 +1,7 @@
 // Initialise the Agent catalog before the Cost bodies reach it through the Usage test harness.
 import '@/agents/backendCatalog/agentCatalogProjection';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodySummaryContext, type WidgetSummaryReading } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +39,7 @@ import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';
 import { UsageConstellationBody } from './UsageChartStyleBodies';
 import { usageAgentTitle, usageSourceTitle } from '@/sync/domains/usage/usageLabels';
-import { leadingUsageRows, UsageCoverageLine, UsagePageCaptionHost, UsageShowAllRows, usagePartialHistoryLabel } from './usageBodyKit';
+import { leadingUsageRows, UsageCoverageLine, UsagePageCaptionHost, UsageShowAllRows, usagePartialHistoryLabel, usagePeriodPhrase } from './usageBodyKit';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsageModelPricesEditor } from './UsageModelPrices';
@@ -1235,6 +1235,28 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.getTextContent()).not.toContain('5400');
     expect(screen.getTextContent()).not.toContain('1.5');
     expect(screen.findAllByType(ChartDatum).filter(node => node.props.datum?.label === t('usage.board.page.agentTime'))).toHaveLength(0);
+  });
+  it('names its period once on a Home card: in the caption, never again under the Agent time headline', async () => {
+    const props = mountedCosts();
+    const query = normalizeUsageQuery({ ...props.query, includeSessionEvidence: true });
+    const busy = (index: number) => ({ workId: `work-${index}`, evidenceId: `turn-${index}`, agentId: null, machineId: null,
+      kind: 'busy' as const, startMs: 0, endMs: 3_600_000 });
+    // Two agents side by side, so the headline also has its clock time to say.
+    const slice = resolveUsagePageAggregation({ queries: [query],
+      accounting: [{ query, status: 'available', value: props.slice.accounting! }],
+      howYouWork: [{ query, asOfMs: day, detail: { status: 'available', facts: [busy(0), busy(1)] } }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    const caption = lentCaption();
+    let headline: WidgetSummaryReading | null = null;
+    await renderScreen(<WidgetFrameBodyCaptionContext.Provider value={caption.lend}>
+      <WidgetFrameBodySummaryContext.Provider value={(reading) => { if (reading) headline = reading; }}>
+        <UsagePeriodSummaryWidget {...props} query={query} slice={slice} id="usage_period_summary" testID="home-summary" />
+      </WidgetFrameBodySummaryContext.Provider>
+    </WidgetFrameBodyCaptionContext.Provider>);
+    const period = usagePeriodPhrase(query);
+    expect(caption.read()).toContain(period);
+    expect(headline).toMatchObject({ figure: formatUsageDurationCompact(7_200_000), unit: t('usage.board.page.agentTime'),
+      sentence: t('usage.board.page.elapsedTime', { time: formatUsageDurationCompact(3_600_000) }) });
   });
   it('says the time on the clock only where it differs from the agent time (USAGE-DESIGN-PASS-57 #4)', async () => {
     const props = mountedCosts();

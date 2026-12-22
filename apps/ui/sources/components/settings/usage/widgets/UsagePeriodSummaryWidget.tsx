@@ -59,10 +59,11 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
   const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
   const elapsedCaption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
+  // The caption above already names the period; the headline's sentence says only what the figure leaves out.
   useWidgetFrameBodySummary(view && !unknown && agentTime !== null ? {
     figure: agentTime,
     unit: t('usage.board.page.agentTime'),
-    sentence: joinUsageCaption(period, elapsedCaption) || undefined,
+    sentence: elapsedCaption,
   } : null);
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary', query: props.query }} onRetry={props.model.refresh} />;
