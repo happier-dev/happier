@@ -911,11 +911,9 @@ async function recoverInvocationCustody(params: Readonly<{
           const page = await readInvocationPage(WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES, cursor, false);
           for (const opened of page.opened) {
             if (!opened) throw new Error('workflow_invocation_content_unavailable');
+            const { execution, result } = opened.progress;
+            if (execution?.kind === 'action') await settle(execution, result ?? null);
           }
-          await Promise.all(page.opened.map((opened) => {
-            const { execution, result } = opened!.progress;
-            return execution?.kind === 'action' ? settle(execution, result ?? null) : Promise.resolve();
-          }));
           cursor = page.nextCursor;
         } while (cursor && !params.signal?.aborted);
       }
