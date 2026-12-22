@@ -158,9 +158,6 @@ test('candidate preparation bootstraps Git before starting the canonical continu
       calls.push(['sync-project', stackBaseDir, sourceDir, targets[0].repoDir, ownerId]);
       return { env: { MUTAGEN_DATA_DIRECTORY: '/private/mutagen' }, ownership: 'owned' };
     },
-    resumeSync: async ({ target }) => {
-      calls.push(['resume', target.name]);
-    },
     flushSync: async ({ target }) => {
       calls.push(['flush-once', target.name]);
     },
@@ -179,7 +176,6 @@ test('candidate preparation bootstraps Git before starting the canonical continu
     'bootstrap',
     'ssh',
     'sync-project',
-    'resume',
     'flush-once',
     'dependencies',
   ]);
@@ -219,7 +215,6 @@ test('candidate preparation carries the Git-owned repo Stack identity into the g
     getInstanceStatus: async () => ({ instance: {} }),
     publishSshConfig: async ({ destination }) => ({ ssh: 'candidate', sshConfigFile: destination }),
     ensureSyncProject: async () => ({ env: {}, ownership: 'owned' }),
-    resumeSync: async () => {},
     flushSync: async () => {},
     bootstrapDependencies: async () => ({ code: 0 }),
   });
@@ -249,7 +244,6 @@ test('candidate preparation persists recoverable state when dependency bootstrap
     getInstanceStatus: async () => ({ instance: {} }),
     publishSshConfig: async ({ destination }) => ({ ssh: 'candidate', sshConfigFile: destination }),
     ensureSyncProject: async () => ({ env: {}, ownership: 'owned' }),
-    resumeSync: async () => {},
     flushSync: async () => {},
     bootstrapDependencies: async () => ({ code: 1 }),
   }), /candidate dependency bootstrap failed/);
@@ -284,7 +278,6 @@ test('candidate recovery refreshes an existing guest checkout when a previous pr
     getInstanceStatus: async () => ({ instance: {} }),
     publishSshConfig: async ({ destination }) => ({ ssh: 'candidate', sshConfigFile: destination }),
     ensureSyncProject: async () => ({ env: {}, ownership: 'owned' }),
-    resumeSync: async () => {},
     flushSync: async () => {},
     bootstrapDependencies: async () => ({ code: 0 }),
   });
@@ -380,7 +373,6 @@ test('candidate refresh replaces only captured Git state then reuses sync and de
       calls.push(['sync-project']);
       return { env: { MUTAGEN_DATA_DIRECTORY: '/private/mutagen' }, ownership: 'owned' };
     },
-    resumeSync: async () => calls.push(['resume']),
     flushSync: async () => calls.push(['flush-once']),
     bootstrapDependencies: async () => {
       calls.push(['dependencies']);
@@ -389,7 +381,7 @@ test('candidate refresh replaces only captured Git state then reuses sync and de
   });
 
   assert.deepEqual(calls.map(([kind]) => kind), [
-    'bundle', 'refresh-git', 'ssh', 'sync-project', 'resume', 'flush-once', 'dependencies',
+    'bundle', 'refresh-git', 'ssh', 'sync-project', 'flush-once', 'dependencies',
   ]);
   assert.equal(result.capture.head, 'b'.repeat(40));
   assert.equal(result.capture.refCount, 1);
@@ -454,7 +446,6 @@ test('candidate refresh bootstraps a replacement VM when persisted state outlive
       env: { MUTAGEN_DATA_DIRECTORY: '/private/mutagen' },
       ownership: 'owned',
     }),
-    resumeSync: async () => {},
     flushSync: async () => {},
     bootstrapDependencies: async () => ({ code: 0 }),
   });
@@ -465,7 +456,7 @@ test('candidate refresh bootstraps a replacement VM when persisted state outlive
   assert.equal(result.bootstrap.created, true);
 });
 
-test('candidate mirror sync resumes continuous transport without recapturing Git or dependencies', async (t) => {
+test('candidate mirror sync flushes continuous transport without recapturing Git or dependencies', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'happier-candidate-mirror-sync-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const paths = resolveExecutionHostCandidatePaths(profile, { HAPPIER_STACK_HOME_DIR: home });
@@ -495,13 +486,12 @@ test('candidate mirror sync resumes continuous transport without recapturing Git
       calls.push('ensure-sync-project');
       return { env: { MUTAGEN_DATA_DIRECTORY: '/private/mutagen' }, ownership: 'owned' };
     },
-    resumeSync: async () => calls.push('resume'),
     flushSync: async () => calls.push('flush-once'),
     inspectSync: async () => ({ state: 'ready', sessionName: 'happier-execution--host--candidate' }),
   });
 
   assert.deepEqual(calls, [
-    'start-runtime', 'publish-ssh', 'ensure-sync-project', 'resume', 'flush-once',
+    'start-runtime', 'publish-ssh', 'ensure-sync-project', 'flush-once',
   ]);
   assert.equal(result.status.state, 'ready');
   assert.equal(result.capture.head, 'a'.repeat(40));

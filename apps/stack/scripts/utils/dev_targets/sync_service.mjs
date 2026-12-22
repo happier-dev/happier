@@ -420,7 +420,6 @@ export async function prepareDevTargetCommandSync({ stackBaseDir, sourceDir, tar
   const results = await Promise.allSettled(pending.map(async target => {
     const root = roots[targets.indexOf(target)];
     if (root.status === 'rejected') throw root.reason;
-    await resumeDevTargetSync({ target, env: project.env });
     if (unmaterialized.has(target.name)) {
       const reset = await runDevTargetControlProcess({ label: `sync:${target.name}`, command: 'mutagen',
         args: ['sync', 'reset', resolveMutagenSessionName(target.name, sourceDir)], env: project.env });

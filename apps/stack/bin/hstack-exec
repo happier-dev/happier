@@ -1751,7 +1751,7 @@ sync_is_available() {
   target_number=$2
   sync_name=$(sync_name_for_target "$target_name" "$target_number") || return 1
   configure_mutagen_environment
-  status_line=$(HSTACK_SYNC_CHECK_VERBOSE=1 "$script_dir/hstack-dev-target-control" --sync-check "$sync_name" || true)
+  status_line=$(HSTACK_SYNC_CHECK_VERBOSE=1 "$script_dir/hstack-dev-target-control" --sync-check "$sync_name" --allow-paused || true)
   [ -n "$status_line" ] || return 1
   IFS='|' read -r s_name s_status _s_paused _s_alpha_connected _s_alpha_scanned _s_alpha_scan _s_alpha_trans _s_beta_connected _s_beta_scanned _s_beta_scan _s_beta_trans _s_active s_cycles _s_error _s_conflicts _s_excluded _s_alpha_watch _s_beta_watch <<EOF
 $status_line

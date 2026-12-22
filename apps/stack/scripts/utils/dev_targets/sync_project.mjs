@@ -182,15 +182,16 @@ async function inspectBorrowedIndependentDevTargetSyncProject(
 }
 
 export async function resumeDevTargetSync(
-  { target, env },
+  { target, env, signal },
   { runProcess = runDevTargetControlProcess } = {},
 ) {
   const result = await runProcess({
     label: `sync:${target.name}`,
     command: 'mutagen',
     args: ['sync', 'resume', resolveMutagenSessionName(target.name, env?.HAPPIER_STACK_SYNC_SOURCE_DIR)],
-    env,
+    env, signal,
   });
+  signal?.throwIfAborted();
   requireSuccessful(result, `${target.name} Mutagen resume`);
 }
 
@@ -198,11 +199,20 @@ export async function flushDevTargetSync(
   { target, env, signal },
   { runProcess = runDevTargetControlProcess } = {},
 ) {
+  const sourceDir = env?.HAPPIER_STACK_SYNC_SOURCE_DIR;
+  const sessionName = resolveMutagenSessionName(target.name, sourceDir);
+  // Windows invokes Mutagen directly. POSIX resumes under the native flush lock.
+  if (process.platform === 'win32') {
+    const status = await readDevTargetSyncProjectSession({
+      target, mutagenRuntime: { sourceDir, env }, signal,
+    }, { runProcess });
+    if (status.state === 'paused') await resumeDevTargetSync({ target, env, signal }, { runProcess });
+  }
   const result = await runProcess({
     label: `sync:${target.name}`,
     command: 'mutagen',
-    args: ['sync', 'flush', resolveMutagenSessionName(target.name, env?.HAPPIER_STACK_SYNC_SOURCE_DIR)],
-    syncFlushSession: resolveMutagenSessionName(target.name, env?.HAPPIER_STACK_SYNC_SOURCE_DIR),
+    args: ['sync', 'flush', sessionName],
+    syncFlushSession: sessionName,
     env, signal,
   });
   signal?.throwIfAborted();
