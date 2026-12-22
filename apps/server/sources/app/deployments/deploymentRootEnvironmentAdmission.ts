@@ -49,7 +49,7 @@ import {
 import { readDeploymentPreparationAuthorizationInTx, readDeploymentLinkAdmissionInTx, type DeploymentPreparationAuthorization } from './deploymentPreparationAuthorization';
 
 export type DeploymentRootEnvironmentAdmission =
-  | Readonly<{ ok: true; source?: Readonly<{ id: string; revision: number }> }>
+  | Readonly<{ ok: true; source?: Readonly<{ id: string; revision: number }>; environmentOwnerAccountId?: string }>
   | Readonly<{ ok: false; code?: 'source_changed' | 'source_access_denied'; placement?: ActionExecuteFailure;
       /** Private refusing branch for the mint's server diagnostic; never a public code. */
       phase?: string }>;
@@ -282,6 +282,8 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     if (!selected) return { ok: false, phase: 'member_target' };
     if (!selected.ok) return { ...selected, phase: 'member_target_authorization' };
   }
+  const environmentOwnerAccountId = environment.admission.owner.kind === 'account'
+    ? environment.admission.owner.accountId : undefined;
   return root.actionId !== 'action.operations.get' &&
     !ingressUpdateRoot &&
     !configureRoot && !telemetryRoot
@@ -291,8 +293,9 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
           id: environment.admission.source.id,
           revision: environment.admission.source.revision,
         },
+        ...(environmentOwnerAccountId ? { environmentOwnerAccountId } : {}),
       }
-    : { ok: true };
+    : { ok: true, ...(environmentOwnerAccountId ? { environmentOwnerAccountId } : {}) };
 }
 
 export type DeploymentRootBindingAdmission =

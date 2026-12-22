@@ -33,6 +33,7 @@ import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protoco
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
+    isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
     isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1062,6 +1063,7 @@ class AuthModule {
             ? inputRecord.scheduledSocialPostId : undefined;
         const nativeAdmission = context.deploymentNativeAdmission ?? projectDeploymentNativeAdmissionV1(input.actionId, context.input);
         if (input.deploymentCandidatePublication !== undefined) throw refuse('deployment_candidate_publication_supplied');
+        if (input.deploymentEnvironmentOwnerAccountId !== undefined) throw refuse('deployment_environment_owner_supplied');
         const domainRoot = isDeploymentDomainChildActionIdV1(input.actionId);
         const ingressUpdateRoot = input.actionId === 'deployments.environments.update'
             && isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission);
@@ -1086,6 +1088,7 @@ class AuthModule {
         if ((nativeAdmission || input.actionId === 'deployments.targets.link' || approvalMetadataRoot || moveDefinitionRoot) && !('authentication' in input)
             && !mintApiTokenPrincipal) throw refuse('api_principal', 'invalid_token');
         let nativeSource: Readonly<{ id: string; revision: number }> | undefined;
+        let deploymentEnvironmentOwnerAccountId: string | undefined;
         if (nativeAdmission) {
             const { admitDeploymentNativeRootEnvironmentInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
             const environment = await admitDeploymentNativeRootEnvironmentInTx(db, { ...input, installationId: machine.installationId }, nativeAdmission, 'authentication' in input
@@ -1095,6 +1098,9 @@ class AuthModule {
                     failureCause: environment.placement?.failureCause });
             }
             nativeSource = environment.source;
+            if (isDeploymentBackupEvidenceActionIdV1(input.actionId)) {
+                deploymentEnvironmentOwnerAccountId = environment.environmentOwnerAccountId;
+            }
         }
         const reviewedCandidate = context.deploymentReview;
         let reviewedPublication;
@@ -1339,6 +1345,7 @@ class AuthModule {
                 || nativeMemberRoot && nativeAdmission && 'kind' in nativeAdmission
                     && (nativeAdmission.kind === 'restart' || nativeAdmission.kind === 'restore' || nativeAdmission.kind === 'backup'))
                 ? { deploymentNativeAdmission: nativeAdmission } : {}),
+            ...(deploymentEnvironmentOwnerAccountId ? { deploymentEnvironmentOwnerAccountId } : {}),
             ...(reviewedPublication ? { deploymentCandidatePublication: reviewedPublication }
                 : nativeAdmission && nativeSource && !domainRoot && !nativeMemberRoot && !ingressUpdateRoot && !configureRoot && !telemetryRoot ? { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
                 ...input, environmentId: nativeAdmission.environmentId, source: nativeSource,

@@ -1959,6 +1959,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       /** The request's replacement operand; the Link write must carry exactly this. */
       replacement: z.optional(DeploymentLinkReplacementV1Schema) })),
     deploymentNativeAdmission: z.optional(DeploymentNativeAdmissionV1Schema),
+    /** Home-derived Account owner of the admitted backup/restore Environment; omitted for Team-owned Environments. */
+    deploymentEnvironmentOwnerAccountId: z.optional(z.string().check(z.minLength(1))),
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),

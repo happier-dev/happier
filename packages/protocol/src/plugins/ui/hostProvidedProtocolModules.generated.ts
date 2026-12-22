@@ -1297,6 +1297,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/deployments/healthCheckSubjectV1': () => import('../../deployments/healthCheckSubjectV1.js'),
     '@happier-dev/protocol/deployments/healthCheckV1': () => import('../../deployments/healthCheckV1.js'),
     '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1': () => import('../../deployments/hostedAnalyticsQueryV1.js'),
+    '@happier-dev/protocol/deployments/installedBackupOutcomesV1': () => import('../../deployments/installedBackupOutcomesV1.js'),
     '@happier-dev/protocol/deployments/machineSecretGrantV1': () => import('../../deployments/machineSecretGrantV1.js'),
     '@happier-dev/protocol/deployments/machineSessionSecretGrantV1': () => import('../../deployments/machineSessionSecretGrantV1.js'),
     '@happier-dev/protocol/deployments/promoteInput': () => import('../../deployments/promoteInput.js'),

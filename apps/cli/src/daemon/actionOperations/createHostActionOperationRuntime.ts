@@ -208,6 +208,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   resolveAccountId: () => Promise<string | null>;
   generateOperationId?: () => string;
   onBackupOutcome?: NonNullable<Parameters<typeof createActionOperationStore>[0]>['onBackupOutcome'];
+  onInstalledBackupOutcome?: NonNullable<Parameters<typeof createActionOperationStore>[0]>['onInstalledBackupOutcome'];
   publishSnapshot?: (snapshot: ActionOperationSnapshotV1) => void | Promise<void>;
   projectOpenReceiptPersistence?: ProjectOpenReceiptPersistence | null;
   onInspection?: (operation: ActionOperationSnapshotV1) => void;
@@ -219,6 +220,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const store = createActionOperationStore({
     ...(deps.runtimeId !== undefined ? { runtimeId: deps.runtimeId } : {}),
     ...(deps.onBackupOutcome ? { onBackupOutcome: deps.onBackupOutcome } : {}),
+    ...(deps.onInstalledBackupOutcome ? { onInstalledBackupOutcome: deps.onInstalledBackupOutcome } : {}),
     ...(deps.publishSnapshot ? { onSnapshot: deps.publishSnapshot } : {}),
     ...(deps.projectOpenReceiptPersistence !== undefined ? { projectOpenReceiptPersistence: deps.projectOpenReceiptPersistence } : {}),
   });

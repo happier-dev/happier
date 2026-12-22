@@ -110,6 +110,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { latestMachineOutcomeSummaries, retainMachineOutcomeSummary, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
+import { retainInstalledBackupOutcomeSummary, type InstalledBackupOutcomeEventV1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { createCliAccountKvJsonCollectionTransport } from './client/accountKvJsonTransport';
 import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
@@ -1459,6 +1460,25 @@ export class ApiMachineClient {
         await retainMachineOutcomeSummary(transport, payload);
     }
 
+    async publishInstalledBackupOutcome(
+        payload: InstalledBackupOutcomeEventV1,
+        environmentOwnerAccountId: string,
+    ): Promise<void> {
+        const isCurrent = () => !this.projectionSchedulingClosed && configuration.activeServerId === this.machineRuntimeServerId;
+        if (!isCurrent()) return;
+        const accountId = await this.getAccountId();
+        // Fail closed: only the admitted Environment owning Account receives this projection.
+        if (!isCurrent() || !accountId || accountId !== environmentOwnerAccountId) return;
+        const credentials = await readStoredCredentialsForServerId(this.machineRuntimeServerId);
+        if (!isCurrent()) return;
+        if (!credentials || credentials.token !== this.token) throw new PluginError({ code: 'credential_unavailable',
+            message: 'Installed backup outcome Account credentials are unavailable.', retryable: false });
+        const transport = createCliAccountKvJsonCollectionTransport({ credentials,
+            serverBaseUrl: this.machineRuntimeServerHttpBaseUrl, shouldContinue: isCurrent,
+            resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }) });
+        await retainInstalledBackupOutcomeSummary(transport, payload);
+    }
+
     async replayMachineResourceOutcomes(pressure: readonly MachineResourceOutcomeV1[] = []): Promise<void> {
         const accountId = await this.getAccountId();
         if (!accountId) return;
@@ -2207,6 +2227,10 @@ export class ApiMachineClient {
                 }).catch(error => logger.warn('Backup outcome event publication failed', error))
                     .finally(() => release?.())
                     .catch(error => logger.warn('Backup outcome requester release failed', error));
+            },
+            onInstalledBackupOutcome: (payload, { environmentOwnerAccountId }) => {
+                void this.publishInstalledBackupOutcome(payload, environmentOwnerAccountId)
+                    .catch(error => logger.warn('Installed backup outcome publication failed', error));
             },
             publishSnapshot: actionOperationPublisher,
             supportsCoreCancellation: (actionId, input) => {
