@@ -26,6 +26,48 @@ import { prepareGuidedLoginWebapp } from './utils/auth/orchestrated_stack_auth_f
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
 import { resolveStackRuntimeLaunchContext } from './runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 
+test('guided login requests pairing from a configured Home before the named Stack starts', async (t) => {
+  const publicHome = 'https://public-home.example.test';
+  const requests = [];
+  const fixture = await buildGuidedNoExpoFixture({
+    stackName: 'external-home-auth',
+    includeSourceCli: false,
+    successfulLoginWritesCredentials: false,
+    onAuthRequest: ({ req, res }) => {
+      requests.push({ method: req.method, publicHome: req.headers['x-test-public-home'] });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ approvalUrl: `${publicHome}/approve` }));
+    },
+  });
+  t.after(() => fixture.cleanup());
+  const homeUrl = `http://127.0.0.1:${fixture.port}`;
+  const localPort = await reserveUnusedPort();
+  const envPath = fixture.env.HAPPIER_STACK_ENV_FILE;
+  const stackEnv = (await readFile(envPath, 'utf8')).replace(
+    `HAPPIER_STACK_SERVER_PORT=${fixture.port}`, `HAPPIER_STACK_SERVER_PORT=${localPort}`,
+  );
+  await writeFile(envPath, `${stackEnv}HAPPIER_SERVER_URL=${homeUrl}\nHAPPIER_PUBLIC_SERVER_URL=${publicHome}\n`);
+  await rm(fixture.env.HAPPIER_STACK_RUNTIME_STATE_PATH);
+  // The CLI is the process boundary. Stop after requesting pairing, before approval.
+  const cli = `
+    const response = await fetch(process.env.HAPPIER_SERVER_URL + '/v1/auth/request', {
+      method: 'POST', headers: { 'x-test-public-home': process.env.HAPPIER_PUBLIC_SERVER_URL },
+    });
+    console.log((await response.json()).approvalUrl);
+  `;
+  await writeStubHappierCliFiles(fixture.env.HAPPIER_STACK_REPO_DIR, {
+    distIndexScript: cli, binHappierScript: cli,
+  });
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const login = await runNodeCapture([authScriptPath(rootDir), 'login', '--method=mobile', '--no-open'], {
+    cwd: rootDir,
+    env: { ...fixture.env, HAPPIER_STACK_SERVER_PORT: String(localPort), HAPPIER_STACK_TEST_TTY: '0' },
+  });
+  assert.deepEqual(requests, [{ method: 'POST', publicHome }], login.stderr);
+  assert.ok(login.stdout.includes(`${publicHome}/approve`), login.stdout);
+  assert.notEqual(login.code, 0, 'an unapproved request must not report completed login');
+});
+
 async function createHealthyServer({
   rootBody = 'ok',
   rootContentType = 'text/plain',

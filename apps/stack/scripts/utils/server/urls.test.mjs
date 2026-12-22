@@ -27,6 +27,26 @@ async function writeStackEnvAtStorageRoot(storageDir, stackName, contents) {
   await writeFile(join(stackDir, 'env'), contents, 'utf-8');
 }
 
+test('a fresh named Stack resolves its configured Home before falling back to a local port', async (t) => {
+  const { storageDir, stackName } = await createIsolatedStackStorage(t);
+  const input = { env: {
+    HAPPIER_STACK_STORAGE_DIR: storageDir,
+    HAPPIER_STACK_STACK: stackName,
+    HAPPIER_SERVER_URL: 'https://another-stack.example.test',
+  }, runtimeState: null };
+  assert.equal((await resolveStackServerEndpoint(input)).internalServerUrl, 'http://127.0.0.1:3005');
+  await writeStackEnvAtStorageRoot(storageDir, stackName, [
+    'HAPPIER_SERVER_URL=https://fresh-home.example.test/',
+    'HAPPIER_PUBLIC_SERVER_URL=https://public-home.example.test/',
+    'HAPPIER_STACK_SERVER_PORT=3005',
+  ].join('\n'));
+  const endpoint = await resolveStackServerEndpoint(input);
+  assert.equal(endpoint.internalServerUrl, 'https://fresh-home.example.test');
+  assert.equal(endpoint.publicServerUrl, 'https://public-home.example.test');
+  assert.equal(endpoint.port, 443);
+  assert.equal(endpoint.runtimePort, null);
+});
+
 test('passive named-stack URL resolution leaves the Tailscale command and unconfigured relay providers unloaded', async (t) => {
   const { storageDir, stackName } = await createIsolatedStackStorage(t);
   const urlsModule = new URL('./urls.mjs', import.meta.url).href;

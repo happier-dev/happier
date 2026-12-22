@@ -181,6 +181,8 @@ running service or a verified endpoint.
 
 `hstack dev <name> --no-server --server-url=<url>` uses the supplied Home and
 starts without selecting a local server port.
+In 0.3 development, a placed daemon connects directly to an external Home,
+so its worker must be able to reach that URL.
 Archiving a Stack on its execution host releases its service port reservations.
 Any listener still bound on that host continues to occupy its port.
 
@@ -1052,6 +1054,11 @@ To check / authenticate a stack, run:
 hstack stack auth <stack> status
 hstack stack auth <stack> login
 ```
+
+For a named daemon-only Stack, set `HAPPIER_SERVER_URL` in the Stack's `env`
+file to use that Home for login before the daemon starts. If the Home's public
+address differs, set `HAPPIER_PUBLIC_SERVER_URL` in the same file. A verified
+running endpoint takes precedence.
 
 Notes:
 - You can run **multiple daemons for the same stack** on **different accounts** using `--identity=<name>`.

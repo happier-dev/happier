@@ -211,7 +211,7 @@ export async function readStackInfoSnapshot({
   }
 
   const runtimePorts = runtimeState?.ports && typeof runtimeState.ports === 'object' ? runtimeState.ports : {};
-  const serverPort = endpoint.port;
+  const serverPort = endpoint.source === 'env' ? null : endpoint.port;
   const backendPort = Number(runtimePorts?.backend) > 0 ? Number(runtimePorts.backend) : null;
   const serverBackendPort = Number(runtimePorts?.serverBackend) > 0 ? Number(runtimePorts.serverBackend) : null;
   const serverProxy =

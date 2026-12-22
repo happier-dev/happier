@@ -177,6 +177,52 @@ test(startsHome ? 'a split source reload waits for its Home before launching a s
 });
 }
 
+for (const existingServerUrl of ['https://external-home.example', undefined]) {
+test(existingServerUrl ? 'a placed daemon uses its external Home without a reverse tunnel'
+  : 'a placed daemon reaches the controller Server through a reverse tunnel', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-placed-daemon-home-' });
+  const target = { name: 'daemon', platform: 'posix', ssh: 'daemon-ssh',
+    repoDir, cliHomeDir: join(root, 'daemon'), remoteServerPort: 4842 };
+  const spawned = [];
+  const commands = [];
+  const controller = await startStackDevTargets({
+    stackName: 'placed-daemon', stackBaseDir: root, sourceDir: repoDir, localServerPort: 4841,
+    existingServerUrl, canonicalServerUrl: existingServerUrl ?? 'http://127.0.0.1:4842',
+    sourceSnapshot: true, sourceUi: 'disabled',
+    targetPlans: [{ target, services: { daemon: true } }],
+    env: { HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH: '1' },
+  }, {
+    runProcess: async ({ command, args }) => {
+      if (command === 'ssh') commands.push(args.at(-1));
+      return { code: 0 };
+    },
+    spawnProcess: input => {
+      spawned.push(input);
+      return { ...input, exitCode: null };
+    },
+    stopProcess: async child => { child.exitCode = 0; },
+    waitForProcess: async () => new Promise(() => {}),
+    waitForDaemonReady: async () => {},
+    logger: { error() {}, info() {} },
+  });
+  try {
+    assert.deepEqual(controller.targetFailures, []);
+    const worker = spawned.find(({ command, args }) => command === 'ssh' && !args.includes('-N'));
+    const workerServerUrl = worker?.args.at(-1).match(/--server-url=['"]*([^'"\s]+)/u)?.[1];
+    assert.equal(workerServerUrl, existingServerUrl ?? 'http://127.0.0.1:4842');
+
+    const reverse = spawned.find(({ command, args }) => command === 'ssh' && args.includes('-R'));
+    if (existingServerUrl) {
+      assert.equal(reverse, undefined);
+      assert.equal(commands.some(command => command.includes('/dev/tcp/127.0.0.1/4842')), false);
+    } else {
+      assert.ok(reverse?.args.includes('127.0.0.1:4842:127.0.0.1:4841'));
+      assert.ok(commands.some(command => command.includes('/dev/tcp/127.0.0.1/4842')));
+    }
+  } finally { await controller.close(); }
+});
+}
+
 test('signed-out source background startup returns before daemon preparation or readiness waits', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-signed-out-background-' });
   let daemonObservations = 0;
@@ -1328,17 +1374,19 @@ test('--no-daemon plans no daemon role for an inherited failed remote daemon', (
     [[target.name, false, false]]);
 });
 
-test('preserved remote daemon reconnects its original endpoint to a moved local server without replacing native custody', async t => {
+for (const daemonServerUrl of ['http://127.0.0.1:43001', 'https://external-home.example']) {
+test(daemonServerUrl.startsWith('https:') ? 'a preserved remote daemon keeps its external Home without a reverse tunnel'
+  : 'preserved remote daemon reconnects its original endpoint to a moved local server without replacing native custody', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-preserved-daemon-forward-' });
   const target = { name: 'linux3', platform: 'posix', ssh: 'linux3-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
   const children = [];
   const states = [];
   const commands = [];
   const statePath = join(root, 'stack.runtime.json');
-  await recordStackRuntimeStart(statePath, { stackName: 'agent-qa', ownerPid: null,
+  await writeFile(statePath, JSON.stringify({ stackName: 'agent-qa', ownerPid: null,
     placement: { daemon: target.name }, remoteTargets: { [target.name]: {
       services: { daemon: true }, status: 'running', serviceStatus: { daemon: 'running' },
-    } } });
+    } } }));
   const targetPlans = resolvePreservedDaemonTargetPlans({ targetPlans: [], targets: [target],
     runtimeState: await readStackRuntimeStateFile(statePath), daemonRequested: false });
   let running;
@@ -1354,7 +1402,7 @@ test('preserved remote daemon reconnects its original endpoint to a moved local 
         const remote = String(args.at(-1)); commands.push(remote);
         if (remote.includes('sourceRuntimeIdentities')) return { code: 0, out: JSON.stringify({
           sourceRuntimeIdentities: { daemon: { selected: 'preserved', loaded: 'preserved' } },
-          daemonServerUrl: 'http://127.0.0.1:43001',
+          daemonServerUrl,
         }) };
       }
       return { code: 0 };
@@ -1365,15 +1413,22 @@ test('preserved remote daemon reconnects its original endpoint to a moved local 
     waitForRetry: async () => new Promise(() => {}), logger: { error() {} },
   });
   try {
+    assert.deepEqual(controller.targetFailures, []);
     await ready;
     assert.equal(commands.some(command => command.includes('stack stop')), false, 'reconnect cannot retire the preserved daemon or its Sessions');
     assert.equal(controller.workers.length, 0, 'transport adoption must not launch a replacement native runner');
     const forward = children.find(child => child.command === 'ssh' && child.args.includes('-N'));
-    assert.ok(forward.args.includes('127.0.0.1:43001:127.0.0.1:41005'), 'the incumbent private URL must reach the new server port');
+    if (daemonServerUrl.startsWith('https:')) {
+      assert.equal(forward, undefined);
+      assert.equal(commands.some(command => command.includes('/dev/tcp/127.0.0.1/')), false);
+    } else {
+      assert.ok(forward?.args.includes('127.0.0.1:43001:127.0.0.1:41005'), 'the incumbent private URL must reach the new server port');
+    }
     assert.deepEqual(states.at(-1).sourceRuntimeIdentities.daemon, { selected: 'preserved', loaded: 'preserved' });
   } finally { await controller.close({ preserveDaemon: true }); }
   assert.equal(commands.some(command => command.includes('stack stop')), false, 'preserving a transport-only adoption releases only the local forward');
 });
+}
 
 for (const { daemonUsesCanonicalUrl, daemonReady, loseStopReceipt, name } of [
   { daemonUsesCanonicalUrl: true, name: 'canonical' },

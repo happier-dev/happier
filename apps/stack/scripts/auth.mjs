@@ -1322,15 +1322,18 @@ async function cmdLogin({ argv, json }) {
   const recoveryKeyStdin = flags.has('--recovery-key-stdin');
 
   const tty = isTty();
-  const { port, url: internalServerUrl } = await getAuthServerEndpoint();
-  const { defaultPublicUrl, envPublicUrl } = getPublicServerUrlEnvOverride({ env: process.env, serverPort: port, stackName });
-  const { publicServerUrl } = await resolvePublicServerUrl({
+  const endpoint = await resolveStackServerEndpoint();
+  const { port, internalServerUrl } = endpoint;
+  const { defaultPublicUrl, envPublicUrl } = endpoint.publicServerUrl
+    ? { defaultPublicUrl: endpoint.publicServerUrl }
+    : getPublicServerUrlEnvOverride({ env: process.env, serverPort: port, stackName });
+  const publicServerUrl = endpoint.publicServerUrl ?? (await resolvePublicServerUrl({
     internalServerUrl,
     defaultPublicUrl,
     envPublicUrl,
     allowEnable: false,
     stackName,
-  });
+  })).publicServerUrl;
 
   const webappModeRaw =
     (argvKvValue(argv, '--webapp') || (kv.get('--webapp') ?? '')).toString().trim().toLowerCase();
@@ -1609,6 +1612,9 @@ async function cmdLogin({ argv, json }) {
   };
 
   let health = await fetchHappierHealth(internalServerUrl);
+  if (!health.ok && endpoint.source === 'env') {
+    throw new Error(`[auth] ${stackName}: the configured external Home did not return healthy status.`);
+  }
   if (force && identity === 'default' && (await isStackRuntimeOwnerAlive(stackName))) {
     // Force login clears credentials before invoking the underlying auth flow. If a live stack owner
     // stays up while creds are cleared, it can immediately try to restart the daemon in non-interactive
