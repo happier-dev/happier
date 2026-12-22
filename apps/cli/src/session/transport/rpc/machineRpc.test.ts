@@ -1812,6 +1812,42 @@ describe('callMachineRpc', () => {
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
+    it('carries an exact Machine refusal through the model inventory and records only its reason', async () => {
+      const { AgentModelsProbeObservationSchema } = await import('@happier-dev/protocol/capabilities');
+      const { createMachineInventoryProbe } = await import('@/session/actions/cliActionDeps/probeMachineInventory');
+      const { normalizeActionExecuteResult, projectCliActionFailure } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
+      const machine = { id: 'inventory-machine', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
+      const probe = createMachineInventoryProbe({
+        callMachineAction: ({ machineId, method, request }) => callExactMachineRpc({
+          credentials: { token: 'inventory-token', encryption: null },
+          machineId, method, request, requireCurrentMachine: true,
+        }),
+      });
+      const invoke = () => probe({ args: { machineId: machine.id, agentId: 'opencode' },
+        agentId: 'opencode', backendTarget: null, method: 'probeModels', schema: AgentModelsProbeObservationSchema });
+      const observation = { agentId: 'opencode', availableModels: [], supportsFreeform: false };
+      axiosGet.mockResolvedValueOnce({ data: { machine } });
+      socket.emit.mockImplementationOnce((_event, _payload, ack) => ack({
+        ok: true, result: { ok: true, result: observation },
+      }));
+      await expect(invoke()).resolves.toMatchObject(observation);
+
+      axiosGet.mockResolvedValueOnce({ data: { machine: { ...machine, revokedAt: 1234 } } });
+      const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+      try {
+        const refusal = await invoke();
+        if (!refusal || !('ok' in refusal)) throw new Error('Expected the inventory refusal');
+        const normalized = normalizeActionExecuteResult(refusal);
+        if (normalized.ok) throw new Error('Expected a CLI Action refusal');
+        expect(projectCliActionFailure(normalized)).toMatchObject({
+          code: 'machine_target_not_current', details: { reason: 'machine_revoked_or_replaced' },
+        });
+        expect(log.mock.calls.filter(([message]) => message === '[MachineRPC] exact target refused')).toEqual([
+          ['[MachineRPC] exact target refused', { reason: 'machine_revoked_or_replaced' }],
+        ]);
+      } finally { log.mockRestore(); }
+    });
+
     it('rejects a substituted exact Machine projection before private RPC emission', async () => {
       axiosGet.mockResolvedValue({ data: { machine: {
         storageMode: 'plain', id: 'runner-substituted',

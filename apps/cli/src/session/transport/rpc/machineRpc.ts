@@ -40,7 +40,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -257,11 +257,15 @@ export type MachineRpcTargetNotCurrentReason =
 
 export class MachineRpcTargetNotCurrentError extends RpcError {
   readonly code = 'machine_target_not_current' as const;
+  override readonly cause: ActionExecuteFailure;
 
   constructor(readonly machineId: string, readonly reason: MachineRpcTargetNotCurrentReason,
     readonly derivationReason?: DeploymentChildDerivationRefusal) {
     super(`Machine ${machineId} RPC target refused: ${reason}${derivationReason ? `/${derivationReason}` : ''}`, 'machine_target_not_current');
     this.name = 'MachineRpcTargetNotCurrentError';
+    const details = { reason, ...(derivationReason === undefined ? {} : { derivationReason }) };
+    this.cause = { ok: false, errorCode: this.code, error: this.message, details };
+    logger.infoFile('[MachineRPC] exact target refused', details);
   }
 }
 
@@ -953,11 +957,6 @@ export async function callExactMachineRpc(params: Readonly<{
     });
     return await raceSocketIoAckTimeout(operation, timeoutMs ?? undefined, waitForResultOnCancel ? undefined : signal);
   } catch (error) {
-    if (error instanceof MachineRpcTargetNotCurrentError) logger.debug('[MachineRPC] exact target refused', {
-      code: error.code, reason: error.reason, machineId: error.machineId, method: params.method,
-      ...(error.derivationReason ? { derivationReason: error.derivationReason } : {}),
-      operationId: params.externalAction?.context.operationAcceptance?.operationId,
-    });
     if (isSocketIoAckTimeoutError(error)) {
       throw markRpcRequestDisposition(Object.assign(new Error('Machine RPC call timeout'), { code: 'MACHINE_RPC_TIMEOUT' }), issued ? 'outcomeUnknown' : 'notSent');
     }

@@ -1,5 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, type NativeInventoryCapabilityProbeV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -100,7 +100,9 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
       return { ...observation.data, source: observation.data.source ?? 'dynamic' };
     } catch (error) {
       signal?.throwIfAborted();
-      return failed(error);
+      const failure = parseActionExecuteFailure(error)
+        ?? (error instanceof Error ? parseActionExecuteFailure(error.cause) : null);
+      return failure ?? failed(error);
     }
   };
 }
