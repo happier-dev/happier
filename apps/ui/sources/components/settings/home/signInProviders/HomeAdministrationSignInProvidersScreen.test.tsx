@@ -607,6 +607,17 @@ describe('Certificate on Sign-in platforms', () => {
     const ROW = 'home-sign-in-platform:certificate';
     const PROXIES = `${ROW}.section:gateway.body.proxies`;
 
+    it('opens the Certificate card at the setting a search or link asks for', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-anchor.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateRecognise' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.section:recognise.body.source:fingerprint`)).not.toBeNull());
+        expect(screen.findByTestId(`${PROXIES}.add`)).toBeNull();
+    });
+
     it.each([false, true])('preserves saved forwarded trust (%s) when only the proxy list is edited', async (trust) => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate.example', accountId: 'owner-1' });
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });

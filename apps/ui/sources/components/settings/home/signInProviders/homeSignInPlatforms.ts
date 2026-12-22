@@ -5,7 +5,7 @@ import type {
 } from '@happier-dev/protocol/home/governance';
 import { SERVER_CONFIG_REGISTRY_BASE } from '@happier-dev/protocol/serverConfig/registry';
 
-import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { buildSettingHref, type SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import * as React from 'react';
 import { Icon } from '@/components/ui/icons/Icon';
 import { WorkosMark } from '@/components/settings/identity/WorkosMark';
@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { homeSettingIgnoredReasonLabel } from '../governance/homeServerSettingLabels';
 import { homeAdministrationSignInProvidersPath } from '../governance/homeAdministrationRoutes';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from './homeSignInProvidersSettings';
+import { selectHomeCertificateEntries, type HomeCertificateSectionId } from './certificate/homeCertificateSettings';
 
 /**
  * The sign-in platforms a Home holds credentials for (AM-12, lab `hcSignin-R*`): the registry
@@ -82,7 +83,8 @@ export type HomeSignInPlatformState =
       lockedNeed?: HomeSignInPlatformNeed;
     }>;
 
-export type HomeSignInPlatform = Readonly<{
+/** A platform signed in through a credential pair the Home stores (GitHub sign-in, WorkOS). */
+export type HomeSignInCredentialPlatform = Readonly<{
   id: HomeSignInPlatformId;
   /** The credential pair, in order; absent keys (an older Home) are left out. */
   primary: readonly HomeSettingEntryV1[];
@@ -94,6 +96,16 @@ export type HomeSignInPlatform = Readonly<{
   advanced: readonly HomeSettingEntryV1[];
   state: HomeSignInPlatformState;
 }>;
+
+/**
+ * Certificate sign-in: listed here so the page, its anchors and every link share one list. Its
+ * settings, state and editor are the certificate card's own (`certificate/`), not a credential pair.
+ */
+export type HomeSignInCertificatePlatform = Readonly<{ id: 'certificate' }>;
+
+export type HomeSignInPlatform = HomeSignInCredentialPlatform | HomeSignInCertificatePlatform;
+
+const CERTIFICATE_PLATFORM: HomeSignInCertificatePlatform = Object.freeze({ id: 'certificate' });
 
 function hasValue(entry: HomeSettingEntryV1): boolean {
   if (entry.secretSet !== undefined) return entry.secretSet;
@@ -172,6 +184,8 @@ export function selectHomeSignInPlatforms(
       }),
     );
   }
+  // Certificate is the last platform, shown when the Home reports its settings (Plan 2 U1).
+  if (selectHomeCertificateEntries(settings) !== null) result.push(CERTIFICATE_PLATFORM);
   return result;
 }
 
@@ -229,7 +243,7 @@ export function homeSignInPlatformNeedLabel(
 
 /** The closed row's one state line (lab `hcSignin-RX`): what it means for people, never key names. */
 export function homeSignInPlatformSummary(
-  platform: HomeSignInPlatform,
+  platform: HomeSignInCredentialPlatform,
   facts: Readonly<{ githubSignInOn: boolean }>,
 ): string {
   const state = platform.state;
@@ -298,10 +312,27 @@ export function homeCompanySignInHref(serverId: string): ReturnType<typeof build
   );
 }
 
+const PLATFORM_ANCHORS = {
+  github: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.githubSignIn,
+  workos: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.workos,
+  certificate: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.certificate,
+} satisfies Record<HomeSignInPlatform['id'], SettingRef>;
+
+/** The platform's own row anchor. */
+export function homeSignInPlatformAnchor(id: HomeSignInPlatform['id']): SettingRef {
+  return PLATFORM_ANCHORS[id];
+}
+
+/** Each Certificate setting's anchor: a search or link opens the card at that setting. */
+export const HOME_CERTIFICATE_SECTION_ANCHORS = {
+  gateway: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.certificateGateway,
+  recognise: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.certificateRecognise,
+  opening: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.certificateOpening,
+  newAccounts: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.certificateNewAccounts,
+  accountType: HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.certificateAccountType,
+} satisfies Record<HomeCertificateSectionId, SettingRef>;
+
 /** Sign-in providers, opened at the platform's row (its disclosure opens on arrival). */
-export function homeSignInPlatformHref(serverId: string, id: HomeSignInPlatformId): ReturnType<typeof buildSettingHref<ReturnType<typeof homeAdministrationSignInProvidersPath>>> {
-  const setting = id === 'github'
-    ? HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.githubSignIn
-    : HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.workos;
-  return buildSettingHref(homeAdministrationSignInProvidersPath(serverId), setting);
+export function homeSignInPlatformHref(serverId: string, id: HomeSignInPlatform['id']): ReturnType<typeof buildSettingHref<ReturnType<typeof homeAdministrationSignInProvidersPath>>> {
+  return buildSettingHref(homeAdministrationSignInProvidersPath(serverId), PLATFORM_ANCHORS[id]);
 }

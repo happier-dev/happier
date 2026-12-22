@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
@@ -27,6 +28,7 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { useHomeSettingsDraft } from '../../governance/HomeSettingsDraftBoundary';
+import { HOME_CERTIFICATE_SECTION_ANCHORS } from '../homeSignInPlatforms';
 import { homeCertificateDraftActions, useHomeCertificateDraft } from './homeCertificateDraft';
 import {
     homeCertificateSectionDescription,
@@ -231,49 +233,50 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                         const last = index === HOME_CERTIFICATE_SECTIONS.length - 1;
                                         if (phone) {
                                             return (
-                                                <Item
-                                                    key={section}
-                                                    testID={testID}
-                                                    icon={<Icon name={SECTION_ICON[section]} />}
-                                                    title={homeCertificateSectionTitle(section)}
-                                                    subtitle={value}
-                                                    onPress={() => router.push(homeAdministrationCertificateSectionPath(serverId, section) as never)}
-                                                    showDivider={!last}
-                                                />
+                                                <SettingAnchor key={section} setting={HOME_CERTIFICATE_SECTION_ANCHORS[section]} showDivider={!last}>
+                                                    <Item
+                                                        testID={testID}
+                                                        icon={<Icon name={SECTION_ICON[section]} />}
+                                                        title={homeCertificateSectionTitle(section)}
+                                                        subtitle={value}
+                                                        onPress={() => router.push(homeAdministrationCertificateSectionPath(serverId, section) as never)}
+                                                    />
+                                                </SettingAnchor>
                                             );
                                         }
                                         const isOpen = open === section;
                                         return (
-                                            <ExpandableItem
-                                                key={section}
-                                                testID={testID}
-                                                expanded={isOpen}
-                                                onExpandedChange={() => homeCertificateDraftActions.toggleOpen(editor.store, section)}
-                                                showDivider={!last}
-                                                header={(headerState) => (
-                                                    <Item
-                                                        testID={`${testID}.header`}
-                                                        {...headerState.headerProps}
-                                                        icon={<Icon name={SECTION_ICON[section]} />}
-                                                        title={homeCertificateSectionTitle(section)}
-                                                        subtitle={isOpen ? homeCertificateSectionDescription(section) : value}
-                                                    />
-                                                )}
-                                            >
-                                                {isOpen ? (
-                                                    <SectionContentRow showDivider={false}>
-                                                        <HomeCertificateSectionBody
-                                                            section={section}
-                                                            context={context}
-                                                            serverId={serverId}
-                                                            editor={editor}
-                                                            entries={entries}
-                                                            projection={context.projection}
-                                                            testID={`${testID}.body`}
+                                            // A search or link for this setting opens it here, inside the opened card.
+                                            <SettingAnchor key={section} setting={HOME_CERTIFICATE_SECTION_ANCHORS[section]} showDivider={!last}>
+                                                <ExpandableItem
+                                                    testID={testID}
+                                                    expanded={isOpen}
+                                                    onExpandedChange={() => homeCertificateDraftActions.toggleOpen(editor.store, section)}
+                                                    header={(headerState) => (
+                                                        <Item
+                                                            testID={`${testID}.header`}
+                                                            {...headerState.headerProps}
+                                                            icon={<Icon name={SECTION_ICON[section]} />}
+                                                            title={homeCertificateSectionTitle(section)}
+                                                            subtitle={isOpen ? homeCertificateSectionDescription(section) : value}
                                                         />
-                                                    </SectionContentRow>
-                                                ) : null}
-                                            </ExpandableItem>
+                                                    )}
+                                                >
+                                                    {isOpen ? (
+                                                        <SectionContentRow showDivider={false}>
+                                                            <HomeCertificateSectionBody
+                                                                section={section}
+                                                                context={context}
+                                                                serverId={serverId}
+                                                                editor={editor}
+                                                                entries={entries}
+                                                                projection={context.projection}
+                                                                testID={`${testID}.body`}
+                                                            />
+                                                        </SectionContentRow>
+                                                    ) : null}
+                                                </ExpandableItem>
+                                            </SettingAnchor>
                                         );
                                     })}
                                 </ItemGroup>

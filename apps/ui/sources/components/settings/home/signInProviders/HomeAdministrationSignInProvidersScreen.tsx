@@ -76,7 +76,7 @@ const SignInIgnoredBanner = React.memo(function SignInIgnoredBanner(props: Reado
     const settings = props.home.settings;
     const ignored = React.useMemo(() => {
         for (const platform of settings ? selectHomeSignInPlatforms(settings) : []) {
-            if (platform.state.kind === 'ignored') return { id: platform.id, entry: platform.state.entry };
+            if (platform.id !== 'certificate' && platform.state.kind === 'ignored') return { id: platform.id, entry: platform.state.entry };
         }
         return null;
     }, [settings]);

@@ -149,7 +149,8 @@ export function resolveHomeOverviewAttention(input: Readonly<{
     }
     // A sign-in platform half set up is trouble: the row it leads to opens with the missing field.
     for (const platform of settings ? selectHomeSignInPlatforms(settings) : []) {
-        if (platform.state.kind !== 'partly_set') continue;
+        // Certificate's own trouble is on its card's state line, not a credential the Home lacks.
+        if (platform.id === 'certificate' || platform.state.kind !== 'partly_set') continue;
         items.push({
             id: `platform:${platform.id}`,
             icon: homeSignInPlatformMark(platform.id),
