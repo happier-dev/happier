@@ -164,6 +164,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                     testID="settings.plugins.detail.readOnlySnapshot"
                     reason={state.readOnlySnapshotNotice.reason}
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
+                    targetSelection={state.administrationTargetSelection}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
@@ -381,6 +382,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     testID="settings.plugins.detail.readOnlySnapshot"
                     reason={state.readOnlySnapshotNotice.reason}
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
+                    targetSelection={state.administrationTargetSelection}
                     onRetry={state.refreshPluginTruth}
                 />}
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />

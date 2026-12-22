@@ -263,6 +263,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.listing.readOnlySnapshot"
                     reason={notice.reason}
+                    targetSelection={state.administrationTargetSelection}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}

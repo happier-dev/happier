@@ -1,6 +1,9 @@
 import * as React from 'react';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
 import { t } from '@/text';
 
 import type { PluginReadOnlySnapshotReason } from './model/pluginMarketplaceModel';
@@ -36,11 +39,17 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
     reason: PluginReadOnlySnapshotReason;
     /** What choosing a machine gets on this page ("manage this plugin on it"); the plugin list's sentence otherwise. */
     noTargetDescription?: string;
+    /** The page's Machine chooser: with none in its Home there is nothing to choose, so the notice leads to adding one. */
+    targetSelection?: Parameters<typeof readMachineAdministrationTargetNeed>[0];
     onRetry?: () => void;
 }>) {
     // Retained content is already visible. Routine refresh is not a warning or a second
     // whole-surface loading state; failed reads below retain their recovery action.
     if (props.reason === 'refreshing') return null;
+    if (props.reason === 'noTarget' && props.targetSelection
+        && readMachineAdministrationTargetNeed(props.targetSelection).kind === 'noMachine') {
+        return <PluginNoMachineNotice testID={props.testID} />;
+    }
     // Only failed reads from a reachable machine can be retried here.
     const onRetry = props.reason === 'projectionUnavailable' || props.reason === 'installationUnavailable' ? props.onRetry : undefined;
     return (
@@ -54,3 +63,18 @@ export const PluginReadOnlySnapshotNotice = React.memo(function PluginReadOnlySn
         />
     );
 });
+
+/** No Machine to choose yet: the chooser above is empty, so the notice names the need and opens Add a machine. */
+function PluginNoMachineNotice(props: Readonly<{ testID: string }>) {
+    const addMachine = useAddMachineAction(useRouter());
+    return (
+        <AttentionBanner
+            testID={props.testID}
+            tone="warning"
+            title={t('widgetGlances.needsMachineTitle')}
+            description={t('settingsPlugins.targetSelection.noMachine')}
+            accessibilityLiveRegion="polite"
+            action={addMachine}
+        />
+    );
+}
