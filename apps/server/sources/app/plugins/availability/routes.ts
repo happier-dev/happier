@@ -25,6 +25,7 @@ import {
 
 import {
     PluginAvailabilityOperationError,
+    claimBatchTurns,
     createPluginAvailabilityOperations,
     type PluginAvailabilityOperations,
 } from "./operations";
@@ -256,10 +257,12 @@ export function registerPluginAvailabilityRoutes(
                     }
                     throw new PluginAvailabilityOperationError('plugin_availability_invalid_request');
                 }
-                const publisher = await verifyPluginInstallationPublisherHeader({
+                const verifyPublisher = () => verifyPluginInstallationPublisherHeader({
                     accountId, request: { method: request.method, headers: request.headers, body: decoded.body }, path,
                     cooperativeBodyBinding: 'decoded-collection-claims',
                 });
+                const publisher = await (path === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1
+                    ? claimBatchTurns.inLock(verifyPublisher) : verifyPublisher());
                 return await claim({
                     accountId, input: decoded.body, ...(publisher ? { publisher } : {}),
                     decodedJson: true,

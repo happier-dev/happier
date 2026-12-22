@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema, PluginAccountCollectionContributionV1Schema, PluginManifestV2Schema, normalizePluginAccountCollectionContractsV1 } from "@happier-dev/protocol";
 import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/plugins/availability/actions";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp as withAuthenticatedAppHarness } from "@/app/api/testkit/sqliteFastify";
 import type { Fastify } from "@/app/api/types";
 import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
@@ -296,6 +297,52 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
             });
         } finally {
             db.$transaction = transaction;
+            release.resolve();
+            await holder.catch(() => undefined);
+            await observer.$disconnect();
+        }
+    });
+
+    it("prepares starting daemons' batches in turns without waiting for a busy Account's publication", async () => {
+        const daemons = await Promise.all(Array.from({ length: 4 }, () => fixture(false)));
+        const busy = daemons[0]!;
+        const release = Promise.withResolvers<void>();
+        const locked = Promise.withResolvers<void>();
+        const observer = await createDbMaintenanceClient("postgres");
+        const holder = observer.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Account" WHERE id = ${busy.account.id} FOR NO KEY UPDATE`;
+            locked.resolve();
+            await release.promise;
+        });
+        void holder.catch(locked.reject);
+        const turns: string[] = [];
+        const stop = observePrismaRequests(db, { before(request) {
+            if (request.model !== "PluginCollectionContract" || request.action !== "findMany" || request.transactionId) return;
+            const text = JSON.stringify(request.args);
+            const daemon = daemons.find(({ manifest }) => text.includes(manifest.id));
+            if (daemon && turns.at(-1) !== daemon.account.id) turns.push(daemon.account.id);
+        } });
+        try {
+            await locked.promise;
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const batches = daemons.map(({ manifest, headers }) => app.inject({
+                    method: "POST", url: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, headers,
+                    payload: { claims: Array.from({ length: 4 }, (_, index) => {
+                        const id = `${manifest.id}-${index}`;
+                        pluginIds.push(id);
+                        return { manifest: { ...manifest, id } };
+                    }) },
+                }).then(response => response));
+                // The busy Account is still locked: the other daemons finish without it.
+                for (const response of await Promise.all(batches.slice(1))) expect(response.statusCode, response.body).toBe(200);
+                expect([...turns].sort()).toEqual(daemons.map(({ account }) => account.id).sort());
+                release.resolve();
+                await holder;
+                const last = await batches[0]!;
+                expect(last.json()).toEqual({ results: Array.from({ length: 4 }, (_, index) => ({ pluginId: `${busy.manifest.id}-${index}` })) });
+            });
+        } finally {
+            stop();
             release.resolve();
             await holder.catch(() => undefined);
             await observer.$disconnect();

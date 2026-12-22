@@ -60,6 +60,7 @@ import { readCollectionSharingAudienceInTx, readCollectionSharingAudiencesInTx }
 import { readStagedCollectionPreparationPluginIdsTx, retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { requireManagedControllerInTx } from "@/app/machines/managed/managedRows";
+import { AsyncLock } from "@/utils/runtime/lock";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
@@ -310,6 +311,22 @@ type StoredIntentRow = Readonly<{
 
 const AVAILABILITY_CHANGE_ACTION = "availability" as const;
 const CLAIM_BATCH_TRANSACTION_CLASS = "plugin-availability.collection-writers-claim-batch";
+
+/**
+ * A starting daemon claims megabytes of declarations. Handling them shares the
+ * Server's one event loop with everyone's requests, so batches take turns: many
+ * starting daemons cost other writers as much as one. A turn is awaited without
+ * a connection and ends when its Account is busy, so it never holds up another.
+ */
+export const claimBatchTurns = new AsyncLock();
+
+async function takeClaimBatchTurn(): Promise<() => void> {
+    const started = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
+    void claimBatchTurns.inLock(() => { started.resolve(); return ended.promise; });
+    await started.promise;
+    return ended.resolve;
+}
 
 function availabilityChangeHint(pluginId: string) {
     return {
@@ -2280,7 +2297,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
     }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1> {
         const digests = new Map<PluginAvailabilityCollectionWritersClaimActionInputV1, PluginUiArtifactDigestV1>();
         const readClaimManifestDigest = params.publisher?.readClaimManifestDigest;
-        const batch = await parsePluginAvailabilityCollectionWritersClaimBatchV1(params.input, yieldToEventLoop,
+        const batch = await claimBatchTurns.inLock(() => parsePluginAvailabilityCollectionWritersClaimBatchV1(params.input, yieldToEventLoop,
             params.decodedJson ? {
                 decodedJson: true,
                 ...(readClaimManifestDigest ? {
@@ -2289,7 +2306,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         if (digest) digests.set(claim, digest);
                     },
                 } : {}),
-            } : undefined);
+            } : undefined));
         if (!batch) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
         const complete = (results: ClaimBatchResult[]): PluginAvailabilityCollectionWritersClaimBatchOutputV1 => {
             if (results.length === batch.claims.length) return { results };
@@ -2304,11 +2321,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             // Complete identity preparation before SQLite takes the writer. Retry
             // and mixed-result recovery share these exact admitted inputs.
             const claims: AdmittedCollectionWriterClaim[] = [];
-            for (const { input } of batch.claims) {
-                if (!input) continue;
-                await yieldToEventLoop();
-                claims.push(admitCollectionWriterClaim(input, digests.get(input)));
-            }
+            await claimBatchTurns.inLock(async () => {
+                for (const { input } of batch.claims) {
+                    if (!input) continue;
+                    await yieldToEventLoop();
+                    claims.push(admitCollectionWriterClaim(input, digests.get(input)));
+                }
+            });
             const provider = getDbProviderFromEnv(process.env, "postgres");
             const sqlite = provider === "sqlite";
             const postgresPublicationBatch = provider === "postgres" && claims.every(({ input }) => !input.prepare);
@@ -2462,9 +2481,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             prepared = true;
         };
         const complete = () => claims.map(({ pluginId }) => settled.get(pluginId)!);
-        await prepareClaims();
-        if (changed.size === 0) return complete();
-        await inTx(async tx => {
+        let endTurn: (() => void) | undefined;
+        const publish = () => inTx(async tx => {
             const pluginIds = [...changed.keys()].map(claim => claim.pluginId);
             const admitted = new Map<string, bigint>();
             for (const values of portableQueryChunks({ values: pluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
@@ -2489,17 +2507,31 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             isolationLevel: "ReadCommitted", transactionClass: CLAIM_BATCH_TRANSACTION_CLASS,
             prepare: async () => {
                 onFailure(undefined);
+                endTurn ??= await takeClaimBatchTurn();
                 if (!prepared) await prepareClaims();
                 return async tx => {
-                    await acquireAccountChangePublicationLocksInTx(tx, [...changed.values()].flatMap(({ audience }) => audience), {
-                        includeSingleAccount: true, intent: "serializing", replayWhenBusy: true,
-                    });
+                    try {
+                        await acquireAccountChangePublicationLocksInTx(tx, [...changed.values()].flatMap(({ audience }) => audience), {
+                            includeSingleAccount: true, intent: "serializing", replayWhenBusy: true,
+                        });
+                    } catch (error) {
+                        endTurn?.();
+                        endTurn = undefined;
+                        throw error;
+                    }
                     // A later replay means a prepared fact changed under this lock; waiting for the lock does not.
                     prepared = false;
                 };
             },
         });
-        return complete();
+        endTurn = await takeClaimBatchTurn();
+        try {
+            await prepareClaims();
+            if (changed.size > 0) await publish();
+            return complete();
+        } finally {
+            endTurn?.();
+        }
     }
 
     /** The CAS that lets a claim be prepared before its Account lock; a loser replays through inTx. */
