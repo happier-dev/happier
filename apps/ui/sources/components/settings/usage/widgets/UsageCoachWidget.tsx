@@ -358,11 +358,14 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     : null;
   const coachState = readUsageCoachState(props.slice);
   const reading = coachState === 'reading';
+  // Every sentence in the card takes the row's own subtitle size, as the digest beside them does.
+  const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
+  const prose = { fontSize, lineHeight };
   const failed = coachState === 'failed';
   // When a read's coverage names no count, the period's own Sessions read is the same fact the Overview shows.
   // Preferences are rare: a quiet disclosure after the findings, never a bar above them (lab d2coach).
   const configuration = <UsagePlanDisclosure title={t('usage.board.coach.configure')} testID={`${props.testID}.configure`}>
-    <Text style={styles.quiet}>{t('usage.board.coach.checksDescription')}</Text>
+    <Text style={[styles.quiet, prose]}>{t('usage.board.coach.checksDescription')}</Text>
     <UsageCoachSettingsGroup serverId={props.serverId} testID={`${props.testID}.preferences`} />
   </UsagePlanDisclosure>;
   const nowMs = Date.now();
@@ -478,7 +481,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           </React.Fragment>) : shown.map(row)}
           {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
         </View> : null}
-        {glance && visible.length > shown.length ? <Text style={styles.quiet}>
+        {glance && visible.length > shown.length ? <Text style={[styles.quiet, prose]}>
           {t('usage.board.coach.moreFindings', { count: visible.length - shown.length })}</Text> : null}
         {!glance && suppressed.length ? <UsagePlanDisclosure testID={`${props.testID}.hidden`}
           title={t('usage.board.coach.hiddenFindings', { count: suppressed.length })}>
@@ -488,7 +491,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
               <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
               <View style={styles.hiddenText}>
                 <Text style={styles.checkName} numberOfLines={2}>{coachFindingTitle(finding)}</Text>
-                <Text style={styles.quiet}>{snoozedUntilMs !== null
+                <Text style={[styles.quiet, prose]}>{snoozedUntilMs !== null
                   ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(snoozedUntilMs) })
                   : t('usage.board.coach.hiddenDismissed')}</Text>
                 {snapshot.error?.evidenceKey === finding.evidenceKey ? <CoachNotice kind="error"
@@ -508,6 +511,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           <UsageCoachChecks
             insufficient={insufficient}
             clear={clear}
+            reading={reading}
             facts={[
               ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${formatWithCachedNumberFormatter(sessionsChecked, getPreferredLanguage())}${period ? ` · ${period}` : ''}`] : []),
               ...(!reading && insufficient.length ? [`${t('usage.board.coach.summaryNeedEvidence')} ${insufficient.length}`] : []),
@@ -945,6 +949,8 @@ function UsageCoachChecks(
     clear: readonly UsageCoachConceptEvaluation[];
     /** Sessions read and checks waiting for evidence: the method behind the list, one line at its head. */
     facts?: string;
+    /** Those facts are still being read: their line keeps its room, so the list below never moves when they land. */
+    reading: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -956,7 +962,8 @@ function UsageCoachChecks(
   return (
     <UsagePlanDisclosure title={t('usage.board.coach.showChecks')} testID={props.testID}>
         <View style={styles.checksList} testID={`${props.testID}.list`}>
-          {props.facts ? <Text style={[styles.quiet, size]} testID={`${props.testID}.facts`}>{props.facts}</Text> : null}
+          {props.facts || props.reading
+            ? <Text style={[styles.quiet, size]} testID={`${props.testID}.facts`}>{props.facts || '\u00A0'}</Text> : null}
           {props.insufficient.map((row) => (
             <View key={row.detectorId} style={styles.checkRow}>
               <Icon

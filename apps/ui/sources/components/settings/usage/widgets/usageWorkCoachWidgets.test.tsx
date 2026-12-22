@@ -1299,6 +1299,10 @@ describe('Work and Coach widget bodies', () => {
     const band = screen.findAllByType(HappierDataMetric).filter(node => String(node.props.testID).startsWith('reading-coach.summary.'));
     expect(band.find(node => node.props.testID === 'reading-coach.summary.findings')).toBeUndefined();
     expect(band.map(node => node.props.value)).not.toContain('—');
+    // The checks' method line keeps its room while its reads are out, so the list under it never moves when they land.
+    await screen.pressByTestIdAsync('reading-coach.checks-header');
+    expect(screen.findByTestId('reading-coach.checks.list')).toBeTruthy();
+    expect(screen.findByTestId('reading-coach.checks.facts')).toBeTruthy();
   });
   it('never reassures a first-use Coach whose every check still needs evidence, and leads to a session (C3)', async () => {
     const settled = resolveUsagePageAggregation({ queries: [query],
