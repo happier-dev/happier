@@ -21,7 +21,7 @@ import { filterCommittedMigrations } from './committed_migrations.mjs';
 import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive, observePidLiveness } from '../utils/proc/pids.mjs';
 import { getStackRuntimeProcessEntries, hasTrustedStackRuntimeLifecycle, isStackRuntimeProcessTrusted } from '../utils/stack/runtime_state.mjs';
-import { readWorkspaceBuildInputs, readSourceComponentBuildInputs, isSourceServerGeneratedInput } from '../utils/fs/workspaceBuildInputs.mjs';
+import { EMBEDDED_FEATURE_POLICIES_OUTPUT, readWorkspaceBuildInputs, readSourceComponentBuildInputs, isSourceServerGeneratedInput } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCachedFileDigestSync } from '../utils/fs/cached_file_digest.mjs';
 import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
@@ -148,11 +148,12 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
         files: [...new Set([...capture.files, ...selectedFiles])],
         ownerDirs: [...new Set(Object.values(ownerDirsByComponent).flat())],
         restoreOwnerDirs: [...new Set(Object.values(restoredOwners).flat())], descriptor, env, signal });
-      // Include clients generated in the capture even when the checkout had no copy.
+      // Include inputs generated in the capture even when the checkout had no copy.
       const serverClientRoots = readRevisionServerClientRoots(outputDir);
       filesByComponent = Object.fromEntries(Object.entries(filesByComponent).map(([component, componentFiles]) => {
         const members = new Set(componentFiles);
         return [component, files.filter(path => members.has(path)
+          || (path === EMBEDDED_FEATURE_POLICIES_OUTPUT && members.has('packages/protocol/package.json'))
           || (component === 'server' && (isSourceServerGeneratedInput(path)
             || serverClientRoots.some(dir => path.startsWith(`${dir}/`))))
           || (!captured.has(path) && restoredOwners[component].some(dir => path.startsWith(`${dir}/`))))];

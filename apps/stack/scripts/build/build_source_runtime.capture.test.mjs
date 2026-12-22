@@ -446,6 +446,7 @@ test('revision capture derives the embedded feature-policy module from the revis
   await writeFile(join(repoDir, '.gitignore'), `node_modules/\n${generated}\n`);
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*', 'packages/*'] }));
   for (const [directory, name, dependencies] of [['apps/server', '@happier-dev/server', { '@happier-dev/protocol': 'workspace:*' }],
+    ['apps/cli', '@happier-dev/cli', { '@happier-dev/protocol': 'workspace:*' }],
     ['packages/protocol', '@happier-dev/protocol', {}]]) {
     await mkdir(join(repoDir, directory), { recursive: true });
     await writeFile(join(repoDir, directory, 'package.json'), JSON.stringify({ name, type: 'module', dependencies }));
@@ -467,12 +468,27 @@ test('revision capture derives the embedded feature-policy module from the revis
   await promisify(execFile)(process.execPath, [join(repoDir, generator)], { env: { ...process.env, HAPPIER_EMBEDDED_POLICY_ENV: '' } });
   assert.match(await readFile(join(repoDir, generated), 'utf8'), /other-lane\.feature/);
   const revision = await resolveSourceRevision({ repoDir, outputDir: fixture.path('revisions') });
-  const shared = await captureSourceRuntimeSharedInputs({ repoDir, outputDir: fixture.path('shared'), revision });
+  // The fixture packages have no external dependencies. Exercise capture with
+  // its selected dependency root, without a nested install admission.
+  const exact = { repoDir, revision, dependencyRootDir: repoDir };
+  const shared = await captureSourceRuntimeSharedInputs({ ...exact, outputDir: fixture.path('shared') });
   const captured = await captureSourceWebBuildInputs({ repoDir, component: 'server', outputDir: fixture.path('server'), sharedSourceInputs: shared });
   const text = await readFile(join(captured.repoDir, generated), 'utf8');
   assert.match(text, /committed\.feature/);
   assert.doesNotMatch(text, /other-lane/);
   assert.match(await readFile(join(repoDir, generated), 'utf8'), /other-lane\.feature/, 'the checkout keeps its own module');
+
+  await rm(join(repoDir, generated));
+  const coldShared = await captureSourceRuntimeSharedInputs({ ...exact, outputDir: fixture.path('cold-shared') });
+  for (const component of ['server', 'daemon']) {
+    const cold = await captureSourceWebBuildInputs({ repoDir, component, outputDir: fixture.path(`cold-${component}`), sharedSourceInputs: coldShared });
+    assert.ok(cold.files.includes(generated), `${component} capture includes the generated policy`);
+    assert.match(await readFile(join(cold.repoDir, generated), 'utf8'), /committed\.feature/);
+  }
+  const direct = await captureSourceWebBuildInputs({ ...exact, component: 'server', outputDir: fixture.path('cold-direct') });
+  assert.ok(direct.files.includes(generated));
+  assert.match(await readFile(join(direct.repoDir, generated), 'utf8'), /committed\.feature/);
+  await assert.rejects(access(join(repoDir, generated)), { code: 'ENOENT' });
 });
 
 // Stray ignored files (AppleDouble resource forks, temporary configs) are not

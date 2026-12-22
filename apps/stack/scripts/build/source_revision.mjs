@@ -451,9 +451,9 @@ export async function applySourceRevision({ captureDir, sourceDir, files, ownerD
     throw new BuildInputDriftError(`[source-revision] capture differs from ${descriptor.key} at ${drift.length} path(s) (first: ${drift[0]}); the checkout or its mirror moved after the revision was described`);
   }
   await deriveRevisionGeneratedInputs({ captureDir, sourceDir, env, signal });
-  // Generation can create a run-local default client absent from the checkout's
-  // file list. Inventory the outputs after generation, including the private
-  // wrapper and its clients for revisions with the legacy Prisma layout.
+  // Cold captures can generate files absent from the checkout's inventory.
+  if (existsSync(join(captureDir, EMBEDDED_FEATURE_POLICIES_OUTPUT))) result.add(EMBEDDED_FEATURE_POLICIES_OUTPUT);
+  // Include the private wrapper and clients for older Prisma layouts.
   const generatedRoots = [...new Set([...SERVER_GENERATED_INPUT_ROOTS, ...readRevisionServerClientRoots(captureDir)])];
   const generatedLists = await Promise.all(generatedRoots.map(root => listCapturedFiles(captureDir, root)));
   for (const list of generatedLists) for (const path of list) result.add(path);
