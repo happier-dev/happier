@@ -1,15 +1,214 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { JsonValue, PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  ConversationProviderConnectionReadInputV1Schema,
+  ConversationProviderObservationIngestInputV1Schema,
   conversationConnectionWebhookSourceInstanceIdV1,
 } from '@happier-dev/channels-protocol/v1';
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { describe, expect, it, vi } from 'vitest';
-
+import { CHANNEL_STATE_COLLECTION } from '../../channels/src/collections.js';
+import { ingestConversationProviderObservationForInvocation } from '../../channels/src/ingress.js';
+import { readConversationProviderConnectionForInvocation } from '../../channels/src/reconciliation.js';
+import { createCurrentConversationConnectionFixture } from '../../channels/src/testkit/currentConnectionFixture.js';
+import { MemoryCollection } from '../../channels/src/testkit/memoryCollection.js';
+import { channelsProviderDescriptorFixture } from '../../channels/src/testkit/operationOnlyTargetedContributionsFixture.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
-import { EMAIL_TRANSPORT_POINT_REF } from './plugin.js';
+import { EMAIL_TRANSPORT_POINT_REF, emailPlugin } from './plugin.js';
 import { receiveResendEmail } from './resendWebhook.js';
 import { IMAP_SMTP_CONNECTED_ACCOUNT_ID } from './transports/imapSmtp/connectedAccount.js';
+import { connection, config, createEmailTransportFixture, incoming, mailbox, thread } from '../testkit/emailTransportFixture.js';
+
+const contributionId = 'resend-inbound';
+const actionId = 'channel/receive-resend-v1';
+const readActionId = 'channel/read-resend-receipt-v1';
+const emailId = '56761188-7520-42d8-8898-ff6fc54ce618';
+const messageId = '<incoming@example.com>';
+const credentialRef = { service: { pluginId: emailPlugin.manifest.id, localId: 'email-imap-smtp' }, accountId: mailbox };
+const resendAddress = 'always-on@account.resend.app';
+const otherAddress = 'another@example.com';
+
+function payload() {
+  const body = new TextEncoder().encode(JSON.stringify({
+    type: 'email.received', data: { email_id: emailId, message_id: messageId },
+  }));
+  return {
+    v: 1,
+    endpoint: {
+      webhookContribution: { pluginId: emailPlugin.manifest.id, localId: contributionId },
+      sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connection.connectionId),
+      webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+    },
+    delivery: { deliveryId: 'delivery-1', attempt: 1, replay: 0, receivedAtMs: 1_798_000_000_000, providerDeliveryId: 'signed-message-id-digest' },
+    request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
+    verified: { verifier: 'inbound_email_webhook_v1' },
+  };
+}
+
+describe('Resend inbound webhook', () => {
+  it('offers the registered durable webhook when Resend is selected and keeps IMAP as the default', async () => {
+    const fixture = await createEmailTransportFixture();
+    try {
+      await expect(fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, {
+        ...config, credentialRef, resendInbound: true, resendReceivingAddress: resendAddress,
+      })).resolves.toMatchObject({
+        supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
+        webhookContributionRef: { pluginId: emailPlugin.manifest.id, localId: contributionId },
+        providerConfig: { resendInbound: true, resendReceivingAddress: resendAddress },
+      });
+      await expect(fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, { ...config, credentialRef })).resolves.toMatchObject({
+        supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull',
+      });
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
+    { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true, birthMessage: true },
+    { to: resendAddress, receivedFor: otherAddress, recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
+    { to: mailbox, receivedFor: resendAddress.toUpperCase(), recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
+    { to: mailbox, receivedFor: resendAddress, recipient: resendAddress, dmarc: 'fail', currentEndpoint: true, acknowledged: false, admitted: false },
+    { to: mailbox, receivedFor: resendAddress, recipient: resendAddress, dmarc: 'pass', trustedMailbox: false, currentEndpoint: true, acknowledged: true, admitted: false },
+    { to: mailbox, receivedFor: otherAddress, recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: false, admitted: false },
+    { to: mailbox, dmarc: 'pass', currentEndpoint: false, acknowledged: false, admitted: false },
+  ])('settles transport and Channels admission separately ($to, $receivedFor, $dmarc, $currentEndpoint, birth=$birthMessage)', async ({ to, receivedFor, recipient, dmarc, trustedMailbox = true, currentEndpoint, acknowledged, admitted, birthMessage = false }) => {
+    const kit = await createPluginTestkit({ manifest: emailPlugin.manifest, module: emailPlugin });
+    try {
+      const requestPayload = payload();
+      const state = new MemoryCollection<Record<string, JsonValue>>();
+      const providerConfig = { ...config, resendInbound: true, ...(recipient === undefined ? {} : { resendReceivingAddress: recipient }) };
+      const materializationRef = { pluginId: emailPlugin.manifest.id, machineId: 'fixture-machine', materializationId: 'fixture-email' };
+      const transportOrigin = { serverIdentityId: 'srv_plugin_testkit', materializationRef };
+      await state.put(createCurrentConversationConnectionFixture({ connectionId: connection.connectionId, authority: {
+        providerPluginId: emailPlugin.manifest.id, providerContributionSelection: { contributionId: 'email-provider' },
+        providerSetupInput: { ...providerConfig, credentialRef }, credentialRef, providerConfig,
+        providerConnectionKey: connection.providerConnectionKey, routingIdentityKey: 'e'.repeat(43),
+        transportOrigin, integrationPrincipal: { id: mailbox }, authorityEpoch: 1,
+      }, transport: {
+        kind: 'durablePush', webhookContributionRef: requestPayload.endpoint.webhookContribution,
+        webhookSourceInstanceId: requestPayload.endpoint.sourceInstanceId,
+        webhookEndpointId: currentEndpoint ? requestPayload.endpoint.webhookEndpointId : 'wh_ep_EAECAwQFBgcICQoLDA0ODw',
+      } }), { expectedRevision: 'absent' });
+      await state.put({ id: 'fixture-binding', 'record-kind': 'binding', 'binding-id': 'fixture-binding', 'connection-id': connection.connectionId,
+        v: 1, 'created-at': 1, 'updated-at': 1, payload: { endpoint: thread,
+          target: { kind: 'session', sessionId: 'fixture-session', policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only',
+            approvals: { kind: 'off' }, newSession: { kind: 'off' } },
+          }, allowedPrincipalIds: ['alice@example.com'], allowBotSenders: false, inputMode: 'allAllowedMessages',
+          inboundDebounceMs: trustedMailbox ? 750 : 0,
+          linkPreviewPolicy: 'suppress', senderFeedback: 'off', authorityEpoch: 1, enabled: true, deletionState: 'none',
+          ...(birthMessage ? { inboundBirthMessageId: messageId } : {}),
+        } }, { expectedRevision: 'absent' });
+      const channelsContext = {
+        signal: new AbortController().signal, surface: 'plugin',
+        caller: { kind: 'plugin', pluginId: emailPlugin.manifest.id,
+          contribution: { id: actionId, qualifiedId: `${emailPlugin.manifest.id}/${actionId}` },
+          occurrenceId: 'fixture-email-occurrence', sourceCustody: { kind: 'development', registeredRootId: 'fixture-email-root' },
+          executionOrigin: transportOrigin, materialization: materializationRef,
+        }, services: {
+          storage: { account: { collection(definition: { id: string }) {
+            expect(definition.id).toBe(CHANNEL_STATE_COLLECTION.id);
+            return state;
+          } } },
+          targetedContributions: channelsProviderDescriptorFixture(emailPlugin.manifest),
+          notifications: { send: async () => ({ status: 'sent' }) },
+        },
+      } as unknown as PluginInvocationContext;
+      const receive = kit.registration('actions', actionId);
+      expect(receive).toBeTypeOf('function');
+      if (!receive) throw new Error('Missing registered email ingress.');
+      const captured: unknown[] = [];
+      const readReceipt = kit.registration('actions', readActionId);
+      expect(emailPlugin.manifest.contributes.actions).toContainEqual(expect.objectContaining({ id: readActionId,
+        connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'email-mailbox' }],
+      }));
+      const execute = vi.fn(async (ref: { localId: string }, input: JsonValue) => {
+        switch (ref.localId) {
+          case CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead:
+            return await readConversationProviderConnectionForInvocation(ConversationProviderConnectionReadInputV1Schema.parse(input), channelsContext);
+          case CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest:
+            captured.push(input);
+            await ingestConversationProviderObservationForInvocation(ConversationProviderObservationIngestInputV1Schema.parse(input), channelsContext);
+            return null;
+          case readActionId:
+            expect(input).toMatchObject({ credentialRef });
+            if (!readReceipt) throw new Error('Missing declared Resend credential operation.');
+            return await readReceipt(input, { ...context, caller: { kind: 'plugin', pluginId: emailPlugin.manifest.id } } as unknown as PluginInvocationContext);
+          default: throw new Error(`Unexpected host Action: ${ref.localId}`);
+        }
+      });
+      const request = vi.fn(async () => ({
+        status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          object: 'email', id: emailId, from: 'alice@example.com', to: [to], message_id: messageId,
+          ...(receivedFor === undefined ? {} : { received_for: [receivedFor] }),
+          authentication: { dmarc }, headers: { 'authentication-results': 'forged; dmarc=pass' },
+        })),
+      }));
+      const materialize = vi.fn(async (..._args: unknown[]) => ({ kind: 'environment', env: { HAPPIER_EMAIL_RESEND_API_KEY: 're_test' } }));
+      const raw = trustedMailbox ? incoming : Buffer.from(incoming.toString('utf8').replace('dmarc=pass', 'dmarc=fail'));
+      const fetchRaw = vi.fn(async () => ({
+        result: { kind: 'raw', mimeBase64: raw.toString('base64'), receivedAtMs: 1_797_000_000_000 },
+      }));
+      const catalog = {
+        contributor: config.transport, protocol: emailPlugin.contributionPoints.transports.protocol,
+        operations: { fetchRaw: {} },
+      };
+      const context = {
+        signal: new AbortController().signal, surface: 'plugin',
+        caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
+          contribution: { id: contributionId, qualifiedId: `${emailPlugin.manifest.id}/${contributionId}` } },
+        // Host Actions, credential custody, and the provider HTTP request are service boundaries.
+        services: {
+          actions: { execute, executeAdmittedTargetedOperationWithExecutionOrigin: fetchRaw },
+          connectedAccounts: { materialize }, http: { request },
+          targetedContributions: {
+            observeForSelf() { return { readCurrent: async () => ({ contributions: [catalog] }), dispose() {} }; },
+          },
+        } as unknown as PluginServices,
+      } as PluginInvocationContext;
+      await expect(receive(requestPayload, context)).resolves.toEqual({ kind: 'settled', disposition: acknowledged ? 'accepted' : 'ignored' });
+      expect(request).toHaveBeenCalledTimes(currentEndpoint ? 1 : 0);
+      const obligations = [...state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
+      if (currentEndpoint) expect(request).toHaveBeenCalledWith(expect.objectContaining({
+        url: `https://api.resend.com/emails/receiving/${emailId}?html_format=cid`,
+        headers: { Authorization: 'Bearer re_test' },
+      }), expect.anything());
+      if (currentEndpoint) expect(materialize).toHaveBeenCalledWith('email-mailbox', expect.anything(),
+        expect.objectContaining({ expectedAccount: credentialRef }));
+      expect(fetchRaw).toHaveBeenCalledTimes(acknowledged ? 1 : 0);
+      if (acknowledged) {
+        expect(captured).toEqual([expect.objectContaining({ connectionId: connection.connectionId, authorityEpoch: 1,
+          entry: { eventCandidate: null, observation: { kind: 'fullText', observation: expect.objectContaining({
+            occurredAt: requestPayload.delivery.receivedAtMs, transport: { kind: 'webhook', providerDeliveryId: 'signed-message-id-digest' },
+            actor: admitted
+              ? { kind: 'human', principalId: 'alice@example.com', isIntegrationSelf: false }
+              : { kind: 'unknown', principalId: null, isIntegrationSelf: false },
+            message: expect.objectContaining({
+              id: messageId,
+              text: birthMessage ? expect.stringContaining('HISTORY') : 'ANSWER',
+            }),
+          }) } },
+        })]);
+      } else {
+        expect(captured).toEqual([]);
+      }
+      if (admitted) {
+        expect(obligations).toHaveLength(1);
+        expect(obligations[0]?.value).toMatchObject({ 'binding-id': 'fixture-binding', payload: { lifecycle: { phase: 'debounceDue' } } });
+      } else if (acknowledged) {
+        expect(obligations).toHaveLength(1);
+        expect(obligations[0]?.value).toMatchObject({
+          'binding-id': 'fixture-binding', terminal: true,
+          payload: { lifecycle: { phase: 'terminal' }, nonAdmission: { reason: 'actorUnattributable' } },
+        });
+      } else {
+        expect(obligations).toEqual([]);
+      }
+    } finally { await kit.dispose(); }
+  });
+});
 
 const CONNECTION_ID = 'conn-email-1';
 const WEBHOOK_ENDPOINT_ID = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
@@ -149,7 +348,7 @@ function makeContext(options: Readonly<{
   return { context, execute, observedIngests, reportedFacts };
 }
 
-describe('receiveResendEmail', () => {
+describe('Resend ingress diagnostics and retry', () => {
   it('maps PluginError from observationIngest to retry/deadLetter instead of throwing', async () => {
     const stale = makeContext({
       authenticated: true,

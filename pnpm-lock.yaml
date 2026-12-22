@@ -2521,6 +2521,9 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: '>=0.0.0 <1.0.0'
         version: link:../plugin-sdk
+      '@types/node':
+        specifier: 25.0.10
+        version: 25.0.10
       typescript:
         specifier: ^5.9.2
         version: 5.9.3
