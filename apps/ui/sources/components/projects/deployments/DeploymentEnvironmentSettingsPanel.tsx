@@ -697,7 +697,10 @@ type SectionProps = Readonly<{
 
 /** The person's saved checks, then what colleagues set up here (D42), then what Health says. */
 function EnvironmentCheckRows(props: SectionProps) {
-  const shared = useSharedServiceChecks(props.lifetime ?? null, props.detail.environment.id, props.demand.mounted && props.demand.visible && props.demand.focused);
+  const environmentId = props.detail.environment.id;
+  const shared = useSharedServiceChecks(props.lifetime ?? null, environmentId,
+    props.demand.mounted && props.demand.visible && props.demand.focused,
+    props.environmentTitle(environmentId) ?? props.detail.content.name);
   return (
     <>
       <SavedCheckRows {...props} />

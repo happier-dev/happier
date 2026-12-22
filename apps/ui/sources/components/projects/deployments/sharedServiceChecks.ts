@@ -170,7 +170,7 @@ function useAuthorNames(lifetime: ServerAccountScopeLifetime | null, value: Shar
  * its typed cause.
  */
 export function useSharedServiceChecks(lifetime: ServerAccountScopeLifetime | null, environmentId: string | null,
-  demanded: boolean): SharedServiceChecks {
+  demanded: boolean, environmentTitle?: string | null): SharedServiceChecks {
   const active = demanded && lifetime !== null;
   const [observed, setObserved] = React.useState<Readonly<{
     lifetime: ServerAccountScopeLifetime; environmentId: string | null; read: SharedRead; reading: boolean;
@@ -196,10 +196,17 @@ export function useSharedServiceChecks(lifetime: ServerAccountScopeLifetime | nu
   const value = read?.kind === 'ready' ? read.value : null;
 
   const authors = useAuthorNames(lifetime, value);
-  const environmentIds = React.useMemo(() => idsOf(value, (entry) => entry.environmentId), [value]);
+  const knownEnvironmentId = environmentTitle ? environmentId : null;
+  const environmentIds = React.useMemo(() => {
+    const ids = idsOf(value, (entry) => entry.environmentId);
+    return knownEnvironmentId === null ? ids : ids.filter((id) => id !== knownEnvironmentId);
+  }, [knownEnvironmentId, value]);
   const named = active && environmentIds.length > 0;
   const demand = React.useMemo(() => ({ mounted: named, visible: named, focused: named }), [named]);
-  const titles = useDeploymentEnvironmentTitles(useDeploymentAccountController(lifetime, named, demand), environmentIds, demand);
+  const loadedTitles = useDeploymentEnvironmentTitles(useDeploymentAccountController(lifetime, named, demand), environmentIds, demand);
+  const titles = React.useMemo(() => knownEnvironmentId !== null && environmentTitle
+    ? new Map(loadedTitles).set(knownEnvironmentId, environmentTitle) : loadedTitles,
+  [environmentTitle, knownEnvironmentId, loadedTitles]);
   const scope = lifetime?.scope;
   const projected = React.useMemo(() => projectSharedServiceChecks(scope ?? NO_SCOPE, read, titles, authors), [authors, read, scope, titles]);
   const retry = React.useCallback(() => observation.current?.retry(), []);

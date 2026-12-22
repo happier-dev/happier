@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSharedHealthItemFixture } from '@/dev/testkit/fixtures/sharedServiceCheckFixtures';
 import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/telemetryCollectorActionBoundary';
@@ -12,6 +13,11 @@ import {
     installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    params: () => route.params,
+}).module);
 
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
@@ -24,21 +30,34 @@ const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArti
 const { MonitoringScreen } = await import('@/components/monitoring/MonitoringScreen');
 const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
-const { SharedServiceCheckPageBody } = await import('./ServiceCheckPage');
-const { projectSharedServiceChecks, serviceCheckRowHref } = await import('./sharedServiceChecks');
+const { ServiceCheckPage } = await import('./ServiceCheckPage');
+const { serviceCheckRowHref } = await import('./sharedServiceChecks');
 
 const NOW = Date.UTC(2026, 11, 14, 10, 0, 0);
 const DOWN = '097cbbfa-5905-4afe-9198-754e9ac338b4';
 const UP = '32772ce9-5e96-48d0-b85c-bc18a19b2640';
 const serverIdentityId = `srv_${'d'.repeat(32)}`;
 const OTHER_MACHINE = 'b0f1b7de-5c86-4c9b-8d6f-1a52c0c5f9d2';
+const ENVIRONMENT_TITLE = 'Cedar Invoicing';
+const ENVIRONMENTS_PATH = '/v1/deployments/environments';
+
+const environmentListReads = () => account.home.requests.filter(({ path }) => path.split('?')[0] === ENVIRONMENTS_PATH);
+
+function titledEnvironment() {
+    const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+        id: 'env-production', serverId: serverIdentityId, owner: { kind: 'account', accountId: 'account-me' },
+    }) });
+    return { ...detail, content: { ...detail.content, name: ENVIRONMENT_TITLE } };
+}
 
 /** A member whose colleague Maya set checks up on a shared Environment: Home and Maya's Machine answer over HTTP. */
 async function openMember(input: Readonly<{
     render?: () => React.ReactElement;
     discovery?: () => { status?: number; body: unknown };
     watcher?: (triggerIds: readonly string[]) => Readonly<{ items: readonly unknown[] }> | Readonly<{ errorCode: string }> | undefined;
+    environment?: ReturnType<typeof titledEnvironment>;
 }> = {}) {
     const watched = (triggerId: string, authorAccountId: string) => ({ environmentId: 'env-production', triggerId, machineId: 'maya-server',
         installationId: 'maya-server-installation', authorAccountId });
@@ -64,7 +83,7 @@ async function openMember(input: Readonly<{
         machineId: 'maya-server', readSavedHealth: ({ triggerIds }) => {
             asked.push(triggerIds);
             return input.watcher?.(triggerIds) ?? { items: [
-                createSharedHealthItemFixture({ id: 'receipt', name: 'Receipt page', triggerId: DOWN, now: NOW, state: 'down' }),
+                createSharedHealthItemFixture({ id: 'receipt', ...(!input.environment && { name: 'Receipt page' }), triggerId: DOWN, now: NOW, state: 'down' }),
                 createSharedHealthItemFixture({ id: 'checkout', name: 'Checkout', kind: 'keyFlow', triggerId: UP, now: NOW, state: 'up' }),
             ] };
         } });
@@ -73,6 +92,15 @@ async function openMember(input: Readonly<{
             const response = watcher.handle({ path, body })!;
             return { status: response.status, body: await response.json() };
         } });
+    }
+    if (input.environment) {
+        const { environment, content } = input.environment;
+        account.home.answer(account.serverId, ENVIRONMENTS_PATH, { body: { ok: true, items: [environment], nextCursor: null } });
+        const fixture = await captureLazyActionAccountContext(account.serverId);
+        try {
+            await fixture.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
+        } finally { fixture.dispose(); }
     }
     storage.setState({ isDataReady: true, automationDefinitionNextCursor: null });
     const screen = await renderScreen(
@@ -161,8 +189,8 @@ describe('An Environment’s Health checks section for a member', () => {
         rpc.reset();
     });
 
-    it('lists a colleague’s checks with their state, time and author, each opening its own page', async () => {
-        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: 'env-production', serverId: serverIdentityId }) });
+    it('uses the admitted Environment title for an unnamed shared check without listing Environments again', async () => {
+        const detail = titledEnvironment();
         const controller = createDeploymentReadControllerV1({
             scope: { serverId: serverIdentityId, accountId: 'account-me', projectSourceId: detail.environment.projectSourceId },
             transport: {
@@ -173,21 +201,27 @@ describe('An Environment’s Health checks section for a member', () => {
             },
         });
         const demand = { mounted: true, visible: true, focused: true };
-        const { screen, discoveries } = await openMember({ render: () => (
+        const { screen, discoveries } = await openMember({ environment: detail, render: () => (
             <ListPresentationProvider value="page">
                 <DeploymentEnvironmentSettingsPanel controller={controller} demand={demand} lifetime={captureActiveServerAccountScopeLifetime()}
                     detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail) ?? null, memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
-                    definitionDocument={{ document: '', change() {} }} machineName={(id) => id} environmentTitle={() => null} />
+                    definitionDocument={{ document: '', change() {} }} machineName={(id) => id}
+                    environmentTitle={(id) => id === detail.environment.id ? detail.content.name : null} />
             </ListPresentationProvider>
         ) });
         const section = 'project-deployments.environment.settings.checks-alerts';
         try {
             await vi.waitFor(() => expect(screen.findByTestId(`${section}.shared.${DOWN}.receipt`), screen.getTextContent()).not.toBeNull(), SETTLES);
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Set up by Maya Chen'), SETTLES);
+            await vi.waitFor(() => {
+                const row = screen.findByTestId(`${section}.shared.${DOWN}.receipt`);
+                expect(row?.findAll((node) => node.children.some((child) => typeof child === 'string'
+                    && child.includes(ENVIRONMENT_TITLE))).length).toBeGreaterThan(0);
+            }, SETTLES);
             const text = screen.getTextContent();
-            expect(text).toContain('Receipt page');
             expect(text).toMatch(/Down · checked /);
             expect(discoveries).toEqual([{ savedHealthWatchers: { serverId: serverIdentityId, environmentId: 'env-production' } }]);
+            expect(environmentListReads()).toHaveLength(0);
         } finally {
             await screen.unmount();
             controller.retire();
@@ -196,20 +230,19 @@ describe('An Environment’s Health checks section for a member', () => {
 });
 
 describe('A colleague’s check page', () => {
-    afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
+    afterEach(async () => { route.params = {}; standardCleanup(); await account.reset(); rpc.reset(); });
 
     it('shows what the check observed and who set it up, and offers nothing that changes it', async () => {
-        const scope = await account.restore({ accountId: 'account-me', serverIdentityId, machines: [] });
-        const { rows: [row] } = projectSharedServiceChecks(scope, { kind: 'ready', value: { unavailable: [], items: [{
-            ...createSharedHealthItemFixture({ id: 'receipt', triggerId: DOWN, now: NOW, state: 'down' }),
-            environmentId: 'env-production', machineId: 'maya-server', authorAccountId: 'account-maya' }] } },
-        new Map([['env-production', 'Cedar Invoicing']]), new Map([['account-maya', 'Maya Chen']]));
-        const screen = await renderScreen(<SharedServiceCheckPageBody row={row!} />);
+        const environment = titledEnvironment();
+        route.params = { automation: 'shared-receipt', trigger: DOWN, environment: environment.environment.id };
+        const { screen } = await openMember({ environment, render: () => <ServiceCheckPage /> });
         try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(ENVIRONMENT_TITLE), SETTLES);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Maya Chen'), SETTLES);
             const text = screen.getTextContent();
             // Unnamed, it is told apart by the Environment it watches.
-            expect(text).toContain('Cedar Invoicing');
-            expect(text).toContain('Maya Chen');
+            expect(text).toContain(ENVIRONMENT_TITLE);
+            expect(environmentListReads()).toHaveLength(1);
             expect(screen.findByTestId('services.check.failing')).not.toBeNull();
             expect(screen.findByTestId('services.check.history.receipt')).not.toBeNull();
             expect(screen.findByTestId('services.check.results')).not.toBeNull();
