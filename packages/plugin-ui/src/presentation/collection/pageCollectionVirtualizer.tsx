@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefCallback } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 
 import type { HappierCollectionKey } from './collectionModel.js';
@@ -150,7 +150,10 @@ export function usePageWindow(
   const measured = usePageWindowSpan(tracker, true);
   const range = usePageRanges(tracker, true, viewport =>
     readPageRange(viewport, measured.span?.top ?? 0, count, offsetAt, heightAt));
-  return { ...measured, range };
+  const root: RefCallback<unknown> = useCallback((node: View | null) => {
+    measured.root.current = node;
+  }, [measured.root]);
+  return { ...measured, root, range };
 }
 
 type PageRowAnchor = Readonly<{ key: string; inset: number }>;

@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import type { GestureResponderEvent } from 'react-native';
+import type { HappierGestureResponderEvent } from '../presentation/portableTypes.js';
 
 /**
  * Type definitions for the SelectionList primitive.
@@ -224,7 +224,7 @@ type SelectionListOptionBase = Readonly<{
 export type SelectionListOption<TInvocation = unknown, TContext = unknown> =
     | (SelectionListOptionBase & Readonly<{
         /** When the option just selects (default), called on press / Enter. */
-        onSelect?(event?: GestureResponderEvent, context?: TContext, invocation?: TInvocation): void;
+        onSelect?(event?: HappierGestureResponderEvent, context?: TContext, invocation?: TInvocation): void;
         openStep?: undefined;
     }>)
     | (SelectionListOptionBase & Readonly<{

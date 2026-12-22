@@ -1,5 +1,4 @@
-import { createContext, useContext, useEffect, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
-import type { View } from 'react-native';
+import { createContext, useContext, useEffect, type ReactNode, type RefCallback, type RefObject } from 'react';
 
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
 
@@ -53,7 +52,15 @@ export type HappierPageLentMenu = Readonly<{
 }>;
 
 /** The toolbar can give up a route action’s suffix, using its full rendering’s actual width. */
-type HappierPageRouteActionFit = Readonly<{ compact: boolean; suffixRef: Ref<ComponentRef<typeof View>> }>
+export type HappierPageRouteActionMeasuredSuffix = Readonly<{
+  getBoundingClientRect?(): Readonly<{ width: number; height: number }>;
+  measureInWindow(read: (x: number, y: number, width: number, height: number) => void): void;
+}>;
+
+type HappierPageRouteActionFit = Readonly<{
+  compact: boolean;
+  suffixRef: RefCallback<HappierPageRouteActionMeasuredSuffix>;
+}>
   | Readonly<{ rail: true; publishLeading: (action: HappierPageFoldedAction | undefined) => void }>;
 
 /** Same-realm host binding only; not part of the public page-chrome contract. */

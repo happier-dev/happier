@@ -45,7 +45,7 @@ export type OfferedChoiceFeedbackInputProps = Omit<OfferedChoiceFeedbackInputHos
 
 /** What the host's standing menu receives: the folded grants, anchored on the trigger. */
 export type OfferedChoiceStandingMenuInput = Readonly<{
-  anchorRef: React.RefObject<View | null>;
+  anchorRef: React.RefObject<unknown>;
   choices: readonly OfferedChoice[];
   onChoose: (choiceId: string) => void;
   onClose: () => void;

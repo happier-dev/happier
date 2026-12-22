@@ -41,9 +41,9 @@ import {
   type HappierRovingCollectionItem,
 } from './semantics.js';
 import { useHappierItemGroupItemBehavior } from './ItemGroup.js';
-import { ListItemFrame, ListItemOverlayActions, useHappierListRowHovered } from './ListItemFrame.js';
+import { HappierRowActionsReveal as RowActionsReveal, ListItemFrame, ListItemOverlayActions, useHappierListRowHovered } from './ListItemFrame.js';
 import { useHappierRovingRowStop } from './rovingRowStop.js';
-export { HappierRowActionsReveal } from './ListItemFrame.js';
+export const HappierRowActionsReveal: (props: Readonly<{ children: ReactNode }>) => ReactElement = RowActionsReveal;
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
   type HappierCollectionRowRole,

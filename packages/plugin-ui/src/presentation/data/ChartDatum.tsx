@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { ClipPath, Defs, Path, Svg } from 'react-native-svg';
 import { resolvePointerClientPoint } from '../layout/resize/resolvePointerClientPoint.js';
 import { HappierPressable, isKeyboardGeneratedClick } from '../interaction/Pressable.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE } from '../interaction/focusVisible.js';
-import type { HappierGestureResponderEvent } from '../portableTypes.js';
+import type { HappierGestureResponderEvent, HappierStyleProp } from '../portableTypes.js';
 
 /** Caller-owned wording and exact values; the chart owns only the mark's geometry. */
 export type HappierChartDatum = Readonly<{
@@ -54,7 +54,7 @@ export function useChartInteractionAvailable() {
 }
 
 /** Static images retain their name; interactive drawings expose each datum rather than hiding it in an image group. */
-export function ChartDrawing(props: Readonly<{ children: ReactNode; accessibilityLabel: string; style?: StyleProp<ViewStyle>; testID?: string }>) {
+export function ChartDrawing(props: Readonly<{ children: ReactNode; accessibilityLabel: string; style?: HappierStyleProp; testID?: string }>) {
   const render = useContext(ChartDatumRenderer);
   return <View testID={props.testID} style={props.style} accessible={!render} accessibilityRole={render ? undefined : 'image'} accessibilityLabel={props.accessibilityLabel}>
     {props.children}

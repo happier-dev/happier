@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Animated, Easing, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, Easing, View } from 'react-native';
 
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import { HAPPIER_GESTURE_TIMING, type HappierLiveStreamInputMode } from './inputGesture.js';
 import { REMOTE_VIEWER_KEYS, type RemoteViewerActions, type RemoteViewerModifier } from './useRemoteViewerActions.js';
@@ -90,7 +91,7 @@ export type RemoteViewerControlBarProps = Readonly<{
      */
     handBack?: Readonly<{ title: string; label: string; onPress: () => void }> | null;
     /** Where the bar stands over the stage's foot, so a host can let its picture's foot be lifted clear of it. */
-    onLayout?: (event: LayoutChangeEvent) => void;
+    onLayout?(event: HappierLayoutChangeEvent): void;
 }>;
 
 type Panel = 'touch' | 'modifiers' | 'arrows' | 'clipboard';

@@ -1,6 +1,7 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -18,7 +19,7 @@ import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/Coll
 import { HappierCompactSearchFieldContext } from '../presentation/form/FieldBox.js';
 import { HAPPIER_SHELL_TITLE_ROW_CONTROL_PX, HAPPIER_SHELL_TITLE_ROW_GLYPH_PX, HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
 import { HAPPIER_SEGMENTED_METRICS } from '../presentation/form/SegmentedChoice.js';
-import { useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
+import { useHappierPageChromeInternal, type HappierPageRouteActionMeasuredSuffix } from '../presentation/layout/pageChrome.js';
 import type { HappierNodeOutlet } from '../presentation/layout/nodeOutlet.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
@@ -517,7 +518,10 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
   const trailRef = useRef<ComponentRef<typeof View>>(null);
   const viewsRef = useRef<ComponentRef<typeof View>>(null);
   const freshnessRef = useRef<ComponentRef<typeof View>>(null);
-  const routeSuffixRef = useRef<ComponentRef<typeof View>>(null);
+  const routeSuffixRef = useRef<HappierPageRouteActionMeasuredSuffix | null>(null);
+  const attachRouteSuffix = useCallback((suffix: HappierPageRouteActionMeasuredSuffix | null) => {
+    routeSuffixRef.current = suffix;
+  }, []);
   // A delivered layout event can describe a box before its siblings settled. Read all three current widths
   // together, including every control in both clusters, rather than mixing independently cached heights.
   // The leading cluster grows into its line's free room: when the trailing cluster wraps, the lead fills that
@@ -592,7 +596,7 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
         fit?.width(rowWidth);
       }
     };
-    const read = (name: keyof typeof widths, box: ComponentRef<typeof View>) => {
+    const read = (name: keyof typeof widths, box: HappierPageRouteActionMeasuredSuffix) => {
       if (beforePaint && 'getBoundingClientRect' in box && typeof box.getBoundingClientRect === 'function') {
         const { width, height } = box.getBoundingClientRect();
         record(name, width, height);
@@ -685,7 +689,7 @@ function useWideToolbar(props: CollectionToolbarProps, active: boolean): (search
             items: props.more?.items ?? [],
             onSelect: (id) => props.more?.onSelect(id),
             ...(props.primary === undefined ? {} : { primary: props.primary }),
-          }, { compact: compactRouteAction, suffixRef: routeSuffixRef })
+          }, { compact: compactRouteAction, suffixRef: attachRouteSuffix })
           : <>{slots?.pageActions ?? null}{primary}</>}
       </View>
     </View>

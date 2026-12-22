@@ -230,9 +230,9 @@ const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
   const hairline = StyleSheet.hairlineWidth;
-  const connector: ViewStyle = { position: 'absolute', backgroundColor: theme.colors.border };
+  const connector = { position: 'absolute', backgroundColor: theme.colors.border } satisfies ViewStyle;
   // A corner is one bordered box, so the turn is a rounded hairline rather than two lines meeting.
-  const elbow: ViewStyle = { position: 'absolute', borderColor: theme.colors.border };
+  const elbow = { position: 'absolute', borderColor: theme.colors.border } satisfies ViewStyle;
   const elbowRadius = Math.min(ELBOW_RADIUS, g.connectorGap);
   return StyleSheet.create({
     container: { gap: g.stepGap },

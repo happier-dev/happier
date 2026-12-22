@@ -205,7 +205,7 @@ function WidgetFrameHeaderActions(props: Readonly<{ node: React.ReactNode }>) {
   return null;
 }
 
-function SectionActionBar(props: Readonly<{ anchor?: React.RefObject<View | null>; children: React.ReactNode }>) {
+function SectionActionBar(props: Readonly<{ anchor?: React.RefCallback<unknown>; children: React.ReactNode }>) {
   return <View {...(props.anchor ? { ref: props.anchor, collapsable: false } : {})} style={styles.actions}>{props.children}</View>;
 }
 
@@ -247,6 +247,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const presented = useLayoutPresentationActive();
     const page = useListPresentation() === 'page';
     const linkAnchor = React.useRef<View>(null);
+    const attachLinkAnchor = React.useCallback((node: View | null) => { linkAnchor.current = node; }, []);
     const router = useRouter();
     const { status } = read;
     const legacy = 'serverId' in props.subject || props.subject.kind === 'action' ? null : props.subject;
@@ -254,6 +255,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : NO_STARTERS;
     const persistentStarters = legacy ? SUBJECT_TRIGGER_PERSISTENT_STARTERS[legacy.kind] : NO_STARTERS;
     const addAnchor = React.useRef<View>(null);
+    const attachAddAnchor = React.useCallback((node: View | null) => { addAnchor.current = node; }, []);
     const [opening, setOpeningState] = React.useState<Opening | null>(null);
     const setLinkOpenRef = React.useRef(setLinkOpen);
     setLinkOpenRef.current = setLinkOpen;
@@ -383,7 +385,7 @@ export const SubjectTriggersSectionContent = React.memo(
           title={t('workflows.triggers.section.title')} description={description}
           controls={{
             automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
-            addAnchor, linkAnchor, onAutomate: openAutomate,
+            addAnchor: attachAddAnchor, linkAnchor: attachLinkAnchor, onAutomate: openAutomate,
             link: canLink ? { kind: 'offered', expanded: linkExpanded, onPress: openLink } : null,
           }}
           leading={props.leading}

@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
-import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewStyle } from 'react-native';
 
 import type { HappierTabLabels } from '../navigation/Tabs.js';
+import type { HappierLayoutChangeEvent, HappierScrollEvent, HappierStyleProp } from '../portableTypes.js';
 
 /** One saved space on a strip; the list's title names the selected one, so a glyph tab's words are its hover name. */
 export type HappierCollectionSpacesStripItem = Readonly<{
@@ -47,10 +48,10 @@ export type HappierCollectionSpacesStripTabsInput = Readonly<{
 /** What fades an overflowing strip at the edge that hides more; a native mask needs the host's own dependency. */
 export type HappierCollectionSpacesStripEdgeMask = Readonly<{
   /** Replaces the scroller's own style: a wrapper that masks natively takes its place in the row. */
-  scrollerStyle?: StyleProp<ViewStyle>;
+  scrollerStyle?: HappierStyleProp;
   wrapScroller: (scroller: ReactElement) => ReactElement;
-  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
-  onViewportLayout: (event: LayoutChangeEvent) => void;
+  onScroll(event: HappierScrollEvent): void;
+  onViewportLayout(event: HappierLayoutChangeEvent): void;
   onContentSizeChange: (width: number, height: number) => void;
 }>;
 

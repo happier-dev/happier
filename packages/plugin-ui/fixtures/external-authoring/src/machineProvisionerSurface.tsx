@@ -12,8 +12,8 @@ import {
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { Button, ItemGroup, Text } from '@happier-dev/plugin-ui/components';
 
-type AcquireInput = PluginActionInputById['machines.managed.acquire'];
-type OneOffSelection = Extract<AcquireInput['selection'], { kind: 'one-off' }>;
+type AcquireInput = Extract<PluginActionInputById['machines.managed.acquire'], { selection: { kind: 'one-off' } }>;
+type OneOffSelection = AcquireInput['selection'];
 
 /** The caller supplies the person's chosen placement, retention and identity.
  * Native roles, credentials and admission remain private to the managed host. */
