@@ -237,10 +237,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 <PluginUpdatePolicySection
                     installed={installed}
                     targetLabel={state.administrationTargetLabel}
-                    disabled={
-                        !state.daemonOperationsAvailable
-                        || state.isPluginActionInFlight(installed.pluginId)
-                    }
+                    disabled={actionsDisabled}
                     onSelect={(policy) => state.setInstalledPluginUpdatePolicy(
                         installed.pluginId,
                         policy,

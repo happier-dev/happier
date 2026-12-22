@@ -507,7 +507,12 @@ export function usePluginSettingsScreenState(params: Readonly<{
                 action: params.actionLabel, name: params.name, machine: label.machine, server: label.server,
             }));
     }, [refreshPluginTruth]);
-    const canRefreshInstalledPlugins = daemonOperationsAvailable;
+    // Lifecycle changes act on the Machine's current inventory. They are withheld only while the page's notice says why,
+    // never silently while contribution details are still loading.
+    const canRefreshInstalledPlugins = daemonAdministrationAvailable
+        && (readOnlySnapshotNotice === null || readOnlySnapshotNotice.reason === 'refreshing');
+    const canRefreshInstalledPluginsRef = React.useRef(canRefreshInstalledPlugins);
+    canRefreshInstalledPluginsRef.current = canRefreshInstalledPlugins;
     const installTargetPrompt = resolvePluginInstallTargetPrompt(readOnlySnapshotNotice);
     const discoverInstallDisabledReason = !daemonTransportOnline
         ? installTargetPrompt
@@ -550,7 +555,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         const isTargetCurrent = captureMutationPublication();
         const isAuthorityCurrent = () => isTargetCurrent() && (paneExecution?.isCurrent() ?? true);
         if (
-            (params.method !== 'install' && !daemonOperationsAvailableRef.current)
+            (params.method !== 'install' && !canRefreshInstalledPluginsRef.current)
             || !selectedMachineScopeKey
             || !initialTarget
             || isPluginActionInFlight(params.pluginId)

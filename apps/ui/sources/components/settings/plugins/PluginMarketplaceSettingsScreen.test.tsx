@@ -1564,7 +1564,7 @@ describe('PluginSettingsHomeScreen', () => {
     });
 
 
-    it('keeps a loaded cached plugin snapshot read-only until same-version reconnect refreshes capabilities and projection', async () => {
+    it('keeps a loaded cached plugin snapshot read-only until same-version reconnect refreshes its Machine inventory', async () => {
         const installedPlugin = createInstalledPlugin({
             pluginId: 'installed-plugin',
             title: 'Installed Plugin',
@@ -1644,7 +1644,8 @@ describe('PluginSettingsHomeScreen', () => {
             expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(true);
             await act(async () => { freshCapabilities.resolve(); });
             expect(projectionDescribeRpc).toHaveBeenCalledTimes(initialProjectionRequests + 1);
-            expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(true);
+            // The switch acts on that inventory; the contribution projection is still being read.
+            await waitForHomeGovernance(() => expect(findInstalledRowToggle(screen, 'installed-plugin')?.disabled).toBe(false));
         } finally {
             await act(async () => {
                 freshCapabilities.resolve();

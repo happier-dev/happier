@@ -1014,9 +1014,8 @@ async function measureAddCollection(screen: Awaited<ReturnType<typeof renderSett
 }
 
 describe('development Settings through the real UI Action wiring', () => {
-    it('does not admit a new install from a retained callback while the projection refreshes', async () => {
+    it('updates an installed plugin from the current inventory while its contribution projection still loads', async () => {
         const { hook, actionRequests } = await renderRemovalOwner('disable', []);
-        const runCatalogAction = hook.getCurrent().runCatalogAction;
         const originalRpc = boundary.rpc.getMockImplementation()!;
         let releaseProjection!: () => void;
         const projection = new Promise<void>(resolve => { releaseProjection = resolve; });
@@ -1027,10 +1026,25 @@ describe('development Settings through the real UI Action wiring', () => {
         try {
             await act(async () => { hook.getCurrent().refreshPluginTruth(); });
             await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(false));
-            await act(async () => { runCatalogAction({ method: 'update', pluginId: 'example.compute' }); });
-            expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false);
-            expect(actionRequests).toEqual([]);
+            expect(hook.getCurrent().canRefreshInstalledPlugins).toBe(true);
+            await act(async () => { await hook.getCurrent().runInstalledPluginAction('update', 'example.compute'); });
+            expect(actionRequests).toMatchObject([{ actionId: 'plugins.install',
+                envelope: { input: { source: { kind: 'installed', pluginId: 'example.compute' } } } }]);
         } finally { releaseProjection(); }
+    });
+
+    it('withholds installed changes, with the notice that says why, when contribution details fail to load', async () => {
+        const { hook, actionRequests } = await renderRemovalOwner('disable', []);
+        const originalRpc = boundary.rpc.getMockImplementation()!;
+        boundary.rpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) throw new Error('projection failed');
+            return originalRpc(request);
+        });
+        await act(async () => { hook.getCurrent().refreshPluginTruth(); });
+        await vi.waitFor(() => expect(hook.getCurrent().readOnlySnapshotNotice?.reason).toBe('projectionUnavailable'));
+        expect(hook.getCurrent().canRefreshInstalledPlugins).toBe(false);
+        await act(async () => { await hook.getCurrent().runInstalledPluginAction('update', 'example.compute'); });
+        expect(actionRequests).toEqual([]);
     });
 
     it('presents a failed install preparation instead of silently re-enabling the action', async () => {
