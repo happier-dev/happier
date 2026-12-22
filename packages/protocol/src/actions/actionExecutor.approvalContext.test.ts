@@ -7,6 +7,8 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/ap
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead, resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ApprovalProfileV1Schema } from './approvalProfiles.js';
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { createProviderActionExecuteV1 } from '../providers/executeProviderActionV1.js';
 import { createAccountProviderActionExecuteV1 } from '../providers/connections/accountProviderActionV1.js';
 import { createProviderErrorV1 } from '../providers/errors.js';
@@ -282,5 +284,44 @@ describe('approval captured canonical context', () => {
     expect(effects).toEqual([input]);
     expect(metadataReads).toBe(actionId === 'providers.connections.create_contribution'
       || actionId === 'providers.connections.secrets.bind' ? 1 : 0);
+  });
+
+  it('still reads stored Session approval consents and profiles for non-Review admitted requester policies', async () => {
+    let consentReads = 0;
+    let profileReads = 0;
+    const sessionProfile = ApprovalProfileV1Schema.parse({ id: 'profile-session', name: 'Session', actions: {} });
+    const executor = createActionExecutor({
+      ...createEmptyActionAutomationPortV1(),
+      readSessionApprovalConsents: async () => {
+        consentReads++;
+        return null;
+      },
+      readActionApprovalProfileId: async () => ({
+        approvalProfileId: 'profile-session',
+        approvalProfileTeamOrGroupDerived: false,
+      }),
+      readApprovalProfile: async id => {
+        profileReads++;
+        return bindApprovalProfileV1([
+          { id: sessionProfile.id, profile: sessionProfile, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } },
+        ], id);
+      },
+      providerActionExecute: async () => ({ ok: true, result: { status: 'not_supported' } }),
+    });
+    const foreignBinding = {
+      v: 1, actionId: 'providers.probe', requestId: 'req-probe-1',
+      accountId: 'requester-account', custodianAccountId: 'custodian-account',
+      targetKind: 'machine', targetId: 'machine-1',
+    };
+    await executor.execute('providers.probe', { connectionId: 'provider', machineId: 'machine' }, {
+      surface: 'mcp',
+      serverId: 'home',
+      defaultSessionId: 'sess-1',
+      actionCaller: { kind: 'session', sessionId: 'sess-1', surface: 'mcp' },
+      externalActionExecutionAuthorization: { binding: foreignBinding } as any,
+      externalRequesterPolicy: { actionId: 'providers.probe', requestId: 'req-probe-1', settings: ActionsSettingsV1Schema.parse({ v: 1 }) } as any,
+    });
+    expect(consentReads).toBe(1);
+    expect(profileReads).toBe(1);
   });
 });
