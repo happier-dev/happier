@@ -2770,8 +2770,8 @@ describe('ApprovalDetailScreen', () => {
     expect(readRenderedText(screen)).toContain('Repo session');
   });
 
-  // DESIGN-ACCEPT-7 NF-24: Declined replaces Pending in the header's place; the page does not grow a Request section.
-  it('keeps a settled request\'s status in the header where Pending was', async () => {
+  // DESIGN-ACCEPT-7 NF-24: Declined replaces Needs your approval in the same header slot.
+  it('keeps a settled request\'s status in the same header slot', async () => {
     const artifact = await createApiTargetActionApprovalArtifact();
     const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(artifact.body));
     const settled = TargetActionApprovalRequestV1Schema.parse({ ...request, status: 'rejected',
@@ -2789,7 +2789,7 @@ describe('ApprovalDetailScreen', () => {
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
     const screen = await renderScreen(<ApprovalDetailScreen artifactId="target-artifact-1" />);
     const header = screen.tree.root.findAll(node => node.props?.testID === 'approvals.header' && node.props?.title !== undefined);
-    expect(header[0]!.props.meta).toEqual([expect.objectContaining({ key: 'status', text: t('approvals.status.open') })]);
+    expect(header[0]!.props.meta).toEqual([expect.objectContaining({ key: 'status', text: t('inbox.work.rows.approvalNeeded') })]);
     expect(approvalItem(screen, 'approvals.status')).toBeUndefined();
     expect(screen.findAllByType(ItemGroup).some(group => group.props.title === t('detailPages.approval.requestTitle'))).toBe(false);
   });
@@ -3514,15 +3514,18 @@ describe('ApprovalDetailScreen', () => {
   });
 
   it.each([
-    ['the viewer asked it from the command line', 'account-1', 'approvals.cancel', 'approvals.reject'],
-    ['another person asked it', 'account-other', 'approvals.reject', 'approvals.cancel'],
-  ] as const)('R19-D6: offers one way to say no when %s', async (_case, requesterAccountId, offered, absent) => {
+    { role: 'the person asked in the app', surface: 'ui', authority: 'present_user',
+      offered: 'approvals.cancel', absent: 'approvals.reject', label: 'approvals.cancelRequest' },
+    { role: 'an Agent asked the person', surface: 'agent', authority: 'account_automation',
+      offered: 'approvals.reject', absent: 'approvals.cancel', label: 'common.decline' },
+  ] as const)('shows Needs your approval and an outlined secondary when $role', async ({ surface, authority, offered, absent, label }) => {
     await prepareApprovalFixture();
     const request = ApprovalRequestV2Schema.parse({
-      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: surface === 'ui' ? { surface: 'system' } : { surface: 'agent', agentId: 'claude' }, requestedSurface: surface,
       actionId: 'deployments.domains.remove', summary: 'Remove deployment domain',
-      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
-        serverId: account.serverId, accountId: requesterAccountId, machineId: 'machine-target',
+      executionOriginV1: { v: 1, authority, surface, caller: { kind: 'host' },
+        serverId: account.serverId, accountId: 'account-1', machineId: 'machine-target',
         actionId: 'deployments.domains.remove', requestId: 'remove-domain' },
       actionArgs: { serverId: account.serverId, environmentId: 'environment', domainId: 'domain',
         expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'remove-domain' },
@@ -3531,6 +3534,9 @@ describe('ApprovalDetailScreen', () => {
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
     const screen = await renderScreen(<ApprovalDetailScreen artifactId={currentArtifact.id} />);
     await vi.waitFor(() => expect(screen.findByTestId(offered)).not.toBeNull());
+    expect(approvalStatus(screen)).toBe(t('inbox.work.rows.approvalNeeded'));
+    expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+    expect(decisionButton(screen, offered)?.props).toMatchObject({ title: t(label), display: 'secondary' });
     expect(screen.findByTestId(absent)).toBeNull();
   });
 

@@ -117,18 +117,19 @@ export function readApprovalRequestViewerDecision(
   requesterAccountId: string | null,
   viewerAccountId: string | null | undefined,
 ) {
+  const statusLabel = t('inbox.work.rows.approvalNeeded');
   if (requesterAccountId && requesterAccountId === viewerAccountId) {
     return {
       decision: 'cancel',
       label: t('approvals.cancelRequest'),
       accessibilityHint: t('approvals.dismissHint'),
-      statusLabel: t('toolView.outcome.waiting'),
+      statusLabel,
     } as const;
   }
   return {
     decision: 'reject',
     label: t('common.decline'),
-    statusLabel: t('inbox.work.rows.approvalNeeded'),
+    statusLabel,
   } as const;
 }
 

@@ -487,9 +487,9 @@ describe('ApprovalInboxCard', () => {
     expect(plain.getTextContent()).not.toContain(t('projects.scripts.setup.agentAsksRememberedRow'));
   });
   it.each([
-    { requester: 'viewer', status: 'Waiting for approval', label: 'Cancel request', offered: 'cancel', absent: 'deny' },
-    { requester: 'another', status: 'Needs your approval', label: 'Decline', offered: 'deny', absent: 'cancel' },
-  ])('shows the request status and answer together for $requester on a phone', async ({ requester, status, label, offered, absent }) => {
+    { requester: 'viewer', label: 'Cancel request', offered: 'cancel', absent: 'deny' },
+    { requester: 'another', label: 'Decline', offered: 'deny', absent: 'cancel' },
+  ])('shows Needs your approval with the available actions for $requester on a phone', async ({ requester, label, offered, absent }) => {
     const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
       await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const previousApplied = getAppliedActiveServerSnapshot();
@@ -514,8 +514,7 @@ describe('ApprovalInboxCard', () => {
         expect(screen.findHostByTestId(`${rowId}.${offered}`)).not.toBeNull();
       });
       const rowLabel = String(screen.findByTestId(rowId)?.props.accessibilityLabel);
-      expect(rowLabel).toContain(status);
-      if (requester === 'viewer') expect(rowLabel).not.toContain('Needs your approval');
+      expect(rowLabel).toContain('Needs your approval');
       expect(screen.getTextContent()).toContain(t('approvals.approve'));
       expect(screen.getTextContent()).toContain(label);
       expect(screen.findHostByTestId(`${rowId}.${absent}`)).toBeNull();

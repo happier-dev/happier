@@ -611,7 +611,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     : answeredWhileOpen === 'reject' ? 'rejected'
         : answeredWhileOpen === 'cancel' ? 'canceled'
           : settledDisplayStatus ?? parsed.request.status;
-  const statusLabel = formatApprovalStatusLabel(displayStatus);
+  const requesterAccountId = readDirectApprovalRequesterAccountId(parsed.request, requesterSurface);
+  const viewerScope = approvalAccountLifetime?.isCurrent() ? approvalAccountLifetime.scope : null;
+  const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
+  const statusLabel = displayStatus === 'open' && !checks.decision && (!requesterConfirmation || requesterMayDecide)
+    ? viewerDecision.statusLabel : formatApprovalStatusLabel(displayStatus);
   // The result's delivery is the receipt's own fact, said in the Session ask-record words; a delivered result stays quiet.
   // A person who sent it again reads that it arrived.
   const deliveryReceipt = presentApprovalResultDelivery(resultResend.delivery, { computerGone: resultResend.computerGone,
@@ -772,11 +776,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const consent = checksDecision?.kind === 'consent';
   const checking = checksDecision?.kind === 'checking';
   const override = checksDecision?.kind === 'override';
-  const requesterAccountId = readDirectApprovalRequesterAccountId(parsed.request, requesterSurface);
-  const viewerScope = approvalAccountLifetime?.isCurrent() ? approvalAccountLifetime.scope : null;
-  const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
   const cancellation = viewerDecision.decision === 'cancel' ? viewerDecision : null;
-  const withdrawal = !consent && !override && !projectCommand ? cancellation : null;
+  const withdrawal = !consent && !checking && !override && !projectCommand ? cancellation : null;
   const decisionBar = parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
     && (!requesterConfirmation || requesterMayDecide) ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}
@@ -797,12 +798,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         accessibilityHint: approveWithheldReason ?? undefined,
         onPress: () => decide('approve'),
       } : undefined}
-      dismiss={checking || withdrawal ? { testID: 'approvals.cancel',
-        disabled: checking ? checks.cancelDisabled : isDeciding,
-        ...(checking ? { label: t('workflows.triggers.checks.cancel') }
-          : { label: withdrawal?.label, accessibilityHint: withdrawal?.accessibilityHint }),
-        onPress: () => { void (checking ? checks.cancelChecks() : decide('cancel')); } } : undefined}
-      reject={checking || withdrawal ? undefined : consent ? { testID: 'approvals.reject', label: t('workflows.triggers.checks.skip'),
+      dismiss={checking ? { testID: 'approvals.cancel', label: t('workflows.triggers.checks.cancel'),
+        disabled: checks.cancelDisabled, onPress: () => { void checks.cancelChecks(); } } : undefined}
+      reject={withdrawal ? { testID: 'approvals.cancel', label: withdrawal.label, accessibilityHint: withdrawal.accessibilityHint,
+        disabled: isDeciding, onPress: () => { void decide('cancel'); } } : checking ? undefined
+        : consent ? { testID: 'approvals.reject', label: t('workflows.triggers.checks.skip'),
         disabled: isDeciding || approvalRouteUnavailable,
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
         onPress: () => { void checks.answerConsent('skip'); } } : { testID: 'approvals.reject',
