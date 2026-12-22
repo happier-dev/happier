@@ -506,18 +506,19 @@ export function createCliMachineActionTransport(
         ? reviewedChild?.actionId : undefined;
       const issuedEffect = reviewedActionId !== undefined && (reviewedActionId === input.effectActionId
         || input.effectActionId !== undefined && isReviewScmPreparationEffectV1(reviewedActionId, input.effectActionId));
+      const rootReviewScmPreparation = input.effectActionId !== undefined
+        && isReviewScmPreparationEffectV1(retainedRoot.actionId, input.effectActionId);
       // The installed SCM owner enforces the concrete Session and workspace.
-      // A reviewed invocation can spend the issued SCM child or the SCM
-      // preparation effects already declared by its issued Review child.
-      const issuedReviewScmEffect = issuedEffect
-        && retainedRoot.actionId === ACTION_INVOKE_ACTION_ID_V1
+      // A native Review can spend its declared preparation effects. A reviewed
+      // invocation can also spend its issued SCM child on that exact method.
+      const admittedReviewScmEffect = (rootReviewScmPreparation
+        || retainedRoot.actionId === ACTION_INVOKE_ACTION_ID_V1 && issuedEffect)
         && (input.method === RPC_METHODS.SCM_STATUS_SNAPSHOT || input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)
         && effectSpec?.success === true && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
       // Retained requester custody supplies identity, not authority for another
       // Action. Spend only this root or the existing issuer's admitted child.
-      if ((!issuedReviewScmEffect && nativeEffect !== input.effectActionId)
-        || retainedRoot.actionId !== input.effectActionId && !issuedEffect
-          && !(input.effectActionId && isReviewScmPreparationEffectV1(retainedRoot.actionId, input.effectActionId))) {
+      if ((!admittedReviewScmEffect && nativeEffect !== input.effectActionId)
+        || retainedRoot.actionId !== input.effectActionId && !issuedEffect && !rootReviewScmPreparation) {
         throw new MachineRpcTargetNotCurrentError(input.machineId, 'child_not_derived');
       }
     }

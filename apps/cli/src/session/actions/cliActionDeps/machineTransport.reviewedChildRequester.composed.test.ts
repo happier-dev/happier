@@ -48,6 +48,87 @@ const token = `e30.${Buffer.from(
 ).toString('base64url')}.fixture`;
 const sessionId = 'c222222222222222222222222';
 
+const mountedNativeReviewCases = [
+  'mounted-capture', 'mounted-status', 'mounted-foreign-requester', 'mounted-wrong-method',
+] as const;
+type MountedNativeReviewCase = typeof mountedNativeReviewCases[number];
+
+async function expectMountedNativeReviewScm(
+  source: MountedNativeReviewCase,
+  rpc: RpcHandlerManager,
+  repository: ReturnType<typeof createLocalScmRepositoryFixture>,
+) {
+  const { projectExternalActionRequesterHttpAuthorization } = await import('@/api/externalActionExecutionAuthorization');
+  const { default: nacl } = await import('tweetnacl');
+  const machineId = 'machine';
+  const installationId = 'installation';
+  const serverIdentityId = 'home';
+  const serverHttpBaseUrl = 'https://home.test';
+  const accountId = source === 'mounted-foreign-requester' ? 'non-member' : 'owner';
+  const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
+  // The hosted UI signs Start on the selected Machine. The daemon keeps the
+  // resolved Session when that Review prepares its comparison.
+  const target = { kind: 'machine', machineId } as const;
+  const sessionTarget = { kind: 'session', sessionId } as const;
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1,
+    token: 'home-admitted-mounted-review',
+    binding: { accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId, admittedMachineRole: 'use',
+      actionId: 'review.start', requestId: 'mounted-review', requestEnvelopeDigest: 'a'.repeat(43), target },
+  });
+  const isCurrent = async () => true;
+  const admitted = await projectRequesterAccountActionAuthorization({
+    authorization, serverIdentityId,
+    bootstrap: { credentials: { token: requesterToken, encryption: null },
+      attribution: { accountId, serverId: serverIdentityId, machineId, installationId }, serverHttpBaseUrl, isCurrent },
+  });
+  if (!admitted) throw new Error('Mounted Review requester custody was unavailable');
+  const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+  const projected = await projectExternalActionRequesterHttpAuthorization({
+    authorization: admitted, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl,
+    target: sessionTarget, installationId, privateKey, isCurrent, rootAdmitted: true, resolvedTargetAdmitted: true,
+  });
+  if (!projected) throw new Error('Mounted Review requester HTTP custody was unavailable');
+
+  const context: ActionExecutorContext = {
+    surface: 'ui', authority: 'present_user', defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+    externalActionTarget: sessionTarget, actionRequestId: 'mounted-review',
+    externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization: projected, isCurrent }),
+  };
+  const transport = createCliMachineActionTransport({
+    credentials: { token, encryption: null }, externalActionMachineInstallationId: installationId,
+    externalActionMachineRequestPrivateKey: privateKey,
+    machineActionDirectTargetTransport: { machineId, invoke: rpc.invokeLocal.bind(rpc) },
+  });
+  const status = source === 'mounted-status' || source === 'mounted-wrong-method';
+  const method = status ? RPC_METHODS.SCM_STATUS_SNAPSHOT : RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE;
+  const request = createTargetedActionRpcRequestV1(status
+    ? { cwd: repository.rootPath, detail: 'facts', outcomeVersion: 1, operationStateVersion: 1 }
+    : { cwd: repository.rootPath, sessionId, source: { kind: 'workingTree' }, projection: { kind: 'index' } },
+  { kind: 'machine', machineId, project: { machineId, directory: repository.rootPath } }, context);
+  const call = transport.callMachineAction({
+    machineId, method, request, context, exactMachine: true,
+    effectActionId: source === 'mounted-wrong-method' ? RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE : method,
+    authorization: { kind: 'session.write', sessionId },
+    ...(accountId === 'owner' ? { scmSessionWorkspace: { sessionId, access: 'owner' } as const } : {}),
+  });
+  if (source === 'mounted-wrong-method') {
+    await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current', reason: 'child_not_derived' });
+  } else if (source === 'mounted-foreign-requester') {
+    await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+  } else if (status) {
+    const received = await call.catch((error: unknown) => error);
+    expect(received).toMatchObject({ success: true, snapshot: { repo: { rootPath: repository.rootPath, isRepo: true } } });
+  } else {
+    const received = await call.catch((error: unknown) => error);
+    expect(received).toMatchObject({
+      success: true, comparison: { source: { kind: 'workingTree' }, repository: { rootPath: repository.rootPath } },
+    });
+  }
+}
+
 // Live cut 53 (REVIEW-START-DISPATCH-LIVE-1127, request 7be112b5): the browser's
 // mounted Triage Review Start reached the daemon as action.invoke with retained
 // requester custody. The Triage Action runs as that root's reviewed action_invoke
@@ -59,8 +140,9 @@ it.each([
   'owner-comparison', 'unretained-comparison', 'non-member-comparison',
   'prepare-status', 'prepare-comparison', 'prepare-wrong-effect',
   'approved-formal-comparison', 'foreign-approved-formal-comparison', 'unreviewed-formal-comparison',
+  ...mountedNativeReviewCases,
 ] as const)(
-  "spends a reviewed action.invoke child's %s requester custody for targetless Session-placed SCM",
+  'spends %s requester custody for Session-placed SCM',
   async (source) =>
     runWithRealGitScmRuntime(async () => {
       const repository = createLocalScmRepositoryFixture({
@@ -123,6 +205,10 @@ it.each([
           admitWorkspaceSource: filesystem.rpc,
           resolveRequester: filesystem.resolveRpcRequester,
         });
+        if (source === 'mounted-capture' || source === 'mounted-status' || source === 'mounted-foreign-requester'
+          || source === 'mounted-wrong-method') {
+          return await expectMountedNativeReviewScm(source, rpc, repository);
+        }
         const target = { kind: 'machine', machineId: 'machine' } as const;
         const formalComparison = source === 'approved-formal-comparison' || source === 'foreign-approved-formal-comparison'
           || source === 'unreviewed-formal-comparison';
