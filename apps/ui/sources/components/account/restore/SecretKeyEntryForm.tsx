@@ -11,6 +11,7 @@ import { StepFieldHelp, StepForm, StepQuietAction, type HostedStepPrimary } from
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { StepActions } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { StepPrimaryButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import { useUnauthShellLayout } from '@/components/onboarding/unauthShell/useUnauthShellLayout';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { getClipboardStringTrimmedSafe } from '@/utils/ui/clipboard';
 import type { TextInput } from '@/components/ui/text/Text';
@@ -33,7 +34,7 @@ export type SecretKeyEntryFormProps = Readonly<{
     /** `createAccount` is set only when the person chose to create an Account with a key this Home does not know. */
     onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array; createAccount?: true }>) => Promise<SecretKeyEntrySubmitResult>;
     onBack?: () => void;
-    /** A quieter way on, under the actions (Lost your key?, scanning instead). */
+    /** A quieter way on (Lost your key?, scanning instead): under Sign in, on a phone under the key. */
     secondaryAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
     /** Focus the key on arrival (default). A host offering several ways focuses only the first. */
     autoFocus?: boolean;
@@ -63,6 +64,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s16,
     },
+    // Under the key: the clipboard (or Show), and on a phone the quiet way on before it, or above it when too long.
+    // Two lines stand far enough apart that neither's touch target reaches into the other's.
+    keyActions: {
+        width: '100%',
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'center',
+        alignItems: 'center',
+        columnGap: theme.space.s16,
+        rowGap: theme.space.s16,
+    },
     // In a host's row: the key, its line and the quiet links on one left edge, a field's rhythm apart.
     hosted: {
         width: '100%',
@@ -83,6 +95,7 @@ const stylesheet = StyleSheet.create((theme) => ({
  */
 export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: SecretKeyEntryFormProps) {
     const styles = stylesheet;
+    const compact = useUnauthShellLayout() === 'compact';
     const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
     const submitInFlightRef = React.useRef(false);
     const mountedRef = React.useRef(true);
@@ -239,20 +252,32 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
         );
     }
 
+    const quietWayOn = props.secondaryAction ? (
+        <StepQuietAction
+            testID={props.secondaryAction.testID ?? 'restore-manual-secondary'}
+            label={props.secondaryAction.label}
+            onPress={props.secondaryAction.onPress}
+        />
+    ) : null;
+
     return (
         <View style={styles.root}>
             {/* The key stands in the step's field column, like every other signed-out field, and lays itself out by it. */}
             <StepForm>{keyCells}</StepForm>
             {createAccountAction ? <View style={styles.help}>{createAccountAction}</View> : null}
             <View style={styles.actions}>
-                <WelcomeActionCard
-                    testID={clipboardOrReveal.testID}
-                    presentation="pill"
-                    iconName={clipboardOrReveal.icon}
-                    title={clipboardOrReveal.label}
-                    escape
-                    onPress={clipboardOrReveal.onPress}
-                />
+                <View style={styles.keyActions}>
+                    {/* On a phone a replaced key pushes the actions down to the planet, where quiet words don't read. */}
+                    {compact ? quietWayOn : null}
+                    <WelcomeActionCard
+                        testID={clipboardOrReveal.testID}
+                        presentation="pill"
+                        iconName={clipboardOrReveal.icon}
+                        title={clipboardOrReveal.label}
+                        escape
+                        onPress={clipboardOrReveal.onPress}
+                    />
+                </View>
                 <StepActions onBack={props.onBack ? onBack : undefined}>
                     <StepPrimaryButton
                         testID="restore-manual-submit"
@@ -261,13 +286,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                         loading={submitPending}
                         disabled={keyEmpty}
                     />
-                    {props.secondaryAction ? (
-                        <StepQuietAction
-                            testID={props.secondaryAction.testID ?? 'restore-manual-secondary'}
-                            label={props.secondaryAction.label}
-                            onPress={props.secondaryAction.onPress}
-                        />
-                    ) : null}
+                    {compact ? null : quietWayOn}
                 </StepActions>
             </View>
         </View>
