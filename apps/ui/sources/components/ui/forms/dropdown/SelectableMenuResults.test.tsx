@@ -70,6 +70,29 @@ describe('SelectableMenuResults', () => {
         expect(rightOf('Find in changes')).toBeNull();
     });
 
+    // Live Side Chat switcher 12-21: a row's own right slot (its age, unread dot or "Here") never appeared because the
+    // menu drew the trailing fact of the item it listed, not of the item the row renderer handed back.
+    it('draws the trailing fact a row renderer gives back, beside its check', async () => {
+        const { SelectableMenuResults } = await import('./SelectableMenuResults');
+        const age = <React.Fragment>{'2m'}</React.Fragment>;
+        const screen = await renderScreen(<SelectableMenuResults
+            categories={[{ id: 'recent', title: 'Recent', items: [
+                { id: 'triage', title: 'Triage Bot' },
+                { id: 'release', title: 'Release Bot', checked: true },
+            ] }]}
+            selectedIndex={-1}
+            onSelectionChange={() => {}}
+            onPressItem={() => {}}
+            renderItem={(item, render) => render({ ...item, right: age })}
+            rowVariant="slim"
+            emptyLabel="Empty"
+        />);
+        const rowOf = (title: string) => screen.findAllByType('SelectableRow' as never).find((row) => row.props.title === title);
+        expect(rowOf('Triage Bot')?.props.right).toBe(age);
+        const checkedRight = rowOf('Release Bot')?.props.right as React.ReactElement<{ children: React.ReactNode[] }>;
+        expect(React.Children.toArray(checkedRight.props.children)).toHaveLength(2);
+    });
+
     it('keeps one text edge when only some rows of a menu carry an icon, and adds no slot to a menu with none', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
         const render = (items: Array<{ id: string; title: string; left?: React.ReactNode }>) => renderScreen(<SelectableMenuResults
