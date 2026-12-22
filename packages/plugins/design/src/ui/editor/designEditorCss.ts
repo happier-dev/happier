@@ -144,6 +144,8 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band .sp{flex:1}
 .dce-band .dce-btn{flex:none}
 .dce-band .dce-band-more{display:none}
+/* The title is the first to shorten; every action keeps its place. */
+.dce-band>.dce-crumbw:has(>.dce-title){flex:0 1 auto;min-width:0}
 /* the Machine this plugin runs on, drawn by Studio for the host (a canvas page has no host header) */
 /* With room it keeps its width (the title gives way first) up to 240px; a longer name ends in an ellipsis after the glyph, and the
    button's title and accessible name carry it whole. A button is a flex box, so the words sit in their own clipping span. */
@@ -160,14 +162,19 @@ button.dce-title:hover,button.dce-title[aria-expanded=true]{background:var(--dce
 button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
 .dce-studio-more{inset:52px 12px auto auto;margin:0;padding:4px;border:0;border-radius:12px;color:var(--dce-text)}
 .dce-studio-more .dce-btn{display:flex;width:100%}
-@container (width < 1100px){
+/* The row with every word (title, Machine chip, Edit with an agent, History, Share, Play, Export / Code) needs about 1200px.
+   Below that the rarer actions move into "…" and the Machine chip keeps only its glyph. */
+@container (width < 1240px){
   .dce-band .dce-band-secondary{display:none}
   .dce-band .dce-band-more{display:inline-grid}
-  /* The Machine chip's name gives way before the actions' words; a waiting proposal needs the rest of the row for itself. */
-  .dce-band .dce-btn.dce-machine,.dce-band:has(.dce-propchip) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
+  .dce-band .dce-btn.dce-machine{width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
-@container (width >= 1100px){
+@container (width >= 1240px){
   .dce-studio-more{display:none}
+}
+/* A waiting proposal adds about 290px, so the other words give way sooner. */
+@container (width < 1540px){
+  .dce-band:has(.dce-propchip) .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
 /* Below the band's full width (title, Undo and redo, Edit with an agent, Share, More, Play, Export / Code: about 860px),
    a ghost action with a glyph keeps only the glyph; its words stay its accessible name. */
