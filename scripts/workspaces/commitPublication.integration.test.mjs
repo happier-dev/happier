@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -3450,6 +3450,157 @@ const protectedRenderTest = (outcome, refuses, unrelated = false) => test('after
 protectedRenderTest('renders outside the ref lock and publishes on the newest parent', false);
 protectedRenderTest('returns its renderer refusal for the newest parent', true);
 protectedRenderTest('stops after the same refusal twice across unrelated edits', true, true);
+
+function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden, broadenAfterNarrowReplay } = {}) {
+  test(description, { skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0 }, async t => {
+    allowFixtureCapture(t);
+    const control = mkdtempSync(join(tmpdir(), 'happier-publication-overlap-'));
+    t.after(() => rmSync(control, { recursive: true, force: true }));
+    const started = join(control, 'started');
+    const released = join(control, 'released');
+    const runs = join(control, 'runs');
+    const input = 'apps/cli/src/unrelated/rendererInput.mjs';
+    const authored = 'packages/plugins/design/src/manifest.ts';
+    const peer = 'packages/plugins/peer/src/manifest.ts';
+    const peerInput = 'apps/cli/src/unrelated/rendererPeerInput.mjs';
+    const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
+    const shared = 'packages/plugin-sdk/src/sharedReplay.ts';
+    const { repo, git, base, commit } = fixture(t, {
+      'apps/cli/package.json': '{"name":"@fixture/cli"}',
+      'apps/ui/package.json': '{"name":"@fixture/ui"}',
+      'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+      'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+      'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+      'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+      'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      [shared]: 'export const name = "base";',
+      [input]: 'export const suffix = "base";',
+      [authored]: 'export const title = "base";',
+      [peer]: 'export const peerTitle = "base";',
+      [peerInput]: 'export const peerSuffix = "base";',
+      [output]: 'export const bundledTitle = "base";',
+      'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+        import { appendFileSync, existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
+        import { pathToFileURL } from 'node:url';
+        import { suffix } from '../../src/unrelated/rendererInput.mjs';
+        import { peerSuffix } from '../../src/unrelated/rendererPeerInput.mjs';
+        const { title } = await import(pathToFileURL(${JSON.stringify(authored)}).href);
+        const { peerTitle } = await import(pathToFileURL(${JSON.stringify(peer)}).href);
+        const scope = process.argv.filter((_, index) => process.argv[index - 1] === '--workspace').sort();
+        appendFileSync(${JSON.stringify(runs)}, JSON.stringify(scope) + '\\n');
+        if (readFileSync(${JSON.stringify(runs)}, 'utf8').trimEnd().split('\\n').length === ${broadenAfterNarrowReplay ? 3 : 2}) {
+          await new Promise(resolve => {
+            const watcher = watch(${JSON.stringify(control)}, () => {
+              if (existsSync(${JSON.stringify(released)})) { watcher.close(); resolve(); }
+            });
+            writeFileSync(${JSON.stringify(started + '.tmp')}, suffix);
+            renameSync(${JSON.stringify(started + '.tmp')}, ${JSON.stringify(started)});
+          });
+        }
+        if (${Boolean(refuse)} && existsSync(${JSON.stringify(released)})) throw new Error('fixture refused replay');
+        writeFileSync(${JSON.stringify(output)}, 'export const bundledTitle = ' + JSON.stringify(title + '/' + suffix + '/' + peerTitle + '/' + peerSuffix) + ';');
+      `,
+    });
+    commit(authored, 'export const title = "protected";');
+    const changesSharedInput = broaden || broadenAfterNarrowReplay;
+    const companion = changesSharedInput ? shared : peer;
+    const render = commit(companion, changesSharedInput ? 'export const name = "peer";' : 'export const peerTitle = "peer";');
+    assert.equal(await publicationRenderScope({ repo, base, tree: render, paths: [authored, companion] }), 'full');
+    git('read-tree', base);
+    const introducePeer = () => commit(peer, 'import { name } from "../../../plugin-sdk/src/sharedReplay.ts"; export const peerTitle = name;');
+    if (broaden) introducePeer();
+    const moved = commit(input, 'export const suffix = "first";');
+    const parent = broadenAfterNarrowReplay ? introducePeer()
+      : moveAtGrant ? commit(input, 'export const suffix = "at grant";') : moved;
+    const pending = [[input, 'export const suffix = "overlap";'], [peerInput, 'export const peerSuffix = "overlap";']]
+      .map(([path, bytes]) => {
+        git('read-tree', parent);
+        const tree = git('rev-parse', commit(path, bytes) + '^{tree}');
+        return git('commit-tree', tree, '-p', parent, '-m', 'edit input\n\nLane: OVERLAP');
+      });
+    git('read-tree', base);
+    const independent = commit('independent.txt', 'independent');
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+
+    const waiting = Promise.withResolvers();
+    const watcher = watch(control, () => { if (existsSync(started)) waiting.resolve(); });
+    let turns = 0;
+    const protectedRun = finalizeFrozenCommit({ repo, candidate: render, ref }, undefined, (options, run) =>
+      withCommitLock(options, grant => {
+        turns += 1;
+        if (turns === 1) git('update-ref', ref, moved, base);
+        if (turns === 2 && (broadenAfterNarrowReplay || moveAtGrant) && grant) git('update-ref', ref, parent, moved);
+        return run(grant);
+      }));
+    const overlapping = [];
+    try {
+      await Promise.race([waiting.promise, protectedRun.then(result => {
+        throw new Error('The protected publisher settled before replay: ' + JSON.stringify(result));
+      })]);
+      if (moveAtGrant) assert.equal(readFileSync(started, 'utf8'), 'at grant');
+      // Both quick seats have a writer with a valid edit of a protected input.
+      // Once each reaches the real ref writer, an unrelated third must still publish.
+      const overlapTurns = pending.map(candidate => {
+        const turn = Promise.withResolvers();
+        const publication = finalizeFrozenCommit({ repo, candidate, ref }, undefined,
+          (options, run) => withCommitLock(options, async () => {
+            try {
+              return await run();
+            } finally {
+              turn.resolve();
+            }
+          }));
+        overlapping.push(publication);
+        return Promise.race([turn.promise, publication]);
+      });
+      await Promise.all(overlapTurns);
+      assert.equal(git('rev-parse', ref), parent, 'an overlapping writer moved the input while the protected replay was rendering');
+      const unrelated = refuse ? undefined : await finalizeFrozenCommit({ repo, candidate: independent, ref });
+      if (unrelated) {
+        assert.ok(unrelated.commit, JSON.stringify(unrelated));
+        assert.equal(git('rev-parse', unrelated.commit + '^'), parent);
+      }
+      writeFileSync(released, '');
+      const protectedResult = await protectedRun;
+      if (refuse) {
+        assert.equal(protectedResult.gate?.verdict, 'refused', JSON.stringify(protectedResult));
+        assert.equal(protectedResult.gate?.check, 'runtime generated outputs');
+      } else {
+        assert.ok(protectedResult.commit, JSON.stringify(protectedResult));
+        assert.equal(git('rev-parse', protectedResult.commit + '^'), unrelated.commit);
+        assert.equal(git('show', protectedResult.commit + ':' + output),
+          `export const bundledTitle = "protected/${moveAtGrant ? 'at grant' : 'first'}/peer/base";`);
+      }
+      const settled = await Promise.all(overlapping);
+      assert.ok(settled.every(result => result.commit), JSON.stringify(settled));
+      assert.deepEqual(new Set(git('rev-list', (protectedResult.commit ?? parent) + '..' + ref).split('\n')),
+        new Set(settled.map(result => result.commit)));
+      const scopes = readFileSync(runs, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+      assert.equal(scopes.length, broadenAfterNarrowReplay ? 3 : 2);
+      if (changesSharedInput) {
+        const narrow = ['plugins-design'];
+        const broad = ['plugins-design', 'plugins-peer'];
+        assert.deepEqual(scopes, broadenAfterNarrowReplay ? [narrow, narrow, broad] : [narrow, broad]);
+      }
+      assert.deepEqual(readdirSync(commitGateLockPath(repo) + '.prepare').filter(name => name.startsWith('active-')), []);
+    } finally {
+      watcher.close();
+      writeFileSync(released, '');
+      await Promise.allSettled([protectedRun, ...overlapping]);
+    }
+  });
+}
+
+bundledReplayProtectionTest('one bundled replay lets an independent publisher pass while input writers wait');
+bundledReplayProtectionTest('one bundled replay uses the current parent before spending protection', { moveAtGrant: true });
+bundledReplayProtectionTest('one bundled replay releases input writers after a renderer refusal', { refuse: true });
+
+bundledReplayProtectionTest('one bundled replay promotes a narrow renderer without leaving its old reservation', { broaden: true });
+
+bundledReplayProtectionTest('one bundled replay protects the broad render after a narrow replay', { broadenAfterNarrowReplay: true });
 
 test('a dry publication reports the rendered candidate on the checked parent when the ref moves', async t => {
   let moved = false;

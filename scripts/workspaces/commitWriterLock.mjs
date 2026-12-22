@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { readProcessInstanceFingerprintSync } from '../../packages/cli-common/processInstance.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
@@ -44,9 +44,17 @@ export function projectionInspectionConcurrency({
 
 const preparationOwner = /^active-(\d+)-[a-f0-9-]+$/u;
 const isQuickPreparation = name => name.endsWith('-0');
+const isBundledReplay = name => name.endsWith('-1');
+const replayMetadataPath = marker => marker + '.publication';
 
-function preparationHolders(dir) {
+function removePreparationMarker(marker) {
+  rmSync(marker, { force: true });
+  if (isBundledReplay(marker)) rmSync(replayMetadataPath(marker), { force: true });
+}
+
+function preparationHolders(dir, relevant = () => true) {
   return readdirSync(dir).filter(name => {
+    if (!relevant(name)) return false;
     const pid = Number(preparationOwner.exec(name)?.[1]);
     if (!pid) return false;
     const path = join(dir, name);
@@ -54,7 +62,7 @@ function preparationHolders(dir) {
       const expected = readFileSync(path, 'utf8');
       const observed = expected && readProcessInstanceFingerprintSync(pid, { expectedFingerprint: expected });
       if ((observed && observed !== expected) || observePidLiveness(pid).status === 'dead') {
-        rmSync(path, { force: true });
+        removePreparationMarker(path);
         return false;
       }
       return true;
@@ -121,12 +129,20 @@ export async function acquireCommitPreparation({
   }
 }
 
-function markPreparation(dir, render, suffix = render === false ? '-0' : '', position) {
+function markPreparation(dir, render, suffix = render === false ? '-0' : '', position, protection) {
   const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + suffix);
-  writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
-  return () => {
+  try {
+    // Publish the companion first. Older publishers still read the active
+    // marker as a raw process fingerprint.
+    if (protection) writeFileSync(replayMetadataPath(marker), JSON.stringify(protection), { flag: 'wx' });
+    writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
+  } catch (error) {
+    removePreparationMarker(marker);
+    throw error;
+  }
+  const release = () => {
     try {
-      rmSync(marker, { force: true });
+      removePreparationMarker(marker);
       position?.release();
     } catch (error) {
       // The next admission can retire a dead holder. Never hide a publication
@@ -134,6 +150,8 @@ function markPreparation(dir, render, suffix = render === false ? '-0' : '', pos
       console.error(`WARNING commit preparation release failed for ${marker}: ${error.message}`);
     }
   };
+  if (protection) release.protection = basename(marker);
+  return release;
 }
 
 async function settlePreparation(run, release) {
@@ -145,8 +163,30 @@ async function settlePreparation(run, release) {
 // An admitted peer may finish, but a succession of faster full renders can
 // invalidate the same slow writer indefinitely. Reserve the next opening
 // without waiting for a peer that may itself be replaying.
-export function reserveRenderReplay(repo, { bundled = false } = {}) {
-  return markPreparation(commitGateLockPath(repo) + '.prepare', true, bundled ? '-1' : '');
+export function reserveRenderReplay(repo, { bundled = false, protection } = {}) {
+  const dir = commitGateLockPath(repo) + '.prepare';
+  if (protection && activeRenderReplay(dir, protection.ref)) return;
+  return markPreparation(dir, true, bundled ? '-1' : '', undefined, protection);
+}
+
+// The ref writer calls this while holding the existing publication lock.
+export function activeRenderReplay(dir, ref) {
+  try {
+    for (const marker of preparationHolders(dir, isBundledReplay)) {
+      try {
+        const protection = JSON.parse(readFileSync(replayMetadataPath(join(dir, marker)), 'utf8'));
+        if (protection.ref === ref) return { marker, ...protection };
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+export function waitForRenderReplay(dir, marker) {
+  return waitForPreparation(dir, holders => !holders.includes(marker));
 }
 
 export async function withCommitPreparation(options, run, publication) {
@@ -207,9 +247,10 @@ export async function withCommitPreparation(options, run, publication) {
     }
     // Only one borrower joins quick admission. Another cannot occupy the
     // last quick seat or block its head waiter.
-    // Avoid invalidating a multi-plugin replay. Wait before borrowing so
-    // unrelated scoped work and both quick seats remain available.
-    if (options.pluginEdit) await waitForPreparation(dir, holders => !holders.some(name => name.endsWith('-1')), reportWait);
+    // Legacy broad replays still require draining plugin borrowers. A scoped
+    // reservation decides overlap at the final ref write, after replay.
+    if (options.pluginEdit) await waitForPreparation(dir, holders => !holders.some(name =>
+      isBundledReplay(name) && !existsSync(replayMetadataPath(join(dir, name)))), reportWait);
     const result = await withJsonOwnerFileLock(async () => runPreparation(
       await acquireCommitPreparation({ ...admission, render: false }), false, () => run(true),
     ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
@@ -278,7 +319,7 @@ async function withRefLock({ repo, lane }, flag, run) {
     } finally {
       clearTimeout(waiting);
     }
-    return await run();
+    return await run({ exclusive: marked });
   } finally {
     try {
       if (marked) rmSync(marker, { force: true });

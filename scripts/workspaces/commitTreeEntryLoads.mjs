@@ -681,11 +681,66 @@ function generatorReadsPath(generator, path) {
 
 const workspacePackageArtifactBuilder = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 
+function bundledGeneratorSourceRoots(view, generator) {
+  const entry = BUNDLED_MANIFEST_GRAPH.entry;
+  // The canonical workspace loader adds roots beside ordinary static imports.
+  return [entry, ...[...generator.matchAll(
+    /importCanonicalWorkspaceModule\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/gu,
+  )].flatMap(([, name, subpath]) => {
+    const resolved = view.resolveImport(entry, name + '/' + subpath);
+    return resolved.kind === 'file' ? [resolved.path] : [];
+  })];
+}
+
+function walkBundledGeneratorSources(view, roots, changed) {
+  return rootsDependingOnSources({ roots, changed, view, runtimeOnly: true,
+    // The source writer never requests --package-artifacts. An eager
+    // import, even from this same module, remains a writer input.
+    ignoreEdge: (path, importer, callback) => path === workspacePackageArtifactBuilder
+      && importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
+      && callback === 'prepareCanonicalRuntimeWorkspacePackages',
+    follow: (path, importer, callback) => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
+      && followBundledCommandImport(path, importer, callback),
+  });
+}
+
+function bundledPluginSourceRoots(git, tree, bundled) {
+  const pluginRoots = [...bundled.values()].map(({ root }) => root);
+  if (!pluginRoots.length) return [];
+  // A production import still follows test data even when it is not a root.
+  return git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...pluginRoots])
+    .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path)
+      && !/(?:\/src\/(?:.*\/)?fixtures\/|\.testSupport\.tsx?$)/u.test(path)
+      && !isPluginTestSupportPath(path.replace(/^packages\/plugins\/[^/]+\//u, '')));
+}
+
+// Selecting a writer can return at the first affected root. A reservation
+// needs the sibling inputs as well. Observe the same edges on the actual
+// candidate before taking the ref lock.
+function bundledPublicationInputs({ repo, git, tree, selected, inputs, walk }) {
+  const observed = walk ?? { files: new Set(), missingDirectories: new Set() };
+  const view = createRevisionViewReader(repo, { trackedOnly: true, observe: observed })(tree);
+  const entry = BUNDLED_MANIFEST_GRAPH.entry;
+  const generator = view.read(entry);
+  if (!generator) return;
+  if (!walk) {
+    walkBundledGeneratorSources(view, bundledGeneratorSourceRoots(view, generator), [entry]);
+    const bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree, view.blobs.keys()));
+    for (const name of bundled.keys()) {
+      if (selected && !selected.has(name.replace(/^@happier-dev\//u, ''))) bundled.delete(name);
+    }
+    rootsDependingOnSources({ roots: bundledPluginSourceRoots(git, tree, bundled), changed: [entry],
+      view, runtimeOnly: true, follow: followBundledCommandImport });
+  }
+  const direct = [...inputs.filter(path => view.blobs.has(path)), ...[...view.blobs.keys()].filter(path =>
+    generatorReadsPath(generator, path))];
+  return new Set([...direct, ...observed.files, ...observed.missingDirectories]);
+}
+
 async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe,
   readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const result = new Set();
   const entry = BUNDLED_MANIFEST_GRAPH.entry;
-  const pluginRoots = [...bundled.values()].map(({ root }) => root);
   const candidate = readView(tree);
   // A deleted target can only be resolved in the parent. For a live target,
   // the candidate contains the changed import edges and all their inputs.
@@ -695,14 +750,7 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
   for (const view of views) {
     const rev = view.tree;
     const generator = view.read(entry) ?? '';
-    // These imports use the source runtime's canonical workspace loader, so
-    // they are roots alongside the static imports of the generator itself.
-    const generatorRoots = [entry, ...[...generator.matchAll(
-      /importCanonicalWorkspaceModule\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/gu,
-    )].flatMap(([, name, subpath]) => {
-      const resolved = view.resolveImport(entry, name + '/' + subpath);
-      return resolved.kind === 'file' ? [resolved.path] : [];
-    })];
+    const generatorRoots = bundledGeneratorSourceRoots(view, generator);
     if (paths.some(path => generatorReadsPath(generator, path))) return new Set(bundled.keys());
     const runtimePaths = [];
     for (const path of paths) {
@@ -712,24 +760,11 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
       observedGenerator = undefined;
       continue;
     }
-    if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
-      // The source writer never requests --package-artifacts. An eager
-      // import, even from this same module, remains a writer input.
-      ignoreEdge: (path, importer, callback) => path === workspacePackageArtifactBuilder
-        && importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
-        && callback === 'prepareCanonicalRuntimeWorkspacePackages',
-      follow: (path, importer, callback) => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
-        && followBundledCommandImport(path, importer, callback),
-    }).length) return new Set(bundled.keys());
+    if (walkBundledGeneratorSources(view, generatorRoots, runtimePaths).length) return new Set(bundled.keys());
 
-    // Fixture directories and *.testSupport files also host SDK testkits.
-    // Exclude only standalone roots. A production import still follows them.
-    const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
-      .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path)
-        && !/(?:\/src\/(?:.*\/)?fixtures\/|\.testSupport\.tsx?$)/u.test(path)
-        && !isPluginTestSupportPath(path.replace(/^packages\/plugins\/[^/]+\//u, '')));
     const affected = rootsDependingOnSources({
-      roots: candidates, changed: runtimePaths, view, runtimeOnly: true, follow: followBundledCommandImport,
+      roots: bundledPluginSourceRoots(git, rev, bundled), changed: runtimePaths, view,
+      runtimeOnly: true, follow: followBundledCommandImport,
     });
     for (const file of affected) {
       const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
@@ -1756,7 +1791,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous, tooli
 }
 
 export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous,
-  toolingReloaded, recordRefusedInputs }) {
+  toolingReloaded, recordRefusedInputs, beforeBundledRender }) {
   const git = gitAt(repo);
   const replay = await planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded });
   if (replay?.reuse) return replay.walk ? { ...previous, sourceTree: tree, walk: replay.walk } : previous;
@@ -1805,6 +1840,17 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
     'packages/plugins', 'apps/ui/sources/agents/registry', 'apps/ui/sources/voice/registry',
     PLUGIN_TRANSLATION_KEYS, PLUGIN_TRANSLATION_DIR, 'apps/ui/package.json', uiEntry])];
   const capturePaths = trackedCapturePaths(git, tree, inputs);
+  const walk = replay?.walk ?? completedBundledWalk(observe);
+  const selected = scoped ? publication.selected : undefined;
+  if (beforeBundledRender) {
+    if (selected?.size === 1) await beforeBundledRender({ selected });
+    else {
+      // Only the current selection's complete observation can describe this writer.
+      const observed = bundledPublicationInputs({ repo, git, tree, selected, inputs,
+        walk: selected ? completedBundledWalk(observe) : undefined });
+      if (observed && await beforeBundledRender({ inputs: observed, selected })) return { retryOrigin: true };
+    }
+  }
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(), env,
     timings: {}, waitForDependencies: false, paths: bundledProjectionCapturePaths(git, tree, capturePaths),
   }, async ({ dir }) => {
@@ -1849,8 +1895,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, sourceTree: tree, publicationBase: base, sourcePaths: new Set(paths), walk: replay?.walk ?? completedBundledWalk(observe),
-      selected: scoped ? publication.selected : undefined,
+    return { files, sourceTree: tree, publicationBase: base, sourcePaths: new Set(paths), walk, selected,
       inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
       verified: path => productPaths.has(path) };

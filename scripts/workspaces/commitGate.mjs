@@ -14,7 +14,8 @@ import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { checkoutHunksMatch, duplicatesNewInsertion, nonTextChange, textHunks } from './commitCheckoutHunks.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
-import { PUBLICATION_LOCK_WAIT_NOTICE_MS, reserveRenderReplay, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
+import { PUBLICATION_LOCK_WAIT_NOTICE_MS, activeRenderReplay, commitGateLockPath, reserveRenderReplay,
+  waitForRenderReplay, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { COMMIT_GATE_DISK_LOW, installCommitIndexExitSignals, registerCommitIndexScratch, waitForCommitGateDisk } from './commitGateScratch.mjs';
 import { COMMIT_RENDERER_STALLED } from './workerRowsProgress.mjs';
@@ -501,6 +502,12 @@ async function publishFrozenCommit({
   let scratch;
   let syncIndex = false;
   let published = false;
+  const preparation = publication ?? {};
+  const preparationDir = usesRollingWriter && !dry ? commitGateLockPath(repo) + '.prepare' : undefined;
+  const releasePreparation = () => {
+    preparation.releasePreparation?.();
+    delete preparation.releasePreparation;
+  };
 
   const replaceOutputs = (tree, entries, env) => {
     if (!entries.length) return tree;
@@ -531,6 +538,12 @@ async function publishFrozenCommit({
   // reloads. Offer the prior bundle to the new planner, never its verdict.
   let previousBundle;
   let releaseReplay;
+  const finishReplay = reason => {
+    if (!releaseReplay) return;
+    if (releaseReplay.protection) reportCommitPublicationSegment('render-protection-ended', { candidate, reason });
+    releaseReplay();
+    releaseReplay = undefined;
+  };
   const regenerable = changedRows.filter(({ status, path }) => status === 'M'
     && isCommitRegenerableOutput(path)
     && suppliedProducts.includes(path)).map(({ path }) => path);
@@ -630,20 +643,47 @@ async function publishFrozenCommit({
     let runtime = preparedRuntime;
     if (usesRollingWriter && !rollingGeneratedOutputs) {
       if (!runtime) {
-        if (scope === 'full' && !intervening && (previousRuntime || publication?.previousBundle)) {
-          const bundle = previousBundle ?? publication?.previousBundle;
-          releaseReplay ??= reserveRenderReplay(repo, { bundled: Boolean(bundle && (!bundle.selected || bundle.selected.size > 1)) });
+        const bundle = previousBundle ?? publication?.previousBundle;
+        const replaying = !releaseReplay?.protection && !dry && scope === 'full' && !intervening && (previousRuntime || publication?.previousBundle);
+        if (replaying && !bundle && !preparation.protectedReplayAttempted) {
+          releaseReplay ??= reserveRenderReplay(repo);
         }
+        const beforeBundledRender = replaying && bundle && !preparation.protectedReplayAttempted
+          ? ({ inputs, selected }) => {
+            if (!inputs) {
+              releaseReplay ??= reserveRenderReplay(repo);
+              return false;
+            }
+            const paths = [...new Set([...inputs, ...changedPaths, ...bundle.inputs.filter(path => bundle.verified(path))])];
+            const protection = { ref: targetRef, candidate, paths, selected: selected ? [...selected] : null };
+            return withPublicationLock({ repo, lane }, ({ exclusive } = {}) => {
+              const currentHead = readHead();
+              if (currentHead !== head) {
+                reportCommitPublicationSegment('prepare-retry', {
+                  candidate, head, currentHead, reason: 'parent-moved-before-render-grant',
+                });
+                return true;
+              }
+              finishReplay('broadened');
+              releaseReplay = reserveRenderReplay(repo, exclusive ? { bundled: true, protection } : { bundled: true });
+              if (releaseReplay?.protection) {
+                preparation.protectedReplayAttempted = true;
+                reportCommitPublicationSegment('render-protection-started', { candidate, head, inputs: paths.length });
+              }
+              return false;
+            });
+          }
+          : undefined;
         const started = performance.now();
         let refusedInputs;
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env,
             recordRefusedInputs: inputs => { refusedInputs = inputs; } };
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
-            ...options, scopedOnly, previous: previousBundle ?? publication?.previousBundle,
+            ...options, scopedOnly, previous: bundle, beforeBundledRender,
             toolingReloaded: !previousBundle,
           });
-          if (bundled?.requiresFullPreparation) return bundled;
+          if (bundled?.requiresFullPreparation || bundled?.retryOrigin) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };
           // A later writer can fail. The bundle planner compares its own
           // source tree on retry, independently of the remaining writers.
@@ -820,6 +860,17 @@ async function publishFrozenCommit({
       reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'publish' });
       const changedTooling = currentTooling('publish');
       if (changedTooling) return changedTooling;
+      const protectedReplay = preparationDir && activeRenderReplay(preparationDir, targetRef);
+      if (protectedReplay && protectedReplay.marker !== releaseReplay?.protection) {
+        const written = commitChangedPaths({ repo, base: head, tree, git }).map(({ path }) => path);
+        const { selected, generatorChanged } = selectBundledManifestChecks(written, { includeOutputChanges: true });
+        const bundlesOverlap = generatorChanged || [...selected].some(name => !protectedReplay.selected
+          || protectedReplay.selected.includes(name));
+        if (bundlesOverlap || recordedGeneratedInputsChanged(protectedReplay.paths, written)) {
+          reportCommitPublicationSegment('render-protection-wait', { candidate, protectedCandidate: protectedReplay.candidate });
+          return { waitForReplay: protectedReplay.marker };
+        }
+      }
       beforePublish?.({ commit, head, tree });
       syncIndex = isCheckedOut(git, targetRef);
       if (pushToOrigin) {
@@ -905,21 +956,28 @@ async function publishFrozenCommit({
         return { gate: { verdict: 'incomplete', check: 'runtime generated outputs', reason: { code, message } } };
       }
       if (prepared.error?.code === COMMIT_GATE_DISK_LOW && !dry) {
-        releaseReplay?.();
-        releaseReplay = undefined;
+        const protectedAttempt = Boolean(releaseReplay?.protection);
+        finishReplay('disk');
         reportCommitPublicationSegment('preparation-queued', { candidate, head, reason: prepared.error.message });
-        await waitForCommitGateDisk(process.env, prepared.error.path);
+        const wait = () => waitForCommitGateDisk(process.env, prepared.error.path);
+        if (protectedAttempt) return { retryAfterProtection: true, wait };
+        await wait();
         result = { retryOrigin: true };
         continue;
       }
       if (dependencyRefreshWriterBusy(prepared.error)) {
-        releaseReplay?.();
-        releaseReplay = undefined;
+        const protectedAttempt = Boolean(releaseReplay?.protection);
+        finishReplay('dependencies');
+        if (protectedAttempt) return { retryAfterProtection: true, wait: waitForRenderDependencies };
         await waitForRenderDependencies();
         result = { retryOrigin: true };
         continue;
       }
       if (prepared.value?.requiresFullPreparation) return prepared.value;
+      if (prepared.value?.retryOrigin) {
+        result = prepared.value;
+        continue;
+      }
       let indexInterrupted = false;
       result = await finalize(head, async currentHead => {
         if (currentHead !== head) {
@@ -949,7 +1007,7 @@ async function publishFrozenCommit({
             if (rebased && comparable && rebased.gate === gate) priorRefusal = JSON.stringify([gate.check, gate.findings]);
             if (rebased && (!priorRefusal || priorRefusal === lastRefusal) && rebased.gate?.check !== 'stale_base') {
               const published = publish(rebased);
-              reportCommitPublicationSegment('lock-replayed', {
+              if (!published.waitForReplay) reportCommitPublicationSegment('lock-replayed', {
                 candidate, head, currentHead, heldMs: Math.round(performance.now() - started),
               });
               return published;
@@ -966,7 +1024,9 @@ async function publishFrozenCommit({
         if ('error' in prepared) throw prepared.error;
         return publish(prepared.value);
       });
-      if (result.syncOrigin) {
+      const retryAfterProtection = result.retryOrigin && Boolean(releaseReplay?.protection);
+      if (retryAfterProtection) finishReplay('parent-moved');
+      const syncOrigin = result.syncOrigin && (async () => {
         const { base, commit } = result.syncOrigin;
         try {
           await syncPublishedIndex({ repo, base, commit });
@@ -974,8 +1034,11 @@ async function publishFrozenCommit({
           console.error(`WARNING HSTACK_SHARED_INDEX_SYNC_FAILED after origin catch-up ${base}..${commit}: ${error.message}`);
           return blockedFastForward(targetRef, commit);
         }
-      }
+      });
       if (indexInterrupted) rmSync(join(scratch, 'index.lock'), { force: true });
+      if (retryAfterProtection) return { retryAfterProtection, wait: syncOrigin };
+      const syncFailure = await syncOrigin?.();
+      if (syncFailure) return syncFailure;
     } while (result.retryOrigin);
     return result.commit && syncIndex ? { ...result, syncIndex } : result;
   };
@@ -1009,7 +1072,7 @@ async function publishFrozenCommit({
     const packet = !dry && !rollingGeneratedOutputs && {
       lane, subject: git(['show', '-s', '--format=%s', candidate]).trim(), paths: changedPaths, revision: `${base}:${originalTree}`,
     };
-    return await withCommitPreparation({
+    const admission = {
       repo, render, scoped, pluginEdit, queueFirst, packet,
       async beforeQueue() {
         const refusal = await checkAuthoredBeforeQueue();
@@ -1020,14 +1083,30 @@ async function publishFrozenCommit({
       },
       onWait: () => reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped }),
       onRetryRank: (segment, ordinal) => reportCommitPublicationSegment(segment, { candidate, ordinal }),
-    }, run, publication);
+    };
+    for (;;) {
+      const result = await withCommitPreparation(admission, run, preparation);
+      if (!result.waitForReplay && !result.retryAfterProtection) {
+        finishReplay(result.commit ? 'published' : result.gate?.reason?.code ?? result.gate?.verdict);
+        return result;
+      }
+      // A prepared overlapping packet waits on the existing reservation without
+      // taking a ref lock or leaving either preparation pool unusable.
+      finishReplay('older-protection');
+      releasePreparation();
+      admission.queueFirst = false;
+      if (result.waitForReplay) await waitForRenderReplay(preparationDir, result.waitForReplay);
+      const waitFailure = await result.wait?.();
+      if (waitFailure) return waitFailure;
+    }
   } catch (error) {
     if (!scratch || published) throw error;
     const staleTooling = currentTooling('failed-before-publication');
     if (staleTooling) return staleTooling;
     throw error;
   } finally {
-    releaseReplay?.();
+    finishReplay('exited');
+    if (!publication) releasePreparation();
     removeScratch?.();
   }
 }
