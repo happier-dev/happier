@@ -606,6 +606,50 @@ describe('native Codex attachment preparation', () => {
     } });
   });
 
+  it('carries a native sign-in refusal as a failed turn without an assistant reply', async () => {
+    await withFixture(async ({ runtime, emitNotification }) => {
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'actual-happier-session');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(event));
+      try {
+        await expect(session.send({
+          inputIds: ['sign-in-input'],
+          input: { text: 'hello' },
+          delivery: { kind: 'newTurn', turnId: 'sign-in-turn' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+
+        // Captured from Codex 0.162.1 with a disposable login and loopback endpoint.
+        emitNotification('turn/completed', { threadId: 'fresh-thread', turn: {
+          id: 'provider-turn-1',
+          status: 'failed',
+          items: [],
+          error: {
+            message: 'Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.',
+            codexErrorInfo: 'unauthorized',
+            additionalDetails: null,
+            misalignment: null,
+          },
+        } });
+
+        await vi.waitFor(() => expect(events.find((event) => event.kind === 'turn-failed')).toMatchObject({
+          turnId: 'sign-in-turn',
+          diagnostic: {
+            code: 'provider_endpoint_auth_required',
+            details: { source: 'auth_error', failureCause: {
+              phase: 'turn',
+              failureReason: 'authentication_required',
+              providerErrorCode: 'Unauthorized',
+            } },
+          },
+        }));
+        expect(events.some((event) => event.kind === 'turn-complete'
+          || (event.kind === 'transcript-message-committed' && event.role === 'assistant'))).toBe(false);
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
+
   it('publishes one safe cause for repeated terminal evidence and still reaches a second failed turn', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(
