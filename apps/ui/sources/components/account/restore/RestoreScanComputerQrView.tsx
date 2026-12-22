@@ -361,6 +361,10 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     // How the code being processed arrived; an expired one is replaced by the same route.
     const [inviteOrigin, setInviteOrigin] = React.useState<'scanned' | 'link'>('scanned');
     const [activeInvite, setActiveInvite] = React.useState<HomeQrInviteV2 | null>(null);
+    const [contactRetry, setContactRetry] = React.useState<Readonly<{
+        attemptId: number;
+        run: () => Promise<void>;
+    }> | null>(null);
     const [pendingRequesterApproval, setPendingRequesterApproval] = React.useState<RequesterApproval | null>(null);
     // The question being answered: kept from the ask through Adding and its outcome, so Try again reuses the admitted
     // requester and Home instead of reading the link again.
@@ -404,6 +408,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         };
         nextAttemptIdRef.current = attempt.id;
         activeAttemptRef.current = attempt;
+        setContactRetry(null);
         setEnrollmentResult(null);
         setPhase('requesting');
         setActiveInvite(invite);
@@ -419,12 +424,17 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         activeAttemptRef.current = null;
         setPhase('idle');
         setRequesterApproval(null);
+        if (contactRetry?.attemptId === attempt.id) {
+            setEnrollmentResult('retryable_error');
+            return;
+        }
         setActiveInvite(null);
-    }, []);
+    }, [contactRetry]);
 
     const resetEnrollmentResult = React.useCallback(() => {
         nextAttemptIdRef.current += 1;
         retainedAdoptionRef.current = null;
+        setContactRetry(null);
         setRequesterApproval(null);
         setEnrollmentResult(null);
         setActiveInvite(null);
@@ -643,8 +653,17 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             };
             const signal = attempt.controller.signal;
             const certificate = { attempt: selected?.attempt, signal };
+            const retainContactRetry = () => {
+                setContactRetry({
+                    attemptId: attempt.id,
+                    async run() {
+                        if (nextAttemptIdRef.current === attempt.id) await processInvite(link, true);
+                    },
+                });
+            };
             const publishCertificateRepair = (repair: HomeClientCertificateRepair, fallback: HomeEnrollmentScannerResult = 'retryable_error') => {
                 terminalResult = fallback;
+                setContactRetry(null);
                 setEnrollmentResult({
                     ...repair, fallback, signal,
                     dismiss: () => attempt.controller.abort(),
@@ -937,6 +956,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     if (repairFromFeatures(target, targetFeatureSnapshot)) return;
                     if (isServerFeaturesProbeRetryable(targetFeatureSnapshot)) {
                         featureProbeFailureCount += 1;
+                        if (featureProbeFailureCount === 1) retainContactRetry();
                         trackAuthEnrollmentTransientRetry();
                         const shouldRetry = await waitForEnrollmentRetry({
                             expiresAtMs: link.invite.expiresAtMs,
@@ -952,6 +972,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         continue;
                     }
 
+                    if (featureProbeFailureCount > 0) setContactRetry(null);
                     if (targetFeatureSnapshot.status === 'unsupported') {
                         publishTerminalResult('update_required');
                         return;
@@ -980,13 +1001,18 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 }
 
                 if (!await saveSelectedCertificate(target)) return;
-                if (selected) {
+                if (retry) {
                     const confirmed = await Modal.confirm(
                         t('connect.restoreAccount'),
                         formatHomeEnrollmentTargetLabel(link.invite.home),
                         { confirmText: t('common.continue'), signal },
                     );
-                    if (!confirmed || !isCurrentAttempt(attempt.id)) return;
+                    if (!isCurrentAttempt(attempt.id)) return;
+                    if (!confirmed) {
+                        retainContactRetry();
+                        publishTerminalResult('retryable_error');
+                        return;
+                    }
                     if (Date.now() >= link.invite.expiresAtMs) {
                         publishTerminalResult('expired');
                         return;
@@ -1378,7 +1404,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             onPress: retryRetainedHome,
         }
         : enrollmentPresentation.recoveryAction === 'retry'
-            ? { testID: 'restore-enrollment-retry', title: t('common.retry'), onPress: resetEnrollmentResult }
+            ? { testID: 'restore-enrollment-retry', title: t('common.retry'), onPress: contactRetry?.run ?? resetEnrollmentResult }
             : enrollmentPresentation.recoveryAction === 'scan_new_code'
                 ? { testID: 'restore-enrollment-scan-new', title: t('connect.scanNewQr'), onPress: resetEnrollmentResult }
                 : enrollmentPresentation.recoveryAction === 'enter_new_link'
@@ -1453,11 +1479,16 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
 
     if (props.renderPairingLinkEntry && pairingState === 'enabled'
         && !enrollmentResult && !desktopEnrollment && !pendingRequesterApproval) {
-        return props.renderPairingLinkEntry(async link => {
-            setInviteOrigin('link');
-            await processPairingLink(link);
-            return true;
-        });
+        return (
+            <>
+                {props.renderPairingLinkEntry(async link => {
+                    setInviteOrigin('link');
+                    await processPairingLink(link);
+                    return true;
+                })}
+                {contactRetry ? renderAlternative('restore-enrollment-cancel', t('common.cancel'), cancelEnrollmentAttempt) : null}
+            </>
+        );
     }
 
     if (pairingState === 'unknown' && !enrollmentResult) {

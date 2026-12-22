@@ -161,6 +161,10 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             await act(async () => { approval.resolve(answer !== 'cancel'); await resumed; });
             expect(writes).toEqual(answer === 'continue'
                 ? ['/v2/auth/account/request', '/v1/auth/pairing/request'] : []);
+            if (answer === 'cancel') {
+                expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull();
+                expect(screen.getTextContent()).toContain(new URL(address).host);
+            }
         } finally {
             restoreClock?.();
             approval.resolve(false);

@@ -808,6 +808,42 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(http.features).toHaveBeenCalledOnce(); expect(boundary.retried).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('terminal.invalidConnectionLinkDescription');
     });
+    it('keeps the pasted Home invitation available to Retry after cancelling contact with an unreachable Home', async () => {
+        vi.useFakeTimers();
+        http.features.mockImplementation(() => { throw new TypeError('Failed to fetch'); });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+                <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={() => {}} />
+            </StepMotionLayer>
+        </AuthProvider>);
+        const link = buildHomeQrInviteDeepLink({ invite: activeInvite });
+        await act(async () => screen.findByTestId('restore-pairing-link-input')!.props.onChangeText(link));
+        await vi.waitFor(() => expect(observed('/v1/features').some(({ url }) =>
+            url.origin === new URL(activeInvite.home.canonicalServerUrl).origin)).toBe(true));
+        expect(observed('/v1/auth/pairing/request')).toHaveLength(0);
+
+        await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-cancel')).not.toBeNull());
+        await screen.pressByTestIdAsync('restore-enrollment-cancel');
+
+        expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull();
+        await expectNoAdoption();
+
+        const { Modal } = await import('@/modal');
+        const confirm = vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        http.features.mockImplementation(() => Response.json(features));
+        await screen.pressByTestIdAsync('restore-enrollment-retry');
+
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+        expect(observed('/v2/auth/account/request')).toHaveLength(0);
+        expect(observed('/v1/auth/pairing/request')).toHaveLength(0);
+        await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull());
+        await screen.pressByTestIdAsync('restore-enrollment-retry');
+
+        await vi.waitFor(() =>
+            expect(observed('/v1/auth/pairing/request').map(({ body }) => body.pairId)).toEqual([activeInvite.pairId]));
+        expect(confirm).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps the first-open paste form visible while a submitted pairing link awaits credentials', async () => {
         const pending = hold();
         http.poll.mockImplementation(() => pending.promise);
