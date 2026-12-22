@@ -20,7 +20,8 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
   sourceIntent: { kind: 'repository', projectSourceId: 'source', sourceRevision: 1, sha: 'a'.repeat(40),
     compose: { path: 'compose.yaml', profiles: [], services: [] } } };
 
-async function fixture(effect?: (request: HttpRequest, controller: AbortController) => void | Promise<void>) {
+async function fixture(effect?: (request: HttpRequest, controller: AbortController) => void | Promise<void>,
+  deployments: readonly unknown[] = [{ uid: 'dpl_first', target: 'production' }]) {
   const root = await mkdtemp(join(tmpdir(), 'vercel-upload-'));
   const sourceRoot = join(root, 'approved');
   await mkdir(join(sourceRoot, 'public'), { recursive: true });
@@ -41,9 +42,11 @@ async function fixture(effect?: (request: HttpRequest, controller: AbortControll
     expect(options?.signal).toBeInstanceOf(AbortSignal);
     requests.push(request);
     await effect?.(request, controller);
+    const path = new URL(request.url).pathname;
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
-      request.method === 'GET' ? { id: 'dpl_exact', readyState: 'READY' }
-        : new URL(request.url).pathname === '/v2/files' ? {}
+      path === '/v7/deployments' ? { deployments }
+        : request.method === 'GET' ? { id: 'dpl_exact', readyState: 'READY' }
+          : path === '/v2/files' ? {}
           : { id: 'dpl_exact', projectId: 'prj_exact', readyState: 'BUILDING' })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry,
@@ -173,6 +176,17 @@ describe('Vercel activated controller upload', () => {
       expect(file.mode & 0o170000).toBe(0o120000);
       expect(h.requests.find(request => request.headers?.['x-vercel-digest'] === file.sha)?.body)
         .toEqual(new TextEncoder().encode('../build.sh'));
+    } finally { await h.dispose(); }
+  });
+
+  it('refuses a first Preview before materializing or uploading the approved source', async () => {
+    const h = await fixture(undefined, []);
+    try {
+      await expect(h.invoke({ providerIdentity: { ...input.providerIdentity, providerEnvironment: 'preview:"feature/exact"' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/exact' } } }))
+        .rejects.toMatchObject({ code: 'unsupported_action', retryable: false, details: { reason: 'preview_requires_first_production' } });
+      expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['GET', '/v7/deployments']]);
+      expect(h.materialize).not.toHaveBeenCalled();
     } finally { await h.dispose(); }
   });
 

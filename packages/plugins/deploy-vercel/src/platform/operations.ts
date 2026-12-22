@@ -20,6 +20,7 @@ type Selection = Readonly<{
   providerIdentity: ProjectCoordinates;
   providerEnvironment: VercelEnvironment;
   repository: Repository;
+  purpose: 'publish' | 'link';
   sourceMethod?: (DeploymentTargetDeployInputV1 | DeploymentTargetUploadDeployInputV1)['sourceMethod'];
 }>;
 type ObservationInput = Readonly<{ providerIdentity: DeploymentTargetProviderIdentityV1; providerDeploymentId?: string }>;
@@ -258,17 +259,11 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
       details: { phase: 'link', reason: 'preview_branch_is_production', gitBranch: environment.gitBranch,
         productionBranch: environment.gitBranch } });
   }
-  let productionRead: Promise<HttpResponse> | undefined;
-  if (environment.kind === 'preview') {
-    // Vercel assigns Production when no prior Production deployment exists.
-    // A filtered existence read is enough; no history or pagination is needed.
-    // https://github.com/vercel/vercel/blob/main/packages/cli/src/util/deploy/process-deployment.ts
-    const url = new URL(endpoint('/v7/deployments', project.accountId));
-    url.searchParams.set('projectId', project.id);
-    url.searchParams.set('target', 'production');
-    url.searchParams.set('limit', '1');
-    productionRead = send(context, url.href, ['read', 'GET']);
-  }
+  // Checking a saved Environment prepares the exact link. First Publish also
+  // reviews the Production consequence of deploying to an untouched project.
+  const productionRead = environment.kind === 'preview' && input.purpose === 'publish'
+    ? readVercelProductionDeploymentExists({ providerAccountId: project.accountId, providerResourceId: project.id }, 'link', context)
+    : undefined;
   const linked = input.sourceMethod === 'upload' ? null : readVercelGitLink(link, input.repository);
   let repositoryRead: Promise<[PromiseSettledResult<HttpResponse>]> | undefined;
   if (linked) {
@@ -285,21 +280,9 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
   }
   let reviewNotice: string | undefined;
   if (productionRead) {
-    let production: HttpResponse;
-    try { production = await productionRead; }
-    catch (error) {
-      if (isPluginError(error)) throw error;
-      context.signal.throwIfAborted();
-      return failure('deployment_unavailable', 'link', { error });
-    }
-    const deniedProduction = rejected(production, 'link');
-    if (deniedProduction) return deniedProduction;
-    const result = body(production);
-    if (!record(result) || !Array.isArray(result.deployments)
-      || result.deployments.some(deployment => !record(deployment) || !text(deployment.uid) || deployment.target !== 'production')) {
-      return failure('provider_response_invalid', 'link');
-    }
-    if (result.deployments.length === 0) {
+    const hasProduction = await productionRead;
+    if (typeof hasProduction !== 'boolean') return hasProduction;
+    if (!hasProduction) {
       environment = { kind: 'production' };
       reviewNotice = "Vercel will make this the project's first Production deployment.";
     }
@@ -358,6 +341,41 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
     ...(ready && linked ? { gitSource: linked.gitSource,
       ...(gitBranch ? { gitBranch } : {}) } : {}),
   };
+}
+
+/** Vercel treats an untouched project's first deployment as Production. One native row is enough. */
+async function readVercelProductionDeploymentExists(project: ProjectCoordinates, phase: Phase, context: VercelPlatformContext)
+  : Promise<boolean | DeploymentTargetRoleFailureV1> {
+  const url = new URL(endpoint('/v7/deployments', project.providerAccountId));
+  url.searchParams.set('projectId', project.providerResourceId);
+  url.searchParams.set('target', 'production');
+  url.searchParams.set('limit', '1');
+  let response: HttpResponse;
+  try { response = await send(context, url.href, ['read', 'GET']); }
+  catch (error) {
+    if (isPluginError(error)) throw error;
+    context.signal.throwIfAborted();
+    return failure('deployment_unavailable', phase, { error });
+  }
+  const denied = rejected(response, phase);
+  if (denied) return denied;
+  const result = body(response);
+  if (!record(result) || !Array.isArray(result.deployments)
+    || result.deployments.some(deployment => !record(deployment) || !text(deployment.uid) || deployment.target !== 'production')) {
+    return failure('provider_response_invalid', phase);
+  }
+  return result.deployments.length > 0;
+}
+
+/** Preserve a saved Preview scope even when no Production deployment has been created or retained. */
+export async function admitVercelPreviewDeployment(input: Pick<VercelProjectPreparation, 'providerIdentity' | 'providerEnvironment'>,
+  context: VercelPlatformContext): Promise<DeploymentTargetRoleFailureV1 | undefined> {
+  if (input.providerEnvironment.selection.kind !== 'preview') return;
+  const hasProduction = await readVercelProductionDeploymentExists(input.providerIdentity, 'source', context);
+  if (typeof hasProduction !== 'boolean') return hasProduction;
+  if (!hasProduction) throw new PluginError({ code: 'unsupported_action', retryable: false,
+    message: 'Vercel requires a separately reviewed first Production deployment before deploying a Preview.',
+    details: { phase: 'source', reason: 'preview_requires_first_production' } });
 }
 
 function observation(response: HttpResponse, context: VercelPlatformContext, phase: Phase,
@@ -436,6 +454,8 @@ export async function deployVercelCommit(input: VercelProjectPreparation & Pick<
   if (!ref || (source.kind === 'repositoryRef' && previewBranch && source.branch && source.branch !== previewBranch)) {
     return failure('unsupported_action', 'source');
   }
+  const refused = await admitVercelPreviewDeployment(input, context);
+  if (refused) return refused;
   return createVercelDeployment(input, { gitSource: { ...input.gitSource, ref, ...(sha ? { sha } : {}) } }, context, input.gitSource.type);
 }
 

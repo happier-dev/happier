@@ -83,7 +83,12 @@ In unreleased 0.3 development source, connect Vercel by signing in through a
 configured Home or by supplying a personal access token. Follow the
 [Vercel connection steps](/plugins/services/auth-connected-services#vercel-deployment-connections-in-development)
 to choose the team and project scope. When you choose an existing deployment
-target, select the project to link.
+target, select the project to link. You can link a saved Happier Environment
+to a Vercel Preview before the project's first deployment. Choose a branch
+when you manage a Preview Domain. Vercel makes the first deployment Production,
+so review and approve that deploy separately before deploying from the Preview
+link. [Vercel environments](https://vercel.com/docs/deployments/environments)
+
 For Sandbox creation, also select a project on the Connected Account. A
 team-only Sandbox check returns `vercel_project_required` with an account link
 to [choose a project](/plugins/services/auth-connected-services#choose-a-project-for-vercel-sandboxes).

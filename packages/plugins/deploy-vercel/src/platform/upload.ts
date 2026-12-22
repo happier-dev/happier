@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema,
   PluginError, type DeploymentTargetUploadDeployInputV1, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
-import { deployVercelFiles, observeVercelDeployment, uploadVercelSourceFile, type VercelUploadedFile } from './operations.js';
+import { admitVercelPreviewDeployment, deployVercelFiles, observeVercelDeployment, uploadVercelSourceFile, type VercelUploadedFile } from './operations.js';
 
 const uploadInputSchema = DeploymentTargetRoleInputProtocolSchemasV1.uploadDeploy;
 type UploadInput = VercelRoleInput<DeploymentTargetUploadDeployInputV1>;
@@ -32,6 +32,8 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
     throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
   }
   if (!input.preparedNative) throw new PluginError({ code: 'deployment_content_unavailable' });
+  const refused = await admitVercelPreviewDeployment(input, io);
+  if (refused) return refused;
   const source = await context.services.deploymentSource.materialize({ environmentId: input.environmentId,
     deploymentId: input.deploymentId }, { signal: context.signal });
   const files: VercelUploadedFile[] = [];

@@ -50,7 +50,8 @@ export const projectPrepareAction: ProjectAccountAction = {
     if (!context.services.http) throw new PluginError({ code: 'client_required' });
     const providerIdentity = readVercelProjectCoordinates(request);
     const prepared = await prepareVercelProject({ providerIdentity,
-      providerEnvironment: request.providerEnvironment, repository: request.repository, sourceMethod: request.sourceMethod },
+      providerEnvironment: request.providerEnvironment, repository: request.repository, sourceMethod: request.sourceMethod,
+      purpose: request.environmentId === undefined ? 'publish' : 'link' },
     { http: context.services.http, signal: context.signal, now: () => Date.now() });
     if ('code' in prepared) throw withActionFailureDiagnostic(new PluginError({ code: prepared.code, retryable: prepared.retryable,
       details: { phase: prepared.phase } }), { phase: `deployment.vercel.${prepared.phase}`,

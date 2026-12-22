@@ -850,6 +850,16 @@ Create, the Action, approval and retained operation keep the typed refusal.
 The retained operation also holds the exact project. **Finish linking** uses
 that project and the current Environment revision.
 
+In 0.3 development, linking an existing Environment through a Vercel connection
+keeps the selected Preview scope before the project's first deployment. Vercel
+requires a specific Git branch to manage Preview Domains. On the first Publish
+review, Happier shows Production when Vercel will make that deployment
+Production. A later Preview deploy from a saved link stops before sending
+source if the project has no prior Production deployment. The person can
+review and approve a separate Production deploy.
+[Vercel environments](https://vercel.com/docs/deployments/environments) ·
+[Vercel branch Domains](https://vercel.com/docs/domains/working-with-domains/assign-domain-to-a-git-branch)
+
 In the unreleased 0.3 private Vercel pilot on a Broker Home, a Machine-free Environment uses
 the Account's Broker enrollment for Check, Link and Deploy. Open **Check Vercel
 project** in the Happier app on a phone or tablet. A signed Check supplies the

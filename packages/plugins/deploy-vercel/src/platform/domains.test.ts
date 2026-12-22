@@ -12,6 +12,26 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
   providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'preview:main' },
   providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'main' } }, domainId: 'domain', domain: { hostname: 'app.example.test' } };
 
+it('rejects a project-wide Preview Domain selection before accessing Production Domains', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      name: input.domain.hostname, projectId: input.providerIdentity.providerResourceId, verified: true, misconfigured: false,
+    })) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    const preview = { ...input, providerIdentity: { ...input.providerIdentity, providerEnvironment: 'preview' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview' } } };
+    for (const action of ['domains-add', 'domains-read', 'domains-verify', 'domains-remove']) {
+      await expect(kit.invokeAction(action, preview)).rejects.toMatchObject({ code: 'unsupported_action',
+        details: { reason: 'preview_domain_requires_branch' } });
+    }
+    expect(requests).toEqual([]);
+  } finally { await kit.dispose(); }
+});
+
 it('adds, checks and removes only the exact preview Domain without changing DNS configuration', async () => {
   const requests: HttpRequest[] = [];
   let removed = false;

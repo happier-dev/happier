@@ -20,6 +20,10 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
   if (!ctx.services.http) return fail('client_required');
   const environment = input.providerEnvironment.selection;
   const gitBranch = environment.kind === 'preview' ? environment.gitBranch : undefined;
+  // Vercel exposes Preview domains by branch. Omitting it selects Production.
+  if (environment.kind === 'preview' && !gitBranch) throw new PluginError({ code: 'unsupported_action', retryable: false,
+    message: 'Choose a Preview branch to manage its Vercel Domains.',
+    details: { phase: 'domain', reason: 'preview_domain_requires_branch' } });
   const hostname = input.domain.hostname;
   const project = input.providerIdentity.providerResourceId;
   const account = input.providerIdentity.providerAccountId;
@@ -54,7 +58,7 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
   let verificationFailure: PluginError | undefined;
   if (operation === 'add') {
     response = await request(vercelEndpoint(`/v10/projects/${encodeURIComponent(project)}/domains`, account), ['write', 'POST'], {
-      name: hostname, ...(environment.kind === 'preview' && environment.gitBranch ? { gitBranch: environment.gitBranch } : {}),
+      name: hostname, ...(gitBranch ? { gitBranch } : {}),
       ...(environment.kind === 'custom' ? { customEnvironmentId: environment.id } : {}) });
     // Repeating the person's Add can recover a prior acknowledged/ambiguous creation without moving the Domain.
     if (response.status === 400) response = await request(endpoint, ['read', 'GET']);

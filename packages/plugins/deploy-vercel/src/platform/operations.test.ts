@@ -13,7 +13,7 @@ const gitAccess = { gitAccount: { provider: 'github', namespaceId: 456 },
   repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app', defaultBranch: 'main' }] };
 const environment = { kind: 'native', selection: { kind: 'production' } } as const;
 const identity = { providerAccountId: project.accountId, providerResourceId: project.id, providerEnvironment: 'production' };
-const selection = { providerIdentity: identity, providerEnvironment: environment, repository };
+const selection = { providerIdentity: identity, providerEnvironment: environment, repository, purpose: 'publish' as const };
 const preparation = { providerIdentity: identity, providerEnvironment: environment,
   repositoryAccess: { status: 'ready' as const, repository }, projectName: project.name,
   gitSource: { type: 'github' as const, repoId: '123' } };
@@ -197,15 +197,30 @@ describe('Vercel internal platform producer', () => {
     }
   });
 
+  it('refuses to create a Preview from a saved scope when Vercel would make it the first Production deploy', async () => {
+    const h = boundary([{ body: { deployments: [] } }]);
+    const preview = { ...preparation,
+      providerIdentity: { ...identity, providerEnvironment: 'preview:"feature/exact"' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/exact' } } as const };
+    await expect(provider.deployVercelCommit({ ...preview, sourceIntent: source }, h.context))
+      .rejects.toMatchObject({ code: 'unsupported_action', retryable: false, details: { reason: 'preview_requires_first_production' } });
+    expect(h.requests.map(r => [r.method, r.url])).toEqual([
+      ['GET', 'https://api.vercel.com/v7/deployments?teamId=team_exact&projectId=prj_exact&target=production&limit=1'],
+    ]);
+  });
+
   it('keeps production, branch preview and custom payloads isolated', async () => {
     const cases = [
       { providerEnvironment: { kind: 'native' as const, selection: { kind: 'preview' as const, gitBranch: 'feature/exact' } }, fields: {} },
       { providerEnvironment: { kind: 'native' as const, selection: { kind: 'custom' as const, id: 'env_exact' } }, fields: { customEnvironmentSlugOrId: 'env_exact' } },
     ];
     for (const sample of cases) {
-      const h = boundary([{ body: { id: 'dpl_exact', readyState: 'BUILDING' } }]);
+      const h = boundary([
+        ...(sample.providerEnvironment.selection.kind === 'preview' ? [{ body: { deployments: [{ uid: 'dpl_first', target: 'production' }] } }] : []),
+        { body: { id: 'dpl_exact', readyState: 'BUILDING' } },
+      ]);
       await provider.deployVercelCommit({ ...preparation, providerEnvironment: sample.providerEnvironment, sourceIntent: source }, h.context);
-      const sent = JSON.parse(new TextDecoder().decode(h.requests[0].body));
+      const sent = JSON.parse(new TextDecoder().decode(h.requests.find(request => request.method === 'POST')?.body));
       expect(sent).toEqual({ name: project.name, project: project.id, ...sample.fields,
         gitSource: { type: 'github', repoId: '123', ref: sample.providerEnvironment.selection.kind === 'preview' ? 'feature/exact' : source.sha, sha: source.sha } });
       expect(sent).not.toHaveProperty('target');
