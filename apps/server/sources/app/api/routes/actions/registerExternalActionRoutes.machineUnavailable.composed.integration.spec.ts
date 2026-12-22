@@ -132,9 +132,10 @@ it('refuses force-refresh before handing a shared Machine to the granted request
         const refusedMint = await mint(requesterToken, requesterRequestId);
         const refusedRelay = await relay(requesterToken, requesterRequestId);
         expect.soft(refusedMint.statusCode).toBe(409);
-        expect.soft(refusedMint.json()).toMatchObject({ code: 'provider_authorization_changed', requestId: requesterRequestId,
-            failureCause: { phase: 'execution_authorization', errorCode: 'provider_authorization_changed' } });
-        expect.soft(refusedRelay.json()).toMatchObject({ execution: { ok: false, errorCode: 'provider_authorization_changed' } });
+        // The Provider Action owner declares force-refresh custodian-only; Home's Machine admission refuses it with its typed scope cause.
+        expect.soft(refusedMint.json()).toMatchObject({ code: 'target_unavailable', requestId: requesterRequestId,
+            failureCause: { phase: 'execution_authorization', errorCode: 'custodian_only' } });
+        expect.soft(refusedRelay.json()).toMatchObject({ execution: { ok: false, failureCause: { errorCode: 'custodian_only' } } });
         expect(delivered).toEqual([ownerRequestId]);
         expect(await db.artifact.count({ where: { accountId: requester.id, approvalState: { not: null } } })).toBe(0);
     });

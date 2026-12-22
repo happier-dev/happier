@@ -2,7 +2,7 @@ import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
 import { readApprovalConnectedAccountTarget, readApprovalAgentReference } from '../actionApprovalValueReferences.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 as inputs, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
-  isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, readRequesterProviderMachineCatalogDemandV1, readRequesterProviderMachineActionRoleV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
+  isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, readRequesterProviderMachineCatalogDemandV1, readProviderMachineActionAdmissionV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, selectedProviderConnectionInputKeyV1 } from '../../providers/providerActionIdsV1.js';
@@ -233,7 +233,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
   danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
-  const requesterRole = readRequesterProviderMachineActionRoleV1(id);
+  const machineAdmission = readProviderMachineActionAdmissionV1(id);
   const selectedConnectionInputKey = selectedProviderConnectionInputKeyV1(id);
   return {
     id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
@@ -248,8 +248,8 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     returnsContent: 'none',
     sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write',
     // Home, CLI and UI read the generic declaration; the Provider Action owner decides it.
-    ...(requesterRole || selectedConnectionInputKey ? { originalExecution: {
-      ...(requesterRole ? { machineAdmission: requesterRole === 'use' ? 'requester_use' as const : 'requester_manage' as const } : {}),
+    ...(machineAdmission || selectedConnectionInputKey ? { originalExecution: {
+      ...(machineAdmission ? { machineAdmission } : {}),
       ...(selectedConnectionInputKey ? { selectedProviderConnectionInputKey: selectedConnectionInputKey } : {}),
     } } : {}),
     requesterAccountContentDemandForInput: (input, context) => {

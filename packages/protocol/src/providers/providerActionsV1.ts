@@ -25,7 +25,7 @@ import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from './sessions/bindingMetadataV1.js';
 export { PROVIDER_ACTION_IDS_V1, isProviderActionIdV1, type ProviderActionIdV1 } from './providerActionIdsV1.js';
 import { resolveProviderActionOwnershipV1 } from './providerActionOwnershipV1.js';
-export { readRequesterProviderMachineActionRoleV1 } from './providerActionOwnershipV1.js';
+export { readProviderMachineActionAdmissionV1, readRequesterProviderMachineActionRoleV1 } from './providerActionOwnershipV1.js';
 
 type ConnectionAction = z.output<typeof DaemonProviderConnectionMutationRequestV1Schema>['action'];
 type ConnectionOption<A extends ConnectionAction> = Extract<

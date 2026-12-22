@@ -12,6 +12,8 @@ export function resolveProviderActionOwnershipV1(
   placements: readonly ('machine' | 'account')[];
   acceptsCatalogReadMachine?: true;
   requesterMachineRole?: 'use' | 'manage';
+  /** Only the Machine's custodian may run it there: it contacts the Provider under the connection owner's Account. */
+  custodianMachineOnly?: true;
   requesterMachineCatalog?: (input: Record<string, unknown>) => boolean;
 }> {
   switch (request.actionId) {
@@ -43,7 +45,8 @@ export function resolveProviderActionOwnershipV1(
     case 'providers.binding.status': return {
       owner: request.input && 'scope' in request.input && request.input.scope === 'account' ? 'accountCatalog' : 'machine',
       placements: ['account', 'machine'],
-      ...(request.actionId === 'providers.models.refresh' ? {} : {
+      // Machine Use allows catalog browsing. A forced refresh contacts the Provider under the connection owner's Account.
+      ...(request.actionId === 'providers.models.refresh' ? { custodianMachineOnly: true } : {
         requesterMachineRole: 'use',
         requesterMachineCatalog: request.actionId === 'providers.binding.status' ? () => true : input => 'connectionId' in input,
       }),
@@ -54,6 +57,15 @@ export function resolveProviderActionOwnershipV1(
     case 'providers.legacy.prepare': return { owner: 'machine', placements: ['machine'] };
     default: return { owner: 'accountCatalog', placements: ['account'] };
   }
+}
+
+/** The Machine admission each Provider Action declares to Home, CLI and UI. */
+export function readProviderMachineActionAdmissionV1(actionId: ProviderActionIdV1):
+  'custodian_only' | 'requester_use' | 'requester_manage' | undefined {
+  const ownership = resolveProviderActionOwnershipV1({ actionId });
+  if (ownership.custodianMachineOnly) return 'custodian_only';
+  return ownership.requesterMachineRole === 'use' ? 'requester_use'
+    : ownership.requesterMachineRole === 'manage' ? 'requester_manage' : undefined;
 }
 
 /** Signed Machine roots that the receiver can run with the requester's Account catalog. */

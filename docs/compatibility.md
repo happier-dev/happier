@@ -13506,12 +13506,12 @@ Home, and App readers because an earlier strict development reader rejects the
 new field. The released 0.2 App, CLI, and server at `df39da7b4599` have no
 corresponding Home Settings route or projection. Updated readers accept omission.
 
-In unreleased 0.3, Home's signed Action HTTP refusal can carry the existing
-Provider error `provider_authorization_changed` for a forced refresh on a
-shared Machine. The 409 refusal carries the existing request ID and typed
-cause before a daemon or approval is involved. Load matching 0.3 Home and
-Action readers because earlier strict development readers cannot display
-this code. There is no stored format or released 0.2 transition.
+In unreleased 0.3, Home refuses a forced Provider model refresh on a shared
+Machine through its Machine admission: a 409 `target_unavailable` whose
+failure cause is `custodian_only`, carrying the existing request ID before a
+daemon or approval is involved. The HTTP error code `provider_authorization_changed`
+stays readable but Home no longer emits it for this case. There is no stored
+format or released 0.2 transition.
 
 In unreleased 0.3, the closed public Action request accepts an optional `surface`
 of `api` or `mcp`. Standalone PAT MCP supplies `mcp` and Home records it on
