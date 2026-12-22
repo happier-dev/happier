@@ -1142,11 +1142,11 @@ test('a later daemon build failure does not block or terminalize the server refr
   );
 });
 
-function startCoordinator({ descriptors, executors, calls, logger = { error() {} }, coordinatorBoundary = {} }) {
+function startCoordinator({ descriptors, executors, calls, logger = { error() {} }, coordinatorBoundary = {}, coordinatorOptions = {} }) {
   let onChange = null;
   let onObservation = null;
   const watcher = startDevReloadCoordinator(
-    { enabled: true, descriptors, executors, logger },
+    { enabled: true, descriptors, executors, logger, ...coordinatorOptions },
     {
       watchDebouncedImpl: ({ paths, onChange: captured, onObservation: capturedObservation, readSignature, pollIntervalMs }) => {
         calls.push(`watch:${paths.sort().join('|')}:${typeof readSignature}:${pollIntervalMs}`);
@@ -1754,6 +1754,49 @@ test('an unexpected active-server exit restores admitted prior availability befo
     ['server:recover-prior', 'server:build:1', 'server:restart:1'],
   );
   await onChange.watcher.close();
+});
+
+test('only the committed serving ref switches Server and daemon while Metro keeps its owner', async () => {
+  const calls = [];
+  const origin = descriptor({ id: 'source-producer:revision', target: 'source-runtime', signature: 'origin-A' });
+  const serving = descriptor({ id: 'serving-ref', target: 'server', signature: 'serving-A' });
+  const shared = descriptor({ id: 'shared:protocol', target: 'shared' });
+  const cuts = [];
+  const start = target => executor(target, calls, {
+    async build({ sourceRevision }) {
+      if (target === 'server' && sourceRevision?.rev === 'refused-cut') throw new Error('trial readiness refused');
+      if (target === 'daemon' && sourceRevision?.rev === 'failed-daemon-cut') throw new Error('daemon preparation refused');
+    },
+    async restart({ sourceRevision }) { cuts.push([target, sourceRevision?.rev]); },
+  });
+  const onChange = startCoordinator({
+    descriptors: [origin, shared],
+    executors: [start('source-runtime'), start('server'), start('daemon'), start('expo')],
+    calls,
+    coordinatorOptions: {
+      readSourceRevision: () => ({ rev: 'origin-B' }),
+      servingRevision: { descriptor: serving, initial: { server: 'serving-A', daemon: 'serving-A' } },
+    },
+  });
+  try {
+    await onChange({ eventType: 'change', filename: null }); // Establish the incumbent baselines.
+    origin.set('origin-B');
+    shared.set('shared-B');
+    await onChange({ eventType: 'change', filename: null });
+    assert.deepEqual(cuts, [['source-runtime', 'origin-B']]);
+    serving.set('serving-B');
+    await onChange({ eventType: 'change', filename: null });
+    assert.deepEqual(cuts, [['source-runtime', 'origin-B'], ['server', 'serving-B'], ['daemon', 'serving-B']]);
+    await onChange({ eventType: 'change', filename: null });
+    assert.equal(cuts.length, 3);
+    serving.set('refused-cut');
+    await onChange({ eventType: 'change', filename: null });
+    await onChange({ eventType: 'change', filename: null });
+    assert.equal(cuts.length, 3, 'a refused trial leaves both serving selections in place');
+    serving.set('failed-daemon-cut');
+    await onChange({ eventType: 'change', filename: null });
+    assert.equal(cuts.length, 3, 'a failed daemon preparation leaves both serving selections in place');
+  } finally { await onChange.watcher.close(); }
 });
 
 test('a pathless no-delta observation does not supersede an active forced reload', async () => {

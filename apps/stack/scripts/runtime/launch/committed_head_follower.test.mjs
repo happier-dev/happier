@@ -15,7 +15,7 @@ import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
-import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
+import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, resolveCommittedServingRevision, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
 
 const execFileAsync = promisify(execFile);
 const quiet = { log() {}, warn() {}, error() {} };
@@ -137,6 +137,51 @@ test('readCommittedHead names the checkout HEAD', async t => {
   const { repoDir, commit } = await createRepo(t);
   const head = await commit();
   assert.equal(await readCommittedHead(repoDir), head);
+});
+
+test('a local serving ref move reloads only the two runtime roles while Metro follows origin', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const incumbent = await commit();
+  const metroRef = 'refs/remotes/origin/v0.3';
+  const servingRef = 'refs/happier/repo-dev-serving';
+  const stackName = 'repo-dev-0123456789';
+  assert.equal(await resolveCommittedServingRevision({ repoDir, stackName: 'another-stack' }), null);
+  await assert.rejects(resolveCommittedServingRevision({ repoDir, stackName }), { code: 'EREPODEVSERVINGREFUNAVAILABLE' });
+  await git('update-ref', '--create-reflog', metroRef, incumbent);
+  await git('update-ref', '--create-reflog', servingRef, incumbent);
+  const { rev, descriptor } = await resolveCommittedServingRevision({ repoDir, stackName });
+  const changes = [];
+  const runtime = startDevReloadCoordinator({
+    observeChanges: false,
+    descriptors: [{ id: 'source-producer:revision', target: 'source-runtime',
+      paths: [await resolveHeadReflogPath(repoDir, metroRef)], readSignatureAsync: () => readCommittedHead(repoDir, metroRef) }],
+    servingRevision: { descriptor, initial: { server: rev, daemon: rev } },
+    readSourceRevision: async () => ({ rev: await readCommittedHead(repoDir, metroRef) }),
+    executors: ['source-runtime', 'server', 'daemon', 'expo'].map(target => ({
+      target, async restart({ sourceRevision }) { changes.push([target, sourceRevision.rev]); },
+    })),
+    logger: quiet,
+  });
+  t.after(() => runtime.close());
+  const metro = await startCommittedHeadFollower({ repoDir, ref: metroRef, loadedRevision: incumbent,
+    async advance(next) {
+      changes.push(['metro-checkout', next]);
+      runtime.requestReconcile();
+    }, logger: quiet });
+  t.after(() => metro.close());
+  await runtime.requestReload('source-runtime');
+  changes.length = 0;
+  const uiCommit = await commit();
+  await git('update-ref', metroRef, uiCommit);
+  await waitFor(() => changes.length >= 2, 'Metro follows origin and the optional producer reconciles');
+  assert.deepEqual(changes, [['metro-checkout', uiCommit], ['source-runtime', uiCommit]]);
+  const servingCommit = await commit();
+  await git('update-ref', servingRef, servingCommit);
+  await waitFor(() => changes.length >= 4, 'Server and daemon follow the serving ref');
+  await settle();
+  assert.deepEqual(changes, [
+    ['metro-checkout', uiCommit], ['source-runtime', uiCommit], ['server', servingCommit], ['daemon', servingCommit],
+  ]);
 });
 
 test('committed startup prepares Protocol policy before service launch and refreshes it on advance', async t => {

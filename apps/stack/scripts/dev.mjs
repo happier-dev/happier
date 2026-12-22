@@ -835,8 +835,12 @@ async function main() {
   let serverScript = null;
   let serverProc = null;
   let serverSourceRuntimeLaunchSpec = null;
+  const servingRevision = committedWorktree && !restoringSourceSelection
+    ? await (await import('./runtime/launch/committed_head_follower.mjs')).resolveCommittedServingRevision({ repoDir, stackName })
+    : null;
   const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal,
-    ...(committedWorktree ? { committed: true } : {}) };
+    ...(committedWorktree ? { committed: true } : {}),
+    ...(servingRevision ? { requireRetainedRecovery: true } : {}) };
   let committedStartup;
   if (committedWorktree && !preparedRestart && (startupDecision.startServer || startupDecision.startDaemon)) {
     if (restoringSourceSelection) {
@@ -855,7 +859,8 @@ async function main() {
           dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...baseEnv } }) }] : []),
         ...(startupDecision.startDaemon ? [{ component: 'daemon' }] : []),
       ];
-      committedStartup = await prepareCommittedSourceRuntimeComponents({ ...sourceRuntimeOptions, components, env: baseEnv });
+      committedStartup = await prepareCommittedSourceRuntimeComponents({ ...sourceRuntimeOptions, components, env: baseEnv,
+        ...(servingRevision ? { sourceRevision: { rev: servingRevision.rev } } : {}) });
       if (committedStartup.daemon) await probePreparedSourceRuntimeBundle({ built: committedStartup.daemon, component: 'daemon',
         repoDir, env: baseEnv, signal: startupAbort.signal });
       await activatePreparedSourceRuntimeSelection({ ...sourceRuntimeOptions, components: committedStartup });
@@ -1139,7 +1144,7 @@ async function main() {
         env: baseEnv,
         stackName,
         sourceRuntimeOptions,
-        workspacePreparation: remoteWorkspacePreparationExecutor,
+        workspacePreparation: servingRevision ? null : remoteWorkspacePreparationExecutor,
       })
       : remoteWorkspacePreparationExecutor;
     reloadExecutors.push(daemonRefreshExecutor);
@@ -1198,9 +1203,21 @@ async function main() {
     });
     reloadExecutors.push(serverReloadExecutor);
   }
+  let servingSelection;
+  if (servingRevision && (serverReloadEnabled || daemonReloadEnabled)) {
+    const { readSelectedSourceRuntimeRecord } = await import('./runtime/shared/source_bundle_record.mjs');
+    const initial = {};
+    for (const [component, enabled] of [['server', serverReloadEnabled], ['daemon', daemonReloadEnabled]]) {
+      if (!enabled) continue;
+      const selected = await readSelectedSourceRuntimeRecord({ stackBaseDir: autostart.baseDir, component });
+      initial[component] = selected?.sourceCapture?.revision;
+    }
+    servingSelection = { descriptor: servingRevision.descriptor, initial };
+  }
   const reloadWatcher = startDevReloadCoordinator({
     enabled: true,
     observeChanges: watchEnabled,
+    servingRevision: servingSelection,
     descriptors: reloadDescriptors,
     executors: reloadExecutors,
     debounceMs: 500,
@@ -1216,18 +1233,19 @@ async function main() {
   const initialRefreshes = requestInitialDevRefreshes({
     reloadWatcher,
     dependencyReloadEnabled: true,
-    serverReloadEnabled,
-    daemonReloadEnabled: daemonRefreshEnabled,
+    serverReloadEnabled: serverReloadEnabled && !servingSelection,
+    daemonReloadEnabled: daemonRefreshEnabled && !(servingSelection && daemonReloadEnabled),
   });
   if (sourceProducerReload) initialRefreshes.push(reloadWatcher.requestReload('source-runtime'));
   if (committedWorktree) {
-    if (!followCommittedRuntime) console.warn('[local] committed mode: Server and daemon refresh on explicit restart');
+    if (servingSelection) console.log(`[local] Server and daemon selection follows the repo-dev serving ref (${servingRevision.rev.slice(0, 11)})`);
+    else if (!followCommittedRuntime) console.warn('[local] committed mode: Server and daemon refresh on explicit restart');
     watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
       requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
       readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,
       isShuttingDown: () => shuttingDown }));
   }
-  if (!watchEnabled && !followCommittedRuntime && reloadWatcher) {
+  if (!watchEnabled && !followCommittedRuntime && !servingSelection && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());
   }
 

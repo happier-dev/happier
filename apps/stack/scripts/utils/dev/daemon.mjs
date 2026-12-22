@@ -54,12 +54,12 @@ export async function prepareDevDaemonSourceRuntime({
   logger = console,
 } = {}) {
   if (!preparedSourceIdentity) logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
-  const { committed, stackBaseDir, signal } = sourceRuntimeOptions ?? {};
+  const { committed, stackBaseDir, signal, requireRetainedRecovery } = sourceRuntimeOptions ?? {};
   let built;
   let activate;
   if (preparedSourceIdentity || (committed && reuseSelected === 'recovery')) {
     built = await readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon', expectedIdentity: preparedSourceIdentity,
-      required: Boolean(preparedSourceIdentity) });
+      required: Boolean(preparedSourceIdentity || requireRetainedRecovery) });
   }
   if (!built && committed) {
     const { prepareCommittedSourceRuntimeComponents } = await import('../../build/source_revision_tree.mjs');

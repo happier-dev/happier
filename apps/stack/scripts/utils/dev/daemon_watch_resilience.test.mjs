@@ -309,6 +309,15 @@ test('the real source-runtime owner preserves pinned QA selection when no retain
   );
 });
 
+test('manual serving ref recovery refuses a missing selection instead of following HEAD', async (t) => {
+  const stackBaseDir = await mkdtemp(join(tmpdir(), 'hs-daemon-serving-ref-'));
+  t.after(() => rm(stackBaseDir, { recursive: true, force: true }));
+  await assert.rejects(prepareDevDaemonSourceRuntime({
+    sourceRuntimeOptions: { repoDir: join(stackBaseDir, 'repo'), stackBaseDir, committed: true, requireRetainedRecovery: true },
+    reuseSelected: 'recovery',
+  }, { logger: quietLogger }), /selected source daemon bundle is unavailable/);
+});
+
 test('startDevDaemon retains source at startup and prepares current source for an explicit restart', async () => {
   let launch = null;
   const prepared = [];

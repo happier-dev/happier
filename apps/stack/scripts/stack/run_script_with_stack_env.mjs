@@ -1152,8 +1152,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               // Committed mode: a restart serves the followed ref's newest commit. Move the
               // clean serving worktree before anything builds or syncs; the successor
               // consumes that revision and does not move it again.
-              const { prepareCommittedStackWorktree } = committed
+              const { prepareCommittedStackWorktree, resolveCommittedServingRevision } = committed
                 ? await import('../runtime/launch/committed_head_follower.mjs') : {};
+              const servingRevision = committed && (local.server || local.daemon)
+                ? await resolveCommittedServingRevision({ repoDir, stackName }) : null;
               if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, stackName, advance: true, env });
               if (!Object.values(local).some(Boolean)) return;
               pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
@@ -1178,7 +1180,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 const { applyServerHostDatabaseProviderEnv } = await import('../utils/server/apply_runtime_server_database_env.mjs');
                 const { prepareCommittedSourceRuntimeComponents } = await import('../build/source_revision_tree.mjs');
                 components = await prepareCommittedSourceRuntimeComponents({ repoDir, stackBaseDir: baseDir, env: preparationEnv,
-                  signal, components: [
+                  signal, ...(servingRevision ? { sourceRevision: { rev: servingRevision.rev } } : {}), components: [
                     ...(local.server ? [{ component: 'server', serverComponent: serverComponentName,
                       dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...preparationEnv } }) }] : []),
                     ...(local.daemon ? [{ component: 'daemon' }] : []),

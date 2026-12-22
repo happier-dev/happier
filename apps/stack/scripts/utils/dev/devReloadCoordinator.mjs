@@ -279,16 +279,16 @@ function descriptorAffectsTarget(descriptor, target) {
   return descriptor.target === target || (descriptor.target === 'shared' && target !== 'expo');
 }
 
-function createTargetSignatureBaselines({ signatures, descriptors, executorsByTarget }) {
+function createTargetSignatureBaselines({ signatures, descriptors, executorsByTarget, affectsTarget }) {
   return new Map(Array.from(executorsByTarget.keys()).map((target) => [
     target,
     new Map(descriptors
-      .filter((descriptor) => descriptorAffectsTarget(descriptor, target))
+      .filter((descriptor) => affectsTarget(descriptor, target))
       .map((descriptor) => [descriptor.id, signatures.get(descriptor.id) ?? null])),
   ]));
 }
 
-function classifyChangedTargets({ descriptors, previousByTarget, next, executorsByTarget }) {
+function classifyChangedTargets({ descriptors, previousByTarget, next, executorsByTarget, affectsTarget }) {
   const targets = new Set();
   const changedDescriptors = new Set();
   let descriptorEvidenceConclusive = true;
@@ -296,7 +296,7 @@ function classifyChangedTargets({ descriptors, previousByTarget, next, executors
     if (!executorsByTarget.has(target)) continue;
     const previous = previousByTarget.get(target) ?? new Map();
     for (const descriptor of descriptors) {
-      if (!descriptorAffectsTarget(descriptor, target)) continue;
+      if (!affectsTarget(descriptor, target)) continue;
       const before = previous.get(descriptor.id) ?? null;
       const after = next.get(descriptor.id) ?? null;
       if (
@@ -339,6 +339,7 @@ export function startDevReloadCoordinator(
     ignorePath = isDevRuntimeReloadIgnoredPath,
     isShuttingDown,
     readSourceRevision,
+    servingRevision,
     onActiveRefresh,
     logger = console,
   } = {},
@@ -351,9 +352,14 @@ export function startDevReloadCoordinator(
   if (!enabled) return null;
 
   const executorsByTarget = createExecutorMap(executors);
-  const normalizedDescriptors = normalizeDescriptors(descriptors).filter((descriptor) => (
-    Array.from(executorsByTarget.keys()).some((target) => descriptorAffectsTarget(descriptor, target))
-  ));
+  const servingDescriptor = servingRevision?.descriptor;
+  const tracksServingRef = target => servingRevision != null && Object.hasOwn(servingRevision.initial, target);
+  const affectsTarget = (descriptor, target) => {
+    if (tracksServingRef(target)) return descriptor.id === servingDescriptor.id;
+    return descriptor.id !== servingDescriptor?.id && descriptorAffectsTarget(descriptor, target);
+  };
+  const normalizedDescriptors = normalizeDescriptors(servingDescriptor ? [...descriptors, servingDescriptor] : descriptors)
+    .filter(descriptor => Array.from(executorsByTarget.keys()).some(target => affectsTarget(descriptor, target)));
   if (!normalizedDescriptors.length || !executorsByTarget.size) return null;
 
   const watchPaths = Array.from(new Set(
@@ -396,6 +402,7 @@ export function startDevReloadCoordinator(
   let reconcilePending = false;
   const pendingNamedChangeTargets = new Set();
   let cycle = 0;
+  let servingServerRevision = servingRevision?.initial.server;
   let retryTimer = null;
   let retryTimerGeneration = 0;
   let retryEpisodeSignature = null;
@@ -414,7 +421,7 @@ export function startDevReloadCoordinator(
   const commitTargetObservationBaseline = ({ target, signatures, revalidatedSignatures = signatures }) => {
     const targetBaseline = lastSignaturesByTarget.get(target) ?? new Map();
     for (const descriptor of normalizedDescriptors) {
-      if (!descriptorAffectsTarget(descriptor, target)) continue;
+      if (!affectsTarget(descriptor, target)) continue;
       targetBaseline.set(
         descriptor.id,
         descriptor.invalidatesGeneration === false
@@ -459,7 +466,7 @@ export function startDevReloadCoordinator(
       // Signature-only publications ignore raw events and compare their owned key.
       if (descriptor.invalidatesGeneration !== true) continue;
       for (const target of executorsByTarget.keys()) {
-        if (descriptorAffectsTarget(descriptor, target)) pendingNamedChangeTargets.add(target);
+        if (affectsTarget(descriptor, target)) pendingNamedChangeTargets.add(target);
       }
     }
     return true;
@@ -519,7 +526,13 @@ export function startDevReloadCoordinator(
         signatures: initialSignatures,
         descriptors: normalizedDescriptors,
         executorsByTarget,
+        affectsTarget,
       });
+      if (servingRevision) {
+        for (const [target, revision] of Object.entries(servingRevision.initial)) {
+          if (revision) lastSignaturesByTarget.get(target)?.set(servingDescriptor.id, revision);
+        }
+      }
       initialSignaturesPromise = null;
       if (closed || isShuttingDown?.()) return;
     }
@@ -541,6 +554,7 @@ export function startDevReloadCoordinator(
       previousByTarget: lastSignaturesByTarget,
       next: nextSignatures,
       executorsByTarget,
+      affectsTarget,
     });
     if (forcedTargetsForCycle.size) {
       const targetSet = new Set(targets);
@@ -558,12 +572,11 @@ export function startDevReloadCoordinator(
       const changedTargets = new Set(targets);
       for (const descriptor of forcedDescriptors) {
         changedDescriptorIds.add(descriptor.id);
-        if (descriptor.target === 'shared') {
-          for (const target of RESTART_ORDER) {
-            if (executorsByTarget.has(target)) changedTargets.add(target);
+        for (const target of RESTART_ORDER) {
+          if (!tracksServingRef(target) && executorsByTarget.has(target)
+            && (descriptor.target === 'shared' || descriptor.target === target)) {
+            changedTargets.add(target);
           }
-        } else if (executorsByTarget.has(descriptor.target)) {
-          changedTargets.add(descriptor.target);
         }
       }
       targets = RESTART_ORDER.filter((target) => changedTargets.has(target));
@@ -575,7 +588,7 @@ export function startDevReloadCoordinator(
       return;
     }
     if (readSourceRevision && targets.includes('source-runtime')) {
-      const committedTargets = new Set([...targets, 'server', 'daemon']);
+      const committedTargets = new Set([...targets, ...['server', 'daemon'].filter(target => !tracksServingRef(target))]);
       targets = RESTART_ORDER.filter(target => committedTargets.has(target) && executorsByTarget.has(target));
     }
 
@@ -623,7 +636,7 @@ export function startDevReloadCoordinator(
       if (closed || isShuttingDown?.()) return false;
       const currentSignatures = await sampleCurrentSignatures();
       lastRevalidatedSignatures = currentSignatures;
-      const targetDescriptors = normalizedDescriptors.filter((descriptor) => descriptorAffectsTarget(descriptor, target));
+      const targetDescriptors = normalizedDescriptors.filter((descriptor) => affectsTarget(descriptor, target));
       if (serializeGenerationSignatures(targetDescriptors, currentSignatures)
         !== serializeGenerationSignatures(targetDescriptors, nextSignatures)) {
         pending = true;
@@ -660,6 +673,7 @@ export function startDevReloadCoordinator(
     };
     const contextForTarget = (target) => ({
       ...context,
+      ...(tracksServingRef(target) ? { sourceRevision: { rev: nextSignatures.get(servingDescriptor.id) } } : {}),
       revalidateGeneration: () => revalidateGeneration(target),
     });
 
@@ -693,7 +707,7 @@ export function startDevReloadCoordinator(
       const plan = context.reloadPlans?.[target] ?? null;
       const observedSignatures = stage === 'build' && !retainedBuild && isDevStartupSourceDrift(error, target)
         ? await sampleCurrentSignatures() : nextSignatures;
-      const targetDescriptors = normalizedDescriptors.filter(descriptor => descriptorAffectsTarget(descriptor, target));
+      const targetDescriptors = normalizedDescriptors.filter(descriptor => affectsTarget(descriptor, target));
       const retryImmediately = retryEpisodeState === 'initial'
         && serializeGenerationSignatures(targetDescriptors, observedSignatures)
           !== serializeGenerationSignatures(targetDescriptors, nextSignatures);
@@ -752,30 +766,52 @@ export function startDevReloadCoordinator(
       logger.error?.(formatError(error));
     };
 
-    for (let targetIndex = 0; targetIndex < targets.length; targetIndex += 1) {
-      const target = targets[targetIndex];
-      if (closed || isShuttingDown?.()) return;
+    const prepareTarget = async (target, targetContext) => {
       const executor = executorsByTarget.get(target);
-      const targetContext = contextForTarget(target);
-      let buildResult;
       try {
-        if (onActiveRefresh) await projectPhase(context, target, 'preparing');
-        buildResult = await executor?.build?.(targetContext);
+        if (onActiveRefresh) await projectPhase(targetContext, target, 'preparing');
+        return { result: await executor?.build?.(targetContext) };
       } catch (error) {
-        if (closed || isShuttingDown?.()) return;
+        if (closed || isShuttingDown?.()) return null;
+        let recovered;
         try {
-          // The component owner must prove its retained closure usable; a drift
-          // code alone does not certify cold or damaged output.
-          buildResult = await executor?.recoverBuildFailure?.(error, targetContext);
+          // Only the component owner can prove that its retained closure is usable.
+          recovered = await executor?.recoverBuildFailure?.(error, targetContext);
         } catch (recoveryError) {
           await handleTargetFailure({ target, error: recoveryError, stage: 'build' });
-          continue;
+          return null;
         }
-        if (!buildResult) {
-          await handleTargetFailure({ target, error, stage: 'build' });
+        if (recovered) return { result: recovered };
+        await handleTargetFailure({ target, error, stage: 'build' });
+        return null;
+      }
+    };
+
+    const requestedServingRevision = servingDescriptor && nextSignatures.get(servingDescriptor.id);
+    const preparingPair = tracksServingRef('server') && tracksServingRef('daemon')
+      && targets.includes('server') && targets.includes('daemon');
+    let preparedServingDaemon;
+    for (const target of targets) {
+      if (closed || isShuttingDown?.()) return;
+      if (target === 'server' && preparingPair) {
+        // Both immutable trees must be usable before the serving Server stops.
+        preparedServingDaemon = await prepareTarget('daemon', contextForTarget('daemon'));
+        if (!preparedServingDaemon) {
+          if (retryEpisodeState === 'consumed') commitTargetObservationBaseline({ target, signatures: nextSignatures });
           continue;
         }
       }
+      if (target === 'daemon' && tracksServingRef(target) && tracksServingRef('server')
+        && requestedServingRevision !== servingServerRevision) {
+        if (retryEpisodeState === 'consumed') commitTargetObservationBaseline({ target, signatures: nextSignatures });
+        continue;
+      }
+      const executor = executorsByTarget.get(target);
+      const targetContext = contextForTarget(target);
+      const prepared = target === 'daemon' && preparingPair
+        ? preparedServingDaemon : await prepareTarget(target, targetContext);
+      if (!prepared || closed || isShuttingDown?.()) continue;
+      const buildResult = prepared.result;
       if (buildResult?.requestFollowup === true) {
         requestedFollowupTargets.add(target);
       }
@@ -792,7 +828,7 @@ export function startDevReloadCoordinator(
 
       if (buildResult?.skipped !== true) {
         try {
-          if (onActiveRefresh && executor?.restart) await projectPhase(context, target, 'replacing');
+          if (onActiveRefresh && executor?.restart) await projectPhase(targetContext, target, 'replacing');
           const result = await executor?.restart?.({
             ...targetContext,
             allowSupersededActivation: mayActivateSuperseded,
@@ -805,6 +841,9 @@ export function startDevReloadCoordinator(
               backoffError.reloadRetryAfterMs = remainingMs;
             }
             throw backoffError;
+          }
+          if (target === 'server' && tracksServingRef(target) && result?.restarted !== false) {
+            servingServerRevision = requestedServingRevision;
           }
         } catch (error) {
           if (closed || isShuttingDown?.()) return;
@@ -890,19 +929,20 @@ export function startDevReloadCoordinator(
     return true;
   };
 
+  const observedPaths = observeChanges ? watchPaths : servingDescriptor?.paths ?? [];
   let watcher;
   try {
-    watcher = observeChanges ? watchDebouncedImpl({
+    watcher = observedPaths.length ? watchDebouncedImpl({
       persistent,
       recursive,
-      paths: watchPaths,
+      paths: observedPaths,
       debounceMs,
       ignorePath,
       logger,
       shouldObserve,
       onObservation,
       onChange,
-      pollIntervalMs,
+      pollIntervalMs: observeChanges ? pollIntervalMs : 0,
       onSourceEvent: event => sourceObserver.observe(event),
       recoverSignature: async () => {
         await sourceObserver.reconcile();
@@ -927,9 +967,11 @@ export function startDevReloadCoordinator(
       try {
         await executor?.recoverUnexpectedExit?.(event);
       } catch (error) {
-        logger.error?.(`[local] watch: ${target} prior-runtime recovery failed; continuing with source refresh.`);
+        const recoveryDisposition = tracksServingRef(target) ? '' : ' Continuing with source refresh.';
+        logger.error?.(`[local] watch: ${target} prior-runtime recovery failed.${recoveryDisposition}`);
         logger.error?.(formatError(error));
       }
+      if (tracksServingRef(target)) return;
       return onChange({
         eventType: 'active-exit',
         filename: null,

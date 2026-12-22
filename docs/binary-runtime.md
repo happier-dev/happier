@@ -2167,11 +2167,23 @@ In 0.3 development, revision-pinned QA stacks run Server Light, the daemon and
 its Session Hosts from an authored source tree by default. A Stack reload
 selects one committed revision plus its declared overlay and prepares the tree
 on each execution host. Daemon-hosted
-processes inherit the selected CLI entrypoint. Repo-dev uses compiled
-development services and continues to follow checkout edits with
-`hstack dev --watch`. Local daemon recovery starts the selected bundle, or
-prepares a cold-start bundle when the live checkout has no selection. Finite
-source tooling can still execute the authored source.
+processes inherit the selected CLI entrypoint. Committed repo-dev also serves
+its Server and daemon from pinned source. Metro follows `origin/v0.3`. The
+Server and daemon prepare a replacement when the operator moves the local
+`refs/happier/repo-dev-serving` ref. Create the ref before the first full
+activation and move it to later commits with the same command.
+
+```sh
+git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>
+```
+
+The existing runtime reload leaves Metro running and trials the replacement
+Server with an isolated database while the incumbent serves. The serving
+Server starts after the incumbent listener is released. In a moving checkout,
+`hstack dev --watch` continues to follow source edits. Local daemon recovery
+starts the selected runtime, and a moving checkout can prepare a cold-start
+bundle when it has no selection. Finite source tooling can execute authored
+source.
 
 The existing rolling repository producer prepares publications when HEAD
 or the dependency installation changes. An explicit reload of a revision

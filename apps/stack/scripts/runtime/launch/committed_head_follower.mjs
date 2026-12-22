@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -26,6 +26,29 @@ async function git(repoDir, args, encoding = 'utf8') {
 
 export async function readCommittedHead(repoDir, ref = 'HEAD') {
   return (await resolveSourceRevisionIdentity({ repoDir, rev: ref })).revision;
+}
+
+const REPO_DEV_SERVING_REF = 'refs/happier/repo-dev-serving';
+
+/** Repo-dev's local Server and daemon share a ref independent of Metro's worktree. */
+export async function resolveCommittedServingRevision({ repoDir, stackName }) {
+  if (!isRepoDevStack(stackName)) return null;
+  const reflog = await resolveHeadReflogPath(repoDir, REPO_DEV_SERVING_REF);
+  let rev;
+  try {
+    await access(reflog);
+    rev = await readCommittedHead(repoDir, REPO_DEV_SERVING_REF);
+  } catch (cause) {
+    throw Object.assign(new Error(`Set the repo-dev serving revision with git update-ref --create-reflog ${REPO_DEV_SERVING_REF} <commit>`, { cause }),
+      { code: 'EREPODEVSERVINGREFUNAVAILABLE' });
+  }
+  return {
+    rev,
+    descriptor: {
+      id: 'serving:ref', target: 'server', paths: [reflog], invalidatesGeneration: 'signature',
+      readSignatureAsync: () => readCommittedHead(repoDir, REPO_DEV_SERVING_REF),
+    },
+  };
 }
 
 /**
