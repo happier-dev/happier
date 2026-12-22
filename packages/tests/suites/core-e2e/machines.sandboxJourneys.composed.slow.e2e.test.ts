@@ -1,3 +1,4 @@
+// @happier-test-required-tools docker,cc
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -22,7 +23,7 @@ import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/manage
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionWorkspaceReturnPreviewV1Schema } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readStoredMachineRegistration, resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
@@ -604,4 +605,58 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
   const reopened = WorkflowRunGetResultV1Schema.parse(await action('workflow.run.get', { runId: due.id }));
   expect(reopened).toMatchObject({ run: { id: due.id, state: 'succeeded', machineId: guest.enrolledMachineId },
     authoredDefinition: { blocks: [{ id: 'own-unattended-step', document: { text: prompt } }] } });
+});
+
+it('J6 uses the unattended Workflow Sandbox default when the saved trigger has no placement', async () => {
+  const saved = await createPreset('Workflow default');
+  const current = MachineIsolationGetResultV1Schema.parse(await action('machines.isolation.get', machine.target));
+  if (current.status !== 'ready') throw new Error(`Isolation read: ${current.status}`);
+  expect(await action('machines.isolation.set', { ...machine.target, expectedPolicy: current.policy,
+    expectedMetadataVersion: current.metadataVersion, policy: { ...current.policy,
+      configuredSandboxes: { workflow: { provisioner: contribution, presetId: saved.preset.id } },
+      workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' },
+        automationsWorkflows: { kind: 'sandbox', configuredSandboxId: 'workflow', lifecycle: 'fresh' } },
+    } })).toMatchObject({ status: expect.stringMatching(/^(applied|satisfied|unchanged)$/) });
+  expect(await resources(saved.preset.id)).toEqual([]);
+
+  const { set } = WorkflowTriggerWriteResultV1Schema.parse(await action('workflow.trigger.add', {
+    project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+    target: { kind: 'inline', definition: { version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        conversation: { kind: 'fresh' }, permissionMode: 'read-only', terminal: { mode: 'plain' } },
+      blocks: [{ kind: 'step', id: 'defaulted-session', inputMode: 'none',
+        document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+    } },
+    trigger: { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+  }));
+  await action('workflow.trigger.run_now', { automationId: set.automationId });
+  const runs = () => action('workflow.run.list', { automationId: set.automationId })
+    .then(result => WorkflowRunListResultV1Schema.parse(result).runs);
+  await waitFor(async () => (await runs()).length > 0,
+    { timeoutMs: 60_000, context: 'Workflow Run publication for the no-placement trigger' });
+  const [run] = await runs();
+  if (!run) throw new Error('Workflow Run is unavailable');
+  const settled = WorkflowRunWaitResultV1Schema.parse(await action('workflow.run.wait', {
+    runId: run.id, conditions: ['terminal'],
+  }));
+  expect(settled.observation).toBe('terminal');
+  const invocation = WorkflowInvocationListResultV1Schema.parse(await action('workflow.run.invocations.list',
+    { runId: run.id, includeContent: true })).invocationDetails?.find(row => row.progress.blockKind === 'step');
+  const execution = invocation?.progress.execution;
+  if (execution?.kind !== 'session' && execution?.kind !== 'session_ready') {
+    const cause = invocation?.progress.failureCause;
+    throw new Error(`Workflow Session did not start: ${JSON.stringify({
+      runState: settled.run.state,
+      runErrorCode: settled.run.errorCode,
+      executionKind: execution?.kind,
+      failurePhase: cause?.phase,
+      errorCode: cause?.errorCode,
+      httpStatus: cause?.httpStatus,
+    })}`);
+  }
+  sessionIds.add(execution.sessionId);
+  const placed = await resources(saved.preset.id);
+  expect(placed).toMatchObject([{ controller, preset: { id: saved.preset.id }, allocation: 'bound' }]);
+  containerId(placed[0]!.id);
 });
