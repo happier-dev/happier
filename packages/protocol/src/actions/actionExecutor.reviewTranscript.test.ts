@@ -115,7 +115,7 @@ describe('review.start selected source transcript', () => {
     expect(starts).toBe(0);
   });
 
-  it.each(['direct', 'mixed', 'steps'] as const)('refuses instructions an unsupported profile cannot consume at %s admission without starting a reviewer', async route => {
+  it.each(['direct', 'mixed', 'steps'] as const)('refuses unsupported transcript input at %s admission without reading the source or starting a reviewer', async route => {
     let reads = 0;
     let starts = 0;
     let workflowStarts = 0;
@@ -151,8 +151,7 @@ describe('review.start selected source transcript', () => {
     workflowStarts = 0;
     expect(await executor.execute('review.start', input, { surface: 'ui', serverId: 'home' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_input' });
-    // Transcript and inventory reads overlap under the admitted source authority.
-    expect(reads).toBe(1);
+    expect(reads).toBe(0);
     expect(starts + workflowStarts).toBe(0);
   });
 

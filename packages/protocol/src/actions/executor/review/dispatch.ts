@@ -371,17 +371,42 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         }
         const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
         const transcriptReviewers = reviewers.filter(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true);
+        const readReviewEngineInventory = async (dispatchOptions = opts) => {
+          return readReviewStartEngineInventoryV1(deps, reviewInput, ctx, dispatchOptions?.targetMachineId);
+        };
+        const readAdmittedTranscript = async (): Promise<
+          { refused: ActionExecuteResult } | { transcript: Awaited<ReturnType<typeof readReviewTranscriptInput>> | null }
+        > => {
+          if (transcriptReviewers.some(reviewer => reviewer.kind === 'engine')) {
+            if (!deps.reviewEnginesList) return { refused: { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` } };
+            if (reviewEngineInventory === undefined || reviewEngineInventory === null) {
+              const inventory = await readReviewEngineInventory();
+              if (!inventory.ok) return { refused: inventory.result };
+              reviewEngineInventory = inventory.inventory;
+            }
+            const defaultOptions = readReviewNarratorOptions(reviewEngineInventory);
+            const profileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
+            if (reviewers.some((selection, index) => {
+              if (selection.kind !== 'engine' || selection.includeSessionTranscript !== true) return false;
+              const engineInput = { ...reviewInput, ...selection,
+                ...(!workflowComposition ? ctx.reviewReviewerLaunchInputs?.[index] : undefined) };
+              return selectReviewEngineItemV1(selection.engineId, engineInput.profileId,
+                defaultOptions, profileOptions, engineInput.profileSourceCustody)?.capabilities.sessionTranscript !== true;
+            })) return { refused: { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' } };
+          }
+          return { transcript: transcriptReviewers.length > 0 && reviewInput.sourceSession
+            ? await readReviewTranscriptInput(reviewInput.sourceSession, executeHostChild, ctx) : null };
+        };
         // SCM capture and display/transcript/Project reads consume the same admitted
         // workspace but none depends on the captured comparison.
-        const [capturedComparison, transcript, projectSourceId, reviewerIdentities] = await Promise.all([
+        const [capturedComparison, transcriptAdmission, projectSourceId, reviewerIdentities] = await Promise.all([
           needsComparison && comparisonCwd && (!reviewInput.comparisonId || !selectedSource
             || selectedSource.kind === 'pullRequest' || selectedSource.kind === 'revisionRange')
             ? captureReviewComparisonV1({ ctx, executeHostChild }, { cwd: comparisonCwd,
               ...(selectedSource ? { source: selectedSource } : {}),
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
               ...(sourceSessionId ? { sessionId: sourceSessionId } : {}) }) : undefined,
-          transcriptReviewers.length > 0 && reviewInput.sourceSession
-            ? readReviewTranscriptInput(reviewInput.sourceSession, executeHostChild, ctx) : null,
+          readAdmittedTranscript(),
           reviewInput.reviewRound ? undefined
             : resolveReviewProjectSourceV1(deps, ctx, sourceSessionId, serverId ?? undefined, comparisonCwd, executeHostChild, sourceSessionStatus),
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
@@ -409,26 +434,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           ok: true as const,
           result: { ...readRecord(reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound: workflowReviewRound }, [])), ...privateTarget },
         });
-        const readReviewEngineInventory = async (dispatchOptions = opts) => {
-          return readReviewStartEngineInventoryV1(deps, reviewInput, ctx, dispatchOptions?.targetMachineId);
-        };
-        if (transcriptReviewers.some(reviewer => reviewer.kind === 'engine')) {
-          if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          if (reviewEngineInventory === undefined || reviewEngineInventory === null) {
-            const inventory = await readReviewEngineInventory();
-            if (!inventory.ok) return inventory.result;
-            reviewEngineInventory = inventory.inventory;
-          }
-          const defaultOptions = readReviewNarratorOptions(reviewEngineInventory);
-          const profileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
-          if (reviewers.some((selection, index) => {
-            if (selection.kind !== 'engine' || selection.includeSessionTranscript !== true) return false;
-            const engineInput = { ...reviewInput, ...selection,
-              ...(!workflowComposition ? ctx.reviewReviewerLaunchInputs?.[index] : undefined) };
-            return selectReviewEngineItemV1(selection.engineId, engineInput.profileId,
-              defaultOptions, profileOptions, engineInput.profileSourceCustody)?.capabilities.sessionTranscript !== true;
-          })) return { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' };
-        }
+        if ('refused' in transcriptAdmission) return transcriptAdmission.refused;
+        const { transcript } = transcriptAdmission;
         if (transcript && !transcript.ok) return transcript;
         if (workflowComposition) {
           const selectedConsents = new Map<string, { consent: NonNullable<ReviewStartInput['teamCredentialSessionBindingConsent']>;
