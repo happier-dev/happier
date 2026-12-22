@@ -10,7 +10,7 @@ const context = { load: vi.fn<(key: string) => unknown>() };
 
 import { workspaceRouteBodies } from './workspaceRouteBodies';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
-import { workspaceRouteFiles } from './workspaceRoutes';
+import { registeredWorkspaceRoutes, workspaceRouteFiles } from './workspaceRoutes';
 import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 
 const Body: React.ComponentType = () => null;
@@ -76,6 +76,12 @@ describe('workspace loading through the canonical Expo context', () => {
         });
         expect(workspaceRouteBodies[key]).toBeTypeOf('function');
         await expect(workspaceRouteBodies[key]!()).resolves.toEqual({ default: Body });
+    });
+
+    it('exports a workspace body from every registered configuration route module', () => {
+        for (const [routeKey, route] of Object.entries(registeredWorkspaceRoutes).filter(([, registration]) => registration.catalogEntry)) {
+            expect(readFileSync(resolve(appRoot, route.moduleKey), 'utf8'), routeKey).toMatch(/export (function WorkspaceRouteBody|\{[^}]*\bWorkspaceRouteBody\b)/);
+        }
     });
 
     it('has no unpublished Project alias module producers', () => {
