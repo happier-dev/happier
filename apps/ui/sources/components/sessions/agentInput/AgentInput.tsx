@@ -3222,10 +3222,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const [showActionMenu, setShowActionMenu] = React.useState(false);
     const onSelectionOverlayDismiss = React.useCallback((id: AgentInputSelectionOverlayId) => {
         if (id === 'machine') props.machinePopover?.onRequestClose?.();
-    }, [props.machinePopover]);
+        if (id === 'profile') props.profilePopover?.onRequestClose?.();
+    }, [props.machinePopover, props.profilePopover]);
     const onSelectionOverlayOpen = React.useCallback((id: AgentInputSelectionOverlayId) => {
         if (id === 'machine') props.machinePopover?.onRequestOpen?.();
-    }, [props.machinePopover]);
+        if (id === 'profile') props.profilePopover?.onRequestOpen?.();
+    }, [props.machinePopover, props.profilePopover]);
     const resetStartAvailable = props.resetStartEnabled === true && submitEnabled
         && props.sessionId !== undefined && props.sessionAddress !== undefined
         && !props.armedContinuationTarget;
