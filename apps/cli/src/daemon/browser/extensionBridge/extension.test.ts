@@ -349,8 +349,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       'Emulation.setFocusEmulationEnabled',
       { enabled: true },
     );
-    // Keepalive alarm active now that attachedTabs.size === 1
-    expect(mock.alarms.size).toBe(1);
+    // The attached browser uses the single one-minute keepalive cadence.
+    expect([...mock.alarms.values()]).toEqual([{ periodInMinutes: 1 }]);
 
     // Close mine=true tab -> removes tab and clears alarm
     await controller.handleNativeMessage({

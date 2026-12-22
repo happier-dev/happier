@@ -215,7 +215,7 @@ export function createExtensionController(chromeApi) {
   function syncKeepaliveAlarm() {
     if (!chromeApi.alarms) return;
     if (attachedTabs.size > 0) {
-      chromeApi.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
+      chromeApi.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 1 });
     } else {
       void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
     }
