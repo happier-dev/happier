@@ -12125,7 +12125,7 @@ const enServer = {
       `Sign in again to use ${name}`,
     signInAgainDescription:
       'This device is signed out of this Home, so its sessions and machines can’t load here.',
-    accountModeDowngradeUnverifiedDescription: 'This Account was switched to Plain on another device, and this device couldn’t confirm the change. Sign in again to accept it on this device.',
+    accountModeDowngradeUnverifiedDescription: 'This account is now Plain on its Home, but this device still has its encryption keys. If another device is already signed in to this account, use it to approve signing in again on this device.',
     unavailableTitle: ({ name }: { name: string }) => `Can’t reach ${name}`,
     unavailableDescription:
       'This Home didn’t answer. Check that it’s running and reachable from this device.',
