@@ -96,7 +96,7 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
   const nativeCode = nativeFailure?.kind === 'spawn_failure' ? nativeFailure.errno : undefined;
   let spawnFailure: SpawnFailureV1 | undefined;
   if (nativeFailure?.kind === 'spawn_failure') {
-    const { kind: _kind, ...cause } = nativeFailure;
+    const { kind: _kind, cwd: _cwd, ...cause } = nativeFailure;
     spawnFailure = cause;
   }
   // executeSpawnSessionRequest and launch-witness admission carry closed

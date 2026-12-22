@@ -1,21 +1,38 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
+import { launchDetachedHappierProcess } from '@/daemon/spawn/launchDetachedHappierProcess';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
+import { withTempHappyCliEntrypoint } from '@/testkit/process/spawnHappyCliHarness';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
-// HTTP is the system boundary; Machine RPC and creation projection stay real.
-const { httpGet, httpPost } = vi.hoisted(() => ({ httpGet: vi.fn(), httpPost: vi.fn() }));
-vi.mock('axios', () => ({ default: { defaults: {}, get: httpGet, post: httpPost,
-  interceptors: { request: { use: vi.fn() } },
-} }));
-
-afterEach(() => {
-  httpGet.mockReset();
-  httpPost.mockReset();
+// Home HTTP is the boundary. Keep Axios's credential and request helpers available.
+beforeEach(() => {
+  vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home GET'));
+  vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Home POST'));
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected Home Fetch'));
+  installAxiosRequestMethodAdapter();
 });
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+function serveAccountProfile(accountId: string): void {
+  vi.mocked(fetch).mockImplementation(async request => {
+    const url = new URL(request instanceof Request ? request.url : request);
+    if (url.pathname !== '/v1/account/profile' || url.searchParams.get('projection') !== 'self') {
+      throw new Error('Unexpected Home Fetch');
+    }
+    return Response.json({ id: accountId });
+  });
+}
 
 describe('session creation target preparation transport failures', () => {
   it('keeps the approved controller location in the new Session recipe', async () => {
@@ -24,16 +41,18 @@ describe('session creation target preparation transport failures', () => {
     const workspace = { v: 2 as const, kind: 'managed' as const, serverId, workspaceId: 'checkout',
       managedId: 'guest', controller, rootPath: '/guest/repo' };
     const { workspaceId: id, ...ref } = workspace;
-    const key = { kind: 'workspace-ref', serverId, id };
-    httpGet.mockReset().mockImplementation(async (url: string) => {
+    const key = { kind: 'workspace-ref' as const, serverId, id };
+    serveAccountProfile('controller-owner');
+    vi.mocked(axios.get).mockImplementation(async url => {
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-      return { status: 404 };
+      throw new Error('Unexpected Home GET');
     });
-    httpPost.mockReset().mockImplementation(async (url: string, input: { key?: unknown }) => {
+    vi.mocked(axios.post).mockImplementation(async (url, input) => {
       if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
-      return { status: 200, data: input.key && JSON.stringify(input.key) === JSON.stringify(key)
-        ? { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value: { ...ref, id, createdAtMs: 1 } } } } }
-        : input.key ? { status: 'absent' } : { status: 'ok', rows: [], nextCursor: null } };
+      if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) return projectAccountRowReadResponse([
+        { key, revision: 1, content: { t: 'plain', v: { key, value: { ...ref, id, createdAtMs: 1 } } } },
+      ], input);
+      throw new Error('Unexpected Home POST');
     });
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'controller-owner' })).toString('base64url')}.signature`;
     const spawn = vi.fn(async (_options: import('@/rpc/handlers/spawnSessionOptionsContract').SpawnDaemonSessionRequest) => ({
@@ -69,6 +88,65 @@ describe('session creation target preparation transport failures', () => {
     });
   });
 
+  it('retains the OS launch refusal through the Machine spawn handler and creation Action', async () => {
+    await withTempHappyCliEntrypoint(async entrypoint => {
+      const serverId = 'srv_native_launch_failure';
+      const machineId = 'native-launch-machine';
+      const vanishedDirectory = join(dirname(entrypoint), 'directory-removed-after-preparation');
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'native-launch-owner' })).toString('base64url')}.signature`;
+      serveAccountProfile('native-launch-owner');
+      vi.mocked(axios.post).mockImplementation(async url => {
+        if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+        throw new Error('Unexpected Home POST');
+      });
+      const nativeLaunchRefusals: unknown[] = [];
+      const handler = createMachineSessionSpawnRpcHandler({ handlers: {
+        spawnSession: async ({ directory }) => {
+          const environment = { ...process.env, HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: entrypoint,
+            HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '0', HAPPIER_MANAGED_NODE_BIN: process.execPath,
+            HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node' };
+          const launch = await launchDetachedHappierProcess({
+            args: ['session-host'], directory, processEnv: {}, extraEnv: {},
+            runnerLaunchOptions: { environment }, logDebug: () => {},
+          });
+          if (launch.status !== 'failed') throw new Error('Expected the OS to refuse a missing working directory');
+          nativeLaunchRefusals.push(launch.result);
+          return launch.result;
+        },
+      } });
+      const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId,
+        serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://native-launch.test',
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+        sessionSpawnDirectTargetTransport: { machineId,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+          prepare: async () => ({ ok: true, directory: vanishedDirectory, directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+          spawnedSession: { spawn: (request, options) => handler(request, options), resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+        },
+      });
+      const creationKey = 'native-launch-failure';
+      const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId, machineId },
+        directory: { kind: 'managed' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        connectedServices: { v: 2, bindingsByServiceId: {} },
+      });
+      if (!input.creationKey) throw new Error('Missing fixture creation key');
+      const result = await deps.sessionSpawnNew!({ ...input, creationKey: input.creationKey, actionCaller: { kind: 'host' }, callerSurface: 'cli',
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+        invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+          { agentId: 'codex', reason: 'probe_failed', errorCode: 'unknown-capability' },
+        ] } }),
+      });
+      expect(nativeLaunchRefusals).toEqual([expect.objectContaining({ type: 'error', errorCode: 'SPAWN_NO_PID',
+        errorDetail: expect.objectContaining({ kind: 'spawn_failure', errno: 'ENOENT' }),
+      })]);
+      expect(SessionSpawnNewResultV1Schema.parse(result)).toMatchObject({
+        type: 'error', code: 'spawn_failed', retryable: true,
+        launchError: { code: 'SPAWN_NO_PID', spawnFailure: { reason: 'other', errno: 'ENOENT' } },
+      });
+      expect(JSON.stringify(result)).not.toContain('directory-removed-after-preparation');
+    });
+  });
+
   it.each([
     {
       label: 'machine RPC timeout',
@@ -91,7 +169,10 @@ describe('session creation target preparation transport failures', () => {
       code: 'target_unavailable',
     },
   ])('preserves the typed $label cause through the real creation preflight', async ({ error, code }) => {
-    httpGet.mockReset().mockRejectedValue(error());
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (url.endsWith('/v1/machines/target-preparation-machine')) throw error();
+      throw new Error('Unexpected Home GET');
+    });
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'target-preparation-test' })).toString('base64url')}.signature`;
     const params = {
       token,
@@ -171,7 +252,13 @@ it('keeps a typed catalog cause when the selected Agent contribution is absent',
 
 
 it('retains a typed failure when the target capability read fails before launch', async () => {
-  httpGet.mockReset().mockRejectedValue(Object.assign(new Error('private capability response'), { code: 'ECONNRESET' }));
+  vi.mocked(axios.get).mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+    if (url.endsWith('/v1/machines/capability-machine')) {
+      throw Object.assign(new Error('private capability response'), { code: 'ECONNRESET' });
+    }
+    throw new Error('Unexpected Home GET');
+  });
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'capability-test' })).toString('base64url')}.signature`;
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '',
     serverId: 'capability-home', serverIdentityId: 'capability-home', serverHttpBaseUrl: 'https://capability.test', mode: 'plain', ctx: null,
