@@ -90,20 +90,15 @@ function createReadyQuestionGroup() {
 
 type ReadyQuestionGroup = ReturnType<typeof createReadyQuestionGroup>;
 
-const QuestionGroup = React.createContext<ReadyQuestionGroup | null>(null);
+const QuestionGroup = React.createContext<Readonly<{ group: ReadyQuestionGroup; single: boolean }> | null>(null);
 export const QuestionGroupAsker = React.createContext<string | null>(null);
 
-export function useGroupedQuestion(): boolean {
-    return React.useContext(QuestionGroup) !== null;
-}
-
-/** A grouped question settled on its own (dismissed): the set moves on once none of its questions still waits. */
-export function useSettleGroupedQuestion(): ReadyQuestionGroup['settle'] | null {
-    return React.useContext(QuestionGroup)?.settle ?? null;
+export function useQuestionSendGroup() {
+    return React.useContext(QuestionGroup);
 }
 
 export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: ReadyQuestion; ready: boolean }>) {
-    const group = React.useContext(QuestionGroup);
+    const group = useQuestionSendGroup()?.group;
     const asker = React.useContext(QuestionGroupAsker);
     const ref = React.useRef(question);
     ref.current = question;
@@ -125,8 +120,9 @@ export type QuestionSendGroupChrome = 'card' | 'inline';
 
 export function QuestionSendGroup({ children }: React.PropsWithChildren) {
     const [group] = React.useState(createReadyQuestionGroup);
+    const value = React.useMemo(() => ({ group, single: false }), [group]);
     return (
-        <QuestionGroup.Provider value={group}>
+        <QuestionGroup.Provider value={value}>
             {children}
             <QuestionSendBar group={group} chrome="card" />
             <QuestionSendResults group={group} chrome="card" />
@@ -146,11 +142,14 @@ export function useInlineQuestionSendGroup(shown: boolean): ReadyQuestionGroup |
 
 export function InlineQuestionSet(props: React.PropsWithChildren<Readonly<{
     group: ReadyQuestionGroup;
+    single: boolean;
     /** The outcomes land at the end of the set, which the host may have scrolled away from its foot's Send. */
     onResults: () => void;
 }>>) {
+    const { group, single } = props;
+    const value = React.useMemo(() => ({ group, single }), [group, single]);
     return (
-        <QuestionGroup.Provider value={props.group}>
+        <QuestionGroup.Provider value={value}>
             {props.children}
             <QuestionSendResults group={props.group} chrome="inline" onResults={props.onResults} />
         </QuestionGroup.Provider>
@@ -171,11 +170,12 @@ function QuestionSendFrame({ chrome, testID, children }: React.PropsWithChildren
  * group's questions are answered, then the one primary. In Work it arrives with the first answer; the tray's foot stands
  * from the start, so answering never moves the questions.
  */
-export function QuestionSendBar({ group, chrome, questionCount = 0 }: Readonly<{
+export function QuestionSendBar({ group, chrome, questionCount = 0, single = false }: Readonly<{
     group: ReadyQuestionGroup;
     chrome: QuestionSendGroupChrome;
     /** How many questions the host shows: their forms load after the foot, so the group alone would first count none. */
     questionCount?: number;
+    single?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
@@ -193,11 +193,16 @@ export function QuestionSendBar({ group, chrome, questionCount = 0 }: Readonly<{
     return (
         <QuestionSendFrame chrome={chrome}>
             <View style={[styles.sendBar, chrome === 'inline' ? styles.sendBarInline : null]}>
-                <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
-                    segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
-                <Text testID="question-group-progress" numberOfLines={1} style={styles.progress}>{label}</Text>
-                <RoundButton testID="question-group-send" size="small" display="default" loading={sending}
-                    title={t('sessionWork.questions.send', { count: answered })} disabled={sending || answered === 0} onPress={() => { void group.send(); }} />
+                {single ? <View style={styles.progress} /> : (
+                    <>
+                        <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
+                            segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
+                        <Text testID="question-group-progress" numberOfLines={1} style={styles.progress}>{label}</Text>
+                    </>
+                )}
+                <RoundButton testID={single ? 'ask-user-question.submit' : 'question-group-send'} size="small" display="default" loading={sending}
+                    title={single ? t('tools.askUserQuestion.submit') : t('sessionWork.questions.send', { count: answered })}
+                    disabled={sending || answered === 0} onPress={() => { void group.send(); }} />
             </View>
         </QuestionSendFrame>
     );

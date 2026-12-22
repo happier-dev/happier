@@ -31,9 +31,8 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
-    | Readonly<{ kind: 'question'; request: PendingPermissionRequest }>
-    // Several waiting questions are one set the person answers and sends with one Send.
-    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[] }>
+    // Waiting questions share one fixed decision whether the tray has a single Submit or a grouped Send.
+    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[]; single: boolean }>
     | Readonly<{ kind: 'approval'; request: OpenApprovalAttentionArtifactForSession }>;
 
 const NO_ATTENTION_REQUESTS: readonly AttentionRequest[] = Object.freeze([]);
@@ -51,8 +50,6 @@ function getAttentionRequestKey(request: AttentionRequest): string {
     switch (request.kind) {
         case 'permission':
             return request.request.id;
-        case 'question':
-            return `question:${request.request.id}`;
         case 'questions':
             return 'questions';
         case 'approval':
@@ -186,9 +183,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const showsQuestionSet = questionRequests.length > 1 || (questionSetShown && questionRequests.length > 0);
     if (showsQuestionSet !== questionSetShown) setQuestionSetShown(showsQuestionSet);
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
-        ...(showsQuestionSet
-            ? [{ kind: 'questions' as const, requests: questionRequests }]
-            : questionRequests.map((request) => ({ kind: 'question' as const, request }))),
+        ...(questionRequests.length > 0
+            ? [{ kind: 'questions' as const, requests: questionRequests, single: !showsQuestionSet }]
+            : []),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),
         ...approvalRequests.map((request) => ({ kind: 'approval' as const, request })),
     ], [approvalRequests, permissionRequests, questionRequests, showsQuestionSet]);
@@ -336,9 +333,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     style={styles.divider}
                 />
             ) : null}
-            {item.kind === 'question' ? renderQuestion(item.request) : item.kind === 'questions' ? questionSendGroup && (
+            {item.kind === 'questions' ? questionSendGroup && (
                 // One Send for the set, in the tray's foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
-                <InlineQuestionSet group={questionSendGroup} onResults={revealQuestionResults}>
+                <InlineQuestionSet group={questionSendGroup} single={item.single} onResults={revealQuestionResults}>
                     {item.requests.map((request, index) => (
                         <React.Fragment key={request.id}>
                             {index > 0 ? <View style={styles.divider} /> : null}
@@ -452,7 +449,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                 {/* The set's Send and the pager sit at the tray foot, which stays put while the requests scroll and page above it. */}
                 {questionSendGroup ? (
                     <View testID="agentInput.permissionRequests.questionSend" onLayout={onQuestionSendLayout}>
-                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} />
+                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={questionSet?.single} />
                     </View>
                 ) : null}
                 {oneAtATime ? (

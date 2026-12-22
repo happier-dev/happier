@@ -126,7 +126,7 @@ describe('QuestionSendGroup', () => {
       if (!group) return null;
       return (
         <>
-          <InlineQuestionSet group={group} onResults={() => {}}>
+          <InlineQuestionSet group={group} single={false} onResults={() => {}}>
             <ReadyQuestionEntry question={first} ready />
             <ReadyQuestionEntry question={second} ready={false} />
           </InlineQuestionSet>
