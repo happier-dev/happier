@@ -407,6 +407,14 @@ export async function startTargetedDriverSession({
     requireStackOwnedIdentifier = false,
     env = process.env,
 }) {
+    const appendStatusAttempt = (attempt, { parsedStatus, lastError }) => appendAttempt(attempt, {
+        command: 'status',
+        ...(lastError ? { code: lastError.code, signal: lastError.signal } : { statusParsed: parsedStatus != null }),
+    });
+    const appendStartAttempt = (attempt, error) => appendAttempt(attempt, {
+        command: 'start',
+        ...(error ? { code: error.code, signal: error.signal } : {}),
+    });
     const explicitPreferredAppIdentifier = readString(env?.HAPPIER_STACK_TAURI_IDENTIFIER);
     const preferredAppIdentifier = explicitPreferredAppIdentifier || null;
     const softPreferredAppIdentifier = preferredAppIdentifier
@@ -430,12 +438,12 @@ export async function startTargetedDriverSession({
                 ).catch((error) => ({ error }));
                 if (started && 'error' in started) {
                     // eslint-disable-next-line no-await-in-loop
-                    await appendAttempt({
+                    await appendStartAttempt({
                         ok: false,
                         port: candidatePort,
                         reason: isTimeoutError(started.error) ? 'timeout' : 'error',
                         message: started.error instanceof Error ? started.error.message : String(started.error),
-                    });
+                    }, started.error);
                     continue;
                 }
 
@@ -457,12 +465,12 @@ export async function startTargetedDriverSession({
                     driverSessionStatusResponse = statusResponse;
                     resolvedAppTarget = matchedTarget;
                     // eslint-disable-next-line no-await-in-loop
-                    await appendAttempt({
+                    await appendStatusAttempt({
                         ok: true,
                         port: candidatePort,
                         appIdentifier: resolveDriverSessionAppIdentifier(matchedTarget),
                         connectedIdentifier: matchedTarget.identifier ?? null,
-                    });
+                    }, statusResult);
                     return {
                         driverSessionPort: usedDriverSessionPort,
                         driverSessionResponse,
@@ -491,7 +499,7 @@ export async function startTargetedDriverSession({
                 if (lastError) {
                     attempt.message = lastError instanceof Error ? lastError.message : String(lastError);
                 }
-                await appendAttempt(attempt);
+                await appendStatusAttempt(attempt, statusResult);
                 continue;
             }
 
@@ -513,12 +521,12 @@ export async function startTargetedDriverSession({
                 driverSessionStatusResponse = statusResponse;
                 resolvedAppTarget = matchedTarget;
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStatusAttempt({
                     ok: true,
                     port: candidatePort,
                     appIdentifier: resolveDriverSessionAppIdentifier(matchedTarget),
                     connectedIdentifier: matchedTarget.identifier ?? null,
-                });
+                }, statusResult);
                 return {
                     driverSessionPort: usedDriverSessionPort,
                     driverSessionResponse,
@@ -547,7 +555,7 @@ export async function startTargetedDriverSession({
             if (lastError) {
                 attempt.message = lastError instanceof Error ? lastError.message : String(lastError);
             }
-            await appendAttempt(attempt);
+            await appendStatusAttempt(attempt, statusResult);
         }
 
         for (const candidatePort of candidatePorts) {
@@ -558,17 +566,17 @@ export async function startTargetedDriverSession({
             ).catch((error) => ({ error }));
             if (started && 'error' in started) {
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStartAttempt({
                     ok: false,
                     port: candidatePort,
                     reason: isTimeoutError(started.error) ? 'timeout' : 'error',
                     message: started.error instanceof Error ? started.error.message : String(started.error),
-                });
+                }, started.error);
                 continue;
             }
             if (isNoTauriAppFoundStartResponse(started)) {
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStartAttempt({
                     ok: false,
                     port: candidatePort,
                     reason: 'no-tauri-app-found',
@@ -594,12 +602,12 @@ export async function startTargetedDriverSession({
                 driverSessionStatusResponse = statusResponse;
                 resolvedAppTarget = matchedTarget;
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStatusAttempt({
                     ok: true,
                     port: candidatePort,
                     appIdentifier: resolveDriverSessionAppIdentifier(matchedTarget),
                     connectedIdentifier: matchedTarget.identifier ?? null,
-                });
+                }, statusResult);
                 return {
                     driverSessionPort: usedDriverSessionPort,
                     driverSessionResponse,
@@ -628,7 +636,7 @@ export async function startTargetedDriverSession({
             if (lastError) {
                 attempt.message = lastError instanceof Error ? lastError.message : String(lastError);
             }
-            await appendAttempt(attempt);
+            await appendStatusAttempt(attempt, statusResult);
         }
 
         throw new Error(`Unable to resolve a connected Tauri app identifier from driver-session status. Tried ports: ${candidatePorts.join(', ')}`);
@@ -652,13 +660,13 @@ export async function startTargetedDriverSession({
             if (!softMatchedTarget) {
                 if (isStackOwnedTauriIdentifier(connectedTarget?.identifier)) {
                     // eslint-disable-next-line no-await-in-loop
-                    await appendAttempt({
+                    await appendStatusAttempt({
                         ok: false,
                         port: candidatePort,
                         reason: 'connected-different-stack-app',
                         connectedAppIdentifier: resolveDriverSessionAppIdentifier(connectedTarget),
                         connectedIdentifier: connectedTarget.identifier ?? null,
-                    });
+                    }, statusResult);
                 }
                 continue;
             }
@@ -668,12 +676,12 @@ export async function startTargetedDriverSession({
             driverSessionStatusResponse = statusResponse;
             resolvedAppTarget = softMatchedTarget;
             // eslint-disable-next-line no-await-in-loop
-            await appendAttempt({
+            await appendStatusAttempt({
                 ok: true,
                 port: candidatePort,
                 appIdentifier: resolveDriverSessionAppIdentifier(softMatchedTarget),
                 connectedIdentifier: softMatchedTarget.identifier ?? null,
-            });
+            }, statusResult);
             return {
                 driverSessionPort: usedDriverSessionPort,
                 driverSessionResponse,
@@ -694,7 +702,7 @@ export async function startTargetedDriverSession({
             }
             if (isNoTauriAppFoundStartResponse(started)) {
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStartAttempt({
                     ok: false,
                     port: candidatePort,
                     reason: 'no-tauri-app-found',
@@ -719,13 +727,13 @@ export async function startTargetedDriverSession({
             if (!softMatchedTarget) {
                 if (isStackOwnedTauriIdentifier(connectedTarget?.identifier)) {
                     // eslint-disable-next-line no-await-in-loop
-                    await appendAttempt({
+                    await appendStatusAttempt({
                         ok: false,
                         port: candidatePort,
                         reason: 'connected-different-stack-app',
                         connectedAppIdentifier: resolveDriverSessionAppIdentifier(connectedTarget),
                         connectedIdentifier: connectedTarget.identifier ?? null,
-                    });
+                    }, statusResult);
                 }
                 continue;
             }
@@ -735,12 +743,12 @@ export async function startTargetedDriverSession({
             driverSessionStatusResponse = statusResponse;
             resolvedAppTarget = softMatchedTarget;
             // eslint-disable-next-line no-await-in-loop
-            await appendAttempt({
+            await appendStatusAttempt({
                 ok: true,
                 port: candidatePort,
                 appIdentifier: resolveDriverSessionAppIdentifier(softMatchedTarget),
                 connectedIdentifier: softMatchedTarget.identifier ?? null,
-            });
+            }, statusResult);
             return {
                 driverSessionPort: usedDriverSessionPort,
                 driverSessionResponse,
@@ -788,7 +796,7 @@ export async function startTargetedDriverSession({
                 attempt.message = lastError instanceof Error ? lastError.message : String(lastError);
             }
             // eslint-disable-next-line no-await-in-loop
-            await appendAttempt(attempt);
+            await appendStatusAttempt(attempt, statusResult);
             continue;
         }
 
@@ -797,12 +805,12 @@ export async function startTargetedDriverSession({
         driverSessionStatusResponse = statusResponse;
         resolvedAppTarget = matchedTarget;
         // eslint-disable-next-line no-await-in-loop
-        await appendAttempt({
+        await appendStatusAttempt({
             ok: true,
             port: candidatePort,
             appIdentifier: resolveDriverSessionAppIdentifier(matchedTarget),
             connectedIdentifier: matchedTarget.identifier ?? null,
-        });
+        }, statusResult);
         return {
             driverSessionPort: usedDriverSessionPort,
             driverSessionResponse,
@@ -827,7 +835,7 @@ export async function startTargetedDriverSession({
             );
             if (isNoTauriAppFoundStartResponse(started)) {
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStartAttempt({
                     ok: false,
                     port: candidatePort,
                     reason: 'no-tauri-app-found',
@@ -852,12 +860,12 @@ export async function startTargetedDriverSession({
                 driverSessionStatusResponse = statusResponse;
                 resolvedAppTarget = matchedTarget;
                 // eslint-disable-next-line no-await-in-loop
-                await appendAttempt({
+                await appendStatusAttempt({
                     ok: true,
                     port: candidatePort,
                     appIdentifier: resolveDriverSessionAppIdentifier(matchedTarget),
                     connectedIdentifier: matchedTarget.identifier ?? null,
-                });
+                }, statusResult);
                 break;
             }
 
@@ -880,15 +888,15 @@ export async function startTargetedDriverSession({
             if (lastError) {
                 attempt.message = lastError instanceof Error ? lastError.message : String(lastError);
             }
-            await appendAttempt(attempt);
+            await appendStatusAttempt(attempt, statusResult);
         } catch (error) {
             // eslint-disable-next-line no-await-in-loop
-            await appendAttempt({
+            await appendStartAttempt({
                 ok: false,
                 port: candidatePort,
                 reason: isTimeoutError(error) ? 'timeout' : 'error',
                 message: error instanceof Error ? error.message : String(error),
-            });
+            }, error);
         }
     }
 

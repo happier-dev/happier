@@ -9,6 +9,23 @@ import {
     startTargetedDriverSession,
 } from './tauriDriverSessionSelection.mjs';
 
+test('tauri driver-session selection distinguishes unparsed status from a CLI start failure', async () => {
+    const attempts = [];
+    await assert.rejects(() => startTargetedDriverSession({
+        candidatePorts: [9223],
+        env: { HAPPIER_STACK_TAURI_IDENTIFIER: 'com.happier.stack.qa' },
+        runCliJson: async ([, command]) => {
+            if (command === 'status') return { text: 'driver status unavailable' };
+            throw Object.assign(new Error('CLI launch timed out'), { code: 'ETIMEDOUT', signal: 'SIGKILL' });
+        },
+        appendAttempt: async (outcome, diagnostic) => attempts.push({ outcome, diagnostic }),
+    }), /Unable to resolve a connected Tauri app identifier/);
+    assert.deepEqual(attempts.map(({ outcome, diagnostic }) => [outcome.port, outcome.reason, diagnostic]), [
+        [9223, 'no-matching-app-identifier', { command: 'status', statusParsed: false }],
+        [9223, 'timeout', { command: 'start', code: 'ETIMEDOUT', signal: 'SIGKILL' }],
+    ]);
+});
+
 test('tauri driver-session selection rejects a stale single-app status for a different port', () => {
     const selection = resolveExactDriverSessionTarget(
         {

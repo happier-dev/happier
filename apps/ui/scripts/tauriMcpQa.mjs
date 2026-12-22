@@ -404,7 +404,9 @@ export async function waitForAttachableTauriApp({
           env: options.env ?? sessionEnv,
           timeoutMs: options.timeoutMs,
         }),
-      appendAttempt: async () => {},
+      appendAttempt: ({ port, ok, reason }, diagnostic) => {
+        console.error(`[tauri-mcp] ${JSON.stringify({ port, ok, reason, ...diagnostic })}`);
+      },
       attemptTimeoutMs,
       statusPollAttempts,
       statusPollDelayMs,
