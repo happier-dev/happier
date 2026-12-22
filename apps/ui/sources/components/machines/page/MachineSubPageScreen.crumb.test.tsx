@@ -146,7 +146,8 @@ it.each([
   probe.width = 390;
   const screen = await openSubPage(false, door);
   const up = screen.findHostByTestId(`machine-sub-page-back-${page}`);
-  expect(up?.props.role).toBe('link');
+  // It has no href, and a link without one ignores Enter in a browser.
+  expect(up?.props.role ?? up?.props.accessibilityRole).toBe('button');
   expect(up?.props.accessibilityLabel).toBeTruthy();
   await screen.pressByTestIdAsync(`machine-sub-page-back-${page}`);
   expect(router.dismissTo).toHaveBeenLastCalledWith(`${root}/crumb-machine?serverId=srv_machine_crumb`);

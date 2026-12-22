@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ProcessRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
@@ -83,7 +83,14 @@ export function ProcessesOwnerPage(
   const answer = processes.answer?.state === 'live' ? processes.answer : null;
   const titles = useProcessOwnerTitles(answer?.owners, serverId);
   const binding = processes.accountBinding;
+  const returnFocus = React.useRef<string | null>(null);
+  const focusReturningRow = React.useCallback((target: React.ComponentRef<typeof Pressable> | null) => {
+    if (!target) return;
+    returnFocus.current = null;
+    target.focus();
+  }, []);
   const back = React.useCallback(() => {
+    returnFocus.current = params.page === 'process' && params.owner ? params.process ?? null : null;
     setParams(
       params.page === 'process' && params.owner
         ? { id: 'processes', page: 'owner', owner: params.owner }
@@ -91,7 +98,7 @@ export function ProcessesOwnerPage(
           ? { id: 'processes', scope: 'all', ...(params.sort ? { sort: params.sort } : {}) }
           : { id: 'processes' },
     );
-  }, [params.owner, params.page, params.sort, setParams]);
+  }, [params.owner, params.page, params.process, params.sort, setParams]);
   const controller = useProcessesController({
     serverId,
     machineId,
@@ -259,6 +266,7 @@ export function ProcessesOwnerPage(
               </View>
             }
             detail={formatProcessMemory(item.memoryBytes)}
+            pressableRef={returnFocus.current === item.row.ref ? focusReturningRow : undefined}
             onPress={() =>
               setParams({
                 id: 'processes',

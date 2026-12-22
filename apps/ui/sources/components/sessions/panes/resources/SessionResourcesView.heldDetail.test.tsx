@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { renderHook } from '@/dev/testkit';
-import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { measureMountedCollections, renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -14,6 +14,8 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { SESSION_RESOURCES_SPECIMEN_SCENES, SPECIMEN_SESSION_ID, withSpecimenProcess } = await import('@/components/dev/sessionResources/sessionResourcesSpecimenFixtures');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { PaneHeaderSlotProvider, PaneHeaderSlotScope } = await import('@/components/appShell/panes/paneHeaderSlot');
+const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { useProcessesController } = await import('@/components/machines/processes/useProcessesController');
 const { buildMachineProcessesView } = await import('@/components/machines/processes/processesPresentation');
 const { createProcessesAnswer, processRow } = await import('@/components/machines/processes/testkit/processesAnswerFixture');
@@ -75,6 +77,47 @@ it('withdraws the CPU rate from an open Process Detail once the connection drops
     await screen.update(body('reconnecting'));
     expect(screen.findByTestId(`machine-processes-detail-${row.ref}`)).not.toBeNull();
     expect(screen.getTextContent()).not.toContain('12%');
+  } finally { await screen.unmount(); }
+});
+
+it.each(['inline detail', 'pushed page'] as const)('returns from Resources Process Detail to its opener with %s', async (navigation) => {
+  const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
+  const row = live?.state === 'live' ? live.sessionOwner?.members.find(member => member.name === 'vitest') : undefined;
+  if (!row) throw new Error('Expected the live scene to run vitest');
+  const rowId = `machine-processes-row-p:${row.rowId}`;
+  const focused: string[] = [];
+  function Resources() {
+    const [processRef, setProcessRef] = React.useState<string | null>(null);
+    const renderBody = (ref: string | null) => (
+      <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+        presentation="page" memoryTotal={null} cores={null} detail={withSpecimenProcess(live, ref)}
+        connection="live" active binding={null} onRetry={() => {}}
+        processRef={ref} onProcessRefChange={setProcessRef} />
+    );
+    if (navigation === 'inline detail') return renderBody(processRef);
+    // The phone's stack keeps the list mounted under the pushed detail page.
+    return <>
+      <PluginSurfaceFocusEligibilityProvider active={processRef === null}>
+        {renderBody(null)}
+      </PluginSurfaceFocusEligibilityProvider>
+      {processRef ? renderBody(processRef) : null}
+    </>;
+  }
+  const screen = await renderScreen(hosted(<CorePluginUiPresentationScope><Resources /></CorePluginUiPresentationScope>), {
+    createNodeMock: ({ props }) => ({
+      scrollTo: () => {},
+      focus: () => { if (typeof props.testID === 'string') focused.push(props.testID); },
+    }),
+  });
+  try {
+    await measureMountedCollections(screen, { width: 390, height: 844 });
+    await screen.pressByTestIdAsync(rowId);
+    expect(screen.findHostByTestId(`machine-processes-detail-${row.ref}`)).not.toBeNull();
+    focused.length = 0;
+    await screen.pressByTestIdAsync('machine-processes-back');
+    await measureMountedCollections(screen, { width: 390, height: 844 });
+    expect(screen.findHostByTestId('session-resources-detail')).toBeNull();
+    await vi.waitFor(() => expect(focused).toContain(rowId));
   } finally { await screen.unmount(); }
 });
 

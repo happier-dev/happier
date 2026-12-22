@@ -62,7 +62,7 @@ export function MachineTabSubHead(props: Readonly<{
         <ItemGroup surface="none" header="none" testID={props.testID}
             style={props.placement === 'page' ? (props.underNativeChrome ? styles.pageUnderChrome : styles.page) : undefined}>
             {back ? (
-                <HappierPressable testID={back.testID} accessibilityRole="link" accessibilityLabel={back.label}
+                <HappierPressable testID={back.testID} accessibilityRole="button" accessibilityLabel={back.label}
                     onPress={back.onPress} style={(state) => [styles.back, state.pressed ? styles.backPressed : null]}>
                     {(state) => (
                         <>

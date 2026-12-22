@@ -50,6 +50,7 @@ import {
 } from '@/components/machines/processes/useProcessesController';
 import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/machineVitalsPresentation';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -202,6 +203,8 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
   const language = usePreferredLanguage();
   const [sort, setSort] = React.useState<ProcessesSort>({ key: 'memory', direction: 'descending' });
   const [focusRequest, setFocusRequest] = React.useState<{ key: string }>();
+  const processOpener = React.useRef<string | null>(null);
+  const presented = useLayoutPresentationActive();
   const [unfolded, setUnfolded] = React.useState<ReadonlySet<string>>(() => new Set());
   const [branchChoice, setBranchChoice] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
   const live = detail?.state === 'live' ? detail : null;
@@ -236,11 +239,14 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
   const { onProcessRefChange } = props;
   const openRow = React.useCallback((key: string | null) => {
     const item = items.find(row => row.key === key);
-    if (item?.kind === 'process') onProcessRefChange(item.row.ref);
-    // A list draws owners only (the Collection's rule), so a linked owner opens its root process's detail; the wide
-    // table also discloses its rows through the row's own chevron.
-    else if (item?.kind === 'owner' && item.rootRef) onProcessRefChange(item.rootRef);
-    else if (item?.kind === 'fold') setUnfolded(previous => new Set(previous).add(item.key));
+    // A compact linked owner opens its root process's detail, and remains the focus target on return.
+    const processRef = item?.kind === 'process' ? item.row.ref : item?.kind === 'owner' ? item.rootRef : null;
+    if (item && processRef) {
+      processOpener.current = item.key;
+      onProcessRefChange(processRef);
+    } else if (item?.kind === 'fold') {
+      setUnfolded(previous => new Set(previous).add(item.key));
+    }
   }, [items, onProcessRefChange]);
   const groups = React.useMemo(() => ({ groupOf, axis: [
     { key: 'happier', title: '' },
@@ -259,10 +265,13 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
     if (key !== 'cpu' && key !== 'memory') return;
     setSort(previous => ({ key, direction: previous.key === key && previous.direction === 'descending' ? 'ascending' : 'descending' }));
   }, []);
-  const back = React.useCallback(() => {
-    if (ref) setFocusRequest({ key: `p:${ref}` });
-    onProcessRefChange(null);
-  }, [onProcessRefChange, ref]);
+  // Inline detail clears its selection. A pushed detail reveals the retained list again.
+  React.useEffect(() => {
+    if (!presented || ref || processOpener.current === null) return;
+    setFocusRequest({ key: processOpener.current });
+    processOpener.current = null;
+  }, [presented, ref]);
+  const back = React.useCallback(() => onProcessRefChange(null), [onProcessRefChange]);
   const openInProcesses = React.useCallback(() => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId },
     tab: { id: 'processes', page: 'owner', owner: `session:${sessionId}` } }) as never), [machineId, router, serverId, sessionId]);
   const openMachineSettings = React.useCallback(() => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId },

@@ -163,6 +163,7 @@ async function mount(
     online?: boolean | null;
     waitForRows?: boolean;
     followParams?: boolean;
+    createNodeMock?: NonNullable<Parameters<typeof renderScreen>[1]>['createNodeMock'];
     prefetchVitals?: boolean;
     askBeforeKill?: boolean;
     denyProcessGet?: boolean;
@@ -307,7 +308,7 @@ async function mount(
         )}
       </MachinePageStateContext.Provider>
     </ModalProvider>
-    </AuthProvider>,
+    </AuthProvider>, { createNodeMock: options.createNodeMock },
   );
   // The Collection renders fitted rows after layout. Deliver layout as its data arrives.
   const size = { width: device.type === 'phone' ? 390 : 1200 };
@@ -814,6 +815,32 @@ describe('MachineProcessesTab', () => {
       });
       throw error;
     }
+  });
+
+  it('returns from phone Process Detail to the process control that opened it', async () => {
+    const focused: string[] = [];
+    const processId = 'machine-processes-owner-row-p:shell';
+    const { screen, serverId } = await mount({
+      params: { id: 'processes', page: 'owner', owner: 'session:refactor' },
+      waitForRows: false,
+      followParams: true,
+      createNodeMock: ({ props }) => ({
+        focus: () => { if (typeof props.testID === 'string') focused.push(props.testID); },
+      }),
+    });
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    await vi.waitFor(() => expect(screen.findHostByTestId(processId)).not.toBeNull());
+    await act(async () => { screen.pressByTestId(processId); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-processes-detail-shell')).not.toBeNull());
+
+    const back = screen.findHostByTestId('machine-processes-back');
+    expect.soft(back?.props.role ?? back?.props.accessibilityRole).toBe('button');
+    await act(async () => { screen.pressByTestId('machine-processes-back'); });
+    await vi.waitFor(() => expect(screen.findHostByTestId(processId)).not.toBeNull());
+    expect(screen.findHostByTestId('machine-processes-detail-shell')).toBeNull();
+    expect(focused).toEqual([processId]);
   });
 
   it.each([null, 0])('keeps unknown owner meters distinct from measured zero (%s)', async (value) => {
