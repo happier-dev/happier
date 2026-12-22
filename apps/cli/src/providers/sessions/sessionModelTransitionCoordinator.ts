@@ -1222,13 +1222,19 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const promptCarriesDurableIntent = proposal.source === 'prompt'
       && (armedSelection === null || isDeepStrictEqual(armedSelection, proposal.modelRef))
       && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent);
-    // A composer can carry the exact durable selection on every turn. A managed
-    // runtime already holds that binding, so the echo enters normal prompt custody.
-    const carriesActiveManagedProviderSelection = promptCarriesDurableIntent
-      && carriesRetainedPersonalIntent
-      && activeTarget.runtimeBindingBasis?.deployment.kind === 'managedLocal'
-      && isActivePromptModelSelection(proposal.modelRef)
-      && proposal.restartRuntime?.required !== true;
+    // The composer can echo the selection already admitted for this runtime on
+    // every turn. Prompt custody still owns the effect on that runtime.
+    const promptEchoesActiveTarget = proposal.source === 'prompt'
+      && (carriesActiveConnectedAccountSelection
+        || (carriesActiveTeamSelection && sameSelection(activeTarget.selection, proposal.selection))
+        || (promptCarriesDurableIntent
+          && carriesRetainedPersonalIntent
+          && activeTarget.providerBinding != null
+          && activeTarget.runtimeBindingBasis != null
+          && (activeTarget.runtimeBindingBasis.deployment.kind === 'managedLocal'
+            || isDeepStrictEqual(retainedIntent?.ref, proposal.modelRef))
+          && isActivePromptModelSelection(proposal.modelRef)
+          && proposal.restartRuntime?.required !== true));
     // Startup metadata echoes the Provider already admitted by the launch
     // handoff. Runtime readback does not make that echo a new admission.
     const carriesOpenedSelection = proposal.reuseInitialAdmission === true
@@ -1246,9 +1252,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => false,
         };
       } else {
-        target = carriesActiveConnectedAccountSelection
-          || (carriesActiveTeamSelection && sameSelection(activeTarget.selection, proposal.selection))
-          || carriesActiveManagedProviderSelection
+        target = promptEchoesActiveTarget
+          || (proposal.source !== 'prompt' && carriesActiveConnectedAccountSelection)
           || carriesOpenedSelection ? activeTarget
           : await params.authorize(proposal.selection, proposal.callerInputConstraints);
       }

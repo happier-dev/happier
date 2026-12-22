@@ -3545,7 +3545,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await harness.coordinator.dispose(); }
   });
 
-  it('treats an exact restart-only Provider reauthorization as already active without a runtime effect or active-fact publication', async () => {
+  it('reuses the retained External Provider for each prompt and authorizes an explicit model command', async () => {
     const active = provider('pc_work', 'old');
     const connectionId =
       ProviderConnectionIdSchema.parse('pc_work');
@@ -3563,7 +3563,11 @@ describe('createSessionModelTransitionCoordinator', () => {
       },
       runtimeBindingBasis: basis,
     } satisfies AuthorizedSessionModelTransitionTarget;
-    const harness = createHarness({ initialTarget });
+    const ref = { source: 'account_provider_connection', ...active } as const;
+    const harness = createHarness({
+      initialTarget,
+      readModelSelectionIntent: () => ({ v: 2, updatedAt: 1, ref }),
+    });
     const authorizeProviderTarget = vi.fn(async () => ({
       selection: {
         ...active,
@@ -3586,6 +3590,18 @@ describe('createSessionModelTransitionCoordinator', () => {
       });
     harness.authorize.mockImplementation(authorize);
 
+    const dispatch = vi.fn(async () => {});
+    for (let turn = 1; turn <= 2; turn += 1) {
+      await expect(harness.coordinator.submit(ref, {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch });
+        },
+      })).resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
+      expect(dispatch).toHaveBeenCalledTimes(turn);
+      expect(authorizeProviderTarget).toHaveBeenCalledTimes(0);
+    }
+
     await expect(
       harness.coordinator.submit(active, { source: 'command' }),
     ).resolves.toMatchObject({
@@ -3596,7 +3612,6 @@ describe('createSessionModelTransitionCoordinator', () => {
 
     expect(authorizeProviderTarget).toHaveBeenCalledTimes(1);
     expect(harness.applyRuntime).not.toHaveBeenCalled();
-    expect(harness.fence).not.toHaveBeenCalled();
     expect(harness.publishActive).not.toHaveBeenCalled();
   });
 
