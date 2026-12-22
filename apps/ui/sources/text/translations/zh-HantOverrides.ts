@@ -9083,6 +9083,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         commitsUpdateRequired: '請更新此機器上的 Happier 以搜尋提交。',
         groupFailed: ({ group }: { group: string }) => `無法搜尋${group}。`,
         machineNotAnswering: ({ machine }: { machine: string }) => `${machine} 未回應。恢復後請再搜尋一次。`,
+        machinesNotAnswering: ({ machines }: { machines: string }) => `${machines} 未回應。恢復後請再搜尋一次。`,
         textUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine}上無法使用文字搜尋。請在該機器上更新 Happier 後重試。`,
         commitsUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine}上無法使用提交搜尋。請確認該機器已安裝 Git 後重試。`,
         thisMachine: '這台機器',

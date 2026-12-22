@@ -3,6 +3,7 @@ import type { WorkspaceFileContentSearchPage } from '@/sync/domains/workspaces/f
 import { WorkspaceFileSearchUnavailableError } from '@/sync/domains/workspaces/files/workspaceFileSearch';
 import type { WorkspaceCommitSearchOutcome } from '@/scm/search/searchWorkspaceCommits';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import type { PluginSearchResultV1 } from '@happier-dev/protocol/plugins/contributions/search-providers';
 
 /**
@@ -23,18 +24,21 @@ export function workspaceFolderMissingFailure(): SelectionListSectionFailure {
     });
 }
 
-/** The machine did not answer: one machine-level line, under the first group that asked, whose Retry re-runs them all. */
+/** The machines did not answer: one line naming them all, under the first group that asked, whose Retry re-runs them all. */
 const MACHINE_NOT_ANSWERING_CAUSE = 'machineNotAnswering';
 
-export function machineNotAnsweringFailure(machine: string): SelectionListSectionFailure {
-    return new SelectionListSectionFailure({ hint: t('universalSearch.machineNotAnswering', { machine }), causeKey: MACHINE_NOT_ANSWERING_CAUSE });
+export function machineNotAnsweringFailure(machines: readonly [string, ...string[]]): SelectionListSectionFailure {
+    const hint = machines.length === 1
+        ? t('universalSearch.machineNotAnswering', { machine: machines[0] })
+        : t('universalSearch.machinesNotAnswering', { machines: joinList(machines) });
+    return new SelectionListSectionFailure({ hint, causeKey: MACHINE_NOT_ANSWERING_CAUSE });
 }
 
 /** Files: the folder or machine causes it knows become their shared line; anything else stays the group's own failure. */
 export function presentFileSearchError(error: unknown, input: Readonly<{ machine: string }>): unknown {
     if (!(error instanceof WorkspaceFileSearchUnavailableError)) return error;
     if (error.errorCode === 'root_not_found') return workspaceFolderMissingFailure();
-    if (error.errorCode === 'transport_failed' || error.errorCode === 'target_unavailable') return machineNotAnsweringFailure(input.machine);
+    if (error.errorCode === 'transport_failed' || error.errorCode === 'target_unavailable') return machineNotAnsweringFailure([input.machine]);
     return error;
 }
 
@@ -69,7 +73,7 @@ export function presentContentSearchError(
             return { kind: 'failure', failure: new SelectionListSectionFailure({ hint: t('universalSearch.textUnavailableOnMachine', { machine: input.machine }) }) };
         case 'target_unavailable':
         case 'transport_failed':
-            return { kind: 'failure', failure: machineNotAnsweringFailure(input.machine) };
+            return { kind: 'failure', failure: machineNotAnsweringFailure([input.machine]) };
         default:
             return { kind: 'failure', failure: new SelectionListSectionFailure({ hint: t('universalSearch.groupFailed', { group: input.group }) }) };
     }
@@ -85,7 +89,7 @@ export function presentCommitSearchFailure(
         case 'backendUnavailable':
             return new SelectionListSectionFailure({ hint: t('universalSearch.commitsUnavailableOnMachine', { machine: input.machine }) });
         case 'unreachable':
-            return machineNotAnsweringFailure(input.machine);
+            return machineNotAnsweringFailure([input.machine]);
         case 'notRepository':
             return new SelectionListSectionFailure({ hint: `${input.folder} · ${t('files.notRepo')}`, retryable: false });
         case 'unsupported':

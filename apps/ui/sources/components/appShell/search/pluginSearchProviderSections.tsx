@@ -499,9 +499,11 @@ export function buildPluginSearchProviderSections(
                     });
                 const failedMachineIds = new Set(queryScopes.flatMap((scope, index) =>
                     replies[index]?.status === 'rejected' && scope.machineId ? [scope.machineId] : []));
-                const missingMachines = homeMachines.filter(machine => !machine.reachable || failedMachineIds.has(machine.machineId));
-                const missingHint = missingMachines.length > 0
-                    ? machineNotAnsweringFailure(missingMachines.map(machine => machine.name).join(', ')).hint : undefined;
+                const missingNames = homeMachines.flatMap(machine =>
+                    !machine.reachable || failedMachineIds.has(machine.machineId) ? [machine.name] : []);
+                const [firstMissing, ...otherMissing] = missingNames;
+                const missingHint = firstMissing !== undefined
+                    ? machineNotAnsweringFailure([firstMissing, ...otherMissing]).hint : undefined;
                 return Object.freeze({
                     options: Object.freeze(options),
                     // A bounded empty reply proves no match only in the work

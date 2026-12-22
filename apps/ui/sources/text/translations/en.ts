@@ -11817,6 +11817,7 @@ const enUniversalSearch = {
   searchingGroup: 'Searching…',
   groupFailed: ({ group }: { group: string }) => `Couldn’t search ${group}.`,
   machineNotAnswering: ({ machine }: { machine: string }) => `${machine} isn’t answering. Search there again when it’s back.`,
+  machinesNotAnswering: ({ machines }: { machines: string }) => `${machines} aren’t answering. Search there again when they’re back.`,
   textUnavailableOnMachine: ({ machine }: { machine: string }) => `Text search isn’t available on ${machine}. Update Happier there, then retry.`,
   commitsUnavailableOnMachine: ({ machine }: { machine: string }) => `Commit search isn’t available on ${machine}. Check that Git is installed there, then retry.`,
   thisMachine: 'this machine',

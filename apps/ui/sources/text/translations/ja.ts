@@ -11166,6 +11166,7 @@ localTailscale: {
       searchingGroup: '検索中…',
       groupFailed: ({ group }: { group: string }) => `${group} を検索できませんでした。`,
       machineNotAnswering: ({ machine }: { machine: string }) => `${machine} が応答していません。戻ったらもう一度検索してください。`,
+      machinesNotAnswering: ({ machines }: { machines: string }) => `${machines} が応答していません。戻ったらもう一度検索してください。`,
       textUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine} ではテキスト検索を利用できません。そちらで Happier を更新して、再試行してください。`,
       commitsUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine} ではコミット検索を利用できません。そちらに Git がインストールされているか確認して、再試行してください。`,
       thisMachine: 'このマシン',

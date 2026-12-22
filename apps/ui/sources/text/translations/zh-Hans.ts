@@ -10533,6 +10533,7 @@ export const zhHans: TranslationStructure = {
         searchingGroup: '正在搜索…',
         groupFailed: ({ group }: { group: string }) => `无法搜索${group}。`,
         machineNotAnswering: ({ machine }: { machine: string }) => `${machine} 未响应。恢复后请再搜索一次。`,
+        machinesNotAnswering: ({ machines }: { machines: string }) => `${machines} 未响应。恢复后请再搜索一次。`,
         textUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine}上无法使用文本搜索。请在该机器上更新 Happier 后重试。`,
         commitsUnavailableOnMachine: ({ machine }: { machine: string }) => `${machine}上无法使用提交搜索。请确认该机器已安装 Git 后重试。`,
         thisMachine: '这台机器',

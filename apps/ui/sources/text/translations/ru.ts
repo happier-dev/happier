@@ -11383,6 +11383,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         searchingGroup: 'Поиск…',
         groupFailed: ({ group }: { group: string }) => `Не удалось выполнить поиск в «${group}».`,
         machineNotAnswering: ({ machine }: { machine: string }) => `${machine} не отвечает. Повторите поиск, когда устройство снова будет доступно.`,
+        machinesNotAnswering: ({ machines }: { machines: string }) => `${machines} не отвечают. Повторите поиск, когда устройства снова будут доступны.`,
         textUnavailableOnMachine: ({ machine }: { machine: string }) => `Поиск по тексту недоступен на ${machine}. Обновите там Happier и повторите попытку.`,
         commitsUnavailableOnMachine: ({ machine }: { machine: string }) => `Поиск по коммитам недоступен на ${machine}. Убедитесь, что там установлен Git, и повторите попытку.`,
         thisMachine: 'этой машине',
