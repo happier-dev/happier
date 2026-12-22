@@ -6,10 +6,15 @@ import { ImapFlow } from 'imapflow';
 import * as mailparserActual from 'mailparser';
 import type { SimpleParserOptions } from 'mailparser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { JsonValue, PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
+import { definePlugin, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ConversationPollResultV1Schema, type ConversationPollResultV1 } from '@happier-dev/channels-protocol/v1';
+import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  ConversationPollInputV1Schema,
+  ConversationPollResultV1Schema,
+  type ConversationPollResultV1,
+} from '@happier-dev/channels-protocol/v1';
 
 import type { ImapSmtpAccount } from './client';
 import { IMAP_SMTP_CONNECTED_ACCOUNT_ID } from './connectedAccount';
@@ -153,6 +158,7 @@ describe('IMAP single-connection streaming poll', () => {
   let proxy: CountingTcpProxy;
   let originalCertificates: string[];
   let registeredPlugin: PluginTestkit | undefined;
+  let channelsCaller: PluginTestkit | undefined;
   let materializeCalls: number;
   let warnCalls: Array<readonly unknown[]>;
   let account: ImapSmtpAccount;
@@ -176,10 +182,33 @@ describe('IMAP single-connection streaming poll', () => {
     credentialRef,
   };
 
+  const pollFixtureAction = 'fixture/poll-email';
+  const channelsDriver = definePlugin({
+    id: CONVERSATION_CORE_PLUGIN_ID_V1,
+    version: '0.0.0',
+    actions: {
+      [pollFixtureAction]: {
+        title: 'Poll through the Email provider Action',
+        surfaces: ['cli'],
+        dangerLevel: 'safe',
+        inputSchema: ConversationPollInputV1Schema,
+        resultSchema: ConversationPollResultV1Schema,
+        async run(input, context) {
+          const result = await context.services.actions.execute({
+            pluginId: emailPlugin.manifest.id,
+            localId: EMAIL_CHANNEL_ACTION_IDS.observationsPoll,
+          }, input);
+          return ConversationPollResultV1Schema.parse(result);
+        },
+      },
+    },
+  });
+
   beforeEach(async () => {
     materializeCalls = 0;
     warnCalls = [];
     registeredPlugin = undefined;
+    channelsCaller = undefined;
     imap = imapkit({
       secureConnection: true,
       plugins: ['IDLE', 'SPECIAL-USE', 'UIDPLUS', 'SASL-IR', 'XOAUTH2'],
@@ -251,11 +280,17 @@ describe('IMAP single-connection streaming poll', () => {
         },
       },
     });
+    channelsCaller = await createPluginTestkit({
+      manifest: channelsDriver.manifest,
+      module: channelsDriver,
+      actionTargets: [registeredPlugin],
+    });
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.doUnmock('mailparser');
+    await channelsCaller?.dispose();
     await registeredPlugin?.dispose();
     await proxy?.close();
     await imap?.stop();
@@ -263,11 +298,8 @@ describe('IMAP single-connection streaming poll', () => {
   });
 
   async function invokePoll(checkpoint: JsonValue | null, limit = 50): Promise<ConversationPollResultV1> {
-    const raw = await registeredPlugin!.invokeAction(
-      EMAIL_CHANNEL_ACTION_IDS.observationsPoll,
-      { ...basePollConnection, checkpoint, waitMs: 0, limit },
-      { surface: 'plugin', caller: { kind: 'plugin', pluginId: 'happier.channels' } },
-    );
+    if (!channelsCaller) throw new Error('Expected the activated Channels fixture');
+    const raw = await channelsCaller.invokeAction(pollFixtureAction, { ...basePollConnection, checkpoint, waitMs: 0, limit });
     return ConversationPollResultV1Schema.parse(raw);
   }
 

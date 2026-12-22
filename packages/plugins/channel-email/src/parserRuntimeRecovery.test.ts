@@ -9,9 +9,9 @@ describe('Email parser runtime recovery', () => {
   let f: Awaited<ReturnType<typeof fixture>>;
   let journey: Awaited<ReturnType<typeof createChannelsJourneyFixture>>;
   let admitted: SessionSendRequest[];
-  let warn: ReturnType<typeof vi.fn>;
+  const warn = vi.fn<PluginServices['logger']['warn']>();
   beforeEach(async () => {
-    warn = vi.fn();
+    warn.mockClear();
     f = await fixture({ logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn(), diagnostic: vi.fn() } });
     admitted = [];
     const sessions = { async get() { return {
