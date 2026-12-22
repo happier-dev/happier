@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type Server as HttpsServer } from 'node:https';
 import { createConnection, type AddressInfo, type Socket } from 'node:net';
 import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
 
 import { loadIrohNodeNative } from '@happier-dev/iroh-native/node';
@@ -40,7 +41,7 @@ it.skipIf(process.platform !== 'linux' || !fixtureRoot)('uses the selected PKCS#
   const gatewayRequests: { path: string; peer: Buffer | undefined }[] = [];
   const otherPeers: (Buffer | undefined)[] = [];
   const proxyRequests: { authorized: boolean; peer: Buffer | undefined }[] = [];
-  const proxyConnections = new Set<Socket>();
+  const proxyConnections = new Set<Duplex>();
   const originalPolicy = configuration.organizationPolicy;
   const env = createEnvKeyScope([
     'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy',
