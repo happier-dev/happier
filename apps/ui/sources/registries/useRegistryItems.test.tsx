@@ -513,8 +513,10 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
         const ids = kind === 'mcpServer' ? ['retained/server0', 'retained/server1', 'retained/server2'] : packages.map(item => item.name);
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids.slice(0, 1));
+        const firstRow = hook.getCurrent().items[0];
         await act(async () => { await hook.getCurrent().nextPage(); });
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids.slice(0, 2));
+        expect(hook.getCurrent().items[0]).toBe(firstRow);
         const beforeHide = requests.length;
         await hook.rerender(false);
         await flushHookEffects();
@@ -534,8 +536,10 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids.slice(0, 2));
         expect(hook.getCurrent().pages.find(page => page.sourceId === sourceId)?.nextCursor).toBe('2');
         const beforeNext = requests.length;
+        const loadedRows = [...hook.getCurrent().items];
         await act(async () => { await hook.getCurrent().nextPage(); });
         expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids);
+        for (const [index, row] of loadedRows.entries()) expect(hook.getCurrent().items[index]).toBe(row);
         expect(hook.getCurrent().hasNextPage).toBe(false);
         const listRequests = requests.slice(beforeNext).filter(url => new URL(url).pathname ===
             (kind === 'mcpServer' ? '/v0.1/servers' : '/-/v1/search'));
