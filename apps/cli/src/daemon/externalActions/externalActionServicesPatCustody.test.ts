@@ -15,7 +15,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, wrapApiTokenEncryptionAccessV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { executeExternalAction } from './executeExternalAction';
 import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
-import { projectInstalledCredentialsForCall } from '../sessionEncryption/requesterAccountActionProjection';
+import { projectInstalledCredentialsForCall, readRequesterActionCredentialRefusal } from '../sessionEncryption/requesterAccountActionProjection';
 
 describe('External Action PAT custody', () => {
   const serverIdentityId = 'srv_services_pat';
@@ -296,6 +296,54 @@ describe('External Action PAT custody', () => {
       }
     },
   );
+
+  it.each([
+    { actionId: 'approval.request.list', input: { status: 'open' } },
+    { actionId: 'discussion.attachment.read', input: { discussionId: 'discussion-1', messageId: 'message-1',
+      blobId: '33333333-3333-4333-8333-333333333333' } },
+    { actionId: 'action.invoke', input: { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } } },
+  ])('drops content access an older client sent for $actionId when another Account owns the Machine', async ({ actionId, input }) => {
+    const machineMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(54) };
+    const home = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200,
+      data: { v: 1, accountId: principal.accountId, tokenId: credentialId, encryptionAccess: access } });
+    const reads = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const invoke = async (custodianAccountId: string) => {
+      const binding = { serverIdentityId, accountId: principal.accountId, credentialId, actionId,
+        requestId: `content-access-${custodianAccountId}`, target };
+      const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material: machineMaterial,
+        apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
+        randomBytes: tweetnacl.randomBytes,
+      });
+      const result = await executeExternalAction({
+        actionId, envelope, principal, currentServerId: serverIdentityId, currentMachineId: machineId,
+        currentInstallationId: 'machine-installation-1',
+        executionAuthorization: makeAuthorization(actionId, envelope, 'e2ee', target, custodianAccountId),
+        verifyExecutionAuthorization: async () => true,
+        externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+        resolveEncryption: async () => ({ serverIdentityId, material: machineMaterial }),
+        resolveTarget: async () => target,
+        // The same two owners the credentialed CLI executor asks before it dispatches an Action.
+        executor: { execute: async (id, data, context) => {
+          const credentials = projectInstalledCredentialsForCall(
+            { token: 'fixture-installed', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
+            context?.externalActionExecutionAuthorization);
+          return readRequesterActionCredentialRefusal(credentials, id, data) ?? await reads();
+        } },
+      });
+      if (result.kind !== 'response') throw new Error(`Unexpected dispatch result: ${JSON.stringify(result)}`);
+      return openExternalActionResponseV2({ envelope: result.prepared.response, request: envelope, binding, material: machineMaterial });
+    };
+    try {
+      expect(await invoke('machine-owner')).toMatchObject({ ok: false, errorCode: 'client_required',
+        details: { requiredFact: 'api_token_encryption_access' } });
+      expect(home).not.toHaveBeenCalled();
+      expect(reads).not.toHaveBeenCalled();
+      await invoke(principal.accountId);
+      expect(home).toHaveBeenCalledTimes(1);
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally { home.mockRestore(); }
+  });
 
   it.each(['plain', 'e2ee'] as const)(
     'exposes resolveMachineContentEncryptionContext on PAT requesterAccountProjection (%s)',

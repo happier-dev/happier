@@ -284,7 +284,8 @@ describe('private external Action origins with the real CLI executor', () => {
   });
   it.each(['plain', 'e2ee'] as const)('hands a PAT-invoked contributed Action the requester Account projection, never the custodian (%s)', async mode => {
     // SQ5/SQ6: SDK, protected HTTP and PAT MCP reach this ingress with the same
-    // signed root. The Machine belongs to another Account (custodian 'alice').
+    // signed root. Encrypted content goes only to the requester's own Machine; a plain
+    // Account's projection also applies on another person's (custodian 'alice').
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
     const invokeBinding = { ...binding, actionId: 'action.invoke', requestId: `invoke-${mode}` };
@@ -304,11 +305,22 @@ describe('private external Action origins with the real CLI executor', () => {
       throw new Error('Unexpected private token read');
     });
     const executor = owner().executor;
-    const executed = vi.spyOn(executor, 'execute'); // Observe the real executor; no internal behavior is replaced.
+    const key = { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: 'requester-project' } as const;
+    const requesterCipher = createProjectAccountRowCipherV1({ mode, material: mode === 'e2ee' ? material : null,
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+      randomBytes: length => new Uint8Array(length).fill(3) });
+    const row = requesterCipher.seal({ key, value: { pinned: true } });
+    // Observe the real executor. Read the row during the call: its keys are wiped when the call returns.
+    const execute = executor.execute.bind(executor);
+    let opened: unknown;
+    const executed = vi.spyOn(executor, 'execute').mockImplementation(async (id, data, context) => {
+      opened = context?.externalActionExecutionAuthorization?.requesterAccountProjection?.projectAccountRowCipher.open(key, row);
+      return await execute(id, data, context);
+    });
     try {
       const root = executionAuthorization('action.invoke', envelope, `invoke-root-${mode}`);
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
-        custodianAccountId: 'alice', accountEncryptionMode: mode } });
+        custodianAccountId: mode === 'plain' ? 'alice' : principal.accountId, accountEncryptionMode: mode } });
       Object.defineProperty(authorization, 'requesterHttpProjection', { enumerable: false, value: { accountId: principal.accountId,
         serverId: binding.serverIdentityId, serverIdentityId: binding.serverIdentityId, serverHttpBaseUrl: 'https://token.test',
         accountEncryptionMode: mode, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } });
@@ -320,12 +332,7 @@ describe('private external Action origins with the real CLI executor', () => {
       const projection = admitted?.requesterAccountProjection;
       expect(projection && { accountId: projection.accountId, mode: projection.accountEncryptionMode })
         .toEqual({ accountId: principal.accountId, mode });
-      const key = { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: 'requester-project' } as const;
-      const requesterCipher = createProjectAccountRowCipherV1({ mode, material: mode === 'e2ee' ? material : null,
-        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
-        randomBytes: length => new Uint8Array(length).fill(3) });
-      expect(projection!.projectAccountRowCipher.open(key, requesterCipher.seal({ key, value: { pinned: true } })))
-        .toMatchObject({ value: { pinned: true } });
+      expect(opened).toMatchObject({ value: { pinned: true } });
     } finally { executed.mockRestore(); network.mockRestore(); }
   });
   it.each(['bearer', 'sealed-without-access'] as const)('tells an E2EE CI deploy without token encryption access what it needs (%s)', async shape => {

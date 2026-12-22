@@ -5356,7 +5356,9 @@ When the Action spec's input alone already declares content demand, the executor
 refuses with that `client_required` before it files an approval card, at the same
 owner that refuses keyless Saved Secret and external link effects
 (`readRequesterActionCredentialRefusal`). Demand derived only from a Machine target
-delegates custody, so it does not refuse there.
+delegates custody, so it does not refuse there. On a Machine another person owns, the
+daemon's packet handler refuses an ordinary token call before it opens the request,
+with `requester_account_context_unavailable` (`rpc/handlers/externalAction.ts`).
 Home still accepts a plain v1 envelope from a token on an encrypted Account, so
 its metadata calls keep working. Session- and Workflow-origin token roots, and the
 steps of an accepted Workflow Run (`acceptedWorkflowRunAuthorization.ts`, registered
@@ -5382,18 +5384,22 @@ A full PAT credential supplies its own wrapped Account encryption access in the
 existing protected V2 request only when the operation consumes requester Account
 content. For v2 token access, the SDK includes the wrapping secret only in a
 current Account frame sealed with the token Account's root. Opening that frame
-requires the receiving Machine to already hold that root. Requests protected
-by independent Machine or Runner keys carry no v2 token content delegation.
-Limited grants retain predecessor v1 access. Each reading Action declares the host-private
+requires the receiving Machine to already hold that root.
+Limited grants retain predecessor v1 access. For both versions, token content access goes
+only to the token's own Account (`allowsApiTokenContentDelegation`). The SDK sends it only
+in a request sealed with that Account's own material, which another Account's Machine
+cannot open even if Home misreports who owns the Machine. Requests protected by
+independent Machine or Runner keys carry none. The daemon also drops access received from
+an older client when the signed root names another custodian.
+Each reading Action declares the host-private
 `requesterAccountContentDemandForInput(input, ctx)` on its spec. The protocol's
 public-schema-checked predicate derives demand only from that declaration,
 including input and target conditions; omission delegates no content access.
 SDK sealing, receiver ingress and approval replay use the same declaration.
 Provider connection descriptions, model lists and picker reads on the selected
-Machine use the requesting Account's encrypted catalog. Their sealed PAT access
-uses the owning Account's frame, including for predecessor v1 credentials. An
-independent shared Machine frame receives no such access. This declaration is
-specific to sealed PAT transport. Local CLI admission and approval replay keep
+Machine use the requesting Account's encrypted catalog. Such Actions declare
+`own-account` instead of `true`: they use the content when it arrives and are not
+refused up front without it. Local CLI admission and approval replay keep
 their existing content-proof requirements.
 Plain selected transport carries no token content access and skips the Account
 encryption-access round trip. Deploy, template Copy/Update and reviewed setup Apply consume content, as

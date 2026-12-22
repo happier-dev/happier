@@ -8,11 +8,12 @@ import { ACCOUNT_API_TOKEN_BEARER_V1_SOURCE, ACCOUNT_API_TOKEN_CREDENTIAL_V1_PRE
 export const API_TOKEN_ENCRYPTED_CONTENT_REFUSAL = 'This API token can’t read encrypted content, so open it in the signed-in Happier app.';
 export const API_TOKEN_PRESENT_USER_REFUSAL = 'This API token can’t complete this request, so use the signed-in Happier app.';
 
+/** `true` needs the content and refuses without it. `own-account` uses it when present and still answers without it. */
 export type RequesterAccountContentDemand = boolean | 'own-account';
 
-/** An own-Account demand also excludes predecessor wrappers on independent Machine frames. */
+/** Token content access goes only to a recipient in the token's own Account, whatever the Action demands. */
 export function allowsApiTokenContentDelegation(demand: RequesterAccountContentDemand, ownAccountRecipient: boolean): boolean {
-  return demand === true || (demand === 'own-account' && ownAccountRecipient);
+  return demand !== false && ownAccountRecipient;
 }
 
 const ACCOUNT_API_TOKEN_BEARER_V1_PATTERN = new RegExp(`^${ACCOUNT_API_TOKEN_BEARER_V1_SOURCE}$`, 'u');

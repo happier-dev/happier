@@ -701,7 +701,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     decodedTokenContentAccess = allowsApiTokenContentDelegation(contentDemand,
       executionAuthorization?.success === true && apiTokenPrincipal?.accountId === executionAuthorization.data.binding.custodianAccountId)
       ? opened.apiTokenContentAccess : undefined;
-    if (decodedTokenContentAccess && (!apiTokenPrincipal || !executionAuthorization?.success
+    if (opened.apiTokenContentAccess && (contentDemand === true || decodedTokenContentAccess)
+      && (!apiTokenPrincipal || !executionAuthorization?.success
       || executionAuthorization.data.binding.accountEncryptionMode !== 'e2ee')) {
       return refuseExternalActionEnvelope(request, 'token_content_access_unavailable');
     }

@@ -23,6 +23,7 @@ import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/ac
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import {
   ExternalActionRequestEnvelopeV2Schema,
   openExternalActionRequestV2,
@@ -445,37 +446,10 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(JSON.stringify(server.captured)).not.toContain(secret);
     } finally { await client.close(); await server.close(); }
   });
-  it.each(['own', 'foreign'] as const)('keeps predecessor Provider PAT access within its Account (%s Machine)', async custody => {
-    const sharedMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
-    const requestMaterial = custody === 'own' ? material : sharedMaterial;
-    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId: 'installation-1', dataEncryptionKey: custody === 'own' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-        purpose: 'machine', suite: 'legacy', dataKey: sharedMaterial.machineKey,
-        recipientPublicKey: decodeBase64(pins.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(6),
-      })), access: { custodian: { accountId: custody === 'own' ? pins.accountId : 'foreign-account', displayName: custody },
-        role: 'use', resourceMode: 'e2ee', accessState: 'ready' } };
-    let delegated: boolean | undefined;
-    const server = await serve({ machines: [machine], requestMaterial,
-      invoke: ({ binding, request }, response) => {
-        expect(binding.actionId).toBe('providers.models.list');
-        const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-          envelope: request, binding, material: requestMaterial });
-        expect(opened?.input).toEqual({ machineId: 'machine-1', connectionId: 'saved-connection' });
-        delegated = opened?.apiTokenContentAccess !== undefined;
-        server.send(response, prepareExternalActionResponseV2({ binding, request, material: requestMaterial,
-          executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
-          execution: { ok: false, errorCode: 'not_found', error: 'not_found' },
-        }).response);
-      },
-    });
-    const client = connect({ endpoint: server.endpoint, token });
-    try {
-      await expect(client.machine('machine-1').actions.execute('providers.models.list', {
-        machineId: 'machine-1', connectionId: 'saved-connection',
-      })).rejects.toMatchObject({ code: 'not_found' });
-      expect(server.failures).toEqual([]);
-      expect(delegated).toBe(custody === 'own');
-    } finally { await client.close(); await server.close(); }
+  it('allows token content delegation only to the token’s own Account, for every demand', () => {
+    const decide = (own: boolean) => ([true, 'own-account', false] as const).map(demand => allowsApiTokenContentDelegation(demand, own));
+    expect(decide(true)).toEqual([true, true, false]);
+    expect(decide(false)).toEqual([false, false, false]);
   });
   it.each([
     { source: { kind: 'cursorCloud', accountId: 'private-cloud-account' }, projectsContent: true },
@@ -504,11 +478,18 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(observed).toEqual([{ hasContentAccess: projectsContent, cloud: projectsContent }]);
     } finally { await client.close(); await server.close(); }
   });
-  it.each([
+  it.each(([
     {
       caseName: 'a protected Discussion attachment read',
       actionId: 'discussion.attachment.read',
       input: { discussionId: 'discussion-1', messageId: 'message-1', blobId: '33333333-3333-4333-8333-333333333333' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'a stored Approval request',
+      actionId: 'approval.request.get',
+      input: { artifactId: 'approval-1' },
       options: undefined,
       expectsContentAccess: true,
     },
@@ -958,19 +939,27 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       options: undefined,
       expectsContentAccess: true,
     },
-  ] as const)('projects requester Account content access for $caseName only when its owner consumes content', async ({
-    actionId, input, options, expectsContentAccess,
+  ] as const).flatMap(action => (['own', 'foreign'] as const).map(custody => ({ ...action, custody }))))
+  ('projects requester Account content access for $caseName ($custody Machine)', async ({
+    actionId, input, options, expectsContentAccess, custody,
   }) => {
+    const sharedMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
+    const requestMaterial = custody === 'own' ? material : sharedMaterial;
+    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      installationId: 'installation-1', dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine', suite: 'legacy', dataKey: sharedMaterial.machineKey,
+        recipientPublicKey: decodeBase64(pins.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(6),
+      })), access: { custodian: { accountId: custody === 'own' ? pins.accountId : 'foreign-account', displayName: custody },
+        role: 'use', resourceMode: 'e2ee', accessState: 'ready' } };
     let disclosedContentAccess: boolean | undefined;
-    const server = await serve({ invoke: ({ binding, request }, response) => {
+    const server = await serve({ machines: [machine], requestMaterial, invoke: ({ binding, request }, response) => {
       expect(binding.actionId).toBe(actionId);
-      disclosedContentAccess = openExternalActionRequestV2({
-        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-        envelope: request,
-        binding,
-        material,
-      })?.apiTokenContentAccess !== undefined;
-      server.send(response, prepareExternalActionResponseV2({ binding, request, material,
+      const opened = openExternalActionRequestV2({
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material: requestMaterial,
+      });
+      expect(opened).not.toBeNull();
+      disclosedContentAccess = opened?.apiTokenContentAccess !== undefined;
+      server.send(response, prepareExternalActionResponseV2({ binding, request, material: requestMaterial,
         executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
         execution: { ok: false, errorCode: 'approval_required', error: 'approval_required' },
       }).response);
@@ -980,7 +969,7 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       await expect(client.machine('machine-1').actions.execute(actionId, input, options))
         .rejects.toMatchObject({ code: 'approval_required' });
       expect(server.failures).toEqual([]);
-      expect(disclosedContentAccess).toBe(expectsContentAccess);
+      expect(disclosedContentAccess).toBe(custody === 'own' && expectsContentAccess);
     } finally { await client.close(); await server.close(); }
   });
   it('does not project requester Account content access for a malformed conditional request', async () => {

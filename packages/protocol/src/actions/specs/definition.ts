@@ -461,7 +461,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
   machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => ActionMachineRuntimeDemandV1 | null>(
     (value) => typeof value === 'function')),
-  /** Requester content read by this input. `own-account` is limited to sealed PAT transport. Never serialized. */
+  /** Requester content read by this input; `own-account` still answers without it. Never serialized. */
   requesterAccountContentDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => RequesterAccountContentDemand>(
     (value) => typeof value === 'function')),
   /** Host-private Home projection; domain schemas admit its operands before Account capture. Never serialized. */
