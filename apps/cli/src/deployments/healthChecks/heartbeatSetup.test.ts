@@ -248,11 +248,13 @@ describe('explicit saved heartbeat enrollment', () => {
             expect(requests).toEqual(defaultsReads.slice(0, 1));
             expect(sourceReads).toBe(3);
 
+            canManage = true;
             configured = draft;
             projectChannels = [{ channelId: 'new-project-channel' }];
-            expect(await kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject }))
-                .toMatchObject({ sourceConfig: { alerts: projectAlerts } });
-            expect(await kit.invokeAction('health/setup', draft)).toMatchObject({ sourceConfig: { alerts: projectAlerts } });
+            await expect(kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject }))
+                .resolves.toMatchObject({ sourceConfig: { alerts: projectAlerts } });
+            await expect(kit.invokeAction('health/setup', draft))
+                .resolves.toMatchObject({ sourceConfig: { alerts: projectAlerts } });
         } finally { await kit.dispose(); }
     });
 
