@@ -5469,6 +5469,117 @@ for (const retirement of ['busy', 'failed']) test(`replay returns completed rows
   assert.deepEqual(JSON.parse(output.slice('HAPPIER_ROLLING_ROWS '.length)), rows);
 });
 
+async function exerciseRollingPublishedInstall(t, { withdraw = false, packageDir = 'packages/protocol', useOwnInstall = false } = {}) {
+  const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
+  const { prepareRevisionInstall } = await import('../../apps/stack/scripts/build/source_revision_install.mjs');
+  const { basisTreesRoot, INSTALL_MARKER } = await import('../../apps/stack/scripts/build/source_revision_install_disk.mjs');
+  const { readWorkspacePackages } = await import('../../packages/cli-common/sourceRuntimeEntries.mjs');
+  const scratch = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const { repo, write, commit } = await workspace(t);
+  const workerEnv = {
+    HOME: scratch, HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+    HAPPIER_STACK_STORAGE_DIR: join(scratch, 'stack-state'),
+  };
+  await write('package.json', JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  const prepareDependencies = withdraw || useOwnInstall;
+  const lockfile = 'lockfileVersion: "9.0"\nimporters: {}\n';
+  const typeScriptApi = 'exports.getParsedCommandLineOfConfigFile = () => ({ options: { noEmit: true } });';
+  const yamlDir = dirname(createRequire(import.meta.url).resolve('yaml/package.json'));
+  await write('pnpm-lock.yaml', lockfile);
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', prepareDependencies ? `
+    import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+    mkdirSync('node_modules/.pnpm', { recursive: true });
+    mkdirSync('node_modules/typescript');
+    symlinkSync(${JSON.stringify(yamlDir)}, 'node_modules/yaml', 'dir');
+    writeFileSync('node_modules/.pnpm/lock.yaml', ${JSON.stringify(lockfile)});
+    writeFileSync('node_modules/typescript/index.js', ${JSON.stringify(typeScriptApi)});
+    writeFileSync('node_modules/compile-witness.txt', 'compiled from prepared bytes');
+  ` : 'process.exitCode = 89;');
+  await write('scripts/workspaces/runTypeScriptCli.mjs', `
+    import { readFileSync } from 'node:fs';
+    const witness = readFileSync('../../node_modules/compile-witness.txt', 'utf8');
+    console.log('src/index.ts(1,1): error TS2322: ' + witness);
+    process.exitCode = 2;
+  `);
+  await write(packageDir + '/package.json', JSON.stringify({ name: '@x/' + packageDir.slice('packages/'.length) }));
+  await write(packageDir + '/tsconfig.json', '{}');
+  const revision = await commit(packageDir + '/src/index.ts', 'export const value = 2;\n');
+  const slugState = join(scratch, '.happier-stack/cache/commit-typecheck-worker/fixture');
+  const bare = join(slugState, 'repo.git');
+  await mkdir(slugState, { recursive: true });
+  execFileSync('git', ['clone', '--quiet', '--bare', repo, bare]);
+  const tree = execFileSync('git', ['-C', bare, 'rev-parse', revision + '^{tree}'], { encoding: 'utf8' }).trim();
+  await write('node_modules/compile-witness.txt', 'compiled from published bytes');
+  await write('node_modules/typescript/index.js', typeScriptApi);
+  await write('node_modules/.pnpm/lock.yaml', lockfile);
+  await symlink(yamlDir, join(repo, 'node_modules/yaml'), 'dir');
+  const publicationEnv = { ...process.env, ...workerEnv, HAPPIER_DEV_TARGET_EXECUTION: '0' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: repo, env: publicationEnv });
+  await publishDependencyRefreshMarker({ installDir: repo, identity: installIdentity });
+  const workspaceDirs = [...(await readWorkspacePackages(repo)).values()].map(({ root }) => root.slice(repo.length + 1));
+  const publication = await prepareRevisionInstall({
+    repoDir: repo, baseDir: repo, treesRoot: basisTreesRoot(publicationEnv), workspaceDirs,
+    env: publicationEnv, snapshotOnly: true,
+  });
+  assert.equal(publication.identity, installIdentity);
+  const originalSpawn = childProcess.spawn;
+  const grants = [];
+  const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
+    if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
+    grants.push(args.find(arg => arg.startsWith('--class=')));
+    if (withdraw && grants.length === 1) {
+      // Retire this fixture publication after the offer, before the compiler can pin it.
+      fs.renameSync(join(publication.dir, INSTALL_MARKER), join(scratch, 'withdrawn-install.json'));
+    }
+    const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
+    return originalSpawn(executable, argv, options);
+  });
+  syncBuiltinESMExports();
+  const previous = Object.fromEntries(Object.keys(workerEnv).map(key => [key, process.env[key]]));
+  Object.assign(process.env, workerEnv);
+  let output = '';
+  t.mock.method(process.stdout, 'write', chunk => { output += chunk; return true; });
+  let result;
+  try {
+    result = await commitPackageTypecheckMain(['--worker-rows', '--slug=fixture', '--lane=attribution',
+      '--packages=' + packageDir, '--tree=' + tree, '--side=reader', '--ref=HEAD', '--verify-installed-lockfile']);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    admission.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const expectedGrants = withdraw ? ['--class=compilation', '--class=dependency-install', '--class=compilation']
+    : useOwnInstall ? ['--class=dependency-install', '--class=compilation'] : ['--class=compilation'];
+  assert.deepEqual(grants, expectedGrants);
+  assert.equal(result, 0);
+  const witness = prepareDependencies ? 'compiled from prepared bytes' : 'compiled from published bytes';
+  const rows = JSON.parse(output.trim().slice('HAPPIER_ROLLING_ROWS '.length));
+  assert.deepEqual(rows[tree][packageDir], [
+    { file: packageDir + '/src/index.ts', line: 1, column: 1, code: 2322, text: witness },
+  ]);
+  assert.equal(existsSync(join(slugState, 'lane-attribution/worktree/node_modules')), prepareDependencies);
+  assert.equal(await readFile(join(publication.dir, 'node_modules/compile-witness.txt'), 'utf8'), 'compiled from published bytes');
+}
+
+test('a cold rolling worker compiles using the matching published install without install admission', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, t => exerciseRollingPublishedInstall(t));
+
+test('a rolling worker uses normal installation if its published dependency offer disappears before admission', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, t => exerciseRollingPublishedInstall(t, { withdraw: true }));
+
+test('a rolling package test consumer retains ordinary dependency preparation despite a published install', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, t => exerciseRollingPublishedInstall(t, { packageDir: 'packages/tests', useOwnInstall: true }));
+
 test('a queued replay compiler repairs a different lockfile under its original grant', {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {

@@ -403,7 +403,7 @@ export function exactBaselineRequest(request) {
 
 // Admission precedes the Git transfer. Send only the revision owner's install
 // keys, not the package set or a claim that the worker has an installation.
-async function exactRevisionInstalls({ repo, red, green, baseline }) {
+export async function exactRevisionInstalls({ repo, red, green, baseline }) {
   const { readBlobs } = await import('../../workspaces/commitPackageTypecheck.mjs');
   const { DEPENDENCY_INPUT } = await import('../../workspaces/commitLockfile.mjs');
   const { inspectDependencyTreeInputs, dependencyInputsIdentity } =
