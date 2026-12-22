@@ -9,8 +9,9 @@ import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnap
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import type { ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
-import { readProviderAccountUsagePageProjection, writeProviderAccountUsagePageProjection } from '../providerAccountUsage/pageProjectionStorage';
-import { daySummaryContentMatches, readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from '../providerAccountUsage/daySummaryStorage';
+import { readProviderAccountUsagePageProjection, readProviderAccountUsagePageProjectionsBatch, writeProviderAccountUsagePageProjection } from '../providerAccountUsage/pageProjectionStorage';
+import { daySummaryContentMatches, readProviderAccountUsageDaySummaries, readProviderAccountUsageDaySummariesBatch, writeProviderAccountUsageDaySummary,
+    type ProviderAccountUsageDaySummaryBatchQueryInput } from '../providerAccountUsage/daySummaryStorage';
 import { publishUsageRecordChange } from '../providerAccountUsage/publishUsageRecordChange';
 import { type ProviderAccountUsageDaySummaryBatchQueryV1, type ProviderAccountUsageDaySummaryReadV1Schema,
     type ProviderAccountUsageDaySummaryWriteV1Schema, type StoredProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -22,6 +23,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { areAccountScopedWritesAllowedForFencedRow, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { prismaRuntime } from "@/storage/prisma";
 import {
     buildProviderAccountUsageRecordRawSelectColumns,
@@ -290,6 +292,127 @@ async function resolveQualifiedUsageBinding(
     return { source: { ...source, groupGeneration }, ...binding };
 }
 
+type QualifiedUsageGroupRow = Readonly<{
+    id: string;
+    accountId: string;
+    servicePluginId: string;
+    serviceLocalId: string;
+    generation: number;
+    qualifiedServiceDigest: string;
+    qualifiedGroupDigest: string;
+    groupId: string;
+}>;
+
+type QualifiedUsageGroupMemberRow = Readonly<{
+    accountId: string;
+    credentialId: string | null;
+    qualifiedServiceDigest: string;
+    qualifiedGroupDigest: string;
+    qualifiedIdentityDigest: string | null;
+    enabled: boolean;
+    updatedAt: Date;
+}>;
+
+type QualifiedUsageGroupCredentialRef = Readonly<{
+    id: string;
+    qualifiedServiceDigest: string;
+    qualifiedIdentityDigest: string;
+}>;
+
+function assertQualifiedUsageGroupRow(
+    group: QualifiedUsageGroupRow | null,
+    params: Readonly<{
+        accountId: string;
+        source: Extract<QualifiedConnectedServiceUsageSourceV4, { bindingKind: "group_member" }>;
+        credential: QualifiedUsageGroupCredentialRef;
+        qualifiedGroupDigest: string;
+    }>,
+): QualifiedUsageGroupRow {
+    if (!group) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group binding does not exist",
+            "unavailable",
+        );
+    }
+    try {
+        const storedGroupRef =
+            parseStoredQualifiedConnectedAccountGroupRef(group);
+        if (
+            group.accountId !== params.accountId
+            || storedGroupRef.service.pluginId
+                !== params.source.ref.service.pluginId
+            || storedGroupRef.service.localId
+                !== params.source.ref.service.localId
+            || storedGroupRef.groupId !== params.source.groupId
+            || group.qualifiedServiceDigest
+                !== params.credential.qualifiedServiceDigest
+            || group.qualifiedGroupDigest
+                !== params.qualifiedGroupDigest
+        ) {
+            throw new Error("group binding mismatch");
+        }
+    } catch {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group binding identity mismatch",
+        );
+    }
+    return group;
+}
+
+function assertQualifiedUsageGroupMemberRow(
+    member: QualifiedUsageGroupMemberRow | null,
+    params: Readonly<{
+        accountId: string;
+        group: QualifiedUsageGroupRow;
+        credential: QualifiedUsageGroupCredentialRef;
+    }>,
+): QualifiedUsageGroupMemberRow {
+    if (!member) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group member is unavailable",
+            "unavailable",
+        );
+    }
+    if (
+        member.accountId !== params.accountId
+        || member.credentialId
+            !== params.credential.id
+        || member.qualifiedServiceDigest
+            !== params.group.qualifiedServiceDigest
+        || member.qualifiedGroupDigest
+            !== params.group.qualifiedGroupDigest
+        || member.qualifiedIdentityDigest
+            !== params.credential.qualifiedIdentityDigest
+    ) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group member identity mismatch",
+        );
+    }
+    if (!member.enabled) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group member is unavailable",
+            "unavailable",
+        );
+    }
+    return member;
+}
+
+function assertQualifiedUsageGroupGeneration(
+    source: Extract<QualifiedConnectedServiceUsageSourceV4, { bindingKind: "group_member" }>,
+    admittedGeneration: number,
+): number {
+    if (
+        source.groupGeneration !== undefined
+        && source.groupGeneration !== admittedGeneration
+    ) {
+        throw new ConnectedServiceUsageSourceBindingError(
+            "Qualified Connected Account group generation is stale",
+            "unavailable",
+        );
+    }
+    return source.groupGeneration ?? admittedGeneration;
+}
+
 async function resolveQualifiedUsageGroupGeneration(
     tx: QualifiedUsageStorage,
     params: Readonly<{
@@ -305,53 +428,33 @@ async function resolveQualifiedUsageGroupGeneration(
             service: source.ref.service,
             groupId: source.groupId,
         });
-    const group = await tx.connectedServiceAuthGroup.findUnique({
-        where: {
-            accountId_qualifiedGroupDigest: {
-                accountId: params.accountId,
-                qualifiedGroupDigest,
+    const group = assertQualifiedUsageGroupRow(
+        await tx.connectedServiceAuthGroup.findUnique({
+            where: {
+                accountId_qualifiedGroupDigest: {
+                    accountId: params.accountId,
+                    qualifiedGroupDigest,
+                },
             },
+            select: {
+                id: true,
+                accountId: true,
+                servicePluginId: true,
+                serviceLocalId: true,
+                generation: true,
+                qualifiedServiceDigest: true,
+                qualifiedGroupDigest: true,
+                groupId: true,
+            },
+        }),
+        {
+            accountId: params.accountId,
+            source,
+            credential,
+            qualifiedGroupDigest,
         },
-        select: {
-            id: true,
-            accountId: true,
-            servicePluginId: true,
-            serviceLocalId: true,
-            generation: true,
-            qualifiedServiceDigest: true,
-            qualifiedGroupDigest: true,
-            groupId: true,
-        },
-    });
-    if (!group) {
-        throw new ConnectedServiceUsageSourceBindingError(
-            "Qualified Connected Account group binding does not exist",
-            "unavailable",
-        );
-    }
-    try {
-        const storedGroupRef =
-            parseStoredQualifiedConnectedAccountGroupRef(group);
-        if (
-            group.accountId !== params.accountId
-            || storedGroupRef.service.pluginId
-                !== source.ref.service.pluginId
-            || storedGroupRef.service.localId
-                !== source.ref.service.localId
-            || storedGroupRef.groupId !== source.groupId
-            || group.qualifiedServiceDigest
-                !== credential.qualifiedServiceDigest
-            || group.qualifiedGroupDigest
-                !== qualifiedGroupDigest
-        ) {
-            throw new Error("group binding mismatch");
-        }
-    } catch {
-        throw new ConnectedServiceUsageSourceBindingError(
-            "Qualified Connected Account group binding identity mismatch",
-        );
-    }
-    const member =
+    );
+    const member = assertQualifiedUsageGroupMemberRow(
         await tx.connectedServiceAuthGroupMember.findUnique({
             where: {
                 groupDbId_credentialId: {
@@ -368,34 +471,13 @@ async function resolveQualifiedUsageGroupGeneration(
                 enabled: true,
                 updatedAt: true,
             },
-        });
-    if (!member) {
-        throw new ConnectedServiceUsageSourceBindingError(
-            "Qualified Connected Account group member is unavailable",
-            "unavailable",
-        );
-    }
-    if (
-        member.accountId !== params.accountId
-        || member.credentialId
-            !== credential.id
-        || member.qualifiedServiceDigest
-            !== group.qualifiedServiceDigest
-        || member.qualifiedGroupDigest
-            !== group.qualifiedGroupDigest
-        || member.qualifiedIdentityDigest
-            !== credential.qualifiedIdentityDigest
-    ) {
-        throw new ConnectedServiceUsageSourceBindingError(
-            "Qualified Connected Account group member identity mismatch",
-        );
-    }
-    if (!member.enabled) {
-        throw new ConnectedServiceUsageSourceBindingError(
-            "Qualified Connected Account group member is unavailable",
-            "unavailable",
-        );
-    }
+        }),
+        {
+            accountId: params.accountId,
+            group,
+            credential,
+        },
+    );
     let admittedGeneration = group.generation;
     if (params.fenceGroupMembership) {
         const fenced = await tx.connectedServiceAuthGroupMember.updateMany({
@@ -428,16 +510,7 @@ async function resolveQualifiedUsageGroupGeneration(
         }
         admittedGeneration = currentGroup.generation;
     }
-    if (
-        source.groupGeneration !== undefined
-        && source.groupGeneration !== admittedGeneration
-    ) {
-        throw new ConnectedServiceUsageSourceBindingError(
-            "Qualified Connected Account group generation is stale",
-            "unavailable",
-        );
-    }
-    return source.groupGeneration ?? admittedGeneration;
+    return assertQualifiedUsageGroupGeneration(source, admittedGeneration);
 }
 
 function assertQualifiedUsageOwnership(params: Readonly<{
@@ -645,7 +718,6 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
         expectedCredentialIncarnation?: string;
     }>,
     storage?: QualifiedUsageStorage,
-    readWitness?: (recordId: string) => Promise<QualifiedSourceRecordWitness | null>,
 ): Promise<ExactQualifiedConnectedServiceUsageSource | QualifiedConnectedAccountUsageOwnershipRefusal | null> {
     try {
         const read = async (tx: QualifiedUsageStorage) => {
@@ -669,24 +741,23 @@ async function readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmiss
             }
             const row = rows[0]!;
             const recordId = row.providerAccountUsageRecordId;
-            const record = readWitness ? await readWitness(recordId)
-                : await tx.providerAccountUsageRecord.findUnique({
-                    where: {
-                        accountId_recordId: {
-                            accountId: params.accountId,
-                            recordId,
-                        },
+            const record = await tx.providerAccountUsageRecord.findUnique({
+                where: {
+                    accountId_recordId: {
+                        accountId: params.accountId,
+                        recordId,
                     },
-                    select: {
-                        providerId: true,
-                        accountSubjectId: true,
-                        subjectKind: true,
-                        quotaScope: true,
-                        quotaScopeId: true,
-                        fetchedAt: true,
-                        staleAfterMs: true,
-                    },
-                });
+                },
+                select: {
+                    providerId: true,
+                    accountSubjectId: true,
+                    subjectKind: true,
+                    quotaScope: true,
+                    quotaScopeId: true,
+                    fetchedAt: true,
+                    staleAfterMs: true,
+                },
+            });
             if (!record) return null;
             assertQualifiedUsageOwnership({
                 ref: binding.source.ref,
@@ -1441,69 +1512,568 @@ async function readQualifiedProviderAccountUsageDaySummariesInTx(
 
 type QualifiedUsageBatchQuery = Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
 
-/** Coverage, projection and maintenance reads share one admission snapshot. */
+type QualifiedUsageBatchQueryProjectionResult =
+    | Exclude<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>
+    | ({ status: 'resolved' } & Awaited<ReturnType<typeof readProviderAccountUsagePageProjection>>);
+
+type QualifiedUsageBatchQueryResult =
+    | Readonly<{
+        source: QualifiedConnectedAccountUsageOwnershipRefusal | null;
+        current?: undefined;
+        summary?: undefined;
+        projection?: undefined;
+    }>
+    | Readonly<{
+        source: ExactQualifiedConnectedServiceUsageSource | undefined;
+        current: QualifiedProviderAccountUsageAdmission;
+        summary: QualifiedProviderAccountUsageDaySummariesResult | undefined;
+        projection?: QualifiedUsageBatchQueryProjectionResult;
+    }>;
+
+type BatchQualifiedCredentialRow = Readonly<{
+    id: string;
+    accountId: string;
+    servicePluginId: string;
+    serviceLocalId: string;
+    qualifiedServiceDigest: string;
+    connectedAccountId: string;
+    qualifiedIdentityDigest: string;
+    metadata: unknown;
+}>;
+
+type BatchQualifiedUsageSourceRow = Readonly<{
+    id: string;
+    accountId: string;
+    servicePluginId: string;
+    serviceLocalId: string;
+    qualifiedServiceDigest: string;
+    connectedAccountId: string;
+    qualifiedIdentityDigest: string;
+    credentialId: string;
+    providerAccountUsageRecordId: string;
+    bindingKind: string;
+    groupId: string | null;
+    groupGeneration: number | null;
+    credential: BatchQualifiedCredentialRow;
+}>;
+
+/** Coverage, projection and maintenance reads share one sequential batched admission snapshot. */
 export async function readQualifiedProviderAccountUsageBatchQueries(params: Readonly<{
     accountId: string; queries: readonly QualifiedUsageBatchQuery[];
-}>) {
+}>): Promise<PromiseSettledResult<QualifiedUsageBatchQueryResult>[]> {
+    if (!params.queries.length) return [];
     const { accountId } = params;
-    return await inReadSnapshot(tx => {
+    return await inReadSnapshot(async tx => {
         let accountAdmission: ReturnType<typeof readQualifiedUsageAccountAdmission> | undefined;
         const readAccountAdmission: typeof readQualifiedUsageAccountAdmission = row =>
             accountAdmission ??= readQualifiedUsageAccountAdmission(row);
-        return Promise.allSettled(params.queries.map(query =>
-            readAdmittedProviderAccountUsageBatchQueryInTx(tx, accountId, query, readAccountAdmission)));
-    });
-}
 
-async function readAdmittedProviderAccountUsageBatchQueryInTx(
-    tx: Tx, accountId: string, query: QualifiedUsageBatchQuery, readAccountAdmission: typeof readQualifiedUsageAccountAdmission,
-) {
-    const options = { includePageProjection: query.projection !== undefined };
-    let capturedRows: readonly RawAdmittedUsageRow[] = [];
-    const source = 'source' in query
-        ? await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission({ accountId, source: query.source }, tx,
-            async recordId => {
-                capturedRows = await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx, { accountId, recordId },
-                    { ...options, addressedSource: true });
-                const row = capturedRows[0];
-                if (!row?.rec_providerId || row.rec_accountSubjectId === null || row.rec_subjectKind === null || row.rec_quotaScope === null) return null;
-                return {
+        type Slot = {
+            query: QualifiedUsageBatchQuery;
+            parsedSource?: QualifiedConnectedServiceUsageSourceV4;
+            identityDigest?: string;
+            groupDigest?: string;
+            binding?: {
+                source: QualifiedConnectedServiceUsageSourceV4;
+                credential: BatchQualifiedCredentialRow;
+                providerAccountId: string | null;
+                providerOrganizationId: string | null;
+            };
+            group?: QualifiedUsageGroupRow;
+            sourceRow?: BatchQualifiedUsageSourceRow;
+            resolvedSource?: ExactQualifiedConnectedServiceUsageSource;
+            recordId?: string;
+            current?: QualifiedProviderAccountUsageAdmission;
+            summary?: QualifiedProviderAccountUsageDaySummariesResult;
+            settled?: PromiseSettledResult<QualifiedUsageBatchQueryResult>;
+        };
+
+        const slots: Slot[] = params.queries.map(query => {
+            if (!('source' in query)) return { query, recordId: query.recordId };
+            try {
+                const parsedSource = QualifiedConnectedServiceUsageSourceV4Schema.parse(query.source);
+                const identityDigest = createQualifiedConnectedAccountIdentityDigest(parsedSource.ref);
+                const groupDigest = parsedSource.bindingKind === 'group_member'
+                    ? createQualifiedConnectedAccountGroupDigest({ service: parsedSource.ref.service, groupId: parsedSource.groupId })
+                    : undefined;
+                return { query, parsedSource, identityDigest, groupDigest };
+            } catch (error) {
+                return { query, settled: { status: 'rejected', reason: error } };
+            }
+        });
+
+        // 1. Batch credential (and optional group/member) bindings for source-addressed queries.
+        const sourceSlots = slots.filter(slot => !slot.settled && slot.parsedSource !== undefined);
+        if (sourceSlots.length > 0) {
+            const uniqueIdentityDigests = [...new Set(sourceSlots.map(slot => slot.identityDigest!))];
+            const credentialsByDigest = new Map<string, BatchQualifiedCredentialRow>();
+            for (const chunk of portableQueryChunks({ values: uniqueIdentityDigests, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const rows = await tx.serviceAccountToken.findMany({
+                    where: {
+                        accountId,
+                        qualifiedIdentityDigest: chunk.length === 1 ? chunk[0]! : { in: [...chunk] },
+                    },
+                    select: {
+                        id: true,
+                        accountId: true,
+                        servicePluginId: true,
+                        serviceLocalId: true,
+                        qualifiedServiceDigest: true,
+                        connectedAccountId: true,
+                        qualifiedIdentityDigest: true,
+                        metadata: true,
+                    },
+                });
+                for (const row of rows) credentialsByDigest.set(row.qualifiedIdentityDigest, row);
+            }
+
+            for (const slot of sourceSlots) {
+                try {
+                    const resolved = resolveQualifiedCredentialRow(
+                        credentialsByDigest.get(slot.identityDigest!) ?? null,
+                        { ref: slot.parsedSource!.ref },
+                    );
+                    slot.binding = { source: slot.parsedSource!, ...resolved };
+                } catch (error) {
+                    if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === 'unavailable') {
+                        slot.settled = { status: 'fulfilled', value: { source: null } };
+                    } else {
+                        slot.settled = { status: 'rejected', reason: error };
+                    }
+                }
+            }
+
+            const groupSlots = sourceSlots.filter(slot => !slot.settled && slot.binding?.source.bindingKind === 'group_member');
+            if (groupSlots.length > 0) {
+                const uniqueGroupDigests = [...new Set(groupSlots.map(slot => slot.groupDigest!))];
+                const groupsByDigest = new Map<string, QualifiedUsageGroupRow>();
+                for (const chunk of portableQueryChunks({ values: uniqueGroupDigests, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const rows = await tx.connectedServiceAuthGroup.findMany({
+                        where: {
+                            accountId,
+                            qualifiedGroupDigest: chunk.length === 1 ? chunk[0]! : { in: [...chunk] },
+                        },
+                        select: {
+                            id: true,
+                            accountId: true,
+                            servicePluginId: true,
+                            serviceLocalId: true,
+                            generation: true,
+                            qualifiedServiceDigest: true,
+                            qualifiedGroupDigest: true,
+                            groupId: true,
+                        },
+                    });
+                    for (const row of rows) groupsByDigest.set(row.qualifiedGroupDigest, row);
+                }
+
+                for (const slot of groupSlots) {
+                    try {
+                        const groupSource = slot.binding!.source as Extract<QualifiedConnectedServiceUsageSourceV4, { bindingKind: 'group_member' }>;
+                        slot.group = assertQualifiedUsageGroupRow(groupsByDigest.get(slot.groupDigest!) ?? null, {
+                            accountId,
+                            source: groupSource,
+                            credential: slot.binding!.credential,
+                            qualifiedGroupDigest: slot.groupDigest!,
+                        });
+                    } catch (error) {
+                        if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === 'unavailable') {
+                            slot.settled = { status: 'fulfilled', value: { source: null } };
+                        } else {
+                            slot.settled = { status: 'rejected', reason: error };
+                        }
+                    }
+                }
+
+                const memberSlots = groupSlots.filter(slot => !slot.settled && slot.group !== undefined);
+                if (memberSlots.length > 0) {
+                    const credentialIdsByGroupId = new Map<string, Set<string>>();
+                    for (const slot of memberSlots) {
+                        let set = credentialIdsByGroupId.get(slot.group!.id);
+                        if (!set) {
+                            set = new Set<string>();
+                            credentialIdsByGroupId.set(slot.group!.id, set);
+                        }
+                        set.add(slot.binding!.credential.id);
+                    }
+                    const memberByPair = new Map<string, QualifiedUsageGroupMemberRow>();
+                    for (const groupChunk of portableQueryChunks({ values: [...credentialIdsByGroupId.keys()], bindingsPerValue: 2, fixedBindings: 1 })) {
+                        const neededCredIds = new Set<string>();
+                        for (const groupId of groupChunk) {
+                            for (const credId of credentialIdsByGroupId.get(groupId)!) neededCredIds.add(credId);
+                        }
+                        for (const credChunk of portableQueryChunks({
+                            values: [...neededCredIds],
+                            bindingsPerValue: 1,
+                            fixedBindings: 1 + groupChunk.length,
+                        })) {
+                            const rows = await tx.connectedServiceAuthGroupMember.findMany({
+                                where: {
+                                    accountId,
+                                    groupDbId: groupChunk.length === 1 ? groupChunk[0]! : { in: [...groupChunk] },
+                                    credentialId: credChunk.length === 1 ? credChunk[0]! : { in: [...credChunk] },
+                                },
+                                select: {
+                                    groupDbId: true,
+                                    accountId: true,
+                                    credentialId: true,
+                                    qualifiedServiceDigest: true,
+                                    qualifiedGroupDigest: true,
+                                    qualifiedIdentityDigest: true,
+                                    enabled: true,
+                                    updatedAt: true,
+                                },
+                            });
+                            for (const row of rows) {
+                                if (row.credentialId !== null) {
+                                    memberByPair.set(`${row.groupDbId}\0${row.credentialId}`, row);
+                                }
+                            }
+                        }
+                    }
+
+                    for (const slot of memberSlots) {
+                        try {
+                            const groupSource = slot.binding!.source as Extract<QualifiedConnectedServiceUsageSourceV4, { bindingKind: 'group_member' }>;
+                            assertQualifiedUsageGroupMemberRow(
+                                memberByPair.get(`${slot.group!.id}\0${slot.binding!.credential.id}`) ?? null,
+                                { accountId, group: slot.group!, credential: slot.binding!.credential },
+                            );
+                            const admittedGeneration = assertQualifiedUsageGroupGeneration(groupSource, slot.group!.generation);
+                            slot.binding = { ...slot.binding!, source: { ...groupSource, groupGeneration: admittedGeneration } };
+                        } catch (error) {
+                            if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === 'unavailable') {
+                                slot.settled = { status: 'fulfilled', value: { source: null } };
+                            } else {
+                                slot.settled = { status: 'rejected', reason: error };
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Batch usage source lookups and ownership-refusal fallback for bound source queries.
+            const boundSourceSlots = sourceSlots.filter(slot => !slot.settled && slot.binding !== undefined);
+            if (boundSourceSlots.length > 0) {
+                const boundIdentityDigests = [...new Set(boundSourceSlots.map(slot => slot.identityDigest!))];
+                const sourceRowsByDigest = new Map<string, Array<Omit<BatchQualifiedUsageSourceRow, 'credential'>>>();
+                for (const chunk of portableQueryChunks({ values: boundIdentityDigests, bindingsPerValue: 1, fixedBindings: 4 })) {
+                    const rows = await tx.connectedServiceUsageSource.findMany({
+                        where: {
+                            accountId,
+                            qualifiedIdentityDigest: chunk.length === 1 ? chunk[0]! : { in: [...chunk] },
+                            bindingKind: { in: ['account', 'profile', 'group_member'] },
+                        },
+                        select: {
+                            id: true,
+                            accountId: true,
+                            servicePluginId: true,
+                            serviceLocalId: true,
+                            qualifiedServiceDigest: true,
+                            connectedAccountId: true,
+                            qualifiedIdentityDigest: true,
+                            credentialId: true,
+                            providerAccountUsageRecordId: true,
+                            bindingKind: true,
+                            groupId: true,
+                            groupGeneration: true,
+                        },
+                        orderBy: [
+                            { updatedAt: 'desc' },
+                            { id: 'asc' },
+                        ],
+                    });
+                    for (const row of rows) {
+                        let list = sourceRowsByDigest.get(row.qualifiedIdentityDigest);
+                        if (!list) {
+                            list = [];
+                            sourceRowsByDigest.set(row.qualifiedIdentityDigest, list);
+                        }
+                        list.push(row);
+                    }
+                }
+
+                const needsRefusalSlots: Slot[] = [];
+                for (const slot of boundSourceSlots) {
+                    const boundSource = slot.binding!.source;
+                    const candidates = sourceRowsByDigest.get(slot.identityDigest!) ?? [];
+                    const matching: Array<Omit<BatchQualifiedUsageSourceRow, 'credential'>> = [];
+                    for (const row of candidates) {
+                        if (boundSource.bindingKind === 'account') {
+                            if (row.bindingKind !== 'account' && row.bindingKind !== 'profile') continue;
+                        } else {
+                            if (row.bindingKind !== 'group_member' || row.groupId !== boundSource.groupId) continue;
+                            if (boundSource.groupGeneration !== undefined && row.groupGeneration !== boundSource.groupGeneration) continue;
+                        }
+                        matching.push(row);
+                        if (matching.length > 1) break;
+                    }
+                    if (matching.length === 0) {
+                        needsRefusalSlots.push(slot);
+                    } else if (matching.length > 1) {
+                        slot.settled = { status: 'rejected', reason: new Error('Ambiguous qualified Connected Account usage source') };
+                    } else {
+                        const row = matching[0]!;
+                        slot.sourceRow = { ...row, credential: slot.binding!.credential };
+                        slot.recordId = row.providerAccountUsageRecordId;
+                    }
+                }
+
+                if (needsRefusalSlots.length > 0) {
+                    const refusalCredIds = [...new Set(needsRefusalSlots.map(slot => slot.binding!.credential.id))];
+                    const refusalKeys = new Set<string>();
+                    for (const chunk of portableQueryChunks({ values: refusalCredIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                        const rows = await tx.qualifiedConnectedAccountUsageRefusal.findMany({
+                            where: {
+                                accountId,
+                                credentialId: chunk.length === 1 ? chunk[0]! : { in: [...chunk] },
+                            },
+                            select: {
+                                qualifiedIdentityDigest: true,
+                                credentialId: true,
+                            },
+                        });
+                        for (const row of rows) refusalKeys.add(`${row.qualifiedIdentityDigest}\0${row.credentialId}`);
+                    }
+                    for (const slot of needsRefusalSlots) {
+                        const key = `${slot.binding!.credential.qualifiedIdentityDigest}\0${slot.binding!.credential.id}`;
+                        slot.settled = {
+                            status: 'fulfilled',
+                            value: { source: refusalKeys.has(key) ? { status: 'ownership_unproven' } : null },
+                        };
+                    }
+                }
+            }
+        }
+
+        // 3. Batch Account + ProviderAccountUsageRecord (+ sources for recordId queries) admission rows.
+        const admissionSlots = slots.filter(slot => !slot.settled && slot.recordId !== undefined);
+        const falseNoProjIds = new Set<string>();
+        const falseWithProjIds = new Set<string>();
+        const trueNoProjIds = new Set<string>();
+        const trueWithProjIds = new Set<string>();
+        for (const slot of admissionSlots) {
+            const wantsProjection = slot.query.projection !== undefined;
+            if ('recordId' in slot.query) {
+                (wantsProjection ? falseWithProjIds : falseNoProjIds).add(slot.recordId!);
+            } else {
+                (wantsProjection ? trueWithProjIds : trueNoProjIds).add(slot.recordId!);
+            }
+        }
+        // Any recordId already fetched with addressedSource: false has the exact same Account+Record columns.
+        for (const recordId of falseNoProjIds) trueNoProjIds.delete(recordId);
+        for (const recordId of falseWithProjIds) trueWithProjIds.delete(recordId);
+
+        const falseNoProjRows = falseNoProjIds.size > 0
+            ? await readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(tx, { accountId, recordIds: [...falseNoProjIds] },
+                { includePageProjection: false, addressedSource: false })
+            : new Map<string, readonly RawAdmittedUsageRow[]>();
+        const falseWithProjRows = falseWithProjIds.size > 0
+            ? await readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(tx, { accountId, recordIds: [...falseWithProjIds] },
+                { includePageProjection: true, addressedSource: false })
+            : new Map<string, readonly RawAdmittedUsageRow[]>();
+        const trueNoProjRows = trueNoProjIds.size > 0
+            ? await readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(tx, { accountId, recordIds: [...trueNoProjIds] },
+                { includePageProjection: false, addressedSource: true })
+            : new Map<string, readonly RawAdmittedUsageRow[]>();
+        const trueWithProjRows = trueWithProjIds.size > 0
+            ? await readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(tx, { accountId, recordIds: [...trueWithProjIds] },
+                { includePageProjection: true, addressedSource: true })
+            : new Map<string, readonly RawAdmittedUsageRow[]>();
+
+        for (const slot of admissionSlots) {
+            const wantsProjection = slot.query.projection !== undefined;
+            const recordId = slot.recordId!;
+            const admittedRows = 'recordId' in slot.query
+                ? (wantsProjection ? falseWithProjRows.get(recordId) : falseNoProjRows.get(recordId)) ?? []
+                : (wantsProjection
+                    ? (trueWithProjRows.get(recordId) ?? falseWithProjRows.get(recordId))
+                    : (trueNoProjRows.get(recordId) ?? falseNoProjRows.get(recordId))) ?? [];
+
+            if ('source' in slot.query) {
+                const row = admittedRows[0];
+                if (!row?.rec_providerId || row.rec_accountSubjectId === null || row.rec_subjectKind === null || row.rec_quotaScope === null) {
+                    slot.settled = { status: 'fulfilled', value: { source: null } };
+                    continue;
+                }
+                const witness: QualifiedSourceRecordWitness = {
                     providerId: row.rec_providerId,
-                    accountSubjectId: row.rec_accountSubjectId, subjectKind: row.rec_subjectKind,
-                    quotaScope: row.rec_quotaScope, quotaScopeId: row.rec_quotaScopeId,
+                    accountSubjectId: row.rec_accountSubjectId,
+                    subjectKind: row.rec_subjectKind,
+                    quotaScope: row.rec_quotaScope,
+                    quotaScopeId: row.rec_quotaScopeId,
                     fetchedAt: row.rec_fetchedAt === null ? null : new Date(Number(row.rec_fetchedAt)),
                     staleAfterMs: row.rec_staleAfterMs === null ? null : Number(row.rec_staleAfterMs),
                 };
-            })
-        : undefined;
-    if (source === null || source && 'status' in source) return { source };
-    const recordId = 'recordId' in query ? query.recordId : source!.recordId;
-    const admittedRows = source ? capturedRows : await readQualifiedProviderAccountUsageAdmissionRowsInTx(tx,
-        { accountId, recordId }, { ...options, addressedSource: false });
-    const current = admitQualifiedProviderAccountUsageRows(admittedRows,
-        { accountId, source: source?.source, readAccountAdmission });
-    const maintenance = 'maintenance' in query && query.maintenance;
-    const summary = query.includeCoverage
-        ? current.status === 'resolved' ? await readQualifiedProviderAccountUsageDaySummariesInTx(tx,
-            { accountId, recordId, range: query.range, ...(maintenance
-                ? { includeMissingDays: true, requireClockBounds: true, requireCompact: true }
-                : { includeCoverage: true }) }, current.record) : current
-        : undefined;
-    if (!query.projection || !summary) return { source, current, summary };
-    if (summary.status !== 'resolved') return { source, current, summary, projection: summary };
-    let projection;
-    try {
-        if (current.status !== 'resolved') projection = current;
-        else if (current.record.metadata?.pageProjection && !projectionMatchesMode(current.record.metadata.pageProjection, current.record)) {
-            projection = { status: 'storage_mode_mismatch' as const };
-        } else projection = { status: 'resolved' as const,
-            ...await readProviderAccountUsagePageProjection({ accountId, recordId, projection: query.projection }, tx,
-                { projection: current.record.metadata?.pageProjection }) };
-    } catch (error) {
-        if (!(error instanceof ProviderAccountUsagePayloadInvariantError)) throw error;
-        projection = { status: 'storage_mode_mismatch' as const };
-    }
-    return { source, current, summary, projection };
+                try {
+                    assertQualifiedUsageOwnership({
+                        ref: slot.binding!.source.ref,
+                        providerAccountId: slot.binding!.providerAccountId,
+                        providerOrganizationId: slot.binding!.providerOrganizationId,
+                        recordProviderId: witness.providerId,
+                        recordAccountSubjectId: witness.accountSubjectId,
+                        recordSubjectKind: witness.subjectKind,
+                        recordQuotaScope: witness.quotaScope,
+                        recordQuotaScopeId: witness.quotaScopeId,
+                    });
+                    slot.resolvedSource = {
+                        source: mapQualifiedSourceRow(slot.sourceRow!),
+                        recordId,
+                        providerAccountId: witness.accountSubjectId,
+                        fetchedAt: witness.fetchedAt?.getTime() ?? null,
+                        staleAfterMs: witness.staleAfterMs,
+                    };
+                } catch (error) {
+                    if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === 'unavailable') {
+                        slot.settled = { status: 'fulfilled', value: { source: null } };
+                    } else if (error instanceof ConnectedServiceUsageSourceOwnershipError) {
+                        slot.settled = { status: 'fulfilled', value: { source: { status: 'ownership_unproven' } } };
+                    } else {
+                        slot.settled = { status: 'rejected', reason: error };
+                    }
+                    continue;
+                }
+            }
+
+            try {
+                slot.current = admitQualifiedProviderAccountUsageRows(admittedRows, {
+                    accountId,
+                    source: slot.resolvedSource?.source,
+                    readAccountAdmission,
+                });
+            } catch (error) {
+                slot.settled = { status: 'rejected', reason: error };
+                continue;
+            }
+
+            if (!slot.query.includeCoverage) {
+                slot.settled = {
+                    status: 'fulfilled',
+                    value: { source: slot.resolvedSource, current: slot.current, summary: undefined },
+                };
+            } else if (slot.current.status !== 'resolved') {
+                slot.summary = slot.current;
+                slot.settled = {
+                    status: 'fulfilled',
+                    value: slot.query.projection
+                        ? { source: slot.resolvedSource, current: slot.current, summary: slot.summary, projection: slot.current }
+                        : { source: slot.resolvedSource, current: slot.current, summary: slot.summary },
+                };
+            }
+        }
+
+        // 4. Batch day-summary and missing-day coverage reads for resolved coverage queries.
+        const coverageSlots = slots.filter(slot => !slot.settled && slot.query.includeCoverage && slot.current?.status === 'resolved');
+        if (coverageSlots.length > 0) {
+            const summaryInputs: ProviderAccountUsageDaySummaryBatchQueryInput[] = coverageSlots.map(slot => {
+                const maintenance = 'maintenance' in slot.query && slot.query.maintenance;
+                const record = (slot.current as Extract<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>).record;
+                const indexedPendingDays = Array.isArray(record.metadata?.daySummaryPendingDays)
+                    ? record.metadata.daySummaryPendingDays
+                    : null;
+                return {
+                    recordId: slot.recordId!,
+                    range: slot.query.range,
+                    indexedPendingDays,
+                    ...(maintenance
+                        ? { includeMissingDays: true, requireClockBounds: true, requireCompact: true }
+                        : { includeCoverage: true }),
+                };
+            });
+            const summaryResults = await readProviderAccountUsageDaySummariesBatch({ accountId, queries: summaryInputs }, tx);
+            for (let idx = 0; idx < coverageSlots.length; idx += 1) {
+                const slot = coverageSlots[idx]!;
+                const dayResult = summaryResults[idx]!;
+                const record = (slot.current as Extract<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>).record;
+                if (dayResult.status === 'rejected') {
+                    if (dayResult.reason instanceof ProviderAccountUsagePayloadInvariantError) {
+                        slot.summary = { status: 'storage_mode_mismatch' };
+                    } else {
+                        slot.settled = { status: 'rejected', reason: dayResult.reason };
+                        continue;
+                    }
+                } else {
+                    const summaries = [
+                        ...dayResult.value.summaries,
+                        ...dayResult.value.missingDays.flatMap(day => day.precedingSummary ? [day.precedingSummary] : []),
+                    ];
+                    slot.summary = summaries.some(day => !daySummaryMatchesRecord(day.payload, record, day.dayStartAtMs))
+                        ? { status: 'storage_mode_mismatch' }
+                        : { status: 'resolved', ...dayResult.value };
+                }
+
+                if (!slot.query.projection) {
+                    slot.settled = {
+                        status: 'fulfilled',
+                        value: { source: slot.resolvedSource, current: slot.current!, summary: slot.summary },
+                    };
+                } else if (slot.summary.status !== 'resolved') {
+                    slot.settled = {
+                        status: 'fulfilled',
+                        value: { source: slot.resolvedSource, current: slot.current!, summary: slot.summary, projection: slot.summary },
+                    };
+                }
+            }
+        }
+
+        // 5. Batch page-projection prefix/tail validation for resolved projection queries.
+        const projectionSlots = slots.filter(slot =>
+            !slot.settled && slot.query.projection !== undefined && slot.current?.status === 'resolved' && slot.summary?.status === 'resolved');
+        if (projectionSlots.length > 0) {
+            const batchProjectionSlots: Slot[] = [];
+            for (const slot of projectionSlots) {
+                const record = (slot.current as Extract<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>).record;
+                if (record.metadata?.pageProjection && !projectionMatchesMode(record.metadata.pageProjection, record)) {
+                    slot.settled = {
+                        status: 'fulfilled',
+                        value: {
+                            source: slot.resolvedSource,
+                            current: slot.current!,
+                            summary: slot.summary!,
+                            projection: { status: 'storage_mode_mismatch' },
+                        },
+                    };
+                } else {
+                    batchProjectionSlots.push(slot);
+                }
+            }
+            if (batchProjectionSlots.length > 0) {
+                const projectionResults = await readProviderAccountUsagePageProjectionsBatch({
+                    accountId,
+                    queries: batchProjectionSlots.map(slot => ({
+                        recordId: slot.recordId!,
+                        projection: slot.query.projection,
+                        admittedProjection: (slot.current as Extract<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>).record.metadata?.pageProjection,
+                    })),
+                }, tx);
+                for (let idx = 0; idx < batchProjectionSlots.length; idx += 1) {
+                    const slot = batchProjectionSlots[idx]!;
+                    const projResult = projectionResults[idx]!;
+                    let projection: QualifiedUsageBatchQueryProjectionResult;
+                    if (projResult.status === 'rejected') {
+                        if (!(projResult.reason instanceof ProviderAccountUsagePayloadInvariantError)) {
+                            slot.settled = { status: 'rejected', reason: projResult.reason };
+                            continue;
+                        }
+                        projection = { status: 'storage_mode_mismatch' };
+                    } else {
+                        projection = { status: 'resolved', ...projResult.value };
+                    }
+                    slot.settled = {
+                        status: 'fulfilled',
+                        value: {
+                            source: slot.resolvedSource,
+                            current: slot.current!,
+                            summary: slot.summary!,
+                            projection,
+                        },
+                    };
+                }
+            }
+        }
+
+        return slots.map(slot => slot.settled!);
+    });
 }
 
 /** Account/source admission and exact day coverage precede opaque summary publication. */
@@ -1951,8 +2521,9 @@ async function unlinkQualifiedConnectedAccountQuotaWithCredentialAdmission(
     const qualifiedIdentityDigest =
         createQualifiedConnectedAccountIdentityDigest(ref);
     return await inTx(async (tx) => {
+        let binding: Awaited<ReturnType<typeof resolveQualifiedCredential>>;
         try {
-            await resolveQualifiedCredential(tx, {
+            binding = await resolveQualifiedCredential(tx, {
                 accountId: params.accountId,
                 ref,
                 allowLegacyUnfencedCredential:
@@ -1972,45 +2543,56 @@ async function unlinkQualifiedConnectedAccountQuotaWithCredentialAdmission(
                 accountId: params.accountId,
                 qualifiedIdentityDigest,
             },
-            include: {
-                credential: {
-                    select: {
-                        id: true,
-                        accountId: true,
-                        servicePluginId: true,
-                        serviceLocalId: true,
-                        qualifiedServiceDigest: true,
-                        connectedAccountId: true,
-                        qualifiedIdentityDigest: true,
-                    },
-                },
+            select: {
+                id: true,
+                accountId: true,
+                servicePluginId: true,
+                serviceLocalId: true,
+                qualifiedServiceDigest: true,
+                connectedAccountId: true,
+                qualifiedIdentityDigest: true,
+                credentialId: true,
+                providerAccountUsageRecordId: true,
+                bindingKind: true,
+                groupId: true,
+                groupGeneration: true,
             },
         });
         if (rows.length === 0) return "not_found";
-        const admittedRecordIds = new Set(rows.map((row) => row.providerAccountUsageRecordId));
+        const admittedRecordIds = [...new Set(rows.map((row) => row.providerAccountUsageRecordId))];
+        const admissionRowsByRecordId = await readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(tx, {
+            accountId: params.accountId,
+            recordIds: admittedRecordIds,
+        }, { includePageProjection: false, addressedSource: false });
+        let accountAdmission: ReturnType<typeof readQualifiedUsageAccountAdmission> | undefined;
+        const readAccountAdmission: typeof readQualifiedUsageAccountAdmission = row =>
+            accountAdmission ??= readQualifiedUsageAccountAdmission(row);
         for (const recordId of admittedRecordIds) {
-            const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, {
-                accountId: params.accountId,
-                recordId,
-            });
+            const admitted = admitQualifiedProviderAccountUsageRows(
+                admissionRowsByRecordId.get(recordId) ?? [],
+                { accountId: params.accountId, readAccountAdmission },
+            );
             if (admitted.status !== "resolved") return admitted.status;
         }
         for (const row of rows) {
-            const source = mapQualifiedSourceRow(row);
+            const source = mapQualifiedSourceRow({ ...row, credential: binding.credential });
             if (!qualifiedConnectedAccountRefsEqual(source.ref, ref)) {
                 throw new ConnectedServiceUsageSourceBindingError(
                     "Stored qualified Connected Account usage source does not match its unlink identity",
                 );
             }
         }
-        const deleted =
-            await tx.connectedServiceUsageSource.deleteMany({
+        let deletedCount = 0;
+        for (const chunk of portableQueryChunks({ values: rows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+            const deleted = await tx.connectedServiceUsageSource.deleteMany({
                 where: {
                     accountId: params.accountId,
-                    id: { in: rows.map((row) => row.id) },
+                    id: { in: [...chunk] },
                 },
             });
-        if (deleted.count !== rows.length) {
+            deletedCount += deleted.count;
+        }
+        if (deletedCount !== rows.length) {
             throw new ConnectedServiceUsageSourceBindingError(
                 "Qualified Connected Account usage sources changed during unlink",
             );
@@ -2118,11 +2700,63 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
     return admitted;
 }
 
-async function readQualifiedProviderAccountUsageAdmissionRowsInTx(
+function buildAccountOnlyAdmissionRow(accountRow: RawAdmittedUsageRow): RawAdmittedUsageRow {
+    return {
+        accountPublicKey: accountRow.accountPublicKey,
+        accountEncryptionMode: accountRow.accountEncryptionMode,
+        accountContentPublicKey: accountRow.accountContentPublicKey,
+        accountContentPublicKeySig: accountRow.accountContentPublicKeySig,
+        ...(accountRow.accountScopedWriteV2AtMs !== undefined
+            ? { accountScopedWriteV2AtMs: accountRow.accountScopedWriteV2AtMs }
+            : {}),
+        rec_accountId: null,
+        rec_recordId: null,
+        rec_payloadMode: null,
+        rec_status: null,
+        rec_staleAfterMs: null,
+        rec_recordKeyJson: null,
+        rec_snapshot: null,
+        rec_sealedPayload: null,
+        rec_fetchedAt: null,
+        rec_refreshRequestedAt: null,
+        rec_metadata: null,
+        rec_pageProjection: null,
+        rec_providerId: null,
+        rec_accountSubjectId: null,
+        rec_subjectKind: null,
+        rec_quotaScope: null,
+        rec_quotaScopeId: null,
+        sourceId: null,
+        sourceAccountId: null,
+        sourceServicePluginId: null,
+        sourceServiceLocalId: null,
+        sourceQualifiedServiceDigest: null,
+        sourceConnectedAccountId: null,
+        sourceQualifiedIdentityDigest: null,
+        sourceCredentialId: null,
+        sourceBindingKind: null,
+        sourceGroupId: null,
+        sourceGroupGeneration: null,
+        credId: null,
+        credAccountId: null,
+        credServicePluginId: null,
+        credServiceLocalId: null,
+        credQualifiedServiceDigest: null,
+        credConnectedAccountId: null,
+        credQualifiedIdentityDigest: null,
+        credMetadata: null,
+    };
+}
+
+async function readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(
     tx: QualifiedUsageStorage,
-    params: Readonly<{ accountId: string; recordId: string }>,
+    params: Readonly<{ accountId: string; recordIds: readonly string[] }>,
     options: Readonly<{ includePageProjection: boolean; addressedSource: boolean; checkWritePolicy?: boolean }>,
-): Promise<readonly RawAdmittedUsageRow[]> {
+): Promise<Map<string, readonly RawAdmittedUsageRow[]>> {
+    const rowsByRecordId = new Map<string, RawAdmittedUsageRow[]>();
+    const uniqueRecordIds = [...new Set(params.recordIds)];
+    if (!uniqueRecordIds.length) return rowsByRecordId;
+
     const recordCols = buildProviderAccountUsageRecordRawSelectColumns(
         'r',
         options,
@@ -2131,92 +2765,129 @@ async function readQualifiedProviderAccountUsageAdmissionRowsInTx(
     const writePolicyColumn = options.checkWritePolicy
         ? prismaRuntime.sql`${usageObservedAtMs(prismaRuntime.sql`a.${sqlName('accountScopedWriteV2At')}`)} AS ${sqlName('accountScopedWriteV2AtMs')},`
         : prismaRuntime.empty;
-    return options.addressedSource
-        ? await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
-            a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
-            a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
-            a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
-            a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
-            ${writePolicyColumn}
-            ${recordCols},
-            r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
-            r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
-            r.${sqlName('subjectKind')} AS ${sqlName('rec_subjectKind')},
-            r.${sqlName('quotaScope')} AS ${sqlName('rec_quotaScope')},
-            r.${sqlName('quotaScopeId')} AS ${sqlName('rec_quotaScopeId')},
-            NULL AS ${sqlName('sourceId')},
-            NULL AS ${sqlName('sourceAccountId')},
-            NULL AS ${sqlName('sourceServicePluginId')},
-            NULL AS ${sqlName('sourceServiceLocalId')},
-            NULL AS ${sqlName('sourceQualifiedServiceDigest')},
-            NULL AS ${sqlName('sourceConnectedAccountId')},
-            NULL AS ${sqlName('sourceQualifiedIdentityDigest')},
-            NULL AS ${sqlName('sourceCredentialId')},
-            NULL AS ${sqlName('sourceBindingKind')},
-            NULL AS ${sqlName('sourceGroupId')},
-            NULL AS ${sqlName('sourceGroupGeneration')},
-            NULL AS ${sqlName('credId')},
-            NULL AS ${sqlName('credAccountId')},
-            NULL AS ${sqlName('credServicePluginId')},
-            NULL AS ${sqlName('credServiceLocalId')},
-            NULL AS ${sqlName('credQualifiedServiceDigest')},
-            NULL AS ${sqlName('credConnectedAccountId')},
-            NULL AS ${sqlName('credQualifiedIdentityDigest')},
-            NULL AS ${sqlName('credMetadata')}
-            FROM ${sqlName('Account')} a
-            LEFT JOIN ${sqlName('ProviderAccountUsageRecord')} r
-                ON r.${sqlName('accountId')} = a.${sqlName('id')}
-                AND r.${sqlName('recordId')} = ${params.recordId}
-            WHERE a.${sqlName('id')} = ${params.accountId}`)
-        : await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
-            a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
-            a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
-            a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
-            a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
-            ${writePolicyColumn}
-            ${recordCols},
-            r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
-            r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
-            r.${sqlName('subjectKind')} AS ${sqlName('rec_subjectKind')},
-            r.${sqlName('quotaScope')} AS ${sqlName('rec_quotaScope')},
-            r.${sqlName('quotaScopeId')} AS ${sqlName('rec_quotaScopeId')},
-            s.${sqlName('id')} AS ${sqlName('sourceId')},
-            s.${sqlName('accountId')} AS ${sqlName('sourceAccountId')},
-            s.${sqlName('service_plugin_id')} AS ${sqlName('sourceServicePluginId')},
-            s.${sqlName('service_local_id')} AS ${sqlName('sourceServiceLocalId')},
-            s.${sqlName('qualified_service_digest')} AS ${sqlName('sourceQualifiedServiceDigest')},
-            s.${sqlName('connected_account_id')} AS ${sqlName('sourceConnectedAccountId')},
-            s.${sqlName('qualified_identity_digest')} AS ${sqlName('sourceQualifiedIdentityDigest')},
-            s.${sqlName('credential_id')} AS ${sqlName('sourceCredentialId')},
-            s.${sqlName('bindingKind')} AS ${sqlName('sourceBindingKind')},
-            s.${sqlName('groupId')} AS ${sqlName('sourceGroupId')},
-            s.${sqlName('groupGeneration')} AS ${sqlName('sourceGroupGeneration')},
-            c.${sqlName('id')} AS ${sqlName('credId')},
-            c.${sqlName('accountId')} AS ${sqlName('credAccountId')},
-            c.${sqlName('service_plugin_id')} AS ${sqlName('credServicePluginId')},
-            c.${sqlName('service_local_id')} AS ${sqlName('credServiceLocalId')},
-            c.${sqlName('qualified_service_digest')} AS ${sqlName('credQualifiedServiceDigest')},
-            c.${sqlName('connected_account_id')} AS ${sqlName('credConnectedAccountId')},
-            c.${sqlName('qualified_identity_digest')} AS ${sqlName('credQualifiedIdentityDigest')},
-            ${usageJsonTextSql(prismaRuntime.sql`c.${sqlName('metadata')}`)} AS ${sqlName('credMetadata')}
-            FROM ${sqlName('Account')} a
-            LEFT JOIN ${sqlName('ProviderAccountUsageRecord')} r
-                ON r.${sqlName('accountId')} = a.${sqlName('id')}
-                AND r.${sqlName('recordId')} = ${params.recordId}
-            LEFT JOIN ${sqlName('ConnectedServiceUsageSource')} s
-                ON s.${sqlName('accountId')} = a.${sqlName('id')}
-                AND s.${sqlName('providerAccountUsageRecordId')} = ${params.recordId}
-                AND s.${sqlName('bindingKind')} IN ('account', 'profile', 'group_member')
-            LEFT JOIN ${sqlName('ServiceAccountToken')} c
-                ON c.${sqlName('id')} = s.${sqlName('credential_id')}
-                AND c.${sqlName('accountId')} = s.${sqlName('accountId')}
-                AND c.${sqlName('qualified_service_digest')} = s.${sqlName('qualified_service_digest')}
-                AND c.${sqlName('qualified_identity_digest')} = s.${sqlName('qualified_identity_digest')}
-            WHERE a.${sqlName('id')} = ${params.accountId}
-            ORDER BY
-                s.${sqlName('qualified_service_digest')} ASC,
-                s.${sqlName('qualified_identity_digest')} ASC,
-                s.${sqlName('sourceKey')} ASC`);
+
+    let accountRow: RawAdmittedUsageRow | undefined;
+    for (const chunk of portableQueryChunks({ values: uniqueRecordIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const recordIdCondition = chunk.length === 1
+            ? prismaRuntime.sql`r.${sqlName('recordId')} = ${chunk[0]!}`
+            : prismaRuntime.sql`r.${sqlName('recordId')} IN (${prismaRuntime.join(chunk)})`;
+        const fetched = options.addressedSource
+            ? await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
+                a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
+                a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
+                a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
+                a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
+                ${writePolicyColumn}
+                ${recordCols},
+                r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
+                r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
+                r.${sqlName('subjectKind')} AS ${sqlName('rec_subjectKind')},
+                r.${sqlName('quotaScope')} AS ${sqlName('rec_quotaScope')},
+                r.${sqlName('quotaScopeId')} AS ${sqlName('rec_quotaScopeId')},
+                NULL AS ${sqlName('sourceId')},
+                NULL AS ${sqlName('sourceAccountId')},
+                NULL AS ${sqlName('sourceServicePluginId')},
+                NULL AS ${sqlName('sourceServiceLocalId')},
+                NULL AS ${sqlName('sourceQualifiedServiceDigest')},
+                NULL AS ${sqlName('sourceConnectedAccountId')},
+                NULL AS ${sqlName('sourceQualifiedIdentityDigest')},
+                NULL AS ${sqlName('sourceCredentialId')},
+                NULL AS ${sqlName('sourceBindingKind')},
+                NULL AS ${sqlName('sourceGroupId')},
+                NULL AS ${sqlName('sourceGroupGeneration')},
+                NULL AS ${sqlName('credId')},
+                NULL AS ${sqlName('credAccountId')},
+                NULL AS ${sqlName('credServicePluginId')},
+                NULL AS ${sqlName('credServiceLocalId')},
+                NULL AS ${sqlName('credQualifiedServiceDigest')},
+                NULL AS ${sqlName('credConnectedAccountId')},
+                NULL AS ${sqlName('credQualifiedIdentityDigest')},
+                NULL AS ${sqlName('credMetadata')}
+                FROM ${sqlName('Account')} a
+                LEFT JOIN ${sqlName('ProviderAccountUsageRecord')} r
+                    ON r.${sqlName('accountId')} = a.${sqlName('id')}
+                    AND ${recordIdCondition}
+                WHERE a.${sqlName('id')} = ${params.accountId}`)
+            : await tx.$queryRaw<RawAdmittedUsageRow[]>(prismaRuntime.sql`SELECT
+                a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
+                a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
+                a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
+                a.${sqlName('contentPublicKeySig')} AS ${sqlName('accountContentPublicKeySig')},
+                ${writePolicyColumn}
+                ${recordCols},
+                r.${sqlName('providerId')} AS ${sqlName('rec_providerId')},
+                r.${sqlName('accountSubjectId')} AS ${sqlName('rec_accountSubjectId')},
+                r.${sqlName('subjectKind')} AS ${sqlName('rec_subjectKind')},
+                r.${sqlName('quotaScope')} AS ${sqlName('rec_quotaScope')},
+                r.${sqlName('quotaScopeId')} AS ${sqlName('rec_quotaScopeId')},
+                s.${sqlName('id')} AS ${sqlName('sourceId')},
+                s.${sqlName('accountId')} AS ${sqlName('sourceAccountId')},
+                s.${sqlName('service_plugin_id')} AS ${sqlName('sourceServicePluginId')},
+                s.${sqlName('service_local_id')} AS ${sqlName('sourceServiceLocalId')},
+                s.${sqlName('qualified_service_digest')} AS ${sqlName('sourceQualifiedServiceDigest')},
+                s.${sqlName('connected_account_id')} AS ${sqlName('sourceConnectedAccountId')},
+                s.${sqlName('qualified_identity_digest')} AS ${sqlName('sourceQualifiedIdentityDigest')},
+                s.${sqlName('credential_id')} AS ${sqlName('sourceCredentialId')},
+                s.${sqlName('bindingKind')} AS ${sqlName('sourceBindingKind')},
+                s.${sqlName('groupId')} AS ${sqlName('sourceGroupId')},
+                s.${sqlName('groupGeneration')} AS ${sqlName('sourceGroupGeneration')},
+                c.${sqlName('id')} AS ${sqlName('credId')},
+                c.${sqlName('accountId')} AS ${sqlName('credAccountId')},
+                c.${sqlName('service_plugin_id')} AS ${sqlName('credServicePluginId')},
+                c.${sqlName('service_local_id')} AS ${sqlName('credServiceLocalId')},
+                c.${sqlName('qualified_service_digest')} AS ${sqlName('credQualifiedServiceDigest')},
+                c.${sqlName('connected_account_id')} AS ${sqlName('credConnectedAccountId')},
+                c.${sqlName('qualified_identity_digest')} AS ${sqlName('credQualifiedIdentityDigest')},
+                ${usageJsonTextSql(prismaRuntime.sql`c.${sqlName('metadata')}`)} AS ${sqlName('credMetadata')}
+                FROM ${sqlName('Account')} a
+                LEFT JOIN ${sqlName('ProviderAccountUsageRecord')} r
+                    ON r.${sqlName('accountId')} = a.${sqlName('id')}
+                    AND ${recordIdCondition}
+                LEFT JOIN ${sqlName('ConnectedServiceUsageSource')} s
+                    ON s.${sqlName('accountId')} = r.${sqlName('accountId')}
+                    AND s.${sqlName('providerAccountUsageRecordId')} = r.${sqlName('recordId')}
+                    AND s.${sqlName('bindingKind')} IN ('account', 'profile', 'group_member')
+                LEFT JOIN ${sqlName('ServiceAccountToken')} c
+                    ON c.${sqlName('id')} = s.${sqlName('credential_id')}
+                    AND c.${sqlName('accountId')} = s.${sqlName('accountId')}
+                    AND c.${sqlName('qualified_service_digest')} = s.${sqlName('qualified_service_digest')}
+                    AND c.${sqlName('qualified_identity_digest')} = s.${sqlName('qualified_identity_digest')}
+                WHERE a.${sqlName('id')} = ${params.accountId}
+                ORDER BY
+                    r.${sqlName('recordId')} ASC,
+                    s.${sqlName('qualified_service_digest')} ASC,
+                    s.${sqlName('qualified_identity_digest')} ASC,
+                    s.${sqlName('sourceKey')} ASC`);
+        accountRow ??= fetched[0];
+        for (const row of fetched) {
+            if (row.rec_recordId === null) continue;
+            let list = rowsByRecordId.get(row.rec_recordId);
+            if (!list) {
+                list = [];
+                rowsByRecordId.set(row.rec_recordId, list);
+            }
+            list.push(row);
+        }
+    }
+
+    const accountOnlyRows = accountRow ? [buildAccountOnlyAdmissionRow(accountRow)] : [];
+    for (const recordId of uniqueRecordIds) {
+        if (!rowsByRecordId.has(recordId)) rowsByRecordId.set(recordId, accountOnlyRows);
+    }
+    return rowsByRecordId;
+}
+
+async function readQualifiedProviderAccountUsageAdmissionRowsInTx(
+    tx: QualifiedUsageStorage,
+    params: Readonly<{ accountId: string; recordId: string }>,
+    options: Readonly<{ includePageProjection: boolean; addressedSource: boolean; checkWritePolicy?: boolean }>,
+): Promise<readonly RawAdmittedUsageRow[]> {
+    const byRecordId = await readQualifiedProviderAccountUsageAdmissionRowsBatchInTx(
+        tx,
+        { accountId: params.accountId, recordIds: [params.recordId] },
+        options,
+    );
+    return byRecordId.get(params.recordId) ?? [];
 }
 
 function readQualifiedUsageAccountAdmission(row: RawAdmittedUsageRow) {

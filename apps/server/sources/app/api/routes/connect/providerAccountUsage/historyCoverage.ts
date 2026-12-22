@@ -25,7 +25,7 @@ function rankedHistoryCoverage({ accountId, recordId, range, through }: Coverage
     const observed = name('observedAt');
     const upperBound = through ? prismaRuntime.sql`AND (${observed} < ${timestamp(through.observedAtMs)}
         OR (${observed} = ${timestamp(through.observedAtMs)} AND ${id} <= ${through.id}))` : prismaRuntime.empty;
-    return prismaRuntime.sql`SELECT ${id}, ${usageObservedAtMs(observed)} AS ${name('observedAtMs')},
+    return prismaRuntime.sql`SELECT ${name('recordId')}, ${id}, ${usageObservedAtMs(observed)} AS ${name('observedAtMs')},
         COUNT(*) OVER () AS ${name('observationCount')},
         ROW_NUMBER() OVER (ORDER BY ${observed} DESC, ${id} DESC) AS ${name('position')}
         FROM ${name('ProviderAccountUsageHistory')}
@@ -34,13 +34,13 @@ function rankedHistoryCoverage({ accountId, recordId, range, through }: Coverage
 }
 
 export function selectProviderAccountUsageHistoryCoverage(input: CoverageRange) {
-    return prismaRuntime.sql`SELECT ${name('id')}, ${name('observedAtMs')}, ${name('observationCount')}
+    return prismaRuntime.sql`SELECT ${name('recordId')}, ${name('id')}, ${name('observedAtMs')}, ${name('observationCount')}
         FROM (${rankedHistoryCoverage(input)}) ranked WHERE ${name('position')} = 1`;
 }
 
-export type HistoryCoverageRow = Readonly<{ id: string; observedAtMs: number | bigint; observationCount: number | bigint }>;
+export type HistoryCoverageRow = Readonly<{ recordId: string; id: string; observedAtMs: number | bigint; observationCount: number | bigint }>;
 
-export function projectHistoryCoverage(row: HistoryCoverageRow | undefined): ProviderAccountUsageHistoryCoverage {
+export function projectHistoryCoverage(row: Pick<HistoryCoverageRow, 'id' | 'observedAtMs' | 'observationCount'> | undefined): ProviderAccountUsageHistoryCoverage {
     return row ? { observationCount: Number(row.observationCount), frontier: { id: row.id, observedAtMs: Number(row.observedAtMs) } }
         : { observationCount: 0, frontier: null };
 }

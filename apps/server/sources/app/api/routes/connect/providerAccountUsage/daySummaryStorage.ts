@@ -14,7 +14,7 @@ import { hasConnectedServiceQuotaObservationTime } from '@happier-dev/protocol/c
 import { ProviderAccountUsagePayloadInvariantError } from './types';
 import { projectHistoryCoverage, readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage,
     selectProviderAccountUsageHistoryCoverage, type HistoryCoverageRow } from './historyCoverage';
-import { clearProviderAccountUsagePageProjection } from './recordStorage';
+import { clearProviderAccountUsagePageProjection, usageJsonTextSql } from './recordStorage';
 import { readProviderAccountUsagePendingDays, readProviderAccountUsageLegacyPendingDays,
     clearProviderAccountUsagePendingDay, lockProviderAccountUsageCurrentRecord } from './daySummaryPendingStorage';
 import { usageSqlName as name, usageSqlTimestamp as timestamp, usageSqlDayEnd as dayEnd,
@@ -25,6 +25,7 @@ type Read = z.infer<typeof ProviderAccountUsageDaySummaryReadV1Schema>;
 type Write = z.infer<typeof ProviderAccountUsageDaySummaryWriteV1Schema>;
 type Response = z.infer<typeof ProviderAccountUsageDaySummaryResponseV1Schema>;
 export interface ProviderAccountUsageDayKey { accountId: string; recordId: string; dayStartAtMs: number }
+export type ProviderAccountUsageDaySummaryBatchQueryInput = Readonly<{ indexedPendingDays?: readonly number[] | null }> & Read;
 
 function atMs(value: Date | number | bigint): number { return value instanceof Date ? value.getTime() : Number(value); }
 
@@ -34,30 +35,55 @@ function parsePayload(payload: unknown): StoredProviderAccountUsageDaySummaryV1 
     return parsed.data;
 }
 
+function parseRawPayload(payload: unknown): StoredProviderAccountUsageDaySummaryV1 {
+    let decoded = payload;
+    if (typeof decoded === 'string') {
+        try { decoded = JSON.parse(decoded); }
+        catch { throw new ProviderAccountUsagePayloadInvariantError('Invalid provider usage day summary'); }
+    }
+    return parsePayload(decoded);
+}
+
 function dayWhere(key: ProviderAccountUsageDayKey) {
     return { accountId: key.accountId, recordId: key.recordId,
         observedAt: { gte: new Date(key.dayStartAtMs), lt: new Date(key.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS) } };
 }
 
-/** Select only missing day intervals; completed detail is never grouped again. */
-async function readMissingCoverage(params: Readonly<{ accountId: string; recordId: string;
-    intervals: readonly Readonly<{ startAtMs: number; endAtMs: number }>[] }>, storage: SummaryStorage) {
-    const rows: Array<{ dayStartAtMs: number; coverage: StoredProviderAccountUsageDaySummaryV1['coverage'] }> = [];
+/** Select only missing day intervals across one or more records; completed detail is never grouped again. */
+async function readMissingCoverageBatch(params: Readonly<{ accountId: string;
+    intervals: readonly Readonly<{ recordId: string; startAtMs: number; endAtMs: number }>[] }>, storage: SummaryStorage) {
+    const coverageByRecordDay = new Map<string, StoredProviderAccountUsageDaySummaryV1['coverage']>();
     // Each pending UTC day seeks its own range.
     for (const chunk of portableQueryChunks({ values: params.intervals, bindingsPerValue: 5, compoundSelectsPerValue: 1 })) {
-        const days = chunk.map(range => prismaRuntime.sql`
-            SELECT ${range.startAtMs} AS ${name('dayStartAtMs')}, day_coverage.*
-            FROM (${selectProviderAccountUsageHistoryCoverage({ accountId: params.accountId, recordId: params.recordId, range })}) day_coverage`);
+        const days = chunk.map(entry => prismaRuntime.sql`
+            SELECT ${entry.startAtMs} AS ${name('dayStartAtMs')}, day_coverage.*
+            FROM (${selectProviderAccountUsageHistoryCoverage({
+                accountId: params.accountId,
+                recordId: entry.recordId,
+                range: { startAtMs: entry.startAtMs, endAtMs: entry.endAtMs },
+            })}) day_coverage`);
         const grouped = await storage.$queryRaw<Array<{ dayStartAtMs: number | bigint } & HistoryCoverageRow>>(
             prismaRuntime.join(days, ' UNION ALL '));
-        rows.push(...grouped.map(row => ({ dayStartAtMs: Number(row.dayStartAtMs), coverage: projectHistoryCoverage(row) })));
+        for (const row of grouped) {
+            coverageByRecordDay.set(`${row.recordId}\0${Number(row.dayStartAtMs)}`, projectHistoryCoverage(row));
+        }
     }
-    return rows.sort((left, right) => left.dayStartAtMs - right.dayStartAtMs);
+    return coverageByRecordDay;
 }
 
-/** Select legacy proofs/encodings by key, without loading completed ciphertext bodies. */
-async function readLegacySummaryDays(params: Readonly<{ accountId: string; recordId: string; range?: { startAtMs: number; endAtMs: number };
-    requireClockBounds?: boolean; requireCompact?: boolean }>, storage: SummaryStorage) {
+/** Select legacy proofs/encodings by key across one or more queries, without loading completed ciphertext bodies. */
+async function readLegacySummaryDaysBatch(params: Readonly<{
+    accountId: string;
+    entries: readonly Readonly<{
+        key: string;
+        recordId: string;
+        range?: Readonly<{ startAtMs: number; endAtMs: number }>;
+        requireClockBounds: boolean;
+        requireCompact: boolean;
+    }>[];
+}>, storage: SummaryStorage) {
+    const result = new Map<string, number[]>();
+    if (!params.entries.length) return result;
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const payload = name('payload');
     const version = provider === 'sqlite' ? prismaRuntime.sql`CAST(json_extract(${payload}, '$.clockBoundsVersion') AS TEXT)`
@@ -66,108 +92,394 @@ async function readLegacySummaryDays(params: Readonly<{ accountId: string; recor
     const encoding = provider === 'sqlite' ? prismaRuntime.sql`json_extract(${payload}, '$.encoding')`
         : provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(JSON_EXTRACT(${payload}, '$.encoding'))`
             : prismaRuntime.sql`${payload} ->> 'encoding'`;
-    const conditions = [
-        ...(params.requireClockBounds ? [prismaRuntime.sql`COALESCE(${version}, '') <> '1'`] : []),
-        ...(params.requireCompact ? [prismaRuntime.sql`COALESCE(${encoding}, '') <> ${PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING}`] : []),
-    ];
-    const range = params.range ? prismaRuntime.sql`AND ${name('dayStartAt')} >= ${timestamp(params.range.startAtMs)} AND ${name('dayStartAt')} < ${timestamp(params.range.endAtMs)}` : prismaRuntime.empty;
-    const rows = await storage.$queryRaw<Array<{ dayStartAt: Date | number | bigint }>>(prismaRuntime.sql`
-        SELECT ${name('dayStartAt')} FROM ${name('ProviderAccountUsageDaySummary')}
-        WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}
-            ${range} AND (${prismaRuntime.join(conditions, ' OR ')}) ORDER BY ${name('dayStartAt')}`);
-    return rows.map(row => atMs(row.dayStartAt));
+    for (const chunk of portableQueryChunks({ values: params.entries, bindingsPerValue: 6, compoundSelectsPerValue: 1 })) {
+        const branches = chunk.map((entry, idx) => {
+            const conditions = [
+                ...(entry.requireClockBounds ? [prismaRuntime.sql`COALESCE(${version}, '') <> '1'`] : []),
+                ...(entry.requireCompact ? [prismaRuntime.sql`COALESCE(${encoding}, '') <> ${PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING}`] : []),
+            ];
+            const range = entry.range
+                ? prismaRuntime.sql`AND ${name('dayStartAt')} >= ${timestamp(entry.range.startAtMs)} AND ${name('dayStartAt')} < ${timestamp(entry.range.endAtMs)}`
+                : prismaRuntime.empty;
+            return prismaRuntime.sql`
+                SELECT ${idx} AS ${name('entryIndex')}, ${name('dayStartAt')}
+                FROM ${name('ProviderAccountUsageDaySummary')}
+                WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${entry.recordId}
+                    ${range} AND (${prismaRuntime.join(conditions, ' OR ')})`;
+        });
+        const rows = await storage.$queryRaw<Array<{ entryIndex: number | bigint; dayStartAt: Date | number | bigint }>>(
+            prismaRuntime.join(branches, ' UNION ALL '));
+        for (const row of rows) {
+            const entry = chunk[Number(row.entryIndex)]!;
+            let days = result.get(entry.key);
+            if (!days) {
+                days = [];
+                result.set(entry.key, days);
+            }
+            days.push(atMs(row.dayStartAt));
+        }
+    }
+    for (const days of result.values()) days.sort((left, right) => left - right);
+    return result;
 }
 
 /** Coverage readers retain stored prefixes and expose pending work; producers load only missing bodies and predecessors. */
 export async function readProviderAccountUsageDaySummaries(params: Readonly<{ accountId: string; indexedPendingDays?: readonly number[] | null }> & Read,
     storage: SummaryStorage): Promise<Response> {
-    const range = params.range ? {
-        startAtMs: Math.floor(params.range.startAtMs / PROVIDER_ACCOUNT_USAGE_DAY_MS) * PROVIDER_ACCOUNT_USAGE_DAY_MS,
-        endAtMs: Math.ceil(params.range.endAtMs / PROVIDER_ACCOUNT_USAGE_DAY_MS) * PROVIDER_ACCOUNT_USAGE_DAY_MS,
-    } : undefined;
-    const where = { accountId: params.accountId, recordId: params.recordId,
-        ...(range ? { dayStartAt: { gte: new Date(range.startAtMs), lt: new Date(range.endAtMs) } } : {}) };
-    let missingDays: Response['missingDays'] = [];
-    if (params.includeMissingDays || params.includeCoverage) {
-        const indexedPending = params.indexedPendingDays !== undefined
-            ? params.indexedPendingDays
-            : await readProviderAccountUsagePendingDays(params, storage);
-        const rangeStartAtMs = range?.startAtMs ?? 0;
-        const unreadAtMs = params.includeMissingDays && !hasConnectedServiceQuotaObservationTime(rangeStartAtMs)
-            ? rangeStartAtMs : undefined;
-        const pending = indexedPending ?? await readProviderAccountUsageLegacyPendingDays({
-            ...params, range, observedAfterAtMs: unreadAtMs,
-        }, storage);
-        let legacy = params.includeMissingDays && (params.requireClockBounds || params.requireCompact)
-            ? await readLegacySummaryDays({ ...params, range }, storage) : [];
-        const days = legacy.length ? [...new Set([...pending, ...legacy])] : pending;
+    const { accountId, ...query } = params;
+    const [result] = await readProviderAccountUsageDaySummariesBatch({ accountId, queries: [query] }, storage);
+    if (result!.status === 'rejected') throw result!.reason;
+    return result!.value;
+}
+
+/** Batched sequential day-summary reader shared by scalar and multi-query routes. */
+export async function readProviderAccountUsageDaySummariesBatch(
+    params: Readonly<{ accountId: string; queries: readonly ProviderAccountUsageDaySummaryBatchQueryInput[] }>,
+    storage: SummaryStorage,
+): Promise<PromiseSettledResult<Response>[]> {
+    if (!params.queries.length) return [];
+
+    type DayRange = Readonly<{ startAtMs: number; endAtMs: number }>;
+    type Slot = {
+        query: ProviderAccountUsageDaySummaryBatchQueryInput;
+        range?: DayRange;
+        indexedPending?: readonly number[] | null;
+        pending: number[];
+        legacyKey?: string;
+        legacy: number[];
+        unreadAtMs?: number;
+        intervals: Array<DayRange>;
+        missingDays: Response['missingDays'];
+        settled?: PromiseSettledResult<Response>;
+    };
+
+    const slots: Slot[] = params.queries.map(query => ({
+        query,
+        range: query.range ? {
+            startAtMs: Math.floor(query.range.startAtMs / PROVIDER_ACCOUNT_USAGE_DAY_MS) * PROVIDER_ACCOUNT_USAGE_DAY_MS,
+            endAtMs: Math.ceil(query.range.endAtMs / PROVIDER_ACCOUNT_USAGE_DAY_MS) * PROVIDER_ACCOUNT_USAGE_DAY_MS,
+        } : undefined,
+        pending: [],
+        legacy: [],
+        intervals: [],
+        missingDays: [],
+    }));
+
+    const pendingLeafByRecordId = new Map<string, number[] | undefined>();
+    const legacyPendingByKey = new Map<string, number[]>();
+    const legacyRequestsByKey = new Map<string, Readonly<{
+        key: string;
+        recordId: string;
+        range?: DayRange;
+        requireClockBounds: boolean;
+        requireCompact: boolean;
+    }>>();
+
+    for (const slot of slots) {
+        const { query, range } = slot;
+        if (!query.includeMissingDays && !query.includeCoverage) continue;
+        try {
+            let indexedPending: readonly number[] | null | undefined = query.indexedPendingDays;
+            if (indexedPending === undefined) {
+                if (pendingLeafByRecordId.has(query.recordId)) {
+                    indexedPending = pendingLeafByRecordId.get(query.recordId);
+                } else {
+                    const loaded = await readProviderAccountUsagePendingDays({ accountId: params.accountId, recordId: query.recordId }, storage);
+                    pendingLeafByRecordId.set(query.recordId, loaded);
+                    indexedPending = loaded;
+                }
+            }
+            slot.indexedPending = indexedPending ?? null;
+            const rangeStartAtMs = range?.startAtMs ?? 0;
+            const unreadAtMs = query.includeMissingDays && !hasConnectedServiceQuotaObservationTime(rangeStartAtMs)
+                ? rangeStartAtMs : undefined;
+            slot.unreadAtMs = unreadAtMs;
+            if (indexedPending != null) {
+                slot.pending = [...indexedPending];
+            } else {
+                const legacyPendingKey = `${query.recordId}\0${range ? `${range.startAtMs}:${range.endAtMs}` : '*'}\0${unreadAtMs ?? ''}`;
+                let loaded = legacyPendingByKey.get(legacyPendingKey);
+                if (!loaded) {
+                    loaded = await readProviderAccountUsageLegacyPendingDays({
+                        accountId: params.accountId,
+                        recordId: query.recordId,
+                        range,
+                        observedAfterAtMs: unreadAtMs,
+                    }, storage);
+                    legacyPendingByKey.set(legacyPendingKey, loaded);
+                }
+                slot.pending = loaded;
+            }
+            if (query.includeMissingDays && (query.requireClockBounds || query.requireCompact)) {
+                const requireClockBounds = Boolean(query.requireClockBounds);
+                const requireCompact = Boolean(query.requireCompact);
+                const legacyKey = `${query.recordId}\0${range ? `${range.startAtMs}:${range.endAtMs}` : '*'}\0${requireClockBounds ? 1 : 0}\0${requireCompact ? 1 : 0}`;
+                slot.legacyKey = legacyKey;
+                if (!legacyRequestsByKey.has(legacyKey)) {
+                    legacyRequestsByKey.set(legacyKey, {
+                        key: legacyKey,
+                        recordId: query.recordId,
+                        range,
+                        requireClockBounds,
+                        requireCompact,
+                    });
+                }
+            }
+        } catch (error) {
+            slot.settled = { status: 'rejected', reason: error };
+        }
+    }
+
+    const legacyByKey = legacyRequestsByKey.size > 0
+        ? await readLegacySummaryDaysBatch({ accountId: params.accountId, entries: [...legacyRequestsByKey.values()] }, storage)
+        : new Map<string, number[]>();
+
+    const unreadFrontierByKey = new Map<string, boolean>();
+    const uniqueIntervals = new Map<string, Readonly<{ recordId: string; startAtMs: number; endAtMs: number }>>();
+
+    for (const slot of slots) {
+        if (slot.settled) continue;
+        const { query, range } = slot;
+        if (!query.includeMissingDays && !query.includeCoverage) continue;
+        let legacy = slot.legacyKey ? [...(legacyByKey.get(slot.legacyKey) ?? [])] : [];
+        const days = legacy.length ? [...new Set([...slot.pending, ...legacy])] : slot.pending;
         let intervals = days.filter(day => !range || day >= range.startAtMs && day < range.endAtMs)
             .map(day => ({ startAtMs: day, endAtMs: day + PROVIDER_ACCOUNT_USAGE_DAY_MS }));
-          const legacyUnreadDay = unreadAtMs !== undefined && legacy.includes(unreadAtMs);
-        const unreadDay = unreadAtMs !== undefined && (indexedPending || legacyUnreadDay)
-            ? intervals.find(day => day.startAtMs === unreadAtMs) : undefined;
+        const legacyUnreadDay = slot.unreadAtMs !== undefined && legacy.includes(slot.unreadAtMs);
+        const unreadDay = slot.unreadAtMs !== undefined && (slot.indexedPending || legacyUnreadDay)
+            ? intervals.find(day => day.startAtMs === slot.unreadAtMs) : undefined;
         if (unreadDay) {
-            const observed = name('observedAt');
-            // Legacy rewrites can have no exact rows left. Their bounded frontier
-            // seek distinguishes compacted detail from a cohort of unread rows.
-            const lowerBound = legacyUnreadDay
-                ? prismaRuntime.sql`${observed} >= ${timestamp(unreadDay.startAtMs)}`
-                : prismaRuntime.sql`${observed} > ${timestamp(unreadDay.startAtMs)}`;
-            const [frontier] = await storage.$queryRaw<Array<{ observedAtMs: number | bigint }>>(prismaRuntime.sql`
-                SELECT ${usageObservedAtMs(observed)} AS ${name('observedAtMs')} FROM ${name('ProviderAccountUsageHistory')}
-                WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${params.recordId}
-                    AND ${lowerBound} AND ${observed} < ${timestamp(unreadDay.endAtMs)}
-                ORDER BY ${observed} DESC LIMIT 1`);
-            const keepDay = frontier ? hasConnectedServiceQuotaObservationTime(Number(frontier.observedAtMs)) : legacyUnreadDay;
+            const unreadKey = `${query.recordId}\0${legacyUnreadDay ? 1 : 0}\0${unreadDay.startAtMs}`;
+            let keepDay = unreadFrontierByKey.get(unreadKey);
+            if (keepDay === undefined) {
+                const observed = name('observedAt');
+                // Legacy rewrites can have no exact rows left. Their bounded frontier
+                // seek distinguishes compacted detail from a cohort of unread rows.
+                const lowerBound = legacyUnreadDay
+                    ? prismaRuntime.sql`${observed} >= ${timestamp(unreadDay.startAtMs)}`
+                    : prismaRuntime.sql`${observed} > ${timestamp(unreadDay.startAtMs)}`;
+                const [frontier] = await storage.$queryRaw<Array<{ observedAtMs: number | bigint }>>(prismaRuntime.sql`
+                    SELECT ${usageObservedAtMs(observed)} AS ${name('observedAtMs')} FROM ${name('ProviderAccountUsageHistory')}
+                    WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${query.recordId}
+                        AND ${lowerBound} AND ${observed} < ${timestamp(unreadDay.endAtMs)}
+                    ORDER BY ${observed} DESC LIMIT 1`);
+                keepDay = frontier ? hasConnectedServiceQuotaObservationTime(Number(frontier.observedAtMs)) : legacyUnreadDay;
+                unreadFrontierByKey.set(unreadKey, keepDay);
+            }
             if (!keepDay) {
                 intervals = intervals.filter(day => day !== unreadDay);
                 legacy = legacy.filter(day => day !== unreadDay.startAtMs);
             }
         }
-      missingDays = await readMissingCoverage({ ...params, intervals }, storage);
-        if (legacy.length) {
-            const retainedDays = new Set(missingDays.map(day => day.dayStartAtMs));
-            missingDays.push(...legacy.filter(day => !retainedDays.has(day)).map(dayStartAtMs => ({
-                dayStartAtMs, coverage: { observationCount: 0, frontier: null },
-            })));
-            missingDays.sort((left, right) => left.dayStartAtMs - right.dayStartAtMs);
-            if (params.requireCompact) {
-                const pendingDays = new Set(pending);
-                for (const day of missingDays) if (!pendingDays.has(day.dayStartAtMs)) day.rewriteOnly = true;
+        slot.intervals = intervals;
+        slot.legacy = legacy;
+        for (const interval of intervals) {
+            const intervalKey = `${query.recordId}\0${interval.startAtMs}`;
+            if (!uniqueIntervals.has(intervalKey)) {
+                uniqueIntervals.set(intervalKey, { recordId: query.recordId, startAtMs: interval.startAtMs, endAtMs: interval.endAtMs });
             }
         }
     }
-    if (!params.includeMissingDays) {
-        const rows = await storage.providerAccountUsageDaySummary.findMany({ where, orderBy: { dayStartAt: 'asc' }, select: { dayStartAt: true, payload: true } });
-        return { summaries: rows.map(row => ({ dayStartAtMs: row.dayStartAt.getTime(), payload: parsePayload(row.payload) })), missingDays };
+
+    const coverageByRecordDay = uniqueIntervals.size > 0
+        ? await readMissingCoverageBatch({ accountId: params.accountId, intervals: [...uniqueIntervals.values()] }, storage)
+        : new Map<string, StoredProviderAccountUsageDaySummaryV1['coverage']>();
+
+    for (const slot of slots) {
+        if (slot.settled) continue;
+        const { query } = slot;
+        if (!query.includeMissingDays && !query.includeCoverage) continue;
+        const missingDays: Response['missingDays'] = [];
+        for (const interval of slot.intervals) {
+            const coverage = coverageByRecordDay.get(`${query.recordId}\0${interval.startAtMs}`);
+            if (coverage) missingDays.push({ dayStartAtMs: interval.startAtMs, coverage });
+        }
+        missingDays.sort((left, right) => left.dayStartAtMs - right.dayStartAtMs);
+        if (slot.legacy.length) {
+            const retainedDays = new Set(missingDays.map(day => day.dayStartAtMs));
+            missingDays.push(...slot.legacy.filter(day => !retainedDays.has(day)).map(dayStartAtMs => ({
+                dayStartAtMs, coverage: { observationCount: 0, frontier: null },
+            })));
+            missingDays.sort((left, right) => left.dayStartAtMs - right.dayStartAtMs);
+            if (query.requireCompact) {
+                const pendingDays = new Set(slot.pending);
+                for (const day of missingDays) if (!pendingDays.has(day.dayStartAtMs)) day.rewriteOnly = true;
+            }
+        }
+        slot.missingDays = missingDays;
     }
-    const requiredDays = new Set<number>();
-    const predecessors = new Map<number, number>();
-    // One set-based lookup seeks the predecessor for each actual missing day;
-    // no completed historical key range is enumerated on normal writes.
-    for (const chunk of portableQueryChunks({ values: missingDays, bindingsPerValue: 1, fixedBindings: 2, compoundSelectsPerValue: 1 })) {
-        const days = chunk.map(day => prismaRuntime.sql`SELECT ${timestamp(day.dayStartAtMs)} AS ${name('dayStartAt')}`);
-        const rows = await storage.$queryRaw<Array<{ dayStartAt: Date | number | bigint; precedingDayStartAt: Date | number | bigint | null }>>(prismaRuntime.sql`
-            SELECT m.${name('dayStartAt')}, (SELECT MAX(s.${name('dayStartAt')}) FROM ${name('ProviderAccountUsageDaySummary')} s
-                WHERE s.${name('accountId')} = ${params.accountId} AND s.${name('recordId')} = ${params.recordId}
-                    AND s.${name('dayStartAt')} < m.${name('dayStartAt')}) AS ${name('precedingDayStartAt')}
-            FROM (${prismaRuntime.join(days, ' UNION ALL ')}) m`);
-        for (const row of rows) {
-            const day = atMs(row.dayStartAt);
-            requiredDays.add(day);
-            if (row.precedingDayStartAt !== null) { const preceding = atMs(row.precedingDayStartAt);
-                predecessors.set(day, preceding); requiredDays.add(preceding); }
+
+    type StoredRawBody = Readonly<{ raw: unknown; fromRawSql: boolean }>;
+    const parsedBodies = new Map<string, StoredProviderAccountUsageDaySummaryV1>();
+    const decodeBody = (key: string, entry: StoredRawBody): StoredProviderAccountUsageDaySummaryV1 => {
+        const cached = parsedBodies.get(key);
+        if (cached) return cached;
+        const parsed = entry.fromRawSql ? parseRawPayload(entry.raw) : parsePayload(entry.raw);
+        parsedBodies.set(key, parsed);
+        return parsed;
+    };
+
+    const coverageSlots = slots.filter(slot => !slot.settled && !slot.query.includeMissingDays);
+    if (coverageSlots.length > 0) {
+        const unboundedRecordIds = new Set<string>();
+        for (const slot of coverageSlots) {
+            if (!slot.range) unboundedRecordIds.add(slot.query.recordId);
+        }
+        const coverageEntriesByKey = new Map<string, Readonly<{ recordId: string; range?: DayRange }>>();
+        const distinctRangeKeys = new Set<string>();
+        for (const slot of coverageSlots) {
+            const effectiveRange = unboundedRecordIds.has(slot.query.recordId) ? undefined : slot.range;
+            const rangeKey = effectiveRange ? `${effectiveRange.startAtMs}:${effectiveRange.endAtMs}` : '*';
+            const entryKey = `${slot.query.recordId}\0${rangeKey}`;
+            if (!coverageEntriesByKey.has(entryKey)) {
+                coverageEntriesByKey.set(entryKey, { recordId: slot.query.recordId, range: effectiveRange });
+                distinctRangeKeys.add(rangeKey);
+            }
+        }
+        const rawByRecordId = new Map<string, Map<number, StoredRawBody>>();
+        const recordRaw = (recordId: string, dayStartAtMs: number, entry: StoredRawBody) => {
+            let byDay = rawByRecordId.get(recordId);
+            if (!byDay) {
+                byDay = new Map<number, StoredRawBody>();
+                rawByRecordId.set(recordId, byDay);
+            }
+            byDay.set(dayStartAtMs, entry);
+        };
+        const entries = [...coverageEntriesByKey.values()];
+        if (distinctRangeKeys.size === 1) {
+            const commonRange = entries[0]!.range;
+            const uniqueRecordIds = [...new Set(entries.map(entry => entry.recordId))];
+            for (const chunk of portableQueryChunks({ values: uniqueRecordIds, bindingsPerValue: 1, fixedBindings: commonRange ? 3 : 1 })) {
+                const rows = await storage.providerAccountUsageDaySummary.findMany({
+                    where: {
+                        accountId: params.accountId,
+                        recordId: chunk.length === 1 ? chunk[0]! : { in: [...chunk] },
+                        ...(commonRange ? { dayStartAt: { gte: new Date(commonRange.startAtMs), lt: new Date(commonRange.endAtMs) } } : {}),
+                    },
+                    orderBy: chunk.length === 1 ? [{ dayStartAt: 'asc' }] : [{ recordId: 'asc' }, { dayStartAt: 'asc' }],
+                    select: { recordId: true, dayStartAt: true, payload: true },
+                });
+                for (const row of rows) recordRaw(row.recordId, row.dayStartAt.getTime(), { raw: row.payload, fromRawSql: false });
+            }
+        } else {
+            for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 4, compoundSelectsPerValue: 1 })) {
+                const branches = chunk.map(entry => prismaRuntime.sql`
+                    SELECT ${name('recordId')}, ${name('dayStartAt')}, ${usageJsonTextSql(name('payload'))} AS ${name('payload')}
+                    FROM ${name('ProviderAccountUsageDaySummary')}
+                    WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${entry.recordId}
+                        ${entry.range ? prismaRuntime.sql`AND ${name('dayStartAt')} >= ${timestamp(entry.range.startAtMs)} AND ${name('dayStartAt')} < ${timestamp(entry.range.endAtMs)}` : prismaRuntime.empty}`);
+                const rows = await storage.$queryRaw<Array<{ recordId: string; dayStartAt: Date | number | bigint; payload: unknown }>>(
+                    prismaRuntime.join(branches, ' UNION ALL '));
+                for (const row of rows) recordRaw(row.recordId, atMs(row.dayStartAt), { raw: row.payload, fromRawSql: true });
+            }
+        }
+        for (const slot of coverageSlots) {
+            try {
+                const byDay = rawByRecordId.get(slot.query.recordId);
+                const matchedDays = byDay
+                    ? [...byDay.entries()]
+                        .filter(([dayStartAtMs]) => !slot.range || (dayStartAtMs >= slot.range.startAtMs && dayStartAtMs < slot.range.endAtMs))
+                        .sort((left, right) => left[0] - right[0])
+                    : [];
+                const summaries = matchedDays.map(([dayStartAtMs, entry]) => ({
+                    dayStartAtMs,
+                    payload: decodeBody(`${slot.query.recordId}\0${dayStartAtMs}`, entry),
+                }));
+                slot.settled = { status: 'fulfilled', value: { summaries, missingDays: slot.missingDays } };
+            } catch (error) {
+                slot.settled = { status: 'rejected', reason: error };
+            }
         }
     }
-    const bodies = new Map<number, StoredProviderAccountUsageDaySummaryV1>();
-    for (const chunk of portableQueryChunks({ values: [...requiredDays], bindingsPerValue: 1, fixedBindings: 2 })) {
-        const rows = await storage.providerAccountUsageDaySummary.findMany({ where: { accountId: params.accountId, recordId: params.recordId,
-            dayStartAt: { in: chunk.map(day => new Date(day)) } }, select: { dayStartAt: true, payload: true } });
-        for (const row of rows) bodies.set(row.dayStartAt.getTime(), parsePayload(row.payload));
+
+    const maintenanceSlots = slots.filter(slot => !slot.settled && slot.query.includeMissingDays);
+    if (maintenanceSlots.length > 0) {
+        const uniqueMissingPairs = new Map<string, Readonly<{ recordId: string; dayStartAtMs: number }>>();
+        for (const slot of maintenanceSlots) {
+            for (const day of slot.missingDays) {
+                const key = `${slot.query.recordId}\0${day.dayStartAtMs}`;
+                if (!uniqueMissingPairs.has(key)) {
+                    uniqueMissingPairs.set(key, { recordId: slot.query.recordId, dayStartAtMs: day.dayStartAtMs });
+                }
+            }
+        }
+        const requiredPairs = new Map<string, Readonly<{ recordId: string; dayStartAtMs: number }>>();
+        const predecessors = new Map<string, number>();
+        // One set-based lookup seeks the predecessor for each actual missing day;
+        // no completed historical key range is enumerated on normal writes.
+        for (const chunk of portableQueryChunks({ values: [...uniqueMissingPairs.values()], bindingsPerValue: 4, compoundSelectsPerValue: 1 })) {
+            const branches = chunk.map((pair, idx) => prismaRuntime.sql`
+                SELECT ${idx} AS ${name('pairIndex')},
+                    (SELECT MAX(s.${name('dayStartAt')}) FROM ${name('ProviderAccountUsageDaySummary')} s
+                        WHERE s.${name('accountId')} = ${params.accountId} AND s.${name('recordId')} = ${pair.recordId}
+                            AND s.${name('dayStartAt')} < ${timestamp(pair.dayStartAtMs)}) AS ${name('precedingDayStartAt')}`);
+            const rows = await storage.$queryRaw<Array<{ pairIndex: number | bigint; precedingDayStartAt: Date | number | bigint | null }>>(
+                prismaRuntime.join(branches, ' UNION ALL '));
+            for (const row of rows) {
+                const pair = chunk[Number(row.pairIndex)]!;
+                const key = `${pair.recordId}\0${pair.dayStartAtMs}`;
+                requiredPairs.set(key, pair);
+                if (row.precedingDayStartAt !== null) {
+                    const preceding = atMs(row.precedingDayStartAt);
+                    predecessors.set(key, preceding);
+                    requiredPairs.set(`${pair.recordId}\0${preceding}`, { recordId: pair.recordId, dayStartAtMs: preceding });
+                }
+            }
+        }
+        const rawBodiesByKey = new Map<string, StoredRawBody>();
+        if (requiredPairs.size > 0) {
+            const pairs = [...requiredPairs.values()];
+            const uniqueRequiredRecordIds = new Set(pairs.map(pair => pair.recordId));
+            if (uniqueRequiredRecordIds.size === 1) {
+                const singleRecordId = pairs[0]!.recordId;
+                for (const chunk of portableQueryChunks({ values: pairs.map(pair => pair.dayStartAtMs), bindingsPerValue: 1, fixedBindings: 2 })) {
+                    const rows = await storage.providerAccountUsageDaySummary.findMany({
+                        where: { accountId: params.accountId, recordId: singleRecordId, dayStartAt: { in: chunk.map(day => new Date(day)) } },
+                        select: { dayStartAt: true, payload: true },
+                    });
+                    for (const row of rows) {
+                        rawBodiesByKey.set(`${singleRecordId}\0${row.dayStartAt.getTime()}`, { raw: row.payload, fromRawSql: false });
+                    }
+                }
+            } else {
+                for (const chunk of portableQueryChunks({ values: pairs, bindingsPerValue: 3, compoundSelectsPerValue: 1 })) {
+                    const branches = chunk.map(pair => prismaRuntime.sql`
+                        SELECT ${name('recordId')}, ${name('dayStartAt')}, ${usageJsonTextSql(name('payload'))} AS ${name('payload')}
+                        FROM ${name('ProviderAccountUsageDaySummary')}
+                        WHERE ${name('accountId')} = ${params.accountId} AND ${name('recordId')} = ${pair.recordId}
+                            AND ${name('dayStartAt')} = ${timestamp(pair.dayStartAtMs)}`);
+                    const rows = await storage.$queryRaw<Array<{ recordId: string; dayStartAt: Date | number | bigint; payload: unknown }>>(
+                        prismaRuntime.join(branches, ' UNION ALL '));
+                    for (const row of rows) {
+                        rawBodiesByKey.set(`${row.recordId}\0${atMs(row.dayStartAt)}`, { raw: row.payload, fromRawSql: true });
+                    }
+                }
+            }
+        }
+        for (const slot of maintenanceSlots) {
+            try {
+                const summaries: Response['summaries'] = [];
+                for (const day of slot.missingDays) {
+                    const key = `${slot.query.recordId}\0${day.dayStartAtMs}`;
+                    const entry = rawBodiesByKey.get(key);
+                    if (entry) summaries.push({ dayStartAtMs: day.dayStartAtMs, payload: decodeBody(key, entry) });
+                }
+                const missingDays = slot.missingDays.map(day => {
+                    const key = `${slot.query.recordId}\0${day.dayStartAtMs}`;
+                    const preceding = predecessors.get(key);
+                    const precedingKey = preceding === undefined ? undefined : `${slot.query.recordId}\0${preceding}`;
+                    const precedingEntry = precedingKey === undefined ? undefined : rawBodiesByKey.get(precedingKey);
+                    const payload = precedingEntry && precedingKey !== undefined ? decodeBody(precedingKey, precedingEntry) : undefined;
+                    return { ...day, ...(payload && preceding !== undefined ? { precedingSummary: { dayStartAtMs: preceding, payload } } : {}) };
+                });
+                slot.settled = { status: 'fulfilled', value: { summaries, missingDays } };
+            } catch (error) {
+                slot.settled = { status: 'rejected', reason: error };
+            }
+        }
     }
-    return { summaries: missingDays.flatMap(day => { const payload = bodies.get(day.dayStartAtMs); return payload ? [{ dayStartAtMs: day.dayStartAtMs, payload }] : []; }),
-        missingDays: missingDays.map(day => { const preceding = predecessors.get(day.dayStartAtMs); const payload = preceding === undefined ? undefined : bodies.get(preceding);
-            return { ...day, ...(payload && preceding !== undefined ? { precedingSummary: { dayStartAtMs: preceding, payload } } : {}) }; }) };
+
+    return slots.map(slot => slot.settled!);
 }
 
 /** All summary mutation paths acquire this row after the current record row. */

@@ -1,4 +1,5 @@
-import type { TransactionClient } from '@/storage/prisma';
+import { prismaRuntime, type TransactionClient } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import type { z } from 'zod/mini';
 import { type StoredProviderAccountUsagePageProjectionV1Schema,
@@ -7,25 +8,34 @@ import { ProviderAccountUsagePayloadInvariantError } from './types';
 import { readProviderAccountUsageRecordWithCurrentGuard, parseStoredProviderAccountUsagePageProjection, publishProviderAccountUsagePageProjectionIfCurrent, type CapturedProviderAccountUsageRecord } from './recordStorage';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { log } from '@/utils/logging/log';
-import { readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage as sameCoverage } from './historyCoverage';
+import { projectHistoryCoverage, readProviderAccountUsageHistoryCoverage, sameProviderAccountUsageHistoryCoverage as sameCoverage,
+    selectProviderAccountUsageHistoryCoverage, type HistoryCoverageRow } from './historyCoverage';
+import { usageSqlName as name, usageSqlTimestamp as timestamp } from './storageSql';
 
 type ProjectionStorage = Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory' | '$queryRaw'>;
 type ProjectionWrite = z.infer<typeof ProviderAccountUsagePageProjectionWriteV1Schema>;
 type StoredProjection = z.infer<typeof StoredProviderAccountUsagePageProjectionV1Schema>;
+type ProjectionDemand = z.infer<typeof ProviderAccountUsagePageProjectionDemandV1Schema>;
+
+function logMissingPageProjection(
+    recordId: string,
+    projection: ProjectionDemand | undefined,
+    reason: 'absent' | 'range' | 'prefix',
+): Readonly<{ projection: null; complete: false }> {
+    // The HTTP null is deliberately unchanged. Record only the admission
+    // branch: protected content and Account credentials never enter logs.
+    log({ module: 'provider-account-usage', event: 'page_projection_read',
+        recordId, range: projection?.range, reason });
+    return { projection: null, complete: false };
+}
 
 export async function readProviderAccountUsagePageProjection(
-    params: Readonly<{ accountId: string; recordId: string; projection?: z.infer<typeof ProviderAccountUsagePageProjectionDemandV1Schema>;
+    params: Readonly<{ accountId: string; recordId: string; projection?: ProjectionDemand;
         heldProjection?: z.infer<typeof ProviderAccountUsagePageProjectionCoverageV1Schema> }>,
     storage: ProjectionStorage,
     admitted?: Readonly<{ projection?: StoredProjection }>,
 ): Promise<{ projection: StoredProjection | null; complete: boolean; prefix?: z.infer<typeof ProviderAccountUsagePageProjectionPrefixReadV1Schema> }> {
-    const missing = (reason: 'absent' | 'range' | 'prefix') => {
-        // The HTTP null is deliberately unchanged. Record only the admission
-        // branch: protected content and Account credentials never enter logs.
-        log({ module: 'provider-account-usage', event: 'page_projection_read',
-            recordId: params.recordId, range: params.projection?.range, reason });
-        return { projection: null, complete: false };
-    };
+    const missing = (reason: 'absent' | 'range' | 'prefix') => logMissingPageProjection(params.recordId, params.projection, reason);
     const projection = admitted ? admitted.projection : await readStoredPageProjection(params, storage);
     if (!projection) return missing('absent');
     if (projection.recordId !== params.recordId) throw new ProviderAccountUsagePayloadInvariantError('Invalid B page projection');
@@ -65,6 +75,199 @@ export async function readProviderAccountUsagePageProjection(
                 observationCount: projection.observationCount, contentMode: projection.content.t } }
         : undefined;
     return { projection, complete, ...(prefix ? { prefix } : {}) };
+}
+
+export type ProviderAccountUsagePageProjectionBatchItem = Readonly<{
+    recordId: string;
+    projection?: ProjectionDemand;
+    admittedProjection?: StoredProjection;
+}>;
+
+export type ProviderAccountUsagePageProjectionBatchResult = Readonly<{
+    projection: StoredProjection | null;
+    complete: boolean;
+}>;
+
+/** Batched sequential page-projection validation sharing prefix/tail ownership with scalar reads. */
+export async function readProviderAccountUsagePageProjectionsBatch(
+    params: Readonly<{
+        accountId: string;
+        queries: readonly ProviderAccountUsagePageProjectionBatchItem[];
+    }>,
+    storage: ProjectionStorage,
+): Promise<PromiseSettledResult<ProviderAccountUsagePageProjectionBatchResult>[]> {
+    if (!params.queries.length) return [];
+    const results: Array<PromiseSettledResult<ProviderAccountUsagePageProjectionBatchResult> | undefined> =
+        new Array(params.queries.length);
+
+    type PrefixCandidate = Readonly<{
+        index: number;
+        recordId: string;
+        requestedProjection?: ProjectionDemand;
+        projection: StoredProjection;
+        demand: ProjectionDemand;
+        prefixCheckIdx: number;
+    }>;
+    type PrefixCheck = Readonly<{
+        recordId: string;
+        range: ProjectionDemand['range'];
+        through?: NonNullable<StoredProjection['frontier']>;
+    }>;
+
+    const prefixCandidates: PrefixCandidate[] = [];
+    const prefixCheckByKey = new Map<string, number>();
+    const prefixChecks: PrefixCheck[] = [];
+
+    for (let index = 0; index < params.queries.length; index += 1) {
+        const query = params.queries[index]!;
+        const projection = query.admittedProjection;
+        if (!projection) {
+            results[index] = { status: 'fulfilled', value: logMissingPageProjection(query.recordId, query.projection, 'absent') };
+            continue;
+        }
+        if (projection.recordId !== query.recordId) {
+            results[index] = { status: 'rejected', reason: new ProviderAccountUsagePayloadInvariantError('Invalid B page projection') };
+            continue;
+        }
+        const demand = query.projection ?? projection.demand;
+        if (projection.demand.range.startAtMs > demand.range.startAtMs) {
+            results[index] = { status: 'fulfilled', value: logMissingPageProjection(query.recordId, query.projection, 'range') };
+            continue;
+        }
+        const frontier = projection.frontier;
+        const prefixKey = `${query.recordId}\0${projection.demand.range.startAtMs}\0${projection.demand.range.endAtMs}\0${frontier ? `${frontier.observedAtMs}:${frontier.id}` : ''}`;
+        let prefixCheckIdx = prefixCheckByKey.get(prefixKey);
+        if (prefixCheckIdx === undefined) {
+            prefixCheckIdx = prefixChecks.length;
+            prefixCheckByKey.set(prefixKey, prefixCheckIdx);
+            prefixChecks.push({
+                recordId: query.recordId,
+                range: projection.demand.range,
+                through: frontier ?? undefined,
+            });
+        }
+        prefixCandidates.push({
+            index,
+            recordId: query.recordId,
+            requestedProjection: query.projection,
+            projection,
+            demand,
+            prefixCheckIdx,
+        });
+    }
+
+    const prefixCoverageByCheckIdx = new Map<number, ReturnType<typeof projectHistoryCoverage>>();
+    if (prefixChecks.length > 0) {
+        for (const chunk of portableQueryChunks({
+            values: prefixChecks.map((check, checkIdx) => ({ check, checkIdx })),
+            bindingsPerValue: 8,
+            compoundSelectsPerValue: 1,
+        })) {
+            const branches = chunk.map(({ check, checkIdx }) => prismaRuntime.sql`
+                SELECT ${checkIdx} AS ${name('checkIndex')}, cov.*
+                FROM (${selectProviderAccountUsageHistoryCoverage({
+                    accountId: params.accountId,
+                    recordId: check.recordId,
+                    range: check.range,
+                    through: check.through,
+                })}) cov`);
+            const rows = await storage.$queryRaw<Array<{ checkIndex: number | bigint } & HistoryCoverageRow>>(
+                prismaRuntime.join(branches, ' UNION ALL '));
+            for (const row of rows) {
+                prefixCoverageByCheckIdx.set(Number(row.checkIndex), projectHistoryCoverage(row));
+            }
+        }
+    }
+
+    type TailCandidate = Readonly<{
+        index: number;
+        projection: StoredProjection;
+        tailCheckIdx: number;
+    }>;
+    type TailCheck = Readonly<{
+        recordId: string;
+        lowerAtMs: number;
+        upperAtMs: number;
+        frontier: StoredProjection['frontier'];
+    }>;
+
+    const tailCandidates: TailCandidate[] = [];
+    const tailCheckByKey = new Map<string, number>();
+    const tailChecks: TailCheck[] = [];
+
+    for (const candidate of prefixCandidates) {
+        const coverage = prefixCoverageByCheckIdx.get(candidate.prefixCheckIdx) ?? projectHistoryCoverage(undefined);
+        if (!sameCoverage(candidate.projection, coverage)) {
+            results[candidate.index] = {
+                status: 'fulfilled',
+                value: logMissingPageProjection(candidate.recordId, candidate.requestedProjection, 'prefix'),
+            };
+            continue;
+        }
+        const frontier = candidate.projection.frontier;
+        const lowerAtMs = Math.max(candidate.projection.demand.range.startAtMs, frontier?.observedAtMs ?? candidate.projection.demand.range.startAtMs);
+        const upperAtMs = Math.max(candidate.projection.demand.range.endAtMs, candidate.demand.range.endAtMs);
+        const tailKey = `${candidate.recordId}\0${lowerAtMs}\0${upperAtMs}\0${frontier ? `${frontier.observedAtMs}:${frontier.id}` : ''}`;
+        let tailCheckIdx = tailCheckByKey.get(tailKey);
+        if (tailCheckIdx === undefined) {
+            tailCheckIdx = tailChecks.length;
+            tailCheckByKey.set(tailKey, tailCheckIdx);
+            tailChecks.push({
+                recordId: candidate.recordId,
+                lowerAtMs,
+                upperAtMs,
+                frontier,
+            });
+        }
+        tailCandidates.push({
+            index: candidate.index,
+            projection: candidate.projection,
+            tailCheckIdx,
+        });
+    }
+
+    const hasTailCheckIndices = new Set<number>();
+    if (tailChecks.length > 0) {
+        const observed = name('observedAt');
+        const id = name('id');
+        for (const chunk of portableQueryChunks({
+            values: tailChecks.map((check, checkIdx) => ({ check, checkIdx })),
+            bindingsPerValue: 8,
+            compoundSelectsPerValue: 1,
+        })) {
+            const branches = chunk.map(({ check, checkIdx }) => {
+                const frontierCond = check.frontier
+                    ? prismaRuntime.sql`AND (${observed} > ${timestamp(check.frontier.observedAtMs)} OR (${observed} = ${timestamp(check.frontier.observedAtMs)} AND ${id} > ${check.frontier.id}))`
+                    : prismaRuntime.empty;
+                return prismaRuntime.sql`
+                    SELECT ${checkIdx} AS ${name('checkIndex')}
+                    FROM (SELECT 1 AS ${name('present')} FROM ${name('ProviderAccountUsageHistory')}
+                        WHERE ${name('accountId')} = ${params.accountId}
+                            AND ${name('recordId')} = ${check.recordId}
+                            AND ${observed} >= ${timestamp(check.lowerAtMs)}
+                            AND ${observed} < ${timestamp(check.upperAtMs)}
+                            ${frontierCond}
+                        LIMIT 1) tail_row`;
+            });
+            const rows = await storage.$queryRaw<Array<{ checkIndex: number | bigint }>>(
+                prismaRuntime.join(branches, ' UNION ALL '));
+            for (const row of rows) {
+                hasTailCheckIndices.add(Number(row.checkIndex));
+            }
+        }
+    }
+
+    for (const candidate of tailCandidates) {
+        results[candidate.index] = {
+            status: 'fulfilled',
+            value: {
+                projection: candidate.projection,
+                complete: !hasTailCheckIndices.has(candidate.tailCheckIdx),
+            },
+        };
+    }
+
+    return results as PromiseSettledResult<ProviderAccountUsagePageProjectionBatchResult>[];
 }
 
 async function readStoredPageProjection(params: Readonly<{ accountId: string; recordId: string }>, storage: ProjectionStorage) {
