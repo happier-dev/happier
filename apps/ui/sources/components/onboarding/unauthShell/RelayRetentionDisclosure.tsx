@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_BALANCED_TEXT_WRAP } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -72,11 +73,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'flex-start',
         gap: theme.space.s6,
     },
+    // The words take their own width, so a host that bounds the disclosure lets it hug one line, and a second line
+    // splits evenly instead of leaving one word alone.
     text: {
-        flex: 1,
+        flexShrink: 1,
         minWidth: 0,
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
+        ...HAPPIER_BALANCED_TEXT_WRAP,
     },
     icon: {
         marginTop: theme.space.s2,
