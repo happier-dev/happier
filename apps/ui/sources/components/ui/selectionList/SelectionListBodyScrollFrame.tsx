@@ -17,7 +17,7 @@
  */
 
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
@@ -77,6 +77,8 @@ export function SelectionListBodyScrollFrame(props: Readonly<{
     listboxAria: SelectionListContainerA11yProps;
     scrollTargetOptionId: string | null;
     showsVerticalScrollIndicator: boolean;
+    /** The page column the content stands in (`SelectionListBodyProps.pageColumn`); the scroller keeps its full width. */
+    contentColumnStyle?: ViewStyle;
     children: React.ReactNode;
 }>): React.ReactElement {
     const fades = useScrollEdgeFades({
@@ -96,6 +98,9 @@ export function SelectionListBodyScrollFrame(props: Readonly<{
         snapToRowStarts: true,
     });
     const { theme } = useUnistyles();
+    const contentColumnStyle = props.contentColumnStyle;
+    const contentStyle = React.useMemo(() => contentColumnStyle ? [styles.bodyScrollContent, contentColumnStyle] : styles.bodyScrollContent,
+        [contentColumnStyle]);
     // A bare picker does not know or paint the host's surface, including at the scrolling edge.
     const fadeColor = props.surface === 'none' ? 'transparent' : theme.colors.surface.base;
     return (
@@ -109,7 +114,7 @@ export function SelectionListBodyScrollFrame(props: Readonly<{
                     ref={scrollIntoView.scrollRef}
                     testID={props.scrollTestId}
                     style={styles.bodyScroll}
-                    contentContainerStyle={styles.bodyScrollContent}
+                    contentContainerStyle={contentStyle}
                     keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={props.showsVerticalScrollIndicator}
                     onLayout={(event) => {

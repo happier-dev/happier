@@ -1727,6 +1727,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             a11yPattern={popupA11yPattern}
             bodyHeader={hasScrollingSearch ? <>{props.bodyHeader}{searchHeaderZone}</> : props.bodyHeader}
             bodyFooter={props.bodyFooter}
+            pageColumn={seatInputInBody}
             onBodySlotLayout={handleBodySlotLayout}
         />
     );

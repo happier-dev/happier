@@ -798,6 +798,8 @@ type SelectionListBodyVirtualizedProps = Readonly<{
     emptyContent?: React.ReactElement | null;
     /** See `SelectionListBodyProps.virtualizedViewportHeight`. */
     viewportHeight?: number;
+    /** The page column the content stands in (`SelectionListBodyProps.pageColumn`); the scroller keeps its full width. */
+    contentColumnStyle?: ViewStyle;
 }>;
 
 export function SelectionListBodyVirtualized(props: SelectionListBodyVirtualizedProps): React.ReactElement {
@@ -1029,6 +1031,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
                     } : {})}
                     onEndReached={onEndReached}
                     onEndReachedThreshold={props.pagination ? 0.35 : undefined}
+                    contentContainerStyle={props.contentColumnStyle}
                     ListHeaderComponent={props.bodyHeader ?? undefined}
                     ListFooterComponent={listFooter}
                     ListEmptyComponent={props.emptyContent ?? undefined}

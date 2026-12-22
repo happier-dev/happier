@@ -39,7 +39,7 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -65,6 +65,7 @@ import {
     type SelectionListSectionRenderContext,
 } from './SelectionListDynamicSectionRows';
 import { t } from '@/text';
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import {
     advanceSelectionListBodyRendererLatch,
     applyLatchedVirtualizationToPlan,
@@ -176,6 +177,12 @@ export type SelectionListBodyProps = Readonly<{
     selectionMark?: 'check' | 'enter' | 'checkbox' | 'trailingCheckbox' | 'none';
     /** See `SelectionListProps.bodyHeader`. Ignored by the measure mirror. */
     bodyHeader?: React.ReactNode;
+    /**
+     * The list is the page (its search scrolls with the head, `inputPlacement: 'body'`): the head, search, filters and
+     * rows stand in the head's content column (`useLayoutMaxWidth`), while the scroller keeps the whole pane so the wheel
+     * and the scroll bar work anywhere on it.
+     */
+    pageColumn?: boolean;
     /** See `SelectionListProps.bodyFooter`. Ignored by the measure mirror. */
     bodyFooter?: React.ReactNode;
     /** Reports each rendered slot's height, which the measure mirror cannot see. */
@@ -368,6 +375,11 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
     const bodyFooterSlot = hasBodySlots && props.bodyFooter != null ? (
         <View role="none" testID={selectionListTestId(props.rootTestID, 'bodyFooter')} onLayout={(event) => props.onBodySlotLayout?.('footer', event.nativeEvent.layout.height)}>{props.bodyFooter}</View>
     ) : null;
+    const columnMaxWidth = useLayoutMaxWidth();
+    const pageColumn = props.pageColumn === true && !isMeasure && Number.isFinite(columnMaxWidth);
+    const contentColumnStyle = React.useMemo<ViewStyle | undefined>(() => pageColumn
+        ? { width: '100%', maxWidth: columnMaxWidth, alignSelf: 'center', marginHorizontal: 'auto' } : undefined,
+    [columnMaxWidth, pageColumn]);
     const latch = useLatchedBodyRenderer({
         stepId: props.step.id,
         plan,
@@ -431,6 +443,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
                 bodyFooter={bodyFooterSlot}
                 emptyContent={plan.length === 0 ? emptyNode : null}
                 viewportHeight={props.virtualizedViewportHeight}
+                contentColumnStyle={contentColumnStyle}
             />
         );
     }
@@ -494,6 +507,7 @@ function SelectionListBodyPlannedContent(props: SelectionListBodyProps & Readonl
                 listboxAria={listboxAria as SelectionListContainerA11yProps}
                 scrollTargetOptionId={props.scrollTargetOptionId ?? null}
                 showsVerticalScrollIndicator={props.showsVerticalScrollIndicator === true}
+                contentColumnStyle={contentColumnStyle}
             >
                 {bodyHeaderSlot}
                 {plan.length === 0 ? emptyNode : sectionNodes}
