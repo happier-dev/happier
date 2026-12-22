@@ -22,13 +22,9 @@ import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
 import { holdOneTimeConnection } from './oneTimeConnection.js';
 import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
+import { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
 
-/**
- * One display window of rows or relations. Paging continues past it through the producer's
- * continuation; this sizes a screenful of work, it never cuts what the person can reach.
- */
-export const WORKBENCH_DISPLAY_PAGE_ROWS = 50;
-
+export { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
 export { readWorkbenchLaunchInput, type WorkbenchLaunchInput } from './launch.js';
 
 export function databaseTargetKey(descriptor: DatabaseDescriptorV1): string {
