@@ -58,7 +58,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     if (certificate.phase === 'password_required') {
         return <CertificatePassword certificate={certificate} onChoose={onChoose} testID={`${testID}.password`} />;
     }
-    const shown = certificate.candidate ?? (onRemove ? certificate.binding : null);
+    const shown = certificate.candidate ?? (onRemove || certificate.availability === 'managed' ? certificate.binding : null);
     const card = shown ? (
         <CertificateCard
             certificate={certificate}
@@ -145,7 +145,7 @@ function CertificateCard(props: Readonly<{
                     ) : null}
                 </View>
                 {/* The organization controls locked selections. */}
-                {checking || locked ? null : (
+                {checking || locked || props.certificate.availability === 'managed' ? null : (
                     <ItemRowActions
                         title={label}
                         actions={actions}

@@ -1,13 +1,12 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
-import { resolveHomeCertificateRemedy, type HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
+import { resolveHomeCertificateRemedy, type HomeCertificateAvailability, type HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
-import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
-import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding, supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
+import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding, resolveHomeClientCertificateControlNative, supportsHomeClientCertificateChoice } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
     createHomeClientCertificateSelection,
     EMPTY_HOME_CERTIFICATE_SELECTION,
@@ -25,7 +24,7 @@ type Selection = ReturnType<typeof createHomeClientCertificateSelection>;
 
 export type HomeClientCertificateControl = HomeClientCertificateSelectionSnapshot & Readonly<{
     origin: string | null;
-    availability: 'native' | 'browser' | 'unavailable';
+    availability: HomeCertificateAvailability;
     readOtherUses: (homeId: string) => readonly Readonly<{ label: string; address: string }>[];
     remedy: HomeCertificateRemedy | null;
     locked: boolean;
@@ -69,7 +68,8 @@ export function useHomeClientCertificate(input: Readonly<{
 }>): HomeClientCertificateControl {
     const origin = resolveHomeClientCertificateOrigin(input.address);
     const { mode, enabled, observeBinding = true } = input;
-    const native = supportsHomeClientCertificateTransport ? homeClientCertificateNative : null;
+    const native = resolveHomeClientCertificateControlNative(input.address);
+    const chooser = supportsHomeClientCertificateChoice;
     const savedSelections = useContext(SavedHomeCertificateSelections);
     const selection = useMemo(() => {
         if (!origin || !native) return null;
@@ -104,20 +104,20 @@ export function useHomeClientCertificate(input: Readonly<{
         if (!keepSavedVerification) selection?.discard();
     }, [mode, selection]);
     const choose = useCallback(() => {
-        if (!selection || !enabled || selection.getSnapshot().phase !== 'idle') return chooseUnavailable();
+        if (!chooser || !selection || !enabled || selection.getSnapshot().phase !== 'idle') return chooseUnavailable();
         interaction.current = selection;
         return selection.choose(async (attempt, signal) => {
             const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
             return await executeSavedHomeCertificateChange({ address: input.address, operation: 'replace', attempt }, signal);
         });
-    }, [selection, enabled, input.address]);
+    }, [chooser, selection, enabled, input.address]);
     const remove = useCallback(async () => {
-        if (!selection || !enabled) return;
+        if (!chooser || !selection || !enabled) return;
         await selection.remove(async () => {
             const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
             return await executeSavedHomeCertificateChange({ address: input.address, operation: 'remove' });
         });
-    }, [selection, enabled, input.address]);
+    }, [chooser, selection, enabled, input.address]);
 
     const state = useSyncExternalStore(
         enabled ? selection?.subscribe ?? subscribeEmpty : subscribeEmpty,
@@ -135,7 +135,8 @@ export function useHomeClientCertificate(input: Readonly<{
             return address ? [{ label: profile.name, address }] : [];
         });
     }, [enabled, observeBinding, mode, origin, selection]);
-    const availability = !origin ? 'unavailable' : native ? 'native' : Platform.OS === 'web' ? 'browser' : 'unavailable';
+    const availability = !origin ? 'unavailable' : native?.managedOnly ? 'managed' : native ? 'native'
+        : Platform.OS === 'web' ? 'browser' : 'unavailable';
     const locked = state.binding?.locked === true || (origin !== null && isManagedHomeClientCertificateLocked(origin));
     const remedy = useMemo(
         () => resolveHomeCertificateRemedy(state.failure, availability, locked),

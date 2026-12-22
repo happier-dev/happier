@@ -1,6 +1,6 @@
 import type { HomeClientCertificateFailure, HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
-type CertificateAvailability = 'native' | 'browser' | 'unavailable';
+export type HomeCertificateAvailability = 'native' | 'managed' | 'browser' | 'unavailable';
 type CertificateRemedyAction = 'choose_certificate' | 'replace_certificate' | 'retry_password'
     | 'server_trust_guidance' | 'network_guidance' | 'certificate_guidance';
 
@@ -12,7 +12,7 @@ export type HomeCertificateRemedy = Readonly<{
 
 export function resolveHomeCertificateRemedy(
     failure: HomeClientCertificateFailure | null | undefined,
-    availability: CertificateAvailability,
+    availability: HomeCertificateAvailability,
     locked = false,
 ): HomeCertificateRemedy | null {
     if (!failure) return null;

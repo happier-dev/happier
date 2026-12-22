@@ -48,7 +48,7 @@ export function HomeDeviceCertificateSection(props: Readonly<{
 
     const inPlay = certificate.binding !== null || certificate.candidate !== null
         || certificate.phase !== 'idle' || certificate.failure !== null;
-    const shown = certificate.availability === 'native' && inPlay;
+    const shown = (certificate.availability === 'native' || certificate.availability === 'managed') && inPlay;
     // A section already there when the page opens just shows; one that arrives later (a binding read, a first
     // Replace) fades in, and Remove fades it out instead of cutting the page.
     const shownAtMount = React.useRef(shown);

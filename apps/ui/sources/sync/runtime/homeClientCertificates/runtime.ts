@@ -38,6 +38,12 @@ export const supportsHomeClientCertificateTransport = supervisor !== null;
 export const supportsHomeClientCertificateChoice = supportsHomeClientCertificateTransport && !native?.managedOnly;
 export const supportsHomeClientCertificateReuse = supervisor !== null && typeof native?.stageReuse === 'function';
 
+export function resolveHomeClientCertificateControlNative(address: string | null) {
+    if (!supportsHomeClientCertificateTransport || !native) return null;
+    if (!native.managedOnly) return native;
+    return address && readOrganizationCertificate(address, 'home') ? native : null;
+}
+
 type EndpointChange = 'recover' | 'removed';
 const recoveryListeners = new Set<(leaseId: string, change: EndpointChange) => void>();
 let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;

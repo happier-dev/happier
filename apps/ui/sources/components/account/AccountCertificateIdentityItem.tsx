@@ -10,7 +10,9 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
-import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeClientCertificateControlNative } from '@/sync/runtime/homeClientCertificates/runtime';
 import { t } from '@/text';
 import {
     useAccountCertificateIdentity,
@@ -94,6 +96,8 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
         );
     }
     const blockedReason = certificateDisconnectBlockedReason(props.management, state.disconnectReason);
+    const home = homeId ? getServerProfileById(homeId) : null;
+    const canOpenDeviceCertificate = resolveHomeClientCertificateControlNative(home ? resolveHomeConnectionAddress(home) : null) !== null;
     const certificateMenu: ItemAction[] = [
         {
             id: 'replace',
@@ -104,7 +108,7 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
         },
         // Replacing or removing the certificate this device holds is the Home's "This device" section, not an
         // Account change; only a device that can hold one has that section.
-        ...(homeClientCertificateNative && homeId ? [{
+        ...(canOpenDeviceCertificate && homeId ? [{
             id: 'device',
             title: t('settingsAccount.certificateOnThisDevice'),
             icon: 'device-mobile' as const,
