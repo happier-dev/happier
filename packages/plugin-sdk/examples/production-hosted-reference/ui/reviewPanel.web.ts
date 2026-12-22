@@ -45,7 +45,7 @@ export async function refreshReviewStatus(
  * or displaying arbitrary launch payloads.
  */
 export function describeReviewMount(context: Pick<RenderContext, 'launchInput' | 'subPath'>): string {
-    const location = context.subPath ?? 'overview';
+    const location = context.subPath || 'overview';
     return context.launchInput === undefined
         ? `Review location: ${location}.`
         : `Review location: ${location}. Host launch input is available.`;
