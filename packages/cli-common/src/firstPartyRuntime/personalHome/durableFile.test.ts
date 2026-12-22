@@ -1,27 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const events: string[] = [];
-let openError: NodeJS.ErrnoException | null = null;
+let parentSyncError: NodeJS.ErrnoException | null = null;
 
 vi.mock('node:fs/promises', () => ({
   lstat: vi.fn(async () => ({ isDirectory: () => false, isSymbolicLink: () => false })),
-  open: vi.fn(async (path: string) => {
-    if (openError && path === '/state') throw openError;
-    return ({
-    sync: async () => { events.push(`sync:${path}`); },
+  open: vi.fn(async (path: string) => ({
+    sync: async () => {
+      if (parentSyncError && path === '/state') throw parentSyncError;
+      events.push(`sync:${path}`);
+    },
     close: async () => { events.push(`close:${path}`); },
-  });
-  }),
+  })),
   rename: vi.fn(async (from: string, to: string) => { events.push(`rename:${from}->${to}`); }),
   rm: vi.fn(async (path: string) => { events.push(`rm:${path}`); }),
 }));
 
 import { removePathDurably, renamePersonalHomePathDurably, replacePersonalHomeFileDurably } from './durableFile.js';
 
-describe('Personal Home durable file replacement', () => {
+describe.skipIf(process.platform === 'win32')('Personal Home POSIX durability', () => {
   it('syncs replacement bytes before rename and parent metadata after rename', async () => {
     events.length = 0;
-    openError = null;
+    parentSyncError = null;
 
     await replacePersonalHomeFileDurably('/state/home.json.tmp', '/state/home.json');
 
@@ -34,12 +34,16 @@ describe('Personal Home durable file replacement', () => {
     ]);
   });
 
-  it('fails when a POSIX parent directory cannot be synchronized', async () => {
+  it.each(['EACCES', 'EPERM'])('fails when a parent directory sync returns %s', async (code) => {
     events.length = 0;
-    openError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    parentSyncError = Object.assign(new Error('permission denied'), { code });
 
-    await expect(replacePersonalHomeFileDurably('/state/home.json.tmp', '/state/home.json'))
-      .rejects.toMatchObject({ code: 'EACCES' });
+    try {
+      await expect(replacePersonalHomeFileDurably('/state/home.json.tmp', '/state/home.json'))
+        .rejects.toMatchObject({ code });
+    } finally {
+      parentSyncError = null;
+    }
   });
 
   it('does not let a restore journal follow a path move before both parent directories are synced', async () => {
