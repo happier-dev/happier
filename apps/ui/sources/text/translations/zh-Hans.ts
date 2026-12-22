@@ -10812,7 +10812,7 @@ export const zhHans: TranslationStructure = {
       signIn: '登录',
       signInAgainTitle: ({ name }: { name: string }) => `重新登录以使用 ${name}`,
       signInAgainDescription: '此设备已退出此 Home，因此无法在此加载它的会话和机器。',
-      accountModeDowngradeUnverifiedDescription: '此账户在其 Home 上现已设为未加密，但此设备仍保留该账户的加密密钥。如果你已在另一台设备上登录此账户，请使用那台设备批准在此处重新登录。',
+      accountModeDowngradeUnverifiedDescription: '此账户在其 Home 上现已设为未加密，但此设备仍保留该账户的加密密钥。如果你已为此账户设置登录方式，请使用该方式重新登录。',
       unavailableTitle: ({ name }: { name: string }) => `无法连接 ${name}`,
       unavailableDescription: '此 Home 没有响应。请检查它是否正在运行，以及能否从此设备访问。',
       connectionDetails: '连接详情',
