@@ -31,6 +31,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import type { OpenAgentAddModalParams } from '../add/agentAddModalConfig';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionRow } from './agentCollectionModel';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -44,7 +45,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useAgentAuthoringEntry } from '../authoring/useAgentAuthoringEntry';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionStatusLine, type CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
-import { HappierCollectionListMark, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
+import { HappierCollectionListMark, useHappierCollectionLayout, HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
 import type { SettingsCollectionRowFacts } from '@/components/settings/shell/settingsCollectionAdapter';
 import { agentColumnAdapter, agentColumnFacts, resolveAgentColumnContext } from './agentColumnAdapter';
@@ -231,7 +232,7 @@ export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{
 export function useAgentCollection(
     catalog: AgentAdministrationCatalog,
     query: string,
-    options?: Readonly<{ detect?: boolean }>,
+    options?: Readonly<{ detect?: boolean; selectedAgentId?: string | null }>,
 ) {
     const { executionTarget, agentEntries } = catalog;
     const { backends } = useAcpCatalogBackends();
@@ -246,12 +247,16 @@ export function useAgentCollection(
         machineId: executionTarget?.machine.id ?? null,
         load: options?.detect !== false,
     });
+    // Only a surface that starts the Machine's read waits on it; a summary that never asks keeps today's grouping.
+    const waitsOnInventory = executionTarget !== null && options?.detect !== false;
+    const selectedAgentId = options?.selectedAgentId ?? null;
     const allCollection = React.useMemo(() => buildAgentCollection({
         entries: agentEntries,
         agents: inventory.agents,
         definitions,
         query: '',
-    }), [agentEntries, definitions, inventory.agents]);
+        ...(waitsOnInventory ? { inventoryStatus: inventory.status, selectedAgentId } : {}),
+    }), [agentEntries, definitions, inventory.agents, inventory.status, selectedAgentId, waitsOnInventory]);
     const collection = React.useMemo(() => filterAgentCollectionByQuery(allCollection, query), [allCollection, query]);
     return {
         collection,
@@ -303,7 +308,15 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const { backends: customBackends, invalidDefinitions, brandMarks } = useAcpCatalogBackends();
 
     const [query, setQuery] = React.useState('');
-    const { collection: queriedCollection, allCollection } = useAgentCollection(props.catalog, query);
+    const onDetailRoute = pathname.startsWith('/settings/agents/');
+    const customAcpRoute = resolveCustomAcpAgentRoute(pathname);
+    const selectedAgentId = onDetailRoute
+        ? resolveSelectedAgentCollectionId(agentEntries, {
+            agentId: readParam(params.agentId),
+            pluginId: readParam(params.pluginId),
+        })
+        : null;
+    const { collection: queriedCollection, allCollection } = useAgentCollection(props.catalog, query, { selectedAgentId });
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const commandBackends = React.useMemo(() => customBackends.filter(isCommandAgentDefinition), [customBackends]);
     const projectionMachineId = props.catalog.projectionScope?.machineId ?? null;
@@ -340,6 +353,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     const collection = React.useMemo(() => ({ ...queriedCollection,
         onMachine: queriedCollection.onMachine.filter((row) => matchesFilter(row.key)),
         available: queriedCollection.available.filter((row) => matchesFilter(row.key)),
+        waiting: queriedCollection.waiting.filter((row) => matchesFilter(row.key)),
     }), [matchesFilter, queriedCollection]);
     const visibleCustomBackends = React.useMemo(() => commandBackends.filter((backend) => matchesFilter(`definition:${backend.id}`)
         && (!normalizedQuery || (backend.title || backend.name).toLocaleLowerCase().includes(normalizedQuery))), [commandBackends, matchesFilter, normalizedQuery]);
@@ -347,14 +361,6 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         && (!normalizedQuery || (diagnostic.displayName ?? diagnostic.path).toLocaleLowerCase().includes(normalizedQuery))),
     [invalidDefinitions, matchesFilter, normalizedQuery]);
 
-    const onDetailRoute = pathname.startsWith('/settings/agents/');
-    const customAcpRoute = resolveCustomAcpAgentRoute(pathname);
-    const selectedAgentId = onDetailRoute
-        ? resolveSelectedAgentCollectionId(agentEntries, {
-            agentId: readParam(params.agentId),
-            pluginId: readParam(params.pluginId),
-        })
-        : null;
     const openAgent = React.useCallback((entry: ResolvedAgentCatalogEntry) => {
         const href = createAgentSettingsRoute(entry) as never;
         // Beside a detail, switching agents replaces the shown detail instead of stacking history.
@@ -526,6 +532,12 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                     {group.rows.map(renderRow)}
                 </React.Fragment>
             ) : null)}
+            {collection.waiting.length > 0 ? (
+                // Rows the Machine's check has not placed yet wait last, unnamed, at a catalog row's own height, so no
+                // named row moves when they land.
+                <SkeletonRows rows={collection.waiting.length} rowHeight={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight}
+                    testID="settings-agents-collection.waiting" />
+            ) : null}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (
                 <CollectionListGroupLabel
                     title={t('settingsAgents.collection.customAgents')}

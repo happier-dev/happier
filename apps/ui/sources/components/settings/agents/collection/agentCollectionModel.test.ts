@@ -109,6 +109,26 @@ describe('buildAgentCollection', () => {
         expect(collection.onMachine.map((row) => row.status)).toEqual(['unknown', 'unknown']);
     });
 
+    it('lists no unchecked Agent as on the machine while its check runs, keeping the open Agent named', () => {
+        const collection = buildAgentCollection({
+            entries: [entry('claude'), entry('codex'), entry('gemini')],
+            agents: [agent('codex', 'checking', { installed: true })],
+            inventoryStatus: 'loading',
+            selectedAgentId: 'claude',
+            query: '',
+        });
+        // Codex is published as installed; Gemini has no answer yet; Claude is the open Agent.
+        expect(collection.onMachine.map((row) => row.key)).toEqual(['claude', 'codex']);
+        expect(collection.waiting.map((row) => row.key)).toEqual(['gemini']);
+        expect(collection.available).toEqual([]);
+    });
+
+    it.each(['ready', 'offline', 'error'] as const)('stops waiting once the inventory settles as %s', (inventoryStatus) => {
+        const collection = buildAgentCollection({ entries: [entry('gemini')], agents: [], inventoryStatus, query: '' });
+        expect(collection.waiting).toEqual([]);
+        expect(collection.onMachine.map((row) => row.status)).toEqual(['unknown']);
+    });
+
     it('filters both groups by name without changing the total', () => {
         const collection = buildAgentCollection({
             entries: [entry('claude'), entry('cursor'), entry('codex')],

@@ -1,5 +1,7 @@
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import type { MachineAgent, MachineAgentState } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
+import { resolveMachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
@@ -26,6 +28,8 @@ export type AgentCollection = Readonly<{
     onMachine: readonly AgentCollectionRow[];
     /** Agents needing installation or unsupported on the selected machine. */
     available: readonly AgentCollectionRow[];
+    /** Agents whose place the machine's check has not answered yet: drawn last, unnamed, so no row moves when it does. */
+    waiting: readonly AgentCollectionRow[];
     /** Every agent, before the name filter. */
     total: number;
 }>;
@@ -40,14 +44,25 @@ export function buildAgentCollection(params: Readonly<{
     /** Registry definitions (not command agents): listed beside the agents by their detected state (P9 F8). */
     definitions?: readonly AgentCollectionDefinition[];
     query: string;
+    /** The selected machine's inventory status, only when this surface starts its read; it decides which rows wait. */
+    inventoryStatus?: MachineAgentsSnapshot['status'];
+    /** The open Agent stays named while the others wait. */
+    selectedAgentId?: string | null;
 }>): AgentCollection {
     const onMachine: AgentCollectionRow[] = [];
     const available: AgentCollectionRow[] = [];
+    const waiting: AgentCollectionRow[] = [];
+    const inventory = params.inventoryStatus === undefined ? undefined : { status: params.inventoryStatus };
     const agentsById = new Map(params.agents.map((agent) => [agent.agentId, agent]));
     // Configured custom ACP agents are listed once, in their own group with their editor.
     const entries = params.entries.filter((entry) => !isCustomAcpAgentEntry(entry));
     for (const entry of entries) {
         const agent = agentsById.get(entry.agentId);
+        if (entry.agentId !== params.selectedAgentId
+            && resolveMachineAgentPickerPlacement(agent ?? null, null, inventory).group === 'pending') {
+            waiting.push({ key: entry.agentId, entry, status: 'unknown', signIn: null, trouble: false });
+            continue;
+        }
         if (agent?.state === 'notInstalled' || agent?.state === 'unsupported') {
             available.push({ key: entry.agentId, entry, status: agent.state, signIn: agent.signIn, trouble: false });
             continue;
@@ -69,7 +84,7 @@ export function buildAgentCollection(params: Readonly<{
         const status: AgentCollectionRowStatus = entry.enabled === false ? 'disabled' : agent.state;
         onMachine.push({ key, entry, definition, status, signIn: agent.signIn, trouble: status !== 'disabled' && agent.signInTrouble === true });
     }
-    return filterAgentCollectionByQuery({ onMachine, available, total: entries.length + definitions.length }, params.query);
+    return filterAgentCollectionByQuery({ onMachine, available, waiting, total: entries.length + definitions.length }, params.query);
 }
 
 /** Text search is a local lens; ordinary held facts stay available to the condition header. */
@@ -87,7 +102,8 @@ export function filterAgentCollectionByQuery(collection: AgentCollection, query:
     const normalized = query.trim().toLocaleLowerCase();
     if (!normalized) return collection;
     const matches = (row: AgentCollectionRow) => row.entry.title.toLocaleLowerCase().includes(normalized);
-    return { ...collection, onMachine: collection.onMachine.filter(matches), available: collection.available.filter(matches) };
+    return { ...collection, onMachine: collection.onMachine.filter(matches), available: collection.available.filter(matches),
+        waiting: collection.waiting.filter(matches) };
 }
 
 /** "Custom agents" are the ones started from a command; a registry agent is an agent like the built-in ones. */
