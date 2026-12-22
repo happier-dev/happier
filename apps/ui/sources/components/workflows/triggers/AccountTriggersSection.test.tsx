@@ -2037,7 +2037,19 @@ describe('Account Workflow Library and settings', () => {
             && 'details' in input && input.details === true
             ? { automations: [unreadable, rows[0]], nextCursor: null } : { automations: [], nextCursor: null } }) });
 
+        const { triggerDefinitionEnvelope: _envelope, ...unreadableTrigger } = unreadable.triggers[0]!;
+        const summary = listRows().automations[0]!;
+        home.answer(serverId, 'GET /v3/automations', {
+            body: { automations: [{ ...summary, id: unreadable.id, triggers: [unreadableTrigger] }, summary], nextCursor: null },
+        });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Account credential fixture required');
+        sourceIntakeConnection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a', credentials, request: home.request });
         const screen = await renderAccountScreen(<AccountTriggersSection />);
+        const { sync } = await import('@/sync/sync');
+        await act(async () => sync.refreshAutomations());
 
         await waitForHomeGovernance(() => expect(screen.findByTestId('account-triggers-unreadable:unreadable-automation')).not.toBeNull());
         expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull();
