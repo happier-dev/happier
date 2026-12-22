@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Pré-visualização desatualizada",
   "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível"
 }
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarefa foi excluída.",

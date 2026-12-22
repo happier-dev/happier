@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Previsualització endarrerida",
   "plugins.triage.preview.badge.unavailable": "Previsualització no disponible"
 }
+  "plugins.triage.surface.detail.taskDeleted": "Aquesta tasca s’ha suprimit.",

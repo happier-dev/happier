@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Preview behind",
   "plugins.triage.preview.badge.unavailable": "Preview unavailable"
 }
+  "plugins.triage.surface.detail.taskDeleted": "This task was deleted.",

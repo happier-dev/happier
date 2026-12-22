@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Vista previa atrasada",
   "plugins.triage.preview.badge.unavailable": "Vista previa no disponible"
 }
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarea se eliminó.",

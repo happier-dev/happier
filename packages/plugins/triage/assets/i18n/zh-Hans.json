@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "预览已落后",
   "plugins.triage.preview.badge.unavailable": "预览不可用"
 }
+  "plugins.triage.surface.detail.taskDeleted": "此任务已删除。",

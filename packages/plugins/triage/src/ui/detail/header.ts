@@ -15,6 +15,7 @@ import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
+import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../list/sections.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
 
@@ -113,6 +114,8 @@ export type TriageDetailHeaderV1 = Readonly<{
   lastReadAtMs: number | null;
   /** How the aggregate's own knowledge of this entry stands right now. */
   presence: 'present' | 'absent' | 'unresolved';
+  /** A task in the reader's own Happier list: absent means deleted, not gone from an outside source. */
+  happierTask: boolean;
   webUrl: string | null;
   linkedSessions: readonly TriageLinkedSessionProjectionV1[];
   linkedSessionsHasMore: boolean;
@@ -274,6 +277,7 @@ export function projectTriageDetailHeaderV1(
       slot: readTriageAttentionReasonSlotV1(row.attention.reasonId),
     }),
     presence: row.presence.kind,
+    happierTask: isInternalTaskReferenceV1(row.entryRef),
     webUrl: present?.locator.webUrl ?? null,
     linkedSessions: input.linkedSessions,
     linkedSessionsHasMore: input.linkedSessionsHasMore,

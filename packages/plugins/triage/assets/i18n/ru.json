@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Превью отстаёт",
   "plugins.triage.preview.badge.unavailable": "Превью недоступно"
 }
+  "plugins.triage.surface.detail.taskDeleted": "Эта задача удалена.",

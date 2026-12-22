@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Podgląd nieaktualny",
   "plugins.triage.preview.badge.unavailable": "Podgląd niedostępny"
 }
+  "plugins.triage.surface.detail.taskDeleted": "To zadanie zostało usunięte.",

@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "Anteprima indietro",
   "plugins.triage.preview.badge.unavailable": "Anteprima non disponibile"
 }
+  "plugins.triage.surface.detail.taskDeleted": "Questa attività è stata eliminata.",

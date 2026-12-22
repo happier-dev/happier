@@ -1103,3 +1103,4 @@
   "plugins.triage.preview.badge.outdated": "プレビューが古い",
   "plugins.triage.preview.badge.unavailable": "プレビュー利用不可"
 }
+  "plugins.triage.surface.detail.taskDeleted": "このタスクは削除されました。",

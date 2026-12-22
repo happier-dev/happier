@@ -962,7 +962,9 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const header = props.header;
   const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin });
   const presenceCopy = header.presence === 'absent'
-    ? text('plugins.triage.surface.detail.entryAbsent', 'This entry is no longer at the source.')
+    ? header.happierTask
+      ? text('plugins.triage.surface.detail.taskDeleted', 'This task was deleted.')
+      : text('plugins.triage.surface.detail.entryAbsent', 'This entry is no longer at the source.')
     : null;
   const controls = props.headerHosted ? null : (
     <Row gap="xsmall" align="center">
