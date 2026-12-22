@@ -666,8 +666,9 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
                     page: phonePage, baseUrl: uiBaseUrl, featureId: 'sessions.direct', enabled: true, reloadUrl: phonePage.url(),
                 });
                 const more = phonePage.getByTestId('phone-launcher-button').filter({ visible: true });
+                const sessions = phonePage.getByTestId('compact-app-destination:sessionsLibrary').filter({ visible: true });
                 await more.tap();
-                await phonePage.getByTestId('compact-app-destination:sessionsLibrary').tap();
+                await sessions.tap();
                 await expect(phonePage).toHaveURL(url => url.pathname === '/sessions');
                 const library = phonePage.getByTestId('sessions-library');
                 const back = phonePage.getByTestId('sessions-library-back');
@@ -708,7 +709,14 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
                 await back.tap();
                 await expect(phonePage).toHaveURL(url => url.pathname === '/');
 
-                await more.tap();
+                const listQueries = countRequests(phonePage, '/v2/sessions/query', 'POST');
+                try {
+                    if (!(await sessions.isVisible())) await more.tap();
+                    await expect(sessions.getByTestId('sessions-library:more-count')).toHaveText(/^2(?: last loaded)?$/u);
+                    expect(listQueries.value()).toBe(0);
+                } finally {
+                    listQueries.stop();
+                }
                 await phonePage.getByTestId('external-sessions-browse-button').filter({ visible: true }).tap();
                 await expect(phonePage).toHaveURL(url => url.pathname === '/external/browse');
                 await expect(phonePage.getByTestId('direct-session-candidates-search-input')).toBeVisible();
