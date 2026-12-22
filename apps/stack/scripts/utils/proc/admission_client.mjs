@@ -399,7 +399,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, legacyExactCompilerCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId,
+  exactAdmission, legacyExactBuildCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
@@ -589,10 +589,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
-    // The exact compiler phase writes a checkout before running the compiler.
-    // Its validation disk reservation carries nested preparation through the
-    // existing pre-payload write turn without changing compiler sizing.
-    const diskClass = resourceClass === 'gate-entry-loads' || legacyExactCompilerCheckout
+    // Exact builds write a checkout before the payload. Reserve its writer
+    // through cold dependency preparation while retaining the build's compute class.
+    const diskClass = resourceClass === 'gate-entry-loads' || legacyExactBuildCheckout
       ? 'validation' : resolveAdmissionDiskClass(className);
     let revisionInstall;
     let paired = false;
@@ -1334,14 +1333,15 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       && continuation[2] === '--admitted' && continuation[3] === options.failureId;
     const legacyExact = continuation[0] === process.execPath && continuation[1] === exactTreePath
       && continuation[2] === '--admitted';
-    const legacyExactCompilerCheckout = legacyExact && isTypeScriptCompilationClass(options.className);
+    const legacyExactBuildCheckout = legacyExact
+      && (isTypeScriptCompilationClass(options.className) || options.className === 'runtime-build');
     // Older paired launches and already parked controller offers lack hints.
     // They still need a cold reservation on their next worker admission.
     const legacyRevisionInstall = legacyExact && runEnv.HAPPIER_GIT_WORKER_REQUEST
       ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8')).revisionInstalls?.[continuation[4]] ?? {}
       : undefined;
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
-      legacyExactCompilerCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
+      legacyExactBuildCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {

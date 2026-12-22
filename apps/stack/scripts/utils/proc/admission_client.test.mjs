@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { basisTreesRoot, INSTALL_MARKER, revisionInstallDir, revisionInstallDiskDemand } from '../../build/source_revision_install_disk.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
@@ -488,42 +489,58 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
     }
   });
 
-test('an exact compiler phase acquires its rotational write turn before cold preparation',
+test('exact compiler and runtime builds reserve checkout and cold installation in one rotational write turn',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
     const { native } = fixture;
     const root = native.admissionRoot;
-    const diskOptions = request => ({ ...request, commandClass: request.className,
-      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes: 40_000_000_000, totalBytes: 50_000_000_000 }) });
+    const floor = 20_000_000_000;
+    const checkout = workerDiskAdditionalBytes('validation');
+    let availableBytes = floor + checkout;
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes, totalBytes: 50_000_000_000 }) });
     const memoryKiB = 128 * 1024 * 1024;
     const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
       sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
       readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
       readCpuCapacity: () => 128, readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true,
-      admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
-      checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
+      admitDisk: disk, checkDisk: disk });
     await broker.start();
     t.after(() => broker.close());
 
     const cacheBaseDir = join(fixture.root, 'cache');
     const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
-      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
+      HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
     env.HAPPIER_GIT_WORKER_REQUEST = join(fixture.root, 'parked-request.json');
     env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP = fixture.root;
-    await writeFile(env.HAPPIER_GIT_WORKER_REQUEST, '{}');
+    const tree = 'a'.repeat(40);
+    const installIdentity = 'b'.repeat(64);
+    const demand = revisionInstallDiskDemand(basisTreesRoot(env), env);
+    const dir = revisionInstallDir(basisTreesRoot(env), installIdentity);
+    await writeFile(env.HAPPIER_GIT_WORKER_REQUEST, JSON.stringify({
+      revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } },
+    }));
     const exactEntry = join(fixture.root, 'native-owner/scripts/testing/runExactTree.mjs');
     const materialized = join(fixture.root, 'materialized');
     const compiled = join(fixture.root, 'compiled');
     const clientUrl = pathToFileURL(native.admissionClientPath).href;
     const client = await import(clientUrl);
     await mkdir(dirname(exactEntry), { recursive: true });
-    // Replace the checkout and compiler at their subprocess boundary. The
+    // Replace the checkout and payload at their subprocess boundary. The
     // cold writer still requests an authenticated nested grant from the real broker.
     await writeFile(exactEntry, `
+import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { isRevisionInstallComplete } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
 import { runHostAdmittedTask } from ${JSON.stringify(clientUrl)};
 await writeFile(${JSON.stringify(materialized)}, 'checkout');
-await runHostAdmittedTask({ className: 'dependency-install', requiredAdditionalBytes: 4096 }, async () => {});
+if (!await isRevisionInstallComplete(${JSON.stringify(dir)}, ${JSON.stringify(installIdentity)})) {
+  await runHostAdmittedTask({ className: 'dependency-install', repoDir: ${JSON.stringify(join(fixture.root, 'GREEN'))},
+    ...${JSON.stringify(demand)} }, async env => {
+    assert.ok(process.env.HAPPIER_ADMISSION_DISK_SLOT);
+    assert.equal(env.HAPPIER_ADMISSION_DISK_SLOT, process.env.HAPPIER_ADMISSION_DISK_SLOT);
+  });
+}
 await writeFile(${JSON.stringify(compiled)}, 'payload');
 `);
     const options = { root, machine: 'fixture', floorKiB: 1, repoDir: fixture.root, cacheBaseDir, env, noWait: true };
@@ -535,20 +552,34 @@ await writeFile(${JSON.stringify(compiled)}, 'payload');
       await finishHolder.promise;
     });
     holder.catch(holderEntered.reject);
-    const compile = args => client.runAdmissionCommand({ ...options, className: 'compilation-ui',
+    const run = (className, args) => client.runAdmissionCommand({ ...options, className,
       command: native.launcher, args: ['--heavyweight-admitted-exec', '--', process.execPath, ...args],
       authoredArgs: [process.execPath, 'scripts/workspaces/runTypeScriptCli.mjs'] });
+    const exact = className => run(className, [exactEntry, '--admitted', 'GREEN', tree]);
+    availableBytes += demand.requiredAdditionalBytes;
     try {
       await holderEntered.promise;
-      assert.equal(await compile(['-e', '']), 0);
-      assert.equal(await compile([exactEntry, '--admitted', 'GREEN']), 75);
+      for (const className of ['compilation-ui', 'runtime-build']) {
+        assert.equal(await run(className, ['-e', '']), 0);
+        assert.equal(await exact(className), 75, className);
+      }
       await assert.rejects(readFile(materialized), { code: 'ENOENT' });
     } finally {
       finishHolder.resolve();
       await holder;
     }
-    assert.equal(await compile([exactEntry, '--admitted', 'GREEN']), 0);
+    availableBytes--;
+    assert.equal(await exact('runtime-build'), 75);
+    await assert.rejects(readFile(materialized), { code: 'ENOENT' });
+    availableBytes++;
+    for (const className of ['compilation-ui', 'runtime-build']) assert.equal(await exact(className), 0, className);
     assert.equal(await readFile(compiled, 'utf8'), 'payload');
+    await mkdir(join(dir, 'node_modules'), { recursive: true });
+    await writeFile(join(dir, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
+    availableBytes = floor + checkout;
+    assert.equal(await exact('runtime-build'), 0);
+    availableBytes--;
+    assert.equal(await exact('runtime-build'), 75);
   });
 
 test('two exact worktree jobs jointly acquire capacity and any free slot without blocking unrelated work',
