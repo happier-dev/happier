@@ -91,8 +91,11 @@ export type CliMachineActionServerScopeCurrent = (input: Readonly<{
     signal?: AbortSignal;
   }>) => Promise<boolean>;
 
-/** The native phases an issued Session root may spend on its own Machine. */
-function isIssuedSessionRootNativePhase(binding: ExternalActionExecutionAuthorizationV1['binding'], method: string,
+/**
+ * The native phases a signed root may spend on its own Machine, for an issued
+ * Session root and for retained requester custody alike.
+ */
+function isOwnMachineRootNativePhase(binding: ExternalActionExecutionAuthorizationV1['binding'], method: string,
   request: unknown): boolean {
   const actionId = binding.actionId;
   const body = request !== null && typeof request === 'object' ? request as Record<string, unknown> : null;
@@ -407,7 +410,7 @@ export function createCliMachineActionTransport(
       && managedBinding?.actionId !== undefined && input.effectActionId === managedBinding.actionId
       && managedBinding.sessionActionOrigin !== undefined && input.context?.actionCaller?.kind === 'session'
       && managedBinding.sessionActionOrigin.caller.sessionId === input.context.actionCaller.sessionId
-      && isIssuedSessionRootNativePhase(managedBinding, input.method, input.request);
+      && isOwnMachineRootNativePhase(managedBinding, input.method, input.request);
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }
@@ -497,7 +500,8 @@ export function createCliMachineActionTransport(
     if (canInvokeDirect && retainedLocalRequester && retainedRequester && !admittedLocalAction) {
       const retainedRoot = retainedRequester.authorization.binding;
       const nativeEffect = resolveMachineRpcExternalActionEffectV1(input.method, retainedRoot,
-        { machineId: input.machineId, installationId: retainedRoot.installationId }, reviewedChild);
+        { machineId: input.machineId, installationId: retainedRoot.installationId }, reviewedChild)
+        ?? (isOwnMachineRootNativePhase(retainedRoot, input.method, input.request) ? retainedRoot.actionId : null);
       const reviewedActionId = readHostReviewedChildOriginalAuthorizationV1(input.context) === retainedRequester.authorization
         ? reviewedChild?.actionId : undefined;
       const issuedEffect = reviewedActionId !== undefined && (reviewedActionId === input.effectActionId

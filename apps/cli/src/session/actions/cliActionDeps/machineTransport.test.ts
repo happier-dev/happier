@@ -126,6 +126,92 @@ it('keeps spawn mode choices with the admitted Session requester and refuses a d
   }
 });
 
+describe('retained own-Machine requester native phases', () => {
+  const machineId = 'installed-machine';
+  type Target = { kind: 'machine'; machineId: string } | { kind: 'session'; sessionId: string };
+  const root = (actionId: string, target: Target = { kind: 'machine', machineId }) => retainVerifiedExternalActionRequester({
+    isCurrent: async () => true,
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${actionId}-proof`, binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', serverIdentityId: 'home', actionId, requestId: 'retained-root',
+      machineId, installationId: 'installation', target, requestEnvelopeDigest: 'a'.repeat(43),
+    } }),
+  });
+  const inventory = { method: RPC_METHODS.CAPABILITIES_INVOKE, request: { id: 'cli.opencode', method: 'probeModels', params: {} },
+    effectActionId: 'agents.models.list' };
+  const resume = (method: string, request: Record<string, unknown> = { type: 'resume-session', sessionId: 'retained-session', directory: '/work' }) =>
+    ({ method, request, effectActionId: 'session.open' });
+  const call = async (authorization: ReturnType<typeof root>, phase: { method: string; request: Record<string, unknown>; effectActionId: string }) => {
+    const calls: { identity: ReturnType<typeof selectHostRequesterExecutionIdentity> }[] = [];
+    // Only the installed receiver is substituted; it runs the real requester identity selector.
+    const invoke: MachineActionDirectTargetTransport['invoke'] = async (method, request, options) => {
+      expect(method).toBe(phase.method);
+      expect(request).toMatchObject(phase.request);
+      expect(options?.localActionContext?.externalActionExecutionAuthorization).toBe(authorization);
+      const identity = selectHostRequesterExecutionIdentity({
+        hostHomeServerIdentityId: 'home', hostCustodianAccountId: 'custodian',
+        hostExecutionTarget: { machineId, installationId: 'installation' },
+        ...(options?.rpcContext ? { rpcContext: { ...options.rpcContext, signal: new AbortController().signal,
+          localActionContext: options.localActionContext } } : {}),
+      });
+      calls.push({ identity });
+      return { ok: true, result: { agentId: 'opencode', source: 'dynamic', availableModels: [{ id: 'zen/model', name: 'Zen' }] } };
+    };
+    const network = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new RpcError('Machine access refused', 'permission_denied'));
+    const transport = createCliMachineActionTransport({
+      credentials: { token: 'custodian', encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://retained-home.test',
+      externalActionMachineInstallationId: 'installation', machineActionDirectTargetTransport: { machineId, invoke },
+    });
+    const result = await transport.callMachineAction({ machineId, serverId: 'home', method: phase.method,
+      request: phase.request, effectActionId: phase.effectActionId,
+      // The daemon's signed Action context: Home's receiving admission plus the verified original root.
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'home',
+        actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+        externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target,
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId,
+          installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+        verifiedExternalActionRequester: { authorization, isCurrent: async () => true } },
+    }).catch((error: unknown) => error);
+    expect(network).not.toHaveBeenCalled();
+    return { result, calls };
+  };
+
+  it('spends the signed inventory root on its own installation under the requester identity', async () => {
+    const { result, calls } = await call(root('agents.models.list'), inventory);
+    expect(result).toMatchObject({ ok: true, result: { availableModels: [{ id: 'zen/model' }] } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.identity).toMatchObject({ kind: 'isolated', requester: { accountId: 'requester' } });
+  });
+
+  it.each([
+    { name: 'the resolve phase', phase: resume(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, { sessionId: 'retained-session' }) },
+    { name: 'the resume spawn', phase: resume(RPC_METHODS.SPAWN_HAPPY_SESSION) },
+  ])('spends a signed Session Open root on $name of its own retained Session', async ({ phase }) => {
+    const { result, calls } = await call(root('session.open', { kind: 'session', sessionId: 'retained-session' }), phase);
+    expect(result).toMatchObject({ ok: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.identity).toMatchObject({ kind: 'isolated', requester: { accountId: 'requester' } });
+  });
+
+  it.each([
+    { name: 'another inventory root', authorization: () => root('agents.session_modes.list'), phase: inventory },
+    { name: 'a root aimed at another Machine', authorization: () => root('agents.models.list', { kind: 'machine', machineId: 'other-person-machine' }),
+      phase: inventory },
+    { name: 'a fresh spawn under a Session Open root',
+      authorization: () => root('session.open', { kind: 'session', sessionId: 'retained-session' }),
+      phase: resume(RPC_METHODS.SPAWN_HAPPY_SESSION, { directory: '/work' }) },
+    { name: 'a Resume under an inventory root', authorization: () => root('agents.models.list'),
+      phase: resume(RPC_METHODS.SPAWN_HAPPY_SESSION) },
+  ])('refuses $name before the native receiver', async ({ authorization, phase }) => {
+    const { result, calls } = await call(authorization(), phase);
+    expect(result).toBeInstanceOf(machineRpc.MachineRpcTargetNotCurrentError);
+    expect(result).toMatchObject({ reason: 'child_not_derived' });
+    expect(calls).toHaveLength(0);
+  });
+});
+
 it('sends a linked cloud transcript read with the CLI requester sealed to its exact receiver', async () => {
   const { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: actionId } = await import('@happier-dev/protocol/actions/actionIds');
   const { prepareExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
