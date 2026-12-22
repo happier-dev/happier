@@ -44,9 +44,9 @@ const styles = StyleSheet.create((theme, runtime) => ({
         alignSelf: 'flex-start',
         marginBottom: theme.space.s12,
     },
+    // The body shares the title's left edge: the page's own column, no second inset.
     entryBodyContainer: {
-        borderRadius: 12,
-        padding: theme.space.s16,
+        paddingVertical: theme.space.s16,
     },
     markdownText: {
         ...Typography.default('regular'),
