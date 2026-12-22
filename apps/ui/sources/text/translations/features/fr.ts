@@ -6300,6 +6300,12 @@ const embedSettingsTranslations = { fr: translated({
                 allowed: "Modèles autorisés",
                 any: "Tous les modèles",
             },
+            targets: {
+                title: "Discussions",
+                description: "Ton app ne peut ouvrir que ces discussions, ou toute discussion d’une machine choisie. Les autres discussions sont refusées.",
+                allowed: "Discussions autorisées",
+                creationMachineRequired: "Ajoute la machine où tournent les nouvelles sessions, ou désactive la création de sessions.",
+            },
             organization: {
                 title: "Organisation",
                 description: "Ton app liste d’ici les discussions de cette intégration (avec l’une de ces étiquettes). Les nouvelles discussions arrivent ici aussi.",
@@ -6387,6 +6393,7 @@ const embedSettingsTranslations = { fr: translated({
                 reconnect: "Les discussions ouvertes se reconnectent avec le nouvel accès. Les brouillons sont conservés.",
                 e2eeTrust: "Cette clé peut lire les discussions chiffrées de ce compte. Utilise un compte dédié pour ton app.",
                 keyReach: "La clé reste sur ton serveur et peut atteindre toutes les discussions de ce compte. Les navigateurs ne la voient jamais : ils reçoivent des clés de courte durée limitées aux discussions que ton serveur autorise.",
+                keyReachScoped: "La clé reste sur ton serveur et n’atteint que les discussions choisies. Les navigateurs ne la voient jamais : ils reçoivent des clés de courte durée limitées aux discussions que ton serveur autorise.",
                 expiry: "La clé expire",
                 expiryDescription: "Quand la clé expire, les discussions ne s’ouvrent plus. Elle ne peut pas être prolongée ensuite.",
                 encryptionChecking: "Vérification du chiffrement de ce compte…",

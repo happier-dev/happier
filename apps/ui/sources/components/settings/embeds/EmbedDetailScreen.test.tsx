@@ -9,7 +9,7 @@ import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
 import type { SessionSectionFolderV1 } from '@happier-dev/protocol/actions/sessionFolders';
 
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
@@ -331,6 +331,60 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         // A plain Account mints a keyless parent.
         expect(created?.body.encryption).toBeUndefined();
         expect(createRequests(harness.requests)).toHaveLength(1);
+    }, 180_000);
+
+    it('issues the grant for exactly the chosen chat and later moves it to another chat', async () => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
+        const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const chats = [
+            createSessionFixture({ id: 'pricing-chat', metadata: { ...createSessionFixture().metadata!, name: 'Pricing questions' } }),
+            createSessionFixture({ id: 'onboarding-chat', metadata: { ...createSessionFixture().metadata!, name: 'Customer onboarding' } }),
+        ];
+        await act(async () => {
+            storage.getState().applyServerScopedSessionListRows(harness.scope.serverId,
+                chats.map(session => buildSessionListRenderableFromSession(session)), { source: 'query', mode: 'append' });
+        });
+        const pressDone = async (screen: Awaited<ReturnType<typeof renderCreate>>) => {
+            const done = screen.root.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityLabel === t('common.done') && typeof node.props.onPress === 'function');
+            await act(async () => { done[0]!.props.onPress(); });
+        };
+
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        act(() => { screen.changeTextByTestId('settings-embed-name', 'Pricing assistant'); });
+        expect(screen.findByTestId('settings-embed-targets')).toBeTruthy();
+        await screen.pressByTestIdAsync('settings-embed-targets');
+        await screen.pressByTestIdAsync('api-token-grant-targets-scope-only');
+        await until(() => expect(screen.findByTestId('api-token-grant-session:pricing-chat')).toBeTruthy());
+        await screen.pressByTestIdAsync('api-token-grant-session:pricing-chat');
+        await pressDone(screen);
+        // The key no longer reaches every chat, and the page says so.
+        await until(() => expect(screen.findByTestId('settings-embed-key-reach')?.props.children).toBe(t('settingsEmbeds.detail.keyReachScoped')));
+        await screen.pressByTestIdAsync('settings-embed-create');
+        await until(() => expect(harness.controller.getState().reveal).not.toBeNull());
+        const [created] = createRequests(harness.requests);
+        expect((created?.body.grant as { targets: unknown }).targets).toEqual({ sessions: ['pricing-chat'], machines: [] });
+        await screen.unmount();
+
+        const tokenId = harness.controller.getState().reveal!.apiToken.tokenId;
+        runtime.routeParams = { tokenId };
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const edit = await renderScreen(<ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>);
+        await until(() => expect(edit.findByTestId('settings-embed-targets')).toBeTruthy());
+        await edit.pressByTestIdAsync('settings-embed-targets');
+        await until(() => expect(edit.findByTestId('api-token-grant-session:onboarding-chat')).toBeTruthy());
+        await edit.pressByTestIdAsync('api-token-grant-session:onboarding-chat');
+        await edit.pressByTestIdAsync('api-token-grant-session:pricing-chat');
+        await pressDone(edit);
+        await edit.pressByTestIdAsync('settings-embed-save');
+        await until(() => expect(harness.requests.filter(request => request.path === '/v1/auth/api-tokens/update')).toHaveLength(1));
+        const [updated] = harness.requests.filter(request => request.path === '/v1/auth/api-tokens/update');
+        expect((updated?.body.grant as { targets: unknown }).targets).toEqual({ sessions: ['onboarding-chat'], machines: [] });
     }, 180_000);
 
     it('waits for encryption, offers restore, then resumes the complete draft and mints an encrypted parent', async () => {

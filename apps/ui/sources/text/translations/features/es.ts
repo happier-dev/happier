@@ -6158,6 +6158,12 @@ const embedSettingsTranslations = { es: translated({
                 allowed: "Modelos permitidos",
                 any: "Cualquier modelo",
             },
+            targets: {
+                title: "Chats",
+                description: "Tu app solo puede abrir estos chats, o cualquier chat de una máquina elegida. Los demás chats se rechazan.",
+                allowed: "Chats permitidos",
+                creationMachineRequired: "Añade la máquina donde se ejecutan las sesiones nuevas o desactiva la creación de sesiones.",
+            },
             organization: {
                 title: "Organización",
                 description: "Tu app lista desde aquí los chats de esta inserción (con cualquiera de estas etiquetas). Los chats nuevos también llegan aquí.",
@@ -6245,6 +6251,7 @@ const embedSettingsTranslations = { es: translated({
                 reconnect: "Los chats abiertos se reconectan con el nuevo acceso. Los borradores se conservan.",
                 e2eeTrust: "Esta clave puede leer los chats cifrados de esta cuenta. Usa una cuenta dedicada para tu app.",
                 keyReach: "La clave se queda en tu servidor y puede llegar a todos los chats de esta cuenta. Los navegadores nunca la ven: reciben claves de corta duración limitadas a los chats que tu servidor permite.",
+                keyReachScoped: "La clave se queda en tu servidor y solo puede llegar a los chats que elegiste. Los navegadores nunca la ven: reciben claves de corta duración limitadas a los chats que tu servidor permite.",
                 expiry: "La clave caduca",
                 expiryDescription: "Cuando la clave caduca, los chats dejan de abrirse. No se puede ampliar después.",
                 encryptionChecking: "Comprobando el cifrado de esta cuenta…",

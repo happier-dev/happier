@@ -6,7 +6,7 @@ import { deriveEmbedAccessFromGrantV1 } from '@happier-dev/protocol/embed';
 import { HAPPIER_PAGE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { useGlobalSearchParams, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { ApiTokenGrantModelsPicker } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
+import { ApiTokenGrantModelsPicker, ApiTokenGrantTargetsPicker } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { showApiTokenCreateModal } from '@/components/settings/apiTokens/showApiTokenCreateModal';
 import type { ApiTokenExpiryPreset, ApiTokenSettingsController, ApiTokenSettingsState } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import {
@@ -62,6 +62,7 @@ import {
     EmbedComposerSection,
     EmbedModelsSection,
     EmbedSitesSection,
+    EmbedTargetsSection,
     useEmbedGrantPart,
 } from './sections/EmbedAccessSections';
 import { EmbedAppearanceSection } from './sections/EmbedAppearanceSection';
@@ -75,7 +76,7 @@ const PREVIEW_COLUMN_WIDTH_PX = 344;
 /** The preview column starts level with the page header and mirrors that space on its outer edge. */
 const PREVIEW_COLUMN_GUTTER_PX = HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx;
 
-type Step = 'settings' | 'models' | 'modes' | 'preview';
+type Step = 'settings' | 'targets' | 'models' | 'modes' | 'preview';
 type RouteParam = string | string[] | undefined;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -350,12 +351,14 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
 
     const header = (
         <SettingsPageHeader
-            title={step === 'models' ? t('settingsEmbeds.models.allowed')
+            title={step === 'targets' ? t('settingsEmbeds.targets.allowed')
+                : step === 'models' ? t('settingsEmbeds.models.allowed')
                 : step === 'modes' ? t('settingsEmbeds.capabilities.permissionModes')
                     : step === 'preview' ? t('settingsEmbeds.preview.title')
                         : create ? t('settingsEmbeds.newTitle') : draft.label || props.token!.label}
             alwaysShowTitle={!create && step === 'settings'}
-            description={step === 'modes' ? t('settingsEmbeds.capabilities.permissionModesDescription')
+            description={step === 'targets' ? t('settingsEmbeds.targets.description')
+                : step === 'modes' ? t('settingsEmbeds.capabilities.permissionModesDescription')
                 : step === 'settings' && create ? t('settingsEmbeds.createDescription') : undefined}
             meta={step === 'settings' ? meta : undefined}
             titleEditor={step !== 'settings' || create ? undefined : {
@@ -406,6 +409,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                 </ItemGroup>
             ) : null}
             <EmbedSitesSection draft={draft} onChange={setDraft} />
+            <EmbedTargetsSection draft={draft} onChange={setDraft} onOpenTargets={() => setStep('targets')} />
             <EmbedCapabilitiesSection
                 draft={draft}
                 onChange={setDraft}
@@ -427,10 +431,12 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                 <ItemGroup surface="none">
                 <View style={[styles.footer, wide ? styles.footerWide : null]}>
                     <View style={styles.reviewText}>
-                        <Text style={styles.review}>{draftIssue
+                        <Text style={styles.review}>{draftIssue === 'create_not_granted'
+                            ? t('settingsEmbeds.targets.creationMachineRequired')
+                            : draftIssue
                             ? t('settingsApiTokens.errors.grantIncomplete')
                             : formatEmbedSummary(listEmbedSummaryParts({ grant: buildEmbedGrant(draft), embedConfig: draft.config }), summaryNames)}</Text>
-                        <Text testID="settings-embed-key-reach" style={styles.reviewNote}>{t('settingsEmbeds.detail.keyReach')}</Text>
+                        <Text testID="settings-embed-key-reach" style={styles.reviewNote}>{draft.access.targets ? t('settingsEmbeds.detail.keyReachScoped') : t('settingsEmbeds.detail.keyReach')}</Text>
                         {state.encryptionAvailability === 'ready' ? <Text testID="settings-embed-e2ee-trust" style={styles.reviewNote}>{t('settingsEmbeds.detail.e2eeTrust')}</Text> : null}
                         <EmbedEncryptionStatus
                             availability={state.encryptionAvailability}
@@ -462,7 +468,9 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         </>
     );
 
-    const picker = step === 'models' ? (
+    const picker = step === 'targets' ? (
+        <ApiTokenGrantTargetsPicker {...grantPart} />
+    ) : step === 'models' ? (
         <ApiTokenGrantModelsPicker {...grantPart} />
     ) : step === 'modes' ? (
         <EmbedPermissionModesPicker draft={draft} onChange={setDraft} agentType={agentType} />

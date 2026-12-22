@@ -171,4 +171,12 @@ describe('embed draft', () => {
         expect(buildEmbedUpdateInput(original, choosing)).toBeNull();
         expect(readEmbedDraftIssue(readEmbedDraft(original))).toBeNull();
     });
+
+    it('holds "only these chats" with none chosen as an issue, never as a grant or an update', () => {
+        const original = summaryFor(draft());
+        const choosing = { ...readEmbedDraft(original), access: { ...readEmbedDraft(original).access, targets: { sessions: [], machines: [] } } };
+
+        expect(readEmbedDraftIssue(choosing)).toBe('targets_required');
+        expect(buildEmbedUpdateInput(original, choosing)).toBeNull();
+    });
 });

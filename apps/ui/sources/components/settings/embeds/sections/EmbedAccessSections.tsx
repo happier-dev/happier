@@ -5,6 +5,7 @@ import { deriveEmbedAccessFromGrantV1 } from '@happier-dev/protocol/embed';
 import {
     ApiTokenGrantApproveRow,
     ApiTokenGrantWebsitesSection,
+    summarizeApiTokenGrantTargets,
 } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { useApiTokenGrantNames } from '@/components/settings/apiTokens/grant/useApiTokenGrantCatalogs';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
@@ -13,7 +14,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 
-import { buildEmbedGrant, type EmbedDraft } from '../embedDraft';
+import { buildEmbedGrant, readEmbedDraftIssue, type EmbedDraft } from '../embedDraft';
 import { EMBED_SETTINGS } from '../embedsSettings';
 
 export type EmbedDraftSectionProps = Readonly<{
@@ -29,17 +30,17 @@ export type EmbedDraftSectionProps = Readonly<{
  */
 export function useEmbedGrantPart(props: EmbedDraftSectionProps) {
     const { draft, onChange } = props;
-    // "Only these models" starts with none chosen: the parts see that list, the grant waits for one.
-    const value = React.useMemo(() => {
-        const models = draft.access.models;
-        return models !== null && models.length === 0
-            ? { ...buildEmbedGrant({ ...draft, access: { ...draft.access, models: null } }), models }
-            : buildEmbedGrant(draft);
+    // "Only these" chats or models start with none chosen, and a narrowed reach may not yet cover the
+    // creation computer: the parts see the choice as it stands, and the grant waits until it is complete
+    // (`readEmbedDraftIssue`). Neither choice changes any other part of the built grant.
+    const value = React.useMemo((): ApiTokenGrantV1 => {
+        const { models } = draft.access;
+        const targets = draft.access.targets ?? null;
+        return { ...buildEmbedGrant({ ...draft, access: { ...draft.access, models: models?.length === 0 ? null : models, targets: null } }), models, targets };
     }, [draft]);
     const change = React.useCallback((next: ApiTokenGrantV1) => {
-        const choosing = next.models !== null && next.models.length === 0;
-        const access = deriveEmbedAccessFromGrantV1(choosing ? { ...next, models: null } : next);
-        onChange({ ...draft, access: choosing ? { ...access, models: [] } : access });
+        const access = deriveEmbedAccessFromGrantV1({ ...next, models: next.models?.length === 0 ? null : next.models, targets: null });
+        onChange({ ...draft, access: { ...access, models: next.models, targets: next.targets } });
     }, [draft, onChange]);
     return { value, onChange: change, disabled: props.disabled };
 }
@@ -55,6 +56,29 @@ export const EmbedSitesSection = React.memo(function EmbedSitesSection(props: Em
                 description={t('settingsEmbeds.sites.description')}
             />
         </SettingAnchor>
+    );
+});
+
+/**
+ * Which chats it can open (`grant.targets`): every chat, or only the chosen chats and the chats on
+ * the chosen machines. The row pushes the grant editor's own targets picker.
+ */
+export const EmbedTargetsSection = React.memo(function EmbedTargetsSection(props: EmbedDraftSectionProps & Readonly<{
+    onOpenTargets: () => void;
+}>) {
+    const part = useEmbedGrantPart(props);
+    return (
+        <ItemGroup title={t('settingsEmbeds.targets.title')} description={t('settingsEmbeds.targets.description')}>
+            <SettingRow
+                setting={EMBED_SETTINGS.settings.allowedChats}
+                testID="settings-embed-targets"
+                detail={summarizeApiTokenGrantTargets(part.value, null)}
+                subtitle={readEmbedDraftIssue(props.draft) === 'create_not_granted' ? t('settingsEmbeds.targets.creationMachineRequired') : undefined}
+                subtitleLines={0}
+                disabled={props.disabled}
+                onPress={props.onOpenTargets}
+            />
+        </ItemGroup>
     );
 });
 

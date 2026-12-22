@@ -25,6 +25,12 @@ export const EMBED_SETTINGS = defineSettingsPage({
                 sites: {},
             },
         },
+        targets: {
+            titleKey: 'settingsEmbeds.targets.title',
+            settings: {
+                allowedChats: {},
+            },
+        },
         capabilities: {
             titleKey: 'settingsEmbeds.capabilities.title',
             settings: {

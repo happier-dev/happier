@@ -6263,6 +6263,12 @@ const embedSettingsTranslations = { ca: translated({
                 allowed: "Models permesos",
                 any: "Qualsevol model",
             },
+            targets: {
+                title: "Xats",
+                description: "La teva app només pot obrir aquests xats, o qualsevol xat d’una màquina triada. Els altres xats es rebutgen.",
+                allowed: "Xats permesos",
+                creationMachineRequired: "Afegeix la màquina on s’executen les sessions noves o desactiva la creació de sessions.",
+            },
             organization: {
                 title: "Organització",
                 description: "La teva aplicació llista des d’aquí els xats d’aquesta incrustació (amb qualsevol d’aquestes etiquetes). Els xats nous també arriben aquí.",
@@ -6350,6 +6356,7 @@ const embedSettingsTranslations = { ca: translated({
                 reconnect: "Els xats oberts es tornen a connectar amb el nou accés. Els esborranys es conserven.",
                 e2eeTrust: "Aquesta clau pot llegir els xats xifrats d’aquest compte. Fes servir un compte dedicat per a la teva aplicació.",
                 keyReach: "La clau es queda al teu servidor i pot arribar a tots els xats d’aquest compte. Els navegadors no la veuen mai: reben claus de curta durada limitades als xats que el teu servidor permet.",
+                keyReachScoped: "La clau es queda al teu servidor i només pot arribar als xats que has triat. Els navegadors no la veuen mai: reben claus de curta durada limitades als xats que el teu servidor permet.",
                 expiry: "La clau caduca",
                 expiryDescription: "Quan la clau caduca, els xats deixen d’obrir-se. No es pot allargar després.",
                 encryptionChecking: "S’està comprovant el xifratge d’aquest compte…",

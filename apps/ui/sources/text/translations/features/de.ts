@@ -6276,6 +6276,12 @@ const embedSettingsTranslations = { de: translated({
                 allowed: "Erlaubte Modelle",
                 any: "Jedes Modell",
             },
+            targets: {
+                title: "Chats",
+                description: "Deine App kann nur diese Chats öffnen oder jeden Chat auf einem gewählten Rechner. Andere Chats werden abgelehnt.",
+                allowed: "Erlaubte Chats",
+                creationMachineRequired: "Füge den Rechner hinzu, auf dem neue Sitzungen laufen, oder schalte das Erstellen von Sitzungen aus.",
+            },
             organization: {
                 title: "Organisation",
                 description: "Deine App listet die Chats dieser Einbettung von hier (mit einem dieser Tags). Neue Chats landen ebenfalls hier.",
@@ -6363,6 +6369,7 @@ const embedSettingsTranslations = { de: translated({
                 reconnect: "Offene Chats verbinden sich mit dem neuen Zugriff neu. Entwürfe bleiben erhalten.",
                 e2eeTrust: "Dieser Schlüssel kann die verschlüsselten Chats dieses Kontos lesen. Verwende ein eigenes Konto für deine App.",
                 keyReach: "Der Schlüssel bleibt auf deinem Server und erreicht jeden Chat in diesem Konto. Browser sehen ihn nie: Sie erhalten kurzlebige Schlüssel, beschränkt auf die Chats, die dein Server erlaubt.",
+                keyReachScoped: "Der Schlüssel bleibt auf deinem Server und erreicht nur die gewählten Chats. Browser sehen ihn nie: Sie erhalten kurzlebige Schlüssel, beschränkt auf die Chats, die dein Server erlaubt.",
                 expiry: "Schlüssel läuft ab",
                 expiryDescription: "Wenn der Schlüssel abläuft, öffnen sich keine Chats mehr. Er lässt sich später nicht verlängern.",
                 encryptionChecking: "Verschlüsselung dieses Kontos wird geprüft …",

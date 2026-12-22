@@ -6180,6 +6180,12 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 allowed: "允許的模型",
                 any: "任何模型",
             },
+            targets: {
+                title: "對話",
+                description: "你的應用程式只能開啟這些對話，或所選機器上的任何對話。其他對話會被拒絕。",
+                allowed: "允許的對話",
+                creationMachineRequired: "請加入執行新工作階段的機器，或關閉工作階段建立。",
+            },
             organization: {
                 title: "整理",
                 description: "你的應用程式從這裡列出此嵌入的對話（任一標籤）。新對話也會放在這裡。",
@@ -6267,6 +6273,7 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 reconnect: "已開啟的對話會以新的權限重新連線。草稿會保留。",
                 e2eeTrust: "此金鑰可以讀取此帳號的加密對話。請為你的應用程式使用專用帳號。",
                 keyReach: "金鑰保留在你的伺服器上，可以存取此帳號中的所有對話。瀏覽器永遠看不到它：瀏覽器只會取得短期金鑰，且僅限你的伺服器允許的對話。",
+                keyReachScoped: "金鑰保留在你的伺服器上，只能存取你選擇的對話。瀏覽器永遠看不到它：瀏覽器只會取得短期金鑰，且僅限你的伺服器允許的對話。",
                 expiry: "金鑰到期",
                 expiryDescription: "金鑰到期後，對話將無法開啟。之後無法延長。",
                 encryptionChecking: "正在檢查此帳號的加密…",

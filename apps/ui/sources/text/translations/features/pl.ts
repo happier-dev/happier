@@ -6286,6 +6286,12 @@ const embedSettingsTranslations = { pl: translated({
                 allowed: "Dozwolone modele",
                 any: "Dowolny model",
             },
+            targets: {
+                title: "Czaty",
+                description: "Twoja aplikacja może otwierać tylko te czaty albo dowolny czat na wybranej maszynie. Inne czaty są odrzucane.",
+                allowed: "Dozwolone czaty",
+                creationMachineRequired: "Dodaj maszynę, na której działają nowe sesje, albo wyłącz tworzenie sesji.",
+            },
             organization: {
                 title: "Organizacja",
                 description: "Twoja aplikacja wyświetla stąd czaty tego osadzenia (z dowolnym z tych tagów). Nowe czaty też trafiają tutaj.",
@@ -6373,6 +6379,7 @@ const embedSettingsTranslations = { pl: translated({
                 reconnect: "Otwarte czaty połączą się ponownie z nowym dostępem. Szkice zostaną zachowane.",
                 e2eeTrust: "Ten klucz może czytać zaszyfrowane czaty tego konta. Używaj osobnego konta dla swojej aplikacji.",
                 keyReach: "Klucz zostaje na Twoim serwerze i ma dostęp do każdego czatu na tym koncie. Przeglądarki nigdy go nie widzą: dostają krótkotrwałe klucze ograniczone do czatów, na które pozwala Twój serwer.",
+                keyReachScoped: "Klucz zostaje na Twoim serwerze i ma dostęp tylko do wybranych czatów. Przeglądarki nigdy go nie widzą: dostają krótkotrwałe klucze ograniczone do czatów, na które pozwala Twój serwer.",
                 expiry: "Klucz wygasa",
                 expiryDescription: "Gdy klucz wygaśnie, czaty przestaną się otwierać. Nie można go później przedłużyć.",
                 encryptionChecking: "Sprawdzanie szyfrowania tego konta…",

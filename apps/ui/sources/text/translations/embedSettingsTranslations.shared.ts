@@ -55,6 +55,12 @@ export const english = {
             allowed: "Allowed models",
             any: "Any model",
         },
+        targets: {
+            title: "Chats",
+            description: "Your app can open only these chats, or any chat on a chosen machine. Other chats are refused.",
+            allowed: "Allowed chats",
+            creationMachineRequired: "Add the machine that runs new sessions, or turn off session creation.",
+        },
         organization: {
             title: "Organization",
             description: "Your app lists this embed’s chats from here (any of these tags). New chats land here too.",
@@ -142,6 +148,7 @@ export const english = {
             reconnect: "Open chats reconnect with the new access. Drafts are kept.",
             e2eeTrust: "This key can read this account’s encrypted chats. Use a dedicated account for your app.",
             keyReach: "The key stays on your server and can reach every chat in this account. Browsers never see it: they get short-lived keys limited to the chats your server allows.",
+            keyReachScoped: "The key stays on your server and can reach only the chats you chose. Browsers never see it: they get short-lived keys limited to the chats your server allows.",
             expiry: "Key expires",
             expiryDescription: "When the key expires, chats stop opening. It can’t be extended later.",
             encryptionChecking: "Checking this account’s encryption…",

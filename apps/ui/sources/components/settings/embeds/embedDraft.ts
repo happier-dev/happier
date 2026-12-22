@@ -1,7 +1,7 @@
 import type {
     ApiTokenSettingsToken,
     ApiTokenSettingsUpdateInput} from '@/components/settings/apiTokens/apiTokenSettingsController';
-import { isApiTokenGrantCreationMachineCoveredV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, isApiTokenGrantCreationMachineCoveredV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type {
     ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type {
@@ -15,7 +15,7 @@ import {
     type EmbedConfigV1,
 } from '@happier-dev/protocol/embed';
 
-import { areApiTokenGrantsEqual } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
+import { areApiTokenGrantsEqual, resolveApiTokenGrantDraftIssues } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
 
 /**
  * What Settings → Embeds edits. `access` is the enforced half, projected from and back into the one
@@ -108,11 +108,17 @@ export function setEmbedNewChat(draft: EmbedDraft, enabled: boolean): EmbedDraft
     return { ...draft, config: { ...draft.config, newChat } };
 }
 
-/** A draft that cannot yet become a grant. */
-export function readEmbedDraftIssue(draft: EmbedDraft): 'models_required' | 'create_not_granted' | null {
-    const { create, models, targets } = draft.access;
-    if (create !== null && !isApiTokenGrantCreationMachineCoveredV1({ create, targets: targets ?? null })) return 'create_not_granted';
-    return models !== null && models.length === 0 ? 'models_required' : null;
+/**
+ * A draft that cannot yet become a grant: "Only these" chats or models with none chosen (the grant
+ * editor's own issues), or a reach that leaves out the computer new sessions run on.
+ */
+export function readEmbedDraftIssue(draft: EmbedDraft): 'targets_required' | 'models_required' | 'create_not_granted' | null {
+    const { create, models } = draft.access;
+    const targets = draft.access.targets ?? null;
+    const issues = resolveApiTokenGrantDraftIssues({ ...API_TOKEN_FULL_GRANT_V1, targets, models });
+    if (issues.includes('targets_required')) return 'targets_required';
+    if (create !== null && !isApiTokenGrantCreationMachineCoveredV1({ create, targets })) return 'create_not_granted';
+    return issues.includes('models_required') ? 'models_required' : null;
 }
 
 export function buildEmbedGrant(draft: EmbedDraft): ApiTokenGrantV1 {

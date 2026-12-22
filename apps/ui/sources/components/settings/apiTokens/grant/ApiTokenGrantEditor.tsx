@@ -276,7 +276,7 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
     const environmentIds = props.value.targets?.environments ?? [];
     const environment = useApiTokenGrantEnvironmentName(environmentIds.length === 1 ? environmentIds[0]! : null);
     const issues = resolveApiTokenGrantDraftIssues(props.value);
-    const { actions, targets, models } = props.value;
+    const { actions, models } = props.value;
     const profile = useApiTokenGrantProfileLabel(props.value);
     const actionsSummary = profile !== null
         ? profile
@@ -288,17 +288,7 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
                 ...actions.families.map((family) => names.familyName(family) ?? family),
                 ...actions.ids.map((id) => names.actionName(id) ?? id),
             ]);
-    const targetsSummary = targets === null
-        ? t('settingsApiTokens.grant.targets.all')
-        : issues.includes('targets_required')
-            ? t('settingsApiTokens.grant.targets.none')
-            : [
-                targets.sessions.length > 0 ? t('settingsApiTokens.summary.sessions', { count: targets.sessions.length }) : null,
-                targets.machines.length > 0 ? t('settingsApiTokens.summary.computers', { count: targets.machines.length }) : null,
-                environmentIds.length > 0
-                    ? environment.name ?? t('settingsApiTokens.summary.environments', { count: environmentIds.length })
-                    : null,
-            ].filter(Boolean).join(' · ');
+    const targetsSummary = summarizeApiTokenGrantTargets(props.value, environment.name);
     const automationIds = props.value.automationIds ?? null;
     const automationsSummary = automationIds === null
         ? t('settingsApiTokens.grant.automations.any')
@@ -382,6 +372,19 @@ export function ApiTokenGrantDeployApprovalRow(props: GrantPartProps) {
             accessibilityLiveRegion="polite"
         />
     );
+}
+
+/** The reach a grant names, as its value row reads it; Settings → Embeds shows the same line. */
+export function summarizeApiTokenGrantTargets(grant: ApiTokenGrantV1, environmentName: string | null): string {
+    const { targets } = grant;
+    if (targets === null) return t('settingsApiTokens.grant.targets.all');
+    if (resolveApiTokenGrantDraftIssues(grant).includes('targets_required')) return t('settingsApiTokens.grant.targets.none');
+    const environments = targets.environments?.length ?? 0;
+    return [
+        targets.sessions.length > 0 ? t('settingsApiTokens.summary.sessions', { count: targets.sessions.length }) : null,
+        targets.machines.length > 0 ? t('settingsApiTokens.summary.computers', { count: targets.machines.length }) : null,
+        environments > 0 ? environmentName ?? t('settingsApiTokens.summary.environments', { count: environments }) : null,
+    ].filter(Boolean).join(' · ');
 }
 
 function summarizeNames(names: readonly string[]): string {

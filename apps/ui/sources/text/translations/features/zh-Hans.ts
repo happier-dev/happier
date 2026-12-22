@@ -6159,6 +6159,12 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 allowed: "允许的模型",
                 any: "任意模型",
             },
+            targets: {
+                title: "对话",
+                description: "你的应用只能打开这些对话，或所选机器上的任意对话。其他对话会被拒绝。",
+                allowed: "允许的对话",
+                creationMachineRequired: "请添加运行新会话的机器，或关闭会话创建。",
+            },
             organization: {
                 title: "整理",
                 description: "你的应用从这里列出此嵌入的对话（任一标签）。新对话也会放在这里。",
@@ -6246,6 +6252,7 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 reconnect: "已打开的对话会以新的权限重新连接。草稿会保留。",
                 e2eeTrust: "此密钥可以读取此账户的加密对话。请为你的应用使用专用账户。",
                 keyReach: "密钥保留在你的服务器上，可以访问此账户中的所有对话。浏览器永远看不到它：浏览器只会获得短期密钥，且仅限你的服务器允许的对话。",
+                keyReachScoped: "密钥保留在你的服务器上，只能访问你选择的对话。浏览器永远看不到它：浏览器只会获得短期密钥，且仅限你的服务器允许的对话。",
                 expiry: "密钥到期",
                 expiryDescription: "密钥到期后，对话将无法打开。之后无法延长。",
                 encryptionChecking: "正在检查此账户的加密…",
