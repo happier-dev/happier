@@ -314,7 +314,11 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
     const emptyScene = quietActions && reportedEmpty && props.kind === 'empty' && props.replacesContent
         ? 'firstRun' : undefined;
     // The demo's boundary keeps its calm glyph: it is not a failure, so it never draws the failed scene.
-    const scene = props.icon === null ? undefined : props.scene ?? emptyScene ?? (!demo && metrics && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
+    // A failure that replaces the whole body is a surface that could not load at every width: a desktop page's unsized
+    // card draws the same failed scene as its phone step, never the offline cloud its kind glyph means (VC p303). A
+    // caller's own glyph still wins on an unsized card.
+    const wholeSurface = metrics !== null || (props.replacesContent === true && props.iconName === undefined && props.icon === undefined);
+    const scene = props.icon === null ? undefined : props.scene ?? emptyScene ?? (!demo && wholeSurface && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
         ? HAPPIER_SURFACE_FAILURE_SCENE : undefined);
     const glyphSize = props.layout === 'inline' ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? 32;
     // Every kind shares the empty-state anatomy. The glyph stays calm in the secondary colour; the

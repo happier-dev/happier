@@ -712,7 +712,7 @@ describe('SurfaceStateCard pane-state composition', () => {
         expect(screen.getTextContent()).toContain('Link expired');
     });
 
-    it('gives a failure that fills a sized surface the failed scene by default; an unsized, line or inline one keeps its glyph', async () => {
+    it('gives a failure that fills a sized surface or replaces a whole body the failed scene by default; a local, line or inline one keeps its glyph', async () => {
         const { SurfaceStateCard } = await import('./SurfaceStateCard');
         const hasScene = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllHostsByTestId('scene-planet').length > 0;
 
@@ -722,6 +722,10 @@ describe('SurfaceStateCard pane-state composition', () => {
             }
             // A local failure (a line among rows, an inline note, a card with no sized container) keeps its glyph.
             expect(hasScene(await renderScreen(<SurfaceStateCard kind={kind} title="Couldn’t load" />))).toBe(false);
+            // VC p303: a desktop page's whole-body failure is unsized, yet it is the same surface that could not load
+            // as its phone step, so it draws the failed scene, not the offline cloud; a caller's own glyph still wins.
+            expect(hasScene(await renderScreen(<SurfaceStateCard replacesContent kind={kind} title="This page isn’t available from Database" />)), `${kind} unsized page`).toBe(true);
+            expect(hasScene(await renderScreen(<SurfaceStateCard replacesContent iconName="globe" kind={kind} title="Couldn’t load" />))).toBe(false);
             expect(hasScene(await renderScreen(<SurfaceStateCard size="pane" layout="inline" kind={kind} title="Couldn’t load" />))).toBe(false);
             expect(hasScene(await renderScreen(<SurfaceStateCard size="line" kind={kind} title="Couldn’t list files" />))).toBe(false);
         }
