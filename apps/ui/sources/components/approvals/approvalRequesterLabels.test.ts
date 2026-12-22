@@ -131,6 +131,11 @@ describe('how a contributed Action request says who asked', () => {
         expect(describeApprovalOrigin(surface)).toBe(t('detailPages.approval.origin.workflowRun'));
     });
 
+    it('omits the requester for a stored UI Action without an execution origin', () => {
+        const request = { createdBy: { surface: 'system' }, requestedSurface: 'ui' };
+        expect(readApprovalRequesterSurface(request, false)).toBe('');
+    });
+
     it('keeps the creator surface when the request carries no Workflow caller', () => {
         expect(readApprovalRequesterSurface({ createdBy: { surface: 'agent' } }, false)).toBe('agent');
     });

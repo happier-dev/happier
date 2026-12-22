@@ -55,17 +55,21 @@ export function describeUnnamedApprovalSession(
 export function readApprovalRequesterSurface(
   request: ApprovalRequest | Readonly<{
     createdBy: Readonly<{ surface?: string }>;
-    executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string }> }>;
+    requestedSurface?: string;
+    executionOriginV1?: Readonly<{ authority?: string; caller?: Readonly<{ kind?: string }> }>;
   }> | null,
   builtIn: boolean,
 ): string {
   if (!request) return '';
   // The immutable caller decides first: a contributed Action a Workflow dispatched is the Run's (R21-D2).
-  if ('executionOriginV1' in request && request.executionOriginV1?.caller?.kind === 'workflowRun') return 'workflow_run';
+  const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
+  if (origin?.caller?.kind === 'workflowRun') return 'workflow_run';
   if (!builtIn) {
-    // Contributed Actions record API delivery separately from their system creator.
+    // A mounted plugin can dispatch on the UI surface without a person's press.
+    if (origin?.caller?.kind === 'plugin') return 'plugin';
     const surface = 'requestedSurface' in request ? request.requestedSurface : undefined;
-    if (surface === 'api') return surface;
+    if (surface === 'ui') return origin?.authority === 'present_user' && origin.caller?.kind === 'host' ? 'ui' : '';
+    if (surface === 'api' || surface === 'plugin' || surface === 'voice') return surface;
     return request.createdBy.surface ?? '';
   }
   const approval = request as ApprovalRequest;
@@ -159,7 +163,7 @@ const ORIGIN_LABEL_KEYS = {
  * Origins that can lead the requester section when no Session or Agent is named.
  * The recorded MCP and API channels identify tool requests when no individual requester is available.
  */
-const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'mcp', 'api', 'plugin', 'workflow_run']);
+const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'mcp', 'api', 'plugin', 'voice', 'workflow_run']);
 
 export function approvalOriginNamesRequester(surface: string | null | undefined): boolean {
   return ORIGINS_NAMING_REQUESTER.has(surface?.trim() ?? '');
