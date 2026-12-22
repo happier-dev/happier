@@ -471,6 +471,7 @@ function LocalModelItem(props: Readonly<{
     ) : row.canRemove ? (
         <ItemRowActions
             title={t('localModels.more', { name: row.displayName })}
+            overflowTriggerAccessibilityLabel={t('common.moreActionsFor', { title: row.displayName })}
             overflowOnly
             overflowTriggerTestID={`${testID}-more`}
             actions={[

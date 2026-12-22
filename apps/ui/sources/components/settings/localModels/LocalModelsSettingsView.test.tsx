@@ -141,6 +141,10 @@ describe('LocalModelsSettingsView', () => {
 
         expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
         expect(byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`).length).toBeGreaterThan(0);
+        // The overflow trigger names its model once ("More actions for BiRefNet Lite"), not through the menu's own title.
+        const overflowLabels = byTestId(tree, `local-model-${BIREFNET_LITE_MODEL_PACK_ID}-more`)
+            .map(node => node.props.accessibilityLabel).filter((label): label is string => typeof label === 'string');
+        expect(overflowLabels).toContain(t('common.moreActionsFor', { title: 'BiRefNet Lite' }));
         expect(byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`).length).toBeGreaterThan(0);
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
     });
