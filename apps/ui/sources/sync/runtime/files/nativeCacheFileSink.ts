@@ -27,7 +27,7 @@ type ExpoFileSystemFile = Readonly<{
 type ExpoFileSystemFileHandle = {
     offset?: number | null;
     close: () => void;
-    writeBytes: (bytes: Uint8Array) => void;
+    writeBytes: (bytes: Uint8Array) => Promise<void>;
 };
 
 export type NativeCacheFileSink = Readonly<{
@@ -218,7 +218,7 @@ export async function createNativeCacheFileSink(input: Readonly<{
             ok: true,
             fileUri: file.uri,
             writeBytes: async (bytes) => {
-                handle.writeBytes(bytes);
+                await handle.writeBytes(bytes);
             },
             close,
             cleanup,
