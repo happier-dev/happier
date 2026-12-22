@@ -3,9 +3,9 @@ import { parseMarketplaceIndexSourceSnapshotV1, type HappierPickV1, type Marketp
 import { readMarketplaceSourceListingsV1 } from '../../marketplace/marketplaceSourceListingsV1.js';
 import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
-import type { RegistryFetchContextV1, RegistryFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 import { BUILT_IN_REGISTRY_SOURCES_V1, REGISTRY_FORMAT_KINDS_V1, deriveRegistrySourceIdV1, type RegistrySourceV1 } from '../registrySourcesV1.js';
-import { isReadyRegistryThemeItemV1, RegistryItemV1Schema, type RegistryContentRefV1, type RegistryItemSummaryV1, type RegistryRemoteProvenanceV1 } from '../registryItemsV1.js';
+import { isReadyRegistryThemeItemV1, RegistryItemV1Schema, type RegistryItemSummaryV1, type RegistryRemoteProvenanceV1 } from '../registryItemsV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './index.js';
 import { registryPluginItemV1, registryPluginSummaryV1, registryPluginSupportsKindV1 } from './registryPluginListingV1.js';
 import { bindRegistryMarketplaceCatalogV1 } from './registryMarketplaceCatalogBindingV1.js';
@@ -15,8 +15,8 @@ import { readChromeWebStoreLatestV1 } from './chromeWebStore.js';
 import { RegistryStarterCatalogV1Schema } from '../registryStarterV1.js';
 import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1, parseStarterCatalogV1 } from './happierStarterCatalog.js';
 import type { RegistryBrowserExtensionCatalogEntryV1 } from '../registryBrowserExtensionV1.js';
-import { CommunityIndexListingV1Schema } from '../communityIndexV1.js';
-import { communityIndexListingUrlV1, communityIndexVersionUrlV1, isCommunityIndexCatalogUrlV1 } from '../communityIndexReadV1.js';
+import { communityIndexVersionUrlV1, isCommunityIndexCatalogUrlV1 } from '../communityIndexReadV1.js';
+import { readCommunityIndexLatestV1 } from './communityIndexUpdates.js';
 import { bindHappierCatalogItemV1, isHappierCatalogV1Envelope, listHappierCatalogV1, parseHappierCatalogV1,
   readInlineHappierCatalogItemV1 } from '../happierCatalogV1.js';
 
@@ -24,14 +24,6 @@ async function acquireCatalog(ctx: RegistryFetchContextV1, source: RegistrySourc
   const response = await ctx.http.getJson(source.url, { source });
   if (!response.ok) throw new RegistryFetchErrorV1(response.status);
   return response;
-}
-
-async function readCommunityListingSummary(ctx: RegistryFetchContextV1, source: RegistrySourceV1, itemId: string) {
-  const response = await ctx.http.getJson(communityIndexListingUrlV1(source.url, itemId), { source });
-  if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-  const listing = CommunityIndexListingV1Schema.safeParse(response.value);
-  if (!listing.success || listing.data.summary.itemId !== itemId) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-  return listing.data.summary;
 }
 
 function hasCatalogField(value: unknown, key: string): boolean {
@@ -188,17 +180,12 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     return registryPluginItemV1(req.source, listing, fetchedAt);
   },
   async latest(ctx, items, options) {
-    const result = new Map<string, RegistryContentRefV1 | 'removed'>();
+    const result = new Map<string, RegistryLatestRefV1>();
     if (items.length === 0) return result; // Plugins keep the plugin update-policy owner.
     const source = options?.source;
     if (!source) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     if (isCommunityIndexCatalogUrlV1(source.url)) {
-      await Promise.all(items.map(async item => {
-        const summary = await readCommunityListingSummary(ctx, source, item.itemId);
-        if (!summary.version) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        result.set(item.itemId, { kind: 'version', version: summary.version });
-      }));
-      return result;
+      return readCommunityIndexLatestV1(ctx, source, items.map(item => item.itemId));
     }
     const response = await acquireCatalog(ctx, source);
     if (isHappierCatalogV1Envelope(response.value)) {

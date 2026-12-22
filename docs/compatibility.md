@@ -19936,6 +19936,21 @@ new publications with publisher-local scheduling controls. Existing versions
 remain readable with those fields omitted, and the next conditional read
 refreshes any previously cached Workflow version response.
 
+## Community Index installed update checks (unreleased 0.3)
+
+The App and CLI check installed Community versions with one public
+`POST /v1/community-index/listings/updates` per source. The V1 request carries
+listing slugs. Its closed response gives each slug's current version, public
+restriction reason, or absence. An Index disabled on the Home returns the
+existing typed public 404 for the whole request. The batch cannot disclose
+listing bodies, publisher data, or adoption counts.
+
+An earlier 0.3 Home returns its generic route-level 404 for this POST. The
+client then uses the existing exact listing reads. An exact 404 on that Home
+leaves the installed item unchecked because the Home may have disabled the
+whole Index. Older clients continue to use exact reads on updated Homes.
+Installed provenance and stored listing and version formats are unchanged.
+
 ## Community Index owned-listing detail (unreleased 0.3)
 
 The signed `GET /v1/community-index/mine?slug=…` request uses the existing

@@ -8,6 +8,7 @@ import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySo
 export { COMMUNITY_INDEX_HTTP_PATH_V1 };
 export const COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 = '/v1/account-directory/community-index/publisher-credential';
 export const COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/publisher-preview`;
+export const COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/updates`;
 
 // String keys fit the shared MySQL indexed String representation. UUIDs are reserved for private Artifact packs.
 const indexedText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
@@ -115,6 +116,13 @@ export const CommunityIndexListingReadV1Schema = z.union([
 ]);
 export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.literal('restricted'), reason: z.string() });
 export const CommunityIndexNotFoundV1Schema = z.strictObject({ status: z.literal('not_found') });
+export const CommunityIndexListingUpdatesInputV1Schema = z.strictObject({ slugs: z.array(CommunityIndexSlugV1Schema) });
+export const CommunityIndexListingUpdatesV1Schema = z.strictObject({ listings: z.array(z.discriminatedUnion('status', [
+  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, status: z.literal('live'), version: CommunityIndexVersionV1Schema }),
+  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRestrictedV1Schema.shape }),
+  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexNotFoundV1Schema.shape }),
+])) });
+export type CommunityIndexListingUpdatesV1 = z.infer<typeof CommunityIndexListingUpdatesV1Schema>;
 export const CommunityIndexPublisherListingV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string(), slug: CommunityIndexSlugV1Schema, kind: RegistryKindV1Schema,
   status: z.enum(['live', 'restricted', 'withdrawn']), restrictionReason: z.nullable(z.string()),

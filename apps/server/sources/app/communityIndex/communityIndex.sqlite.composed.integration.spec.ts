@@ -10,7 +10,8 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
     CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, CommunityIndexReportsV1Schema, freezeRegistryWorkflowV1,
-    RegistryItemPayloadV1Schema, RegistryItemV1Schema } from '@happier-dev/protocol/registries';
+    RegistryItemPayloadV1Schema, RegistryItemV1Schema, checkRegistryUpstreamV1, HAPPIER_COMMUNITY_SOURCE_ID,
+    listRegistrySourcesV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -108,6 +109,130 @@ describe('Community Index through the server API', () => {
                 payload: { kind: 'abuse', details: 'Listing unavailable' } });
             expect(disabledReport.statusCode).toBe(404);
             expect(disabledReport.json()).toEqual({ error: 'not_found' });
+        }, { authentication: 'real' });
+    });
+
+    it('checks installed Community versions in one narrow request without conflating restricted or missing listings', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const account = await db.account.create({ data: {
+            publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex'),
+            homeRole: 'owner', encryptionMode: 'plain',
+        } });
+        const token = await auth.createToken(account.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const origin = 'https://files.example.test';
+        const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
+            .find(candidate => candidate.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const published = {
+                kind: 'designSystem', title: 'Release design', summary: 'A shipped style',
+                markdownDescription: '**Complete product context**', galleryKeys: [], tags: [], cover: null, category: null,
+                license: 'CC0-1.0', publisherByline: 'Public author', version: '9.0.0',
+                payload: { kind: 'designSystem', state: 'published', version: '9.0.0',
+                    contentBase64: Buffer.from(JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+                        designMarkdown: 'Use warm neutrals.', tokenModes: [], provenance: [], specimens: [], assets: [] })).toString('base64') },
+            };
+            const installed = ['narrow-live', 'narrow-restricted', 'narrow-missing'];
+            for (const slug of installed.slice(0, 2)) {
+                expect((await app.inject({ method: 'POST', url: '/v1/community-index/listings',
+                    headers: bearer(token), payload: { ...published, slug } })).statusCode).toBe(201);
+            }
+            expect((await app.inject({ method: 'POST', url: '/v1/community-index/listings/narrow-live/versions',
+                headers: bearer(token), payload: { version: '2.0.0', payload: { ...published.payload, version: '2.0.0' } },
+            })).statusCode).toBe(201);
+            expect((await app.inject({ method: 'POST', url: '/v1/community-index/operator/listings/narrow-restricted/restrict',
+                headers: bearer(token), payload: { reason: 'Attribution review' } })).statusCode).toBe(200);
+            const batchPath = '/v1/community-index/listings/updates';
+            const preflight = await app.inject({ method: 'OPTIONS', url: batchPath, headers: {
+                origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type',
+            } });
+            expect(preflight.statusCode).toBe(204);
+            expect(preflight.headers['access-control-allow-methods']).toContain('POST');
+            expect(preflight.headers['access-control-allow-headers']?.toLowerCase()).toContain('content-type');
+            const requests: string[] = [];
+            const replies: unknown[] = [];
+            const read = async (method: 'GET' | 'POST', address: string, payload?: object, home = app) => {
+                const url = new URL(address);
+                requests.push(`${method} ${url.pathname}`);
+                const response = await home.inject({ method, url: url.pathname + url.search, headers: { origin }, payload });
+                expect(response.headers['access-control-allow-origin']).toBe('*');
+                const value: unknown = response.json();
+                replies.push(value);
+                const wire = { status: response.statusCode, json: async () => value };
+                if (method === 'POST') {
+                    const refusal = await readCommunityIndexUpdatePostRefusalV1(address, source, wire);
+                    if (refusal) return refusal;
+                    expect(response.headers['cache-control']).toBe('no-store');
+                }
+                const refusal = await readCommunityIndexHttpRefusalV1(wire);
+                if (refusal) return { ok: false as const, status: refusal };
+                expect(response.statusCode).toBe(200);
+                return { ok: true as const, value, fetchedAt: 1 };
+            };
+            const http = {
+                getJson: (url: string) => read('GET', url),
+                postJson: (url: string, payload: object) => read('POST', url, payload),
+                getText: async () => { throw new Error('Unexpected text read'); },
+                getBytes: async () => { throw new Error('Unexpected byte read'); },
+            };
+            const check = (itemIds: string[], transport = http) => checkRegistryUpstreamV1({ http: transport }, { sources: [source],
+                items: itemIds.map(itemId => ({ key: itemId, provenance: { sourceId: source.id, format: source.format,
+                    sourceUrl: source.url, itemId, importedAt: 0, ref: { kind: 'version' as const, version: '1.0.0' } } })),
+            });
+            const listingReads: string[] = [];
+            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                if (model === 'CommunityIndexListing') listingReads.push(action);
+            } });
+            let results;
+            try {
+                results = await check(installed);
+                expect(requests).toEqual([`POST ${batchPath}`]);
+                expect(listingReads).toEqual(['findMany']);
+                requests.length = 0;
+                listingReads.length = 0;
+                await check(installed.slice(0, 1));
+                expect(requests).toEqual([`POST ${batchPath}`]);
+                expect(listingReads).toEqual(['findMany']);
+            } finally {
+                stop();
+            }
+            expect(replies[0]).toEqual({ listings: [
+                { slug: 'narrow-live', status: 'live', version: '2.0.0' },
+                { slug: 'narrow-restricted', status: 'restricted', reason: 'Attribution review' },
+                { slug: 'narrow-missing', status: 'not_found' },
+            ] });
+            expect([...results]).toEqual([
+                ['narrow-live', { state: 'update_available', latest: { kind: 'version', version: '2.0.0' } }],
+                ['narrow-restricted', { state: 'unchecked', reason: { state: 'restricted', reason: 'Attribution review' } }],
+                ['narrow-missing', { state: 'removed_from_source' }],
+            ]);
+            await withAuthenticatedTestApp(async older => {
+                const { createApiCorsOptions } = await import('@/app/api/api');
+                older.register(import('@fastify/cors'), createApiCorsOptions(process.env));
+            }, async older => {
+                requests.length = 0;
+                const fallback = await check(installed, { ...http, postJson: (url, body) => read('POST', url, body, older) });
+                expect(requests).toEqual([`POST ${batchPath}`, ...installed.map(slug => `GET /v1/community-index/listings/${slug}`)]);
+                expect([...fallback]).toEqual([
+                    ['narrow-live', results.get('narrow-live')],
+                    ['narrow-restricted', results.get('narrow-restricted')],
+                    ['narrow-missing', { state: 'unchecked', reason: { state: 'not_found' } }],
+                ]);
+            });
+            const purged = await app.inject({ method: 'POST', url: '/v1/community-index/operator/listings/narrow-live/purge',
+                headers: bearer(token), payload: { reason: 'Remove the latest version', version: '2.0.0' },
+            });
+            expect(purged.statusCode, purged.body).toBe(200);
+            requests.length = 0;
+            const afterPurge = await check(installed.slice(0, 1));
+            expect(requests).toEqual([`POST ${batchPath}`]);
+            expect(afterPurge.get('narrow-live')).toEqual({ state: 'update_available', latest: { kind: 'version', version: '9.0.0' } });
+
+            harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false' });
+            requests.length = 0;
+            const disabled = await check(installed);
+            expect(requests).toEqual([`POST ${batchPath}`]);
+            expect([...disabled]).toEqual(installed.map(slug => [slug, { state: 'unchecked', reason: { state: 'not_found' } }]));
         }, { authentication: 'real' });
     });
 

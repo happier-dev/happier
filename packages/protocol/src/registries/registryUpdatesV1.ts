@@ -1,8 +1,8 @@
 import type { RegistryHostDepsV1 } from './registryHostV1.js';
-import type { RegistryContentRefV1, RegistryProvenanceV1, RegistryRemoteProvenanceV1 } from './registryItemsV1.js';
+import type { RegistryProvenanceV1, RegistryRemoteProvenanceV1 } from './registryItemsV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
 import { resolveLegacyRegistrySourceRefV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
-import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1 } from './formats/registryFormatAdapterV1.js';
+import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1, RegistryLatestRefV1 } from './formats/registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { compareRegistryContentRefV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
 import { readRegistryPackageAppCatalogV1 } from './registryPackageContentV1.js';
@@ -95,7 +95,7 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
   }) };
 }
 
-type RegistryLatestRefsV1 = ReadonlyMap<string, RegistryContentRefV1 | 'removed' | RegistryFetchErrorV1>;
+type RegistryLatestRefsV1 = ReadonlyMap<string, RegistryLatestRefV1>;
 
 export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input: Readonly<{
   sources: readonly RegistrySourceDescriptorV1[];
@@ -133,10 +133,12 @@ export async function checkRegistryUpstreamV1(ctx: RegistryFetchContextV1, input
   await Promise.all([...groups].map(async ([source, items]) => {
     try {
       const operationCtx = input.admitSource ? await input.admitSource(source) : ctx;
+      const { postJson } = operationCtx.http;
       const http: RegistryHttpV1 = {
         getJson: (...args) => transport(() => operationCtx.http.getJson(...args)),
         getText: (...args) => transport(() => operationCtx.http.getText(...args)),
         getBytes: (...args) => transport(() => operationCtx.http.getBytes(...args)),
+        ...(postJson ? { postJson: (...args: Parameters<typeof postJson>) => transport(() => operationCtx.http.postJson!(...args)) } : {}),
       };
       let latest: RegistryLatestRefsV1;
       if ('packageContent' in source) {

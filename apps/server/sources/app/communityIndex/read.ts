@@ -4,6 +4,7 @@ import {
     readRegistryAssetMemberBytesV1,
     STORE_WORKFLOW_PUBLICATION_FORMAT_V1,
     projectStoredRegistryWorkflowPublicationV1,
+    type CommunityIndexListingUpdatesV1,
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
     type RegistryAssetPackListingV1,
@@ -168,6 +169,29 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
             ...(creatorProfile ? { creatorProfile } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
         }, ifNoneMatch);
+    });
+}
+
+/** Installed items need only the current public version or the existing public refusal. */
+export async function readCommunityIndexListingUpdates(slugs: readonly string[]): Promise<CommunityIndexListingUpdatesV1> {
+    const selected = [...new Set(slugs)];
+    if (!selected.length) return { listings: [] };
+    return inReadSnapshot(async tx => {
+        const listings = await tx.communityIndexListing.findMany({
+            where: { slug: { in: selected } },
+            select: {
+                slug: true, status: true, restrictionReason: true,
+                versions: { where: publishedVersionWhere, select: { version: true }, take: 1, orderBy: versionOrder },
+            },
+        });
+        const bySlug = new Map(listings.map(listing => [listing.slug, listing]));
+        return { listings: selected.map(slug => {
+            const listing = bySlug.get(slug);
+            const unavailable = availability(listing ?? null);
+            const latest = listing?.versions[0];
+            return unavailable || !latest ? { slug, ...(unavailable ?? notFound) }
+                : { slug, status: liveListing.status, version: latest.version };
+        }) };
     });
 }
 

@@ -140,6 +140,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     getText: (...args) => transport(() => source.getText(...args)),
     getBytes: (...args) => transport(() => source.getBytes(...args)),
     ...(source.postForm ? { postForm: (...args: Parameters<NonNullable<RegistryHttpV1['postForm']>>) => transport(() => source.postForm!(...args)) } : {}),
+    ...(source.postJson ? { postJson: (...args: Parameters<NonNullable<RegistryHttpV1['postJson']>>) => transport(() => source.postJson!(...args)) } : {}),
   });
   const wrapAppCatalog = (read: RegistryFetchContextV1['withAppCatalog']): RegistryFetchContextV1['withAppCatalog'] => read
     ? (input, consume) => read(input, sharedHttp => consume(wrapHttp(sharedHttp)))

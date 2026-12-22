@@ -191,6 +191,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
         catch { return { ok: false, status: { state: 'invalid_source' } }; }
       },
       ...(rawHttp.postForm ? { postForm: rawHttp.postForm } : {}),
+      ...(rawHttp.postJson ? { postJson: rawHttp.postJson } : {}),
     };
   };
   const createLazyHttp = (opts: Parameters<typeof createRegistryHttpV1>[0]): RegistryHttpV1 => {
@@ -205,6 +206,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
         if (!http.postForm) return { ok: false, status: { state: 'unreachable' } };
         return http.postForm(...args);
       },
+      postJson: async (...args) => (await ensureHttp()).postJson!(...args),
     };
   };
   const createLazyPackageContent = (): ReturnType<typeof createCliRegistryPackageContentV1> => {

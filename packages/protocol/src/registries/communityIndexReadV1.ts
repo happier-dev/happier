@@ -1,11 +1,18 @@
 import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
-import { CommunityIndexRestrictedV1Schema, CommunityIndexSlugV1Schema,
-  CommunityIndexVersionV1Schema } from './communityIndexV1.js';
+import { z } from '../zodRuntimePolicy.js';
+import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema,
+  CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexV1.js';
+import type { RegistryHttpResultV1 } from './formats/registryFormatAdapterV1.js';
 import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
 import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, type RegistrySourceV1 } from './registrySourcesV1.js';
 
 const listingsPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
+const missingUpdateRoute = z.strictObject({
+  error: z.literal('Not found'),
+  path: z.literal(COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1),
+  method: z.literal('POST'),
+});
 
 export function isCommunityIndexCatalogUrlV1(catalogUrl: string): boolean {
   return new URL(catalogUrl).pathname === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1;
@@ -52,6 +59,22 @@ export async function readCommunityIndexHttpRefusalV1(response: Readonly<{
   const parsed = CommunityIndexRestrictedV1Schema.safeParse(value);
   if (parsed.success) return { state: 'restricted' as const, reason: parsed.data.reason };
   return undefined;
+}
+
+/** A deployed Home without this operation returns its generic route-level 404. */
+export async function readCommunityIndexUpdatePostRefusalV1(url: string, source: RegistrySourceV1 | undefined,
+  response: Readonly<{ status: number; json(): Promise<unknown> }>): Promise<Exclude<RegistryHttpResultV1<unknown>, { ok: true }> | undefined> {
+  if (new URL(url).pathname !== COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 || !isCommunityIndexExactReadUrlV1(url, source)) return;
+  if (response.status === 404) {
+    let value: unknown;
+    try { value = await response.json(); } catch { return; }
+    if (missingUpdateRoute.safeParse(value).success) return { ok: false, status: { state: 'not_found' }, routeMissing: true };
+    if (CommunityIndexNotFoundV1Schema.safeParse(value).success) return { ok: false, status: { state: 'not_found' } };
+  }
+  if (response.status === 403) {
+    const refusal = await readCommunityIndexHttpRefusalV1(response);
+    if (refusal) return { ok: false, status: refusal };
+  }
 }
 
 /** A public pack is keyed by its catalog and listing, independent of the installed Artifact. */

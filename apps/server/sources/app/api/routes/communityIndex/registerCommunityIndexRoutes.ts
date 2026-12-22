@@ -4,6 +4,7 @@ import { COMMUNITY_INDEX_ACTION_IDS_V1 as action, type ActionId } from '@happier
 import {
     COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
     COMMUNITY_INDEX_HTTP_PATH_V1,
+    COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1,
     COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
     CommunityIndexActionErrorV1Schema,
     CommunityIndexAdoptionReceiptV1Schema,
@@ -15,6 +16,8 @@ import {
     CommunityIndexListingReadQueryV1Schema,
     CommunityIndexListingReadV1Schema,
     CommunityIndexListingUpdateReceiptV1Schema,
+    CommunityIndexListingUpdatesInputV1Schema,
+    CommunityIndexListingUpdatesV1Schema,
     CommunityIndexMetadataPatchV1Schema,
     CommunityIndexMineV1Schema,
     CommunityIndexModerateInputV1Schema,
@@ -55,7 +58,7 @@ import {
     updateCommunityIndexListing, withdrawCommunityIndexListing,
 } from '@/app/communityIndex/publish';
 import {
-    readCommunityIndexCatalog, readCommunityIndexEngagement, readCommunityIndexListing, readCommunityIndexVersion,
+    readCommunityIndexCatalog, readCommunityIndexEngagement, readCommunityIndexListing, readCommunityIndexListingUpdates, readCommunityIndexVersion,
     readCommunityIndexListingMediaInTx, readFollowedCommunityIndexListings, readPublishedCommunityAssetMemberInTx,
 } from '@/app/communityIndex/read';
 import { createServerFeatureGatePreHandler } from '@/app/features/catalog/serverFeatureGate';
@@ -111,6 +114,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         preHandler: [publicGate],
         schema: { response: { 200: HappierCatalogV1Schema, 404: CommunityIndexNotFoundV1Schema } },
     }, async (request, reply) => sendPublicRead(reply, await readCommunityIndexCatalog(request.headers['if-none-match'])));
+    app.post(COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, {
+        preHandler: [publicGate],
+        schema: { body: CommunityIndexListingUpdatesInputV1Schema,
+            response: { 200: CommunityIndexListingUpdatesV1Schema, 404: CommunityIndexNotFoundV1Schema } },
+    }, async (request, reply) => sendResult(reply, { status: 200, body: await readCommunityIndexListingUpdates(request.body.slugs) }));
     app.get(listing, {
         preHandler: [publicGate],
         schema: { params, querystring: CommunityIndexListingReadQueryV1Schema,

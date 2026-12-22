@@ -1,6 +1,6 @@
 import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type RegistryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -14,7 +14,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
     const repoPath = repo ? `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}` : undefined;
     const read = async <T>(url: string, opts: { source?: RegistrySourceV1 } | undefined,
         decode: (response: Response) => Promise<T>, request: Readonly<{
-            signal?: AbortSignal; init?: RequestInit; communityExact?: boolean;
+            signal?: AbortSignal; init?: RequestInit; communityExact?: boolean; jsonPost?: boolean;
         }> = {}): Promise<RegistryHttpResultV1<T>> => {
         const requestSignal = request.signal ?? signal;
         requestSignal?.throwIfAborted();
@@ -40,7 +40,11 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
                     || (origin === 'https://raw.githubusercontent.com' && pathname.startsWith(`${repoPath}/`)))) {
                 return { ok: false, status: { state: 'github_account_required' } };
             }
-            if (communityExact) {
+            if (request.jsonPost) {
+                const refusal = await readCommunityIndexUpdatePostRefusalV1(url, opts?.source, response);
+                requestSignal?.throwIfAborted();
+                if (refusal) return refusal;
+            } else if (communityExact) {
                 const refusal = await readCommunityIndexHttpRefusalV1(response);
                 requestSignal?.throwIfAborted();
                 if (refusal) return { ok: false, status: refusal };
@@ -69,6 +73,10 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         },
         getText: (url, opts) => read(url, opts, response => response.text()),
         getBytes: (url, opts) => read(url, opts, async response => new Uint8Array(await response.arrayBuffer())),
+        postJson: (url, body, opts) => read(url, opts, decodeJson, {
+            jsonPost: true,
+            init: { method: 'POST', redirect: 'error', cache: 'no-store', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } },
+        }),
         postForm: (url, body, opts) => read(url, opts, response => response.text(), {
             init: { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' } },
         }),
