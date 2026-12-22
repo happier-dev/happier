@@ -729,8 +729,8 @@ async function countScheduledAttention(campaign: string | undefined, context: Pl
     return { needYou };
 }
 
-export async function listScheduled({ cursor, campaign, summary, calendar, skipAutomations }: {
-    cursor?: string; campaign?: string; summary?: true; calendar?: ScheduledCalendarRange; skipAutomations?: true;
+export async function listScheduled({ cursor, campaign, summary, calendar }: {
+    cursor?: string; campaign?: string; summary?: true; calendar?: ScheduledCalendarRange;
 }, context: PluginInvocationContext) {
     if (summary) {
         if (cursor !== undefined || calendar !== undefined) throw refusal('invalid_input');
@@ -742,19 +742,14 @@ export async function listScheduled({ cursor, campaign, summary, calendar, skipA
     if (isPluginActionApprovalRequestCreated(page)) return page;
     const { rows: publications, nextCursor } = page;
     const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);
-    const shouldLoadAutomations = !calendar && !skipAutomations
-        && (rows.some(({ value }) => value.automationId !== null) || nextCursor !== null);
-    const projection = shouldLoadAutomations
+    const projection = !calendar && rows.some(({ value }) => value.automationId !== null)
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));
     const items = rows.map(({ value, revision }) => ({
         ...value, revision, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
     }));
-    return jsonValue.parse({
-        items, nextCursor,
-        ...(shouldLoadAutomations && nextCursor !== null ? { automations: projection.sets } : {}),
-    });
+    return jsonValue.parse({ items, nextCursor });
 }
 
 export async function nextSlot(request: ReturnType<typeof nextSlotInput.parse>, context: PluginInvocationContext) {

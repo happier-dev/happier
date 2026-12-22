@@ -64,29 +64,18 @@ async function readScheduledPage(host: PluginUiHostApi, input: Record<string, Js
 async function readHistory(host: PluginUiHostApi, signal: AbortSignal, calendar?: ScheduledCalendarRange) {
   const rows: HistoryRow[] = [];
   let cursor: string | null = null;
-  let sharedAutomations: ReadonlyMap<string, Automation> | null = null;
   do {
     signal.throwIfAborted();
     const pageInput: Record<string, JsonValue> = {};
     if (cursor) pageInput.cursor = cursor;
     if (calendar) pageInput.calendar = calendar;
-    if (sharedAutomations) pageInput.skipAutomations = true;
     const result = await readScheduledPage(host, pageInput, signal);
     if (result === undefined) return rows;
     if (!result || typeof result !== 'object' || !('items' in result) || !('nextCursor' in result) || !Array.isArray(result.items)
       || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
       throw new PluginError({ code: 'social_history_unavailable' });
     }
-    if (!sharedAutomations && 'automations' in result && Array.isArray(result.automations)) {
-      sharedAutomations = new Map((result.automations as readonly Automation[]).map(set => [set.automationId, set]));
-    }
-    // This is the plugin's own Action result, built from its collection and the typed Automation projection.
-    const pageItems = result.items as readonly (HistoryRow & { automationId?: string | null })[];
-    rows.push(...(sharedAutomations
-      ? pageItems.map(item => item.automation === null && typeof item.automationId === 'string'
-        ? { ...item, automation: sharedAutomations!.get(item.automationId) ?? null }
-        : item)
-      : pageItems));
+    rows.push(...(result.items as readonly HistoryRow[]));
     cursor = result.nextCursor;
   } while (cursor);
   return rows;

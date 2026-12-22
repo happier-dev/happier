@@ -2160,6 +2160,90 @@ describe('Growth → Social → New post', () => {
     })).toBeDefined());
   });
 
+  it('keeps scheduled history linked to its own Automations across Machine and Cloud pages', async () => {
+    const project = { machineId: 'schedule-machine', directory: '/work/release' };
+    const unrelated = { automationId: 'unrelated-workflow', enabled: true, revision: 1,
+      project: { machineId: 'unrelated-machine', directory: '/work/unrelated' }, triggers: [] };
+    const automations = [unrelated];
+    const addTrigger = getActionSpec('workflow.trigger.add').id;
+    const listTriggers = getActionSpec('workflow.trigger.list').id;
+    const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const query = vi.fn((request: Parameters<typeof collection.query>[0]) => collection.query({ ...request, limit: 1 }));
+    const cloud = new Map<string, { value: JsonValue; revision: number }>();
+    const execute = vi.fn(async (id: string, _input: unknown, options?: ActionExecutionOptions) => {
+      switch (id) {
+        case addTrigger: {
+          const set = { automationId: `scheduled-${automations.length}`, enabled: true, revision: 1, project, triggers: [] };
+          automations.push(set);
+          return { set };
+        }
+        case listTriggers: return { sets: automations };
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.create:
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.put: {
+          const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
+          const revision = (cloud.get(value.id)?.revision ?? 0) + 1;
+          cloud.set(value.id, { value, revision });
+          return { scheduledPostId: value.id, revision };
+        }
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.list:
+          options?.cloudSocialPost?.openedPage?.({ rows: [...cloud.values()] });
+          return { count: cloud.size };
+        default: throw new PluginError({ code: 'action_unavailable' });
+      }
+    });
+    const actionHost = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => ({ ...collection, query }) } },
+      actions: { execute },
+      connectedAccounts: {
+        async getBinding() { return { account: nativeAccount, service: nativeAccount.service, purpose: 'social' }; },
+        async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+        token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
+      }) } }; } },
+    } as never });
+    mediaHosts.push(actionHost);
+    const invokeOptions = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' },
+      chosenMachine: { machineId: project.machineId, installationId: 'installation' } };
+    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.schedule, {
+      account: nativeAccount, project, campaign, parts: [{ text }], scheduledAt: Date.now() + 86_400_000,
+      ...(onCloud ? { siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
+    }, invokeOptions) as Promise<{ scheduledPostId: string; automationId: string }>;
+    const local = await schedule('Machine continuation copy', 'release');
+    const filtered = await schedule('Different campaign copy', 'other');
+    const hosted = await schedule('Cloud continuation copy', 'release', true);
+
+    execute.mockClear();
+    const first = await actionHost.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'release' }, invokeOptions);
+    expect(first).toEqual({ items: [], nextCursor: '1' });
+    expect(execute).not.toHaveBeenCalled();
+
+    const socialReads: { input: JsonValue; result: unknown }[] = [];
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, { executeAction: async ({ action, input }) => {
+      if (action === 'connectedServices.accounts.list') return nativeAccounts;
+      if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) {
+        const args = (input ?? {}) as JsonValue;
+        const result = await actionHost.invokeAction(SOCIAL_ACTIONS.scheduledList, args, invokeOptions);
+        socialReads.push({ input: args, result });
+        return result;
+      }
+      return null;
+    } });
+    for (const text of ['Different campaign copy', 'Machine continuation copy', 'Cloud continuation copy']) {
+      await vi.waitFor(async () => {
+        expect((await page.getAllByRole('button')).some(button => button.name?.includes(text))).toBe(true);
+      });
+    }
+
+    expect(socialReads).toEqual([
+      { input: {}, result: { items: [expect.objectContaining({ id: filtered.scheduledPostId,
+        automation: expect.objectContaining({ automationId: filtered.automationId }) })], nextCursor: '1' } },
+      { input: { cursor: '1' }, result: { items: [expect.objectContaining({ id: local.scheduledPostId,
+        automation: expect.objectContaining({ automationId: local.automationId }) })], nextCursor: 'cloud:' } },
+      { input: { cursor: 'cloud:' }, result: { items: [expect.objectContaining({ id: hosted.scheduledPostId,
+        automation: expect.objectContaining({ automationId: hosted.automationId }) })], nextCursor: null } },
+    ]);
+  });
+
   it('reads and retries the Campaign Keyword Lists despite a discovery refusal', async () => {
     const sent: unknown[] = [];
     const readLists = vi.fn()
