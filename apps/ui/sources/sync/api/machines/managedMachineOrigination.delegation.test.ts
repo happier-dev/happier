@@ -3,14 +3,13 @@ import nacl from 'tweetnacl';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedMachinePresetAcquireOverrideV1,
-    projectManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
     ExternalActionResponseEnvelopeV1Schema, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,10 +17,11 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createDelegatedManagedPresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createDelegatedManagedPresetFixture, createManagedPresetRecipientCensusFixture,
+    sealManagedPresetForFixtureAccount, withManagedPresetFixtureDataKey } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture,
     createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -213,25 +213,23 @@ describe('delegated managed preset origination', () => {
             const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
                 secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
             const encryption = await createEncryptionFromAuthCredentials(credentials);
-            const recipient = { account: { kind: 'account' as const, accountId, name: null, firstName: null,
-                lastName: null, username: null, avatarUrl: null },
-                readiness: { status: 'available' as const, contentPublicKey: encodeBase64(encryption.contentDataKey),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
-                envelopeStatus: 'missing' as const };
+            const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId,
+                secret: decodeBase64(credentials.secret, 'base64url') });
+            const recipient = createManagedPresetRecipientCensusFixture({ accountId, currentness, contentPublicKey: encryption.contentDataKey });
             const presetId = 'team-private-preset';
             const launchName = 'Team private installation-only launch';
-            const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+            const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId, encryption, preset: { presetId,
                 content: { v: 1, name: 'Team delegated preset', launch: { provider: { pluginId: 'custom.compute', localId: 'vm' },
                     schemaVersion: 1, name: launchName, choices: {} } },
-                recipientCensus: [recipient], randomBytes: getRandomBytes });
+                recipientCensus: [recipient], randomBytes: getRandomBytes } });
             const preset = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId, revision: 4,
                 owner: { kind: 'team', teamId: 'team' }, contentEncryptionMode: 'e2ee', ...sealed,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
                 ...(placement === 'team-controller' ? { controller, teamAcquireDelegated: true } : {}) });
-            const override = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee', accountId,
-                accountKey: encryption.getContentPrivateKey(), randomBytes: getRandomBytes,
-                projection: projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId }),
-                enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } });
+            const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId });
+            const override = await withManagedPresetFixtureDataKey({ serverId: homeId, accountId, encryption, projection },
+                dataKey => createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee', dataKey,
+                    randomBytes: getRandomBytes, projection, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } }));
             if (!override) throw new Error('Expected a sealed acquisition override');
             const input = ManagedAcquireInputV1Schema.parse({
                 selection: { kind: 'preset', homeId, id: presetId, revision: preset.revision }, presetContentOverride: override });
@@ -252,7 +250,7 @@ describe('delegated managed preset origination', () => {
                 if (isServerFetchConnectivityProbeRequest(url)) return Response.json({});
                 const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
                 if (path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset });
                 if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) {
                     routingReads.push(body);

@@ -3,7 +3,7 @@ import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from 
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -60,13 +60,10 @@ describe('deployment receipt observation routing', () => {
         if (mode === 'e2ee') {
             account?.dispose();
             const secret = new Uint8Array(32).fill(37);
-            serverId = await homes.addHome({ name: 'Encrypted receipt', serverUrl: 'https://encrypted-receipt.test',
+            ({ serverId } = await addSealingAccountHomeForTests(homes, { name: 'Encrypted receipt', serverUrl: 'https://encrypted-receipt.test',
                 serverIdentityId: 'srv_encrypted_receipt', accountId: 'owner', currentAccount: true, active: false,
-                accountEncryptionMode: 'e2ee', credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
-                    secret: encodeBase64(secret, 'base64url') } });
-            homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-                body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
-            });
+                credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
+                    secret: encodeBase64(secret, 'base64url') } }));
             account = await captureLazyActionAccountContext(serverId);
         }
         const writer = requireAccount();

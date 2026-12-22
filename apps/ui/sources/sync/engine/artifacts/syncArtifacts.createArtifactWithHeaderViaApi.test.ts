@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import {
   ENCRYPTED_DATA_KEY_LEGACY_TAG,
   ENCRYPTED_DATA_KEY_OTHER_TAG,
@@ -6,7 +7,8 @@ import {
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 
-import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
+import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope, makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -21,6 +23,19 @@ import { encodeBase64 } from '@/encryption/base64';
 import { openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { createDeferred } from '@/dev/testkit';
 import { projectArtifactBoundaryReadRow, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+
+const homes = createHomeGovernanceHarness();
+afterEach(() => homes.reset());
+
+async function createArtifactOwnerFixture(name: string) {
+  const accountId = 'owner';
+  const secret = new Uint8Array(32).fill(9);
+  const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+  const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name, serverIdentityId: `srv_artifact_${name}`,
+    serverUrl: `https://${name}.test`, accountId, credentials, active: false });
+  await captureFixtureServerCredentialScope(serverId);
+  return { credentials, serverId, currentness, encryption: await Encryption.create(secret) };
+}
 
 describe('createArtifactWithHeaderViaApi', () => {
   it('honors explicit provenance omission for a portable release on create and update', async () => {
@@ -230,24 +245,27 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(calls.filter(call => call.endsWith('/access/recipients'))).toHaveLength(0);
   });
   it('publishes content without actor disclosure to a recipient holding the public-share content key', async () => {
-    const encryption = await Encryption.create(new Uint8Array(32).fill(9));
+    const { currentness, ...owner } = await createArtifactOwnerFixture('public-artifact');
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     let saved: ArtifactCreateRequest | undefined;
     const request = async (path: string, init?: RequestInit) => {
       if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(currentness);
       saved = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
       return Response.json({ ...saved, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 });
     };
     const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
-    const id = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, header: { title: 'Published' }, body: 'Shared text',
-      savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'private-session' }, encryption, artifactDataKeys, request, addArtifact: () => {} });
+    const id = await createArtifactWithHeaderViaApi({ ...owner, header: { title: 'Published' }, body: 'Shared text',
+      savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'private-session' }, artifactDataKeys, request, addArtifact: () => {} });
     if (!saved) throw new Error('Missing write');
     // Public links wrap this exact content key; exercise the real codec a recipient can use.
     const publicCodec = new ArtifactEncryption(artifactDataKeys.get(id)!.dataKey);
     expect(await publicCodec.decryptBody(saved.body)).toEqual({ body: 'Shared text' });
     expect(saved.provenanceDataEncryptionKey).toBeTruthy();
-    const privateKey = await encryption.decryptEncryptionKey(saved.provenanceDataEncryptionKey!);
+    const privateKey = await owner.encryption.decryptEncryptionKey(saved.provenanceDataEncryptionKey!, {
+      serverId: owner.serverId, accountId: 'owner', dataKeyPurpose: 'artifact-provenance',
+    });
     expect(privateKey).not.toEqual(artifactDataKeys.get(id)!.dataKey);
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
       provenance: saved.provenance, dataKey: privateKey })).resolves.toEqual({ savedBy: {
@@ -399,10 +417,11 @@ describe('createArtifactWithHeaderViaApi', () => {
     await expect(fetchArtifactBinaryFromApi({ credentials: { token: 't' }, artifactId, reference: body, encryption, artifactDataKeys, request })).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
   });
   it.each(['plain', 'e2ee'] as const)('keeps legacy null-body creation usable in %s', async (mode) => {
-    const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
+    const fixture = mode === 'e2ee' ? await createArtifactOwnerFixture('empty-artifact') : null;
     const added: DecryptedArtifact[] = [];
     const request = async (path: string, init?: RequestInit) => {
       if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && fixture) return Response.json(fixture.currentness);
       expect(path).toBe('/v1/artifacts');
       const input = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
       expect(input.blob).toBeUndefined();
@@ -410,18 +429,20 @@ describe('createArtifactWithHeaderViaApi', () => {
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 });
     };
     const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
-    await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, header: { title: 'Empty' }, body: null,
-      encryption, artifactDataKeys: new Map(), request, addArtifact: artifact => added.push(artifact) });
+    await createArtifactWithHeaderViaApi({ credentials: fixture?.credentials ?? { token: 't' }, serverId: fixture?.serverId,
+      header: { title: 'Empty' }, body: null, encryption: fixture?.encryption ?? null,
+      artifactDataKeys: new Map(), request, addArtifact: artifact => added.push(artifact) });
     expect(added).toHaveLength(1);
     expect(added[0]?.body).toBeNull();
   });
   it('preserves passthrough header metadata in local decrypted artifacts', async () => {
-    const encryption = await Encryption.create(new Uint8Array(32).fill(9));
+    const { currentness, ...owner } = await createArtifactOwnerFixture('header-artifact');
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const added: DecryptedArtifact[] = [];
     // Captured HTTP is the external boundary; mode checks, API and crypto stay real.
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       if (path === '/v1/account/encryption') return new Response(JSON.stringify({ mode: 'e2ee', updatedAt: 0 }));
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(currentness);
       expect(path).toBe('/v1/artifacts');
       const input = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
       return new Response(JSON.stringify({ ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
@@ -431,10 +452,9 @@ describe('createArtifactWithHeaderViaApi', () => {
     const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
 
     const artifactId = await createArtifactWithHeaderViaApi({
-      credentials: { token: 't', secret: 's' },
+      ...owner,
       header: { v: 1, kind: 'approval_request.v1', title: 'Approve export', approvalStatus: 'open' },
       body: '{"v":1}',
-      encryption,
       artifactDataKeys,
       request,
       addArtifact: (artifact) => added.push(artifact),

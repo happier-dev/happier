@@ -69,30 +69,38 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         'repairs a preset for a later Team member after Sessions settles (%s)',
         async (source) => {
         const { default: nacl } = await import('tweetnacl');
-        const { openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1 } =
+        const { openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1 } =
             await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
         const { MachinePresetActionInputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
         const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
             await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
-        const managerCredentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(75), 'base64url') };
+        const managerSecret = new Uint8Array(32).fill(75);
+        const memberSecret = new Uint8Array(32).fill(76);
+        const managerCredentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(managerSecret, 'base64url') };
         const manager = await createEncryptionFromAuthCredentials(managerCredentials);
-        const member = nacl.box.keyPair();
-        const censusRecipient = (accountId: string, key: Uint8Array, envelopeStatus: 'missing' | 'prepared') => ({
-            account: { kind: 'account' as const, accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available' as const, contentPublicKey: encodeBase64(key),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key) },
-            envelopeStatus,
-        });
-        const author = censusRecipient(ACCOUNT_ID, manager.contentDataKey, 'missing');
+        const member = await createEncryptionFromAuthCredentials({ token: 'member-fixture', secret: encodeBase64(memberSecret, 'base64url') });
         const homeId = 'srv_owed_preset_fixture';
+        const [managerCurrentness, memberCurrentness] = await Promise.all([
+            createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: ACCOUNT_ID, homeId, secret: managerSecret }),
+            createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: 'later-member', homeId, secret: memberSecret }),
+        ]);
+        const author = createManagedPresetRecipientCensusFixture({ accountId: ACCOUNT_ID,
+            currentness: managerCurrentness, contentPublicKey: manager.contentDataKey });
+        const newMember = createManagedPresetRecipientCensusFixture({ accountId: 'later-member',
+            currentness: memberCurrentness, contentPublicKey: member.contentDataKey });
         const id = 'existing-team-preset';
-        const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } },
-            recipientCensus: [author], randomBytes: nacl.randomBytes });
+        const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: ACCOUNT_ID, encryption: manager,
+            preset: { presetId: id, content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } },
+                recipientCensus: [author], randomBytes: nacl.randomBytes } });
         let recipients = [...sealed.recipients];
         let revision = 0;
-        const openForMember = () => openManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
-            content: sealed.content, recipients, accountId: 'later-member', accountKey: member.secretKey });
-        expect(openForMember()).toBeNull();
+        const openForMember = () => openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id,
+            projection: projectManagedMachinePresetForRecipientV1({ content: sealed.content, recipients, recipientAccountId: 'later-member' }),
+            openDataKey: key => member.decryptEncryptionKey(key, { serverId: homeId, accountId: 'later-member', dataKeyPurpose: 'machine-preset' }),
+        });
+        await expect(openForMember()).resolves.toBeNull();
 
         const requests: string[] = [];
         let labelCensuses = 0;
@@ -116,7 +124,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                 }
                 if (path.endsWith('/owed')) repairReads.push(path);
                 if (path === '/v1/account/encryption/currentness') {
-                    return Promise.resolve(jsonResponse(createAccountEncryptionCurrentnessFixtureForCredentials(managerCredentials)));
+                    return Promise.resolve(jsonResponse(managerCurrentness));
                 }
                 if (path === '/v2/teams/label-envelopes') {
                     labelCensuses++;
@@ -128,7 +136,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                     homeId, id, expectedRevision: revision, recipients,
                     census: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
                         { ...author, envelopeStatus: 'prepared' },
-                        censusRecipient('later-member', member.publicKey, 'missing'),
+                        newMember,
                     ] },
                 }] : [] }));
                 if (path !== update) return undefined;
@@ -160,17 +168,17 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             }
             await awaitRepairs();
             expect(repairReads).toEqual([]);
-            expect(openForMember()).toBeNull();
+            await expect(openForMember()).resolves.toBeNull();
         } finally {
             sessionListReply.resolve(jsonResponse({ sessions: [], nextCursor: null, hasNext: false }));
             await restore;
         }
-        await waitForHomeGovernance(() => expect(openForMember()).not.toBeNull());
+        await waitForHomeGovernance(() => expect(revision).toBe(1));
         await awaitRepairs();
         expect(labelCensuses).toBe(0);
         expect(repairReads).toEqual([owed]);
         expect(requests).toEqual([`GET ${owed}`, `POST ${update}`]);
-        expect(openForMember()).toMatchObject({ name: 'Saved before join' });
+        await expect(openForMember()).resolves.toMatchObject({ name: 'Saved before join' });
     });
 
     // A Saved Secret shared with a Team before someone joined owes that member an envelope only its
