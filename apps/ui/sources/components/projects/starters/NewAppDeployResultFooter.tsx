@@ -12,7 +12,7 @@ export function NewAppDeployResultFooter(props: Readonly<{
     done: ResultAction;
 }>) {
     return (
-        <ModalCardFooterActions lead={props.lead} preservePhoneActionOrder>
+        <ModalCardFooterActions lead={props.lead}>
             <RoundButton {...props.openEnvironment} display="secondary" title={t('projects.deployments.openEnvironment')} />
             <RoundButton {...props.done} title={t('common.done')} />
         </ModalCardFooterActions>

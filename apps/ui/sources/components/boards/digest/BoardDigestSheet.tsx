@@ -233,7 +233,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
 
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', title: props.title, subtitle: t('boards.digest.subtitle'),
-            footer: <ModalCardFooterActions preservePhoneActionOrder
+            footer: <ModalCardFooterActions
                 lead={status ? undefined : <Text variant="meta" style={styles.footerNote}>
                     {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
                 </Text>} status={status}>
