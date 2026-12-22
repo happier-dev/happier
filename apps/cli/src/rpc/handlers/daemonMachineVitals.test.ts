@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
@@ -12,6 +13,7 @@ import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryS
 import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
 import type { MachineVitalsReader, MachineVitalsReaderInput } from '@/daemon/vitals/readers/types';
 import { MachineVitalsSnapshotV1Schema, MachineVitalsWatchResultV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import { MachineVitalsHistoryV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 import { registerDaemonMachineVitalsRpcHandlers } from './daemonMachineVitals';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -158,6 +160,32 @@ describe('Machine vitals Machine admission', () => {
         await expect(read({ ...input, machineId: 'foreign' }, ingress)).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
     });
 
+    it('serves the same Vitals History to a signed remote Session without re-entering requester transport', async () => {
+        const { handlers } = await sampledSetup(() => false, { mode: 'always' });
+        const input = { machineId: identity.machineId, range: '1h' } as const;
+        const target = { kind: 'machine', machineId: identity.machineId } as const;
+        const envelope = { v: 1, requestId: 'vitals-history', input, target } as const;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-at-home', binding: {
+            serverIdentityId: identity.serverId, accountId: 'member', custodianAccountId: identity.custodianAccountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+            machineId: identity.machineId, installationId: identity.installationId, actionId: 'machines.vitals.history.get',
+            requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+            sessionActionOrigin: { v: 1, requestId: envelope.requestId, sourceTurnId: 'remote-history-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: 'remote-session', starterDepth: 0, turnDepth: 0 } },
+            sessionActionSource: { machineId: 'remote-machine', installationId: 'remote-installation' },
+        } });
+        const requesterAccountExecutor = { execute: async () => { throw new Error('Requester transport re-entered'); } };
+        const ingress = { ...context('member', 'use'), sessionActionOrigin: authorization.binding.sessionActionOrigin,
+            callerInputAuthorization: Object.assign(authorization, { requesterAccountExecutor }) };
+        const read = handlers.get(RPC_METHODS.MACHINES_VITALS_HISTORY_GET)!;
+        const bare = MachineVitalsHistoryV1Schema.parse(await read(input, context('owner', 'manage')));
+        expect(bare.range).toBe('1h');
+        const wrapped = createTargetedActionRpcRequestV1(input, target);
+        await expect(read(wrapped, ingress)).resolves.toEqual(bare);
+        expect(await read(createTargetedActionRpcRequestV1(input, { ...target, machineId: 'foreign' }), ingress))
+            .toMatchObject({ ok: false, errorCode: 'invalid_action_transport_input' });
+    });
+
     it('authorizes each parked watch once at dispatch and re-admits only the next request', async () => {
         const { sampler } = await sampledSetup();
         let current = true;
@@ -208,7 +236,6 @@ describe('Machine vitals Machine admission', () => {
     it('admits custodian vitals and history through dispatch and refuses an unadmitted caller', async () => {
         const { sampler } = await setup();
         const { selectVisibleMachineProjectServices } = await import('@/daemon/local/services/launch/machineServiceDisclosure');
-        const { MachineVitalsHistoryV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1');
         const infrastructure = { kind: 'infrastructure' as const, serverId: identity.serverId, machineId: identity.machineId,
             serviceId: 'caddy', isCurrent: () => true, retirementSignal: new AbortController().signal };
         const manager = new RpcHandlerManager({ scopePrefix: 'm', localMachineId: 'm', encryptionMode: 'plain', logger: () => {},

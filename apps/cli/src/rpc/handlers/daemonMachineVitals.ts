@@ -8,6 +8,7 @@ import {
     type MachineVitalsWatchResultV1,
 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
 import { bindMachineResourceRpcAdmission, type MachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
@@ -28,16 +29,7 @@ export function registerDaemonMachineVitalsRpcHandlers(
         bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
         return projectMachineVitalsSnapshot(options.sampler, request.view ?? 'summary', options.readAttention?.());
     };
-    registerActionSpecRpcHandlers({
-        rpcHandlerManager: rpc,
-        methods: [RPC_METHODS.MACHINES_VITALS_GET],
-        targetMachineId: options.machineId,
-        defaultMachineTarget: true,
-        resolveActionExecutor: ({ ingress }) => ({
-            execute: async (_actionId, input) => ({ ok: true, result: await readVitals(input, ingress) }),
-        }),
-    });
-    rpc.registerHandler(RPC_METHODS.MACHINES_VITALS_HISTORY_GET, async (raw: unknown, context) => {
+    const readHistory = async (raw: unknown, context?: RpcHandlerContext) => {
         const request = MachineVitalsHistoryGetInputV1Schema.parse(raw);
         const admitted = bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
         if (request.serviceId !== undefined) {
@@ -47,6 +39,17 @@ export function registerDaemonMachineVitalsRpcHandlers(
             await admitted.assertCurrent();
         }
         return options.sampler.history(request.range, request.serviceId);
+    };
+    registerActionSpecRpcHandlers({
+        rpcHandlerManager: rpc,
+        methods: [RPC_METHODS.MACHINES_VITALS_GET, RPC_METHODS.MACHINES_VITALS_HISTORY_GET],
+        targetMachineId: options.machineId,
+        defaultMachineTarget: true,
+        resolveActionExecutor: ({ ingress }) => ({
+            execute: async (actionId, input) => ({ ok: true, result: actionId === MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1
+                ? await readHistory(input, ingress)
+                : await readVitals(input, ingress) }),
+        }),
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_VITALS_WATCH, async (raw: unknown, context) => {
         const request = MachineVitalsWatchInputV1Schema.parse(raw);

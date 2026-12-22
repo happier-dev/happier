@@ -51,7 +51,7 @@ function createMachineVitalsActionSpecs() {
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Use machine-local history to explain changes over time; distinguish past samples from current facts before proposing an effect.' },
     description: 'How CPU, memory, disk and network changed over the last hour, day or week.', executionPlacement: 'machine',
-    surfaces: { ...surfaces, voice: false },
+    surfaces: { ...surfaces, voice: false, rpc: true },
     bindings: { mcpToolName: 'machines_vitals_history_get', rpcMethod: RPC_METHODS.MACHINES_VITALS_HISTORY_GET },
     inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], outputSchema: MachineVitalsHistoryV1Schema,
     invocationServerIdForInput: actionInputServerId(MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], input => input.serverId),
