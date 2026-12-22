@@ -118,13 +118,13 @@ describe('SessionSummaryCard (the Companion hero)', () => {
             }),
         );
         expect(screen.findByTestId('user-action-prompt-card')).not.toBeNull();
-        expect(screen.findByTestId('ask-user-question')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('ask-user-question')).not.toBeNull());
         expect(screen.findByTestId('session-companion-summary-allow')).toBeNull();
         expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(false);
         expect(screen.findByTestId('session-companion-summary-ask-more-waiting')).not.toBeNull();
         await act(async () => { screen.findByTestId('ask-user-question.option:0:0')?.props.onPress(); });
         await act(async () => { screen.findByTestId('ask-user-question.submit')?.props.onPress(); });
-        expect(answerUserAction).toHaveBeenCalledWith({ id: 'question', answers: { 'Which direction?': ['Keep'] } });
+        expect(answerUserAction).toHaveBeenCalledWith({ id: 'question', requestCreatedAt: request.createdAt, answers: { 'Which direction?': ['Keep'] } });
     });
 
     it('does not admit question answers from the hidden measurement copy', async () => {
@@ -153,9 +153,9 @@ describe('SessionSummaryCard (the Companion hero)', () => {
                 kind: 'app',
             },
         );
-        expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(true);
+        await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.option:0:0')?.props.disabled).toBe(true));
         await act(async () => { screen.findByTestId('ask-user-question.option:0:0')?.props.onPress(); });
-        await act(async () => { screen.findByTestId('ask-user-question.submit')?.props.onPress(); });
+        expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
         expect(answerUserAction).not.toHaveBeenCalled();
     });
 
