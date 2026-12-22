@@ -64,10 +64,26 @@ async function eraseVerifiedAccount(request) {
     return erasure;
 }
 
-function requestToFixtureHome(home, token, path, method = 'GET', body) {
+export function requestToFixtureHome(home, token, path, method = 'GET', body) {
     return fetch(new URL(path, home), { method, redirect: 'error', headers: {
         ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}),
     }, ...(body ? { body: JSON.stringify(body) } : {}) });
+}
+
+/** Hold the recovery proof before provisioning, then bind it to the returned Account. */
+export async function writeLiveAccountRecoveryCustody({ home, directory, seed }) {
+    const locator = join(directory, 'recovery.json');
+    const recoveryKey = formatRecoveryKey(seed);
+    await writeFile(locator, JSON.stringify({ home: home.origin, recoveryKey }), { flag: 'wx', mode: 0o600 });
+    return {
+        locator,
+        async bindAccount(accountId) {
+            assert(accountId, 'Disposable Account identity is required for erasure');
+            const created = join(directory, 'created.json');
+            await writeFile(created, JSON.stringify({ home: home.origin, accountId, recoveryKey }), { flag: 'wx', mode: 0o600 });
+            await rename(created, locator);
+        },
+    };
 }
 
 async function openRetirementProof(home, accountId, locator) {
@@ -135,7 +151,7 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
     let auth;
     let accountId;
     let recoveryDirectory;
-    let recoveryPath;
+    let recovery;
     let retirementFailed = false;
     let accountErased = false;
     const retire = async (owner, effect) => {
@@ -143,7 +159,7 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
         catch (error) {
             const accountFailure = error instanceof AccountRetirementError ? error : undefined;
             emit('fixture_retirement_failed', { owner, ...accountFailure?.details,
-                ...(owner === 'account' ? { locator: recoveryPath } : {}) });
+                ...(owner === 'account' ? { locator: recovery?.locator } : {}) });
             retirementFailed = true;
         }
     };
@@ -154,39 +170,32 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
         const serverId = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
         assert(serverId, 'A qualified QA Home must report an identity');
         const recoveryRoot = join(getHappyStacksHomeDir(), 'usage-qa-recovery');
-        let recoveryKey;
         auth = await provision(home.origin, async seed => {
-            recoveryKey = formatRecoveryKey(seed);
             // Keep the key outside the worker's reclaimed scratch and source replica,
             // as well as outside the logs collected for QA.
             await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
             recoveryDirectory = await mkdtemp(join(recoveryRoot, 'account-'));
-            const path = join(recoveryDirectory, 'recovery.json');
-            await writeFile(path, JSON.stringify({ home: home.origin, recoveryKey }), { flag: 'wx', mode: 0o600 });
-            recoveryPath = path;
-            emit('fixture_recovery_locator', { path });
+            recovery = await writeLiveAccountRecoveryCustody({ home, directory: recoveryDirectory, seed });
+            emit('fixture_recovery_locator', { path: recovery.locator });
         });
         accountId = readAccountIdFromToken(auth.token);
-        assert(accountId, 'Disposable Account identity is required for erasure');
-        const created = join(recoveryDirectory, 'created.json');
-        await writeFile(created, JSON.stringify({ home: home.origin, accountId, recoveryKey }), { flag: 'wx', mode: 0o600 });
-        await rename(created, recoveryPath);
+        await recovery.bindAccount(accountId);
         auth = (await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth)).auth;
         auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
         assert.equal((await (await request('/v1/account/encryption')).json()).mode, 'e2ee');
         return await run({ auth, accountId, serverId, scratch, request }, retire);
     } finally {
         // A dropped provisioning reply may still have created the Account.
-        if (recoveryPath && !accountId) retirementFailed = true;
+        if (recovery && !accountId) retirementFailed = true;
         await retire('account', async () => {
             if (!auth || !accountId) return;
-            const erasure = await retireLiveUsageAccount({ home, accountId, locator: recoveryPath, request });
+            const erasure = await retireLiveUsageAccount({ home, accountId, locator: recovery?.locator, request });
             if (erasure.status !== 'deleted') throw new AccountRetirementError({ stage: 'erasure', ...erasure });
             accountErased = true;
             emit('fixture_account_erasure_result', erasure);
         });
         await retire('recovery', async () => {
-            if (accountErased || (!recoveryPath && recoveryDirectory)) {
+            if (accountErased || (!recovery && recoveryDirectory)) {
                 await rm(recoveryDirectory, { recursive: true, force: true });
             }
         });

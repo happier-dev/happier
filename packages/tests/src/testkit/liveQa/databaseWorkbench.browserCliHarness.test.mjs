@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -47,6 +47,7 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
     const envPath = join(baseDir, 'env');
     const statePath = join(baseDir, 'stack.runtime.json');
     const enrollmentLog = join(storage, 'enrollment');
+    const signers = join(storage, 'dbw-qa-signers');
     let child;
     async function stopHome() {
         if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -63,8 +64,9 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
     let port = 0;
     async function startHome(revision) {
         const bundle = await writeCapture(baseDir, 'server', revision, `
-            import { appendFileSync } from 'node:fs';
+            import { appendFileSync, existsSync, readdirSync } from 'node:fs';
             import { createServer } from 'node:http';
+            import { join } from 'node:path';
             const server = createServer((request, response) => {
                 if (request.url === '/') response.end('<script src="${asset}"></script>');
                 else if (request.url === ${JSON.stringify(asset)}) response.end(${JSON.stringify(appSource)});
@@ -73,8 +75,13 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
                     serverIdentity: { serverIdentityId: homeId },
                 } }))});
                 else {
-                    if (request.method === 'POST') appendFileSync(${JSON.stringify(enrollmentLog)}, request.url + '\\n');
-                    response.writeHead(409);
+                    if (request.method === 'POST') {
+                        const signers = ${JSON.stringify(signers)};
+                        const retained = existsSync(signers) && readdirSync(signers).some(signer =>
+                            existsSync(join(signers, signer, 'recovery.json')));
+                        appendFileSync(${JSON.stringify(enrollmentLog)}, request.url + ':' + retained + '\\n');
+                    }
+                    response.writeHead(502);
                     response.end('{}');
                 }
             });
@@ -116,6 +123,20 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
         'app-asset-sri': sri,
     } };
     assert.equal(await attestDatabaseWorkbenchRuntime(config), homeId);
+    await t.test('retains present-user recovery before an uncertain Workbench enrolment', async () => {
+        await assert.rejects(withDatabaseWorkbenchAccount(config, () => assert.fail('Unexpected replay')),
+            /Failed to create test auth token \(status=502\)/);
+        assert.equal(await readFile(enrollmentLog, 'utf8'), '/v1/auth:true\n',
+            'recovery custody must already exist when Home receives Account provisioning');
+        const [signer, ...others] = await readdir(signers);
+        assert.ok(signer, 'uncertain provisioning must preserve the fixture signer directory');
+        assert.deepEqual(others, []);
+        const locator = join(signers, signer, 'recovery.json');
+        assert.equal((await stat(locator)).mode & 0o077, 0, 'only the fixture owner may read recovery custody');
+        const held = JSON.parse(await readFile(locator, 'utf8'));
+        assert.ok(held.home === origin && typeof held.recoveryKey === 'string' && !held.accountId,
+            'recovery custody remembers the exact Home without claiming an unconfirmed Account');
+    });
     await assert.rejects(attestDatabaseWorkbenchRuntime({
         ...config, values: { ...config.values, 'app-asset-sri': 'sha256-' + 'A'.repeat(43) + '=' },
     }), /App entry script content mismatch/);

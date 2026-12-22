@@ -17,7 +17,7 @@ import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scrip
 import { assertCanonicalManagedStackName } from '../../../../../apps/stack/scripts/utils/stack/names.mjs';
 import { resolveStacksStorageRoot } from '../../../../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
 import { runQaBrowserWorker } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
-import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from '../auth.ts';
+import { createPqEnrolledTestAccount, createTestAuth, createTestAuthWithRecoveryCustody, createTestTerminalAuth } from '../auth.ts';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { pairRecoveryMachineFixture } from '../recoveryMachinePairing.ts';
@@ -25,6 +25,7 @@ import { buildCredentialsAuthBootstrapStorageSnapshot } from '../uiE2e/buildAuth
 import { runCliJson } from '../uiE2e/cliJson.ts';
 import { installAuthBootstrapStorageSnapshot } from '../uiE2e/readLegacyAuthSecretFromLocalStorage.ts';
 import { gotoCommittedWithRetries, openOwnedAppRoute } from '../uiE2e/pageNavigation.ts';
+import { requestToFixtureHome, retireLiveUsageAccount, writeLiveAccountRecoveryCustody } from './usageLiveAccount.mjs';
 
 export function databaseWorkbenchConfiguration(options = {}) {
     const { values } = parseArgs({ options: {
@@ -142,8 +143,9 @@ export async function createDatabaseWorkbenchAccountFixture() {
         environmentRetirementFailed = true;
         cleanupFailures.push(`retire disposable Environment ${environmentId}`);
     }
-    async function finish({ accountId, retireAccount }) {
-        let accountRetirementFailed = false;
+    async function finish({ accountId, retireAccount, recoveryLocator }) {
+        let accountRetirementFailed = Boolean(recoveryLocator && !accountId);
+        if (accountRetirementFailed) cleanupFailures.push('Account provisioning unconfirmed');
         if (retireAccount && !environmentRetirementFailed) {
             try {
                 await retireAccount();
@@ -153,8 +155,9 @@ export async function createDatabaseWorkbenchAccountFixture() {
             }
         }
         if (environmentRetirementFailed || accountRetirementFailed) {
-            console.error('Cleanup incomplete for disposable Account %s (signer directory %s): %s',
-                accountId ?? 'unknown', cliHome, cleanupFailures.join(', '));
+            console.error('Cleanup incomplete for disposable Account %s (signer directory %s): %s%s',
+                accountId ?? 'unknown', cliHome, cleanupFailures.join(', '),
+                recoveryLocator ? ` (recovery locator ${recoveryLocator})` : '');
             return false;
         }
         await createSkillStore({ happyHomeDir: cliHome }).retire().catch(error => {
@@ -183,24 +186,31 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         entrypoint: capture.entrypoint, cliDir: capture.cliDir, env: capture.env ?? {},
     } });
     const homeId = await attestDatabaseWorkbenchRuntime({ app, home, values });
+    const homeOrigin = new URL(home);
     const fixture = await createDatabaseWorkbenchAccountFixture();
     const { testDir, cliHome, cleanupFailures } = fixture;
     let failed = false;
     let auth;
     let accountId;
+    let recovery;
     let daemon;
     try {
         let terminal;
         if (accountMode === 'plain') {
             auth = await createTestAuth(home, { allowPlain: true });
+            accountId = readAccountIdFromToken(auth.token);
+            assert.ok(accountId);
             terminal = await createTestTerminalAuth(home, auth);
         } else {
-            const enrolled = await createPqEnrolledTestAccount(home, homeId);
+            auth = await createTestAuthWithRecoveryCustody(home, async seed => {
+                recovery = await writeLiveAccountRecoveryCustody({ home: homeOrigin, directory: cliHome, seed });
+            });
+            accountId = readAccountIdFromToken(auth.token);
+            await recovery.bindAccount(accountId);
+            const enrolled = await createPqEnrolledTestAccount(home, homeId, auth);
             auth = enrolled.auth;
             terminal = enrolled.terminal;
         }
-        accountId = readAccountIdFromToken(auth.token);
-        assert.ok(accountId);
         const mode = accountMode === 'plain' ? 'tokenOnly' : 'dataKey';
         const account = { mode, auth };
         const daemonEnv = await prepareDaemonEnv?.(testDir);
@@ -304,15 +314,14 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         throw error;
     } finally {
         if (daemon) await daemon.stop().catch(() => cleanupFailures.push('stop disposable Machine'));
-        const retireAccount = auth && (async () => {
-            const headers = { authorization: 'Bearer ' + auth.token, 'content-type': 'application/json' };
-            const retired = await fetch(new URL('/v1/auth/account/delete', home), {
-                method: 'POST', headers, body: JSON.stringify({ confirmation: 'DELETE' }),
+        const recoveryLocator = recovery?.locator;
+        const retireAccount = accountId && (async () => {
+            const retired = await retireLiveUsageAccount({ home: homeOrigin, accountId, locator: recoveryLocator,
+                request: (...args) => requestToFixtureHome(homeOrigin, auth.token, ...args),
             });
-            assert.equal(retired.status, 200);
-            assert.equal((await fetch(new URL('/v1/account/profile', home), { headers })).status, 401);
+            assert.equal(retired.status, 'deleted');
         });
-        if (!await fixture.finish({ accountId, retireAccount }) && !failed) process.exitCode = 1;
+        if (!await fixture.finish({ accountId, retireAccount, recoveryLocator }) && !failed) process.exitCode = 1;
     }
 }
 
