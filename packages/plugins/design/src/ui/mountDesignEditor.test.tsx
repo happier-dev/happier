@@ -3090,6 +3090,31 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(1);
     });
 
+    it('commits a raster image and its following editable SVG in one Work edit', async () => {
+        const f = await studio();
+        const panel = await openInsertPanel(f.host, 'uploads');
+        await act(async () => insertChoice(panel, 'Import assets').click());
+
+        const chooser = f.host.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
+        const svg = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+        const editable = new File([svg], 'mark.svg', { type: 'image/svg+xml' });
+        Object.defineProperty(editable, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
+        Object.defineProperty(chooser, 'files', { configurable: true, value: [imageFile(png), editable] });
+        await act(async () => { chooser.dispatchEvent(new Event('change', { bubbles: true })); });
+        const preview = f.host.querySelector<HTMLElement>('[aria-label="Import preview"]')!;
+        await act(async () => f.host.querySelector<HTMLInputElement>('input[type=radio][value=editable]')!.click());
+        const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into Work')!;
+        await act(async () => submit.click());
+
+        expect(Object.values(f.nodes())).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'element', namespace: 'html', tag: 'img', assetId: expect.any(String) }),
+            expect.objectContaining({ kind: 'element', namespace: 'svg', tag: 'circle' }),
+        ]));
+        expect([...f.media()!.assets.values()].map(asset => asset.bytes)).toEqual([png]);
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        expect(f.writes()).toHaveLength(1);
+    });
+
     it('leaves shortcuts and clipboard native inside a shadow-root editable control', async () => {
         const f = await studio();
         const host = f.host.querySelector('.dce')!.appendChild(document.createElement('div'));

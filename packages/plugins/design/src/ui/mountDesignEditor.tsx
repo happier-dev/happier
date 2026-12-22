@@ -3059,8 +3059,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     while (offset < items.length) {
       const { prepared, originalFile } = items[offset++]!;
       const additionalLayers: DesignLayerTreeV1[] = [];
-      if (!target.replace && !prepared.asset) {
-        // Editable SVGs only need scene edits. Preserve the selection order around file uploads.
+      if (!target.replace) {
+        // Following editable SVGs need no additional upload. Stop at the next binary item.
         while (additionalLayers.length + 1 < DESIGN_LAYER_EDIT_BATCH_LIMIT_V1) {
           const next = items[offset]?.prepared;
           if (!next || next.asset) break;
