@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummaryV1, type BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 
@@ -37,7 +38,9 @@ export type ExtensionBridgeErrorCode =
 
 export type ExtensionBridgeCaptureDeliveryResult =
   | Readonly<{ captured: true }>
-  | Readonly<{ captured: false; errorCode: ExtensionBridgeErrorCode; error: string }>;
+  | Readonly<{ captured: false } & Pick<ActionExecuteFailure, 'errorCode' | 'error'>>;
+
+type ExtensionBridgeCaptureListener = (capture: ExtensionBridgeCapturePayload) => Promise<ActionExecuteFailure | void> | ActionExecuteFailure | void;
 
 type DragInAuthorizer = (sessionId: string) => Promise<ExtensionBridgeDragInAuthorizeResult>;
 type TabHandoff = (input: Omit<BrowserBridgeTabReferenceV1, 'machineId'> & Readonly<{
@@ -173,7 +176,7 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   detachAll(scope?: BrowserSidecarCdpCommandScope): Promise<void>;
   subscribeLifecycle(listener: (event: ExtensionBridgeTabLifecycleEvent) => void): () => void;
   subscribeConnection(listener: (event: ExtensionBridgeConnectionEvent) => void): () => void;
-  subscribeCaptures(listener: (capture: ExtensionBridgeCapturePayload) => Promise<void> | void): () => void;
+  subscribeCaptures(listener: ExtensionBridgeCaptureListener): () => void;
   /** Internal ingress called by the authenticated controlServer.ts route. */
   attachBridgeWriter(writer: BridgeConnection['write'], stream?: BridgeEventStream): () => void;
   ownsBridgeConnection(id: unknown): boolean;
@@ -205,7 +208,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   const cdpEventListeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const lifecycleListeners = new Set<(event: ExtensionBridgeTabLifecycleEvent) => void>();
   const connectionListeners = new Set<(event: ExtensionBridgeConnectionEvent) => void>();
-  const captureListeners = new Set<(capture: ExtensionBridgeCapturePayload) => Promise<void> | void>();
+  const captureListeners = new Set<ExtensionBridgeCaptureListener>();
 
   function emitConnection(event: ExtensionBridgeConnectionEvent): void {
     for (const listener of [...connectionListeners]) {
@@ -332,7 +335,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
     const capture = parseCaptureSubmit(message);
     try {
-      await Promise.all(listeners.map((listener) => Promise.resolve(listener(capture))));
+      const outcomes = await Promise.all(listeners.map((listener) => listener(capture)));
+      const refusal = outcomes.find((outcome) => outcome);
+      if (refusal) return { captured: false, errorCode: refusal.errorCode, error: refusal.error };
       return { captured: true };
     } catch (error) {
       const errorCode: ExtensionBridgeErrorCode =

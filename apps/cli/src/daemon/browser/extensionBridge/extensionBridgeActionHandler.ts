@@ -1,3 +1,4 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrowserBridgeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   BrowserBridgeAttachTabInputV1Schema,
@@ -61,7 +62,7 @@ export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   onCaptureAccepted?: (
     capture: ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>,
     scope?: BrowserCommandScope,
-  ) => Promise<void> | void;
+  ) => Promise<ActionExecuteFailure | void> | ActionExecuteFailure | void;
 }>;
 
 export function createExtensionBridgeActionHandler(
@@ -98,7 +99,7 @@ export function createExtensionBridgeActionHandler(
           throw new ExtensionBridgeTransportError(admission.code, admission.message);
         }
         const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
-        await options.onCaptureAccepted!(redactedCapture);
+        return options.onCaptureAccepted!(redactedCapture);
       })
     : null;
 
@@ -340,7 +341,8 @@ export function createExtensionBridgeActionHandler(
         }
         const redactedCapture = redactExtensionBridgeCapturePayload(rawCapture);
         try {
-          await options.onCaptureAccepted(redactedCapture, scope);
+          const refusal = await options.onCaptureAccepted(redactedCapture, scope);
+          if (refusal) return refusal;
           return {
             status: 'captured',
             destination: redactedCapture.destination,
@@ -348,11 +350,15 @@ export function createExtensionBridgeActionHandler(
             redacted: redactedCapture.redacted,
           };
         } catch (error) {
+          if (error instanceof ExtensionBridgeTransportError) {
+            if (error.code === 'permission_denied' || error.code === 'capture_target_unavailable') {
+              return { status: 'failed', errorCode: error.code, message: error.message };
+            }
+            return { ok: false, errorCode: error.code, error: error.message };
+          }
           return {
             status: 'failed',
-            errorCode: error instanceof ExtensionBridgeTransportError && error.code === 'permission_denied'
-              ? error.code
-              : 'capture_target_unavailable',
+            errorCode: 'capture_target_unavailable',
             message: error instanceof Error ? error.message : 'Capture target is unavailable.',
           };
         }
