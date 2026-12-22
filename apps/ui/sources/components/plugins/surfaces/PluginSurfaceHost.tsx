@@ -4487,7 +4487,15 @@ function PluginSurfaceHostMount(props: Readonly<(
             sharedScopeIdentity: derivePluginUiEphemeralSharedScopeIdentity({
                 accountLifetime, pluginId: mountedPluginId, occurrenceId: renderOccurrenceId,
                 accountExecutionOrigin, artifactDigest: artifactGraph.digest, executionOrigin,
-            }, accountUnionMount || !executionOrigin ? { admission: declarationAdmission, pluginVersion } : undefined),
+            }, {
+                admission: accountUnionMount || !executionOrigin ? declarationAdmission : undefined,
+                pluginVersion,
+            }, cacheIdentity ? {
+                artifactId: cacheIdentity.artifactId,
+                contributionId: cacheIdentity.contributionId,
+                platform: cacheIdentity.platform,
+                tier: 'reactNative',
+            } : undefined),
             artifactDigest: artifactGraph.digest,
             accountExecutionOrigin,
             platform: props.platform ?? resolvedHostApi.platform,

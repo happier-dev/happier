@@ -527,6 +527,7 @@ function publishClientActionAvailabilityFixture(
     scope: ActiveServerAccountScopeLifetime['scope'],
     manifest: Extract<ReturnType<typeof ingestPluginManifestV2>, { ok: true }>['manifest'],
     enabled = true,
+    uiSlots: import('@happier-dev/protocol/plugins/availability').PluginReleaseFactsV1['uiSlots'] = [],
 ): void {
     const pluginIds = canMergePluginAccountAvailabilityRows(scope) ? [manifest.id] : undefined;
     replacePluginAccountAvailabilityProjection({ scope, pluginIds, snapshot: {
@@ -535,7 +536,7 @@ function publishClientActionAvailabilityFixture(
             intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled, offlineUiHosting: 'disabled',
                 writableCollections: [], revision: 'one' },
             release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
-                normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+                normalizedManifest: manifest, collectionContracts: [], uiSlots,
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
         } }],
     } });
@@ -846,7 +847,7 @@ function resolveDaemonTargetAction(
     };
 }
 
-it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'unavailable', 'already settled', 'published before subscription', 'cancelled while cold'] as const)(
+it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Machine Action to Account Tasks', 'unavailable', 'already settled', 'published before subscription', 'cancelled while cold'] as const)(
     'settles Tasks draft custody through the client Action and destination (%s)', async mode => {
         const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
         const { activate } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-mounted-ui-action-native');
@@ -869,7 +870,14 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
         if (!registered) throw new Error('Expected the Tasks handler');
         const handler = vi.fn(registered as PluginClientActionHandler);
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
+        const accountDestination = mode === 'Machine Action to Account Tasks';
         const pinned = mode === 'pinned Machine mount';
+        const machineProjection = pinned || accountDestination;
+        const uiSlots = accountDestination ? [{
+            contributionId: declaration.id, tier: 'reactNative' as const, platform: 'web' as const,
+            artifactId: CLIENT_ACTION_ARTIFACT_GRAPH.artifactId, artifactDigest: CLIENT_ACTION_ARTIFACT_GRAPH.digest,
+            hostUiApiRange: CLIENT_ACTION_ARTIFACT_GRAPH.hostUiApiRange, artifactGraph: CLIENT_ACTION_ARTIFACT_GRAPH,
+        }] : [];
         // Use the release owner's custody for Account client projections.
         publishClientActionAvailabilityFixture(lifetime.scope, manifest);
         const accountAdmission = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(manifest.id);
@@ -881,8 +889,8 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
         if (settledAdmission.kind !== 'available') throw new Error('Expected replacement Account release custody');
         clearPluginAccountAvailabilityProjection();
         const activation = createClientActionActivation({ ...identity, pluginVersion: manifest.version,
-            accountPlacement: !pinned, accountClient: true,
-            ...(pinned ? {} : { occurrenceId: accountAdmission.custodyId }),
+            accountPlacement: !machineProjection, accountClient: true,
+            ...(machineProjection ? {} : { occurrenceId: accountAdmission.custodyId }),
             accountLifetime: lifetime, accountAvailabilityStartsCold: true, handler, inputSchema: declaration.inputSchema });
         const settledHandler = vi.fn(registered as PluginClientActionHandler);
         const replacement = mode === 'cold with projection replacement'
@@ -898,7 +906,9 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
         onTestFinished(clearPluginAccountAvailabilityProjection);
         const owner = readPluginAccountAvailability(lifetime.scope);
         expect(owner.readCurrentAccountExecution(manifest.id)).toMatchObject({ code: 'account_availability_not_loaded' });
-        if (mode === 'already settled') publishClientActionAvailabilityFixture(lifetime.scope, manifest);
+        if (mode === 'already settled' || accountDestination) {
+            publishClientActionAvailabilityFixture(lifetime.scope, manifest, true, uiSlots);
+        }
         const subscribed = createDeferred<void>();
         let waits = 0;
         let releases = 0;
@@ -947,7 +957,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
                 expect((await activation.composition.reconcile([replacement.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
                 publication = replacement;
             }
-            publishClientActionAvailabilityFixture(lifetime.scope, settledManifest, enabled);
+            publishClientActionAvailabilityFixture(lifetime.scope, settledManifest, enabled, uiSlots);
         }
         const outcome = await invocation;
         const admission = owner.readCurrentAccountExecution(manifest.id);
@@ -968,6 +978,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
                 expect(settledHandler).toHaveBeenCalledTimes(1);
             }
             if (admission.kind !== 'available') throw new Error('Expected Account custody after publication');
+            expect(open.mock.calls[0]?.[0].destination).toEqual({ pluginId: manifest.id, localId: 'tasks' });
             const launch = TriageTaskDraftLaunchV1Schema.parse(open.mock.calls[0]?.[0].input);
             const fixture = await createPluginUiTestkit({
                 identity: { instanceId: 'tasks-from-review', mountNonce: 'launch' },
@@ -983,31 +994,45 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'un
                 handlers: { executeAction: () => { throw new Error('Account transport unavailable'); } },
             });
             onTestFinished(() => fixture.dispose());
-            const mountLifetime = { isCurrent: lifetime.isCurrent };
-            function Tasks() {
+            function Tasks({ account }: Readonly<{ account: ActiveServerAccountScopeLifetime }>) {
+                const machineMount = mode === 'pinned Machine mount';
+                const destinationAdmission = readPluginAccountAvailability(account.scope).readCurrentAccountExecution(manifest.id);
                 const scopeIdentity = derivePluginUiEphemeralSharedScopeIdentity({
-                    accountLifetime: lifetime, pluginId: manifest.id,
-                    occurrenceId: pinned ? activation.action.occurrenceId : admission.custodyId,
-                    ...(pinned ? { executionOrigin: activation.activation.executionOrigin } : {}),
+                    accountLifetime: account, pluginId: manifest.id,
+                    occurrenceId: machineMount ? activation.action.occurrenceId : admission.custodyId,
+                    ...(machineMount ? { executionOrigin: activation.activation.executionOrigin } : {}),
                     artifactDigest: `sha256:${'b'.repeat(64)}`,
-                }, pinned ? undefined : { admission, pluginVersion: settledManifest.version });
-                const shared = usePluginUiEphemeralSharedScopeBinding({ ...scopeIdentity, mountLifetime });
+                }, machineMount ? undefined : { admission: destinationAdmission, pluginVersion: settledManifest.version });
+                const shared = usePluginUiEphemeralSharedScopeBinding({ ...scopeIdentity, mountLifetime: account });
                 const node = renderSurface({ ...fixture.context, launchInput: launch });
                 if (!React.isValidElement(node)) throw new Error('Expected a Tasks surface');
                 return React.cloneElement(node as React.ReactElement<{ ephemeralSharedScope: typeof shared }>, { ephemeralSharedScope: shared });
             }
-            const mounted = await renderScreen(React.createElement(Tasks));
+            const mounted = await renderScreen(React.createElement(Tasks, { account: lifetime }));
             try {
                 expect(mounted.getTextContent()).toContain('Where does it belong?');
+                if (accountDestination) expect(mounted.getTextContent()).not.toContain('This task draft is no longer available');
             } finally {
                 await mounted.unmount();
             }
-            if (!pinned) {
+            if (accountDestination) {
+                const other = clientAccountLifetime(lifetime.scope.serverId, 'second-account');
+                publishClientActionAvailabilityFixture(other.scope, settledManifest, enabled, uiSlots);
+                expect(readPluginAccountAvailability(other.scope).readCurrentAccountExecution(manifest.id))
+                    .toMatchObject({ kind: 'available', custodyId: admission.custodyId });
+                const isolated = await renderScreen(React.createElement(Tasks, { account: other }));
+                try {
+                    expect(isolated.getTextContent()).toContain('This task draft is no longer available');
+                } finally {
+                    await isolated.unmount();
+                }
+            }
+            if (!machineProjection) {
                 expect(await dispatch()).toEqual({ ok: true, result: { status: 'applied' } });
                 expect(open).toHaveBeenCalledTimes(2);
             }
         }
-        expect(waits).toBe(pinned || mode === 'already settled' ? 0 : 1);
+        expect(waits).toBe(machineProjection || mode === 'already settled' ? 0 : 1);
         expect(releases).toBe(waits);
     },
 );

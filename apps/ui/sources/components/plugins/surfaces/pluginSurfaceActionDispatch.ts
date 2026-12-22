@@ -1509,7 +1509,12 @@ async function prepareClientContributedAction(
             accountExecutionOrigin: readPluginUiAccountExecutableOrigin(initial.action),
             artifactDigest: initial.registration.artifactDigest,
             executionOrigin: initial.registration.executionOrigin,
-        }, { admission: accountExecution, pluginVersion: initial.pluginVersion }) : undefined;
+        }, { admission: accountExecution, pluginVersion: initial.pluginVersion }, {
+            artifactId: initial.registration.target.artifactId,
+            contributionId: initial.registration.contribution.localId,
+            platform: initial.registration.target.platform,
+            tier: 'reactNative',
+        }) : undefined;
     if (accountExecution && sharedScopeIdentity?.pluginGenerationId !== accountExecution.custodyId) {
         return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
     }
