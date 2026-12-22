@@ -57,4 +57,32 @@ describe('cumulative overlap accounting', () => {
                 return cumulativeTotal;
             })).toEqual(expectedTotals);
         });
+
+    // OpenRouter documents null cache fields; the Claude Agent passes them through and reports zeros in its running total.
+    it.each([
+        ['every turn reports a total', [true, true, true]],
+        ['no turn reports a total', [false, false, false]],
+        ['only the first turn lacks a total', [false, true, true]],
+        ['only the last turn lacks a total', [true, true, false]],
+    ] as const)('counts each turn once beside a running total when %s', (_name, reportsTotal) => {
+        const runtime = (id: string, time: number, scope: string, tokens: Partial<ScopedUsageEventRow['tokens']>): ScopedUsageEventRow => ({
+            ...checkpoint(id, time, 0, null, 'same'), source: scope === 'turn_delta' ? 'claude-assistant-usage' : 'claude-sdk-result',
+            scope, isCumulative: scope !== 'turn_delta', metadata: null, turnId: scope === 'turn_delta' ? id : null,
+            tokens: { ...createEmptyUsageTokens(), ...tokens },
+        });
+        const rows = reportsTotal.flatMap((complete, index) => {
+            const turn = index + 1;
+            return [
+                runtime(`turn-${turn}`, turn * 10, 'turn_delta', { input: 1_000, output: 100,
+                    ...(complete ? { cacheRead: 0, cacheWrite: 0, total: 1_100 } : {}) }),
+                runtime(`running-${turn}`, turn * 10 + 1, 'session_final',
+                    { input: turn * 1_000, output: turn * 100, cacheRead: 0, cacheWrite: 0, total: turn * 1_100 }),
+            ];
+        });
+        const { totalContributions } = resolveScopedUsageContributions(rows);
+        const sum = (read: (tokens: ScopedUsageEventRow['tokens']) => number | null) =>
+            totalContributions.reduce((total, { tokens }) => total + (read(tokens) ?? 0), 0);
+        expect({ reported: sum(tokens => tokens.total), measured: sum(tokens => resolveUsageMeasuredTokens(tokens).total) })
+            .toEqual({ reported: 3_300, measured: 3_300 });
+    });
 });

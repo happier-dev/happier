@@ -292,7 +292,7 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
     const base: ScopedUsageContribution[] = [];
     let previousSnapshot: ScopedUsageEventRow | undefined;
     let previousTokenSnapshot: (ScopedUsageEventRow & { tokens: UsageAnalyticsTokens }) | undefined;
-    let pendingTokenDeltas = createEmptyUsageTokens();
+    let pendingTokenDeltas: UsageAnalyticsTokens = createEmptyUsageTokens();
     let checkpointCost: ReturnType<typeof createScopedUsageCheckpointCost> | undefined;
     let pending: ScopedUsageEventRow[] = [];
     let intervalStartIndex = 0;
@@ -324,11 +324,11 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             continue;
         }
         if (latestFinal && compare(row, latestFinal) > 0) continue;
-        const intervalTokens = pending.reduce((sum, delta) => addUsageTokens(sum, delta.tokens), createEmptyUsageTokens());
+        const intervalTokens = pending.reduce<UsageAnalyticsTokens>((sum, delta) => addUsageMeasuredTokens(sum, delta.tokens), createEmptyUsageTokens());
         const hasTokenSnapshot = hasMeasuredTokens
             && ((row.contextUsedTokens == null && row.contextWindowTokens == null)
                 || usageHasAnyValue(row.tokens, createEmptyUsageCost(row.cost.currency)));
-        pendingTokenDeltas = addUsageTokens(pendingTokenDeltas, intervalTokens);
+        pendingTokenDeltas = addUsageMeasuredTokens(pendingTokenDeltas, intervalTokens);
         const epoch = row.accountingEvidence?.accounting?.counterEpoch;
         const previousEpoch = previousSnapshot?.accountingEvidence?.accounting?.counterEpoch;
         const witnessedReset = previousSnapshot && epoch !== undefined && previousEpoch !== undefined && epoch !== previousEpoch;
@@ -353,7 +353,11 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             && increaseTokens.total < pendingTokenDeltas.total) snapshotReasons.add('ambiguous_overlap');
         let nextTokenSnapshot: (ScopedUsageEventRow & { tokens: UsageAnalyticsTokens }) | undefined =
             hasTokenSnapshot ? retainSnapshotMeasurements(row, reset ? undefined : previousTokenSnapshot) : undefined;
+        // A turn can report parts without a total. Its measured whole is covered here too, or it would count twice.
         let tokens: UsageAnalyticsTokens = hasTokenSnapshot ? subtractUsageTokens(increaseTokens, pendingTokenDeltas) : row.tokens;
+        if (hasTokenSnapshot && resolveUsageMeasuredTokens(pendingTokenDeltas).total) {
+            tokens = withThreadTokenIncrease(tokens, increaseTokens, pendingTokenDeltas);
+        }
         const accounting = row.accountingEvidence?.accounting;
         if (nextTokenSnapshot && (accounting?.inputIncludesCache === true || accounting?.outputIncludesReasoning === true)) {
             // A sparse checkpoint can expose new detail about tokens already present in its whole.
@@ -423,7 +427,11 @@ function foldRetainedUsageContributions(rows: readonly ScopedUsageEventRow[],
             previousTokenSnapshot = nextTokenSnapshot;
             // Only a measured counter settles its pending deltas. Sparse
             // snapshots leave the other category baselines unchanged.
+            const pendingMeasurement = resolveUsageMeasuredTokens(pendingTokenDeltas);
+            const settled = resolveUsageMeasuredTokens(row.tokens).total !== null;
             pendingTokenDeltas = reset ? createEmptyUsageTokens() : {
+                ...(pendingMeasurement.total !== null && (pendingMeasurement.fromParts || row.tokens.total === null)
+                    ? { measured: { total: settled ? 0 : pendingMeasurement.total, fromParts: true as const } } : {}),
                 input: row.tokens.input === null ? pendingTokenDeltas.input : null,
                 output: row.tokens.output === null ? pendingTokenDeltas.output : null,
                 reasoning: row.tokens.reasoning === null ? pendingTokenDeltas.reasoning : null,
