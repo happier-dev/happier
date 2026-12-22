@@ -19,11 +19,15 @@ import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
-import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { runAutomationNowReceipt } from "../../../../../../cli/src/api/automations";
-import { prepareExternalActionRequesterAccountAuthorization } from "../../../../../../cli/src/api/externalActionExecutionAuthorization";
+import {
+    bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from "@happier-dev/protocol/actions/externalActionApi";
+import {
+    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+} from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
-import { registerAccountEncryptionRoutes } from "../account/registerAccountEncryptionRoutes";
 import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { automationRoutes } from "./automationRoutes";
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
@@ -52,7 +56,7 @@ describe("Automation current transport and retained 0.2 data", () => {
 
     afterAll(async () => await harness.close());
 
-    it("admits and replays one bodyless Run now from the signed Account CLI", async () => {
+    it("admits and replays one bodyless Run now using a Home-issued signed Account request", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const installationId = randomUUID();
         const installation = tweetnacl.sign.keyPair();
@@ -69,30 +73,45 @@ describe("Automation current transport and retained 0.2 data", () => {
             assignments: { create: { machineId: machine.id, enabled: true } },
         } });
         const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
-        const serverId = await getOrCreateServerIdentityId();
+        const actionId = "workflow.trigger.run_now";
+        const target = { kind: "machine" as const, machineId: machine.id };
         const input = { automationId: automation.id, idempotencyKey: randomUUID() };
         await withAuthenticatedTestApp(app => {
             registerExternalActionRoutes(app);
-            registerAccountEncryptionRoutes(app);
             automationRoutes(app);
         }, async app => {
-            const serverHttpBaseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
-            const authorization = await prepareExternalActionRequesterAccountAuthorization({
-                actionId: "workflow.trigger.run_now", input, requestId: randomUUID(),
-                target: { kind: "machine", machineId: machine.id }, machineId: machine.id,
-                accountId: account.id, accountEncryptionMode: "plain", tokenEpochHint: account.tokenEpoch,
-                token, serverId, serverIdentityId: serverId, serverHttpBaseUrl, installationId,
-                privateKey: installation.secretKey,
+            const minted = await app.inject({
+                method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: machine.id, envelope: {
+                    v: 1, requestId: randomUUID(), target, input, idempotencyKey: input.idempotencyKey,
+                } },
             });
-            expect(authorization?.binding).toMatchObject({ accountId: account.id,
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: account.id,
                 automationId: automation.id, idempotencyKey: input.idempotencyKey });
-            if (!authorization) throw new Error("Expected Home to admit the Workflow Run now root");
-            const runNow = () => runAutomationNowReceipt({ token, ...input, authorization, requiresRequesterCustody: true });
-            const first = await runNow().catch((error: unknown) => ({
-                rejected: error instanceof Error ? error.message : String(error),
-            }));
-            expect(first).toMatchObject({ run: { id: expect.any(String) } });
-            expect(await runNow()).toMatchObject(first);
+            const path = `/v3/automations/${automation.id}/run-now`;
+            const request = {
+                method: "POST" as const, url: path,
+                headers: {
+                    "idempotency-key": input.idempotencyKey,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                        requestId: authorization.binding.requestId, method: "POST", path,
+                        idempotencyKey: input.idempotencyKey, privateKey: installation.secretKey,
+                    }),
+                },
+            };
+            const first = await app.inject(request);
+            expect(first.statusCode, first.body).toBe(200);
+            const admitted = AutomationV3RunMutationResponseSchema.parse(first.json());
+            const replay = await app.inject(request);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(admitted.run.id);
             expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
         }, { authentication: "real" });
     });
