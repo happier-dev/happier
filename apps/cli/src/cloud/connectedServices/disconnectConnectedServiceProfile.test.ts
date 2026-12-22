@@ -5,8 +5,8 @@ import { disconnectConnectedServiceProfile, type DisconnectConnectedServiceProfi
 function createApi(overrides: Partial<Record<keyof DisconnectConnectedServiceProfileApi, unknown>> = {}) {
   return {
     getAccountEncryptionMode: vi.fn(async () => 'e2ee'),
-    getConnectedServiceCredentialPlain: vi.fn(async () => ({ revisionSemantics: 'revisioned', credentialRevision: 'plain-rev' })),
-    getConnectedServiceCredentialSealed: vi.fn(async () => ({ revisionSemantics: 'revisioned', credentialRevision: 'sealed-rev' })),
+    getConnectedServiceCredentialPlain: vi.fn().mockResolvedValueOnce({ revisionSemantics: 'revisioned', credentialRevision: 'plain-rev' }).mockResolvedValue(null),
+    getConnectedServiceCredentialSealed: vi.fn().mockResolvedValueOnce({ revisionSemantics: 'revisioned', credentialRevision: 'sealed-rev' }).mockResolvedValue(null),
     listConnectedServiceProfiles: vi.fn(async () => ({ serviceId: 'claude-subscription', profiles: [] })),
     deleteConnectedServiceCredential: vi.fn(async () => undefined),
     ...overrides,
@@ -56,6 +56,14 @@ describe('disconnectConnectedServiceProfile', () => {
 
     await expect(disconnectConnectedServiceProfile({ api, serviceId: 'claude-subscription', profileId: 'Claude2' })).rejects.toThrow('cannot remove safely');
     expect(api.deleteConnectedServiceCredential).not.toHaveBeenCalled();
+  });
+
+  it('does not report success when the credential is still stored after the delete', async () => {
+    const api = createApi({
+      getConnectedServiceCredentialSealed: vi.fn(async () => ({ revisionSemantics: 'revisioned', credentialRevision: 'sealed-rev' })),
+    });
+
+    await expect(disconnectConnectedServiceProfile({ api, serviceId: 'claude-subscription', profileId: 'Claude2' })).rejects.toThrow('still stored');
   });
 
   it('refuses to remove through a server that cannot guard the revision', async () => {

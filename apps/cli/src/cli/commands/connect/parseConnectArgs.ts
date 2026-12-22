@@ -18,6 +18,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   includeExperimental: boolean;
   subcommand: string | null;
   target: string | null;
+  help: boolean;
   options: ConnectParsedOptions;
 }> {
   const includeExperimental = args.includes('--all') || args.includes('--experimental');
@@ -30,6 +31,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const token = args.includes('--token');
   const nativeImport = args.includes('--import');
   const removeFromPools = args.includes('--remove-from-pools');
+  const help = args.includes('--help') || args.includes('-h');
   const sourceFlagIdx = args.findIndex((a) => a === '--source');
   const source = sourceFlagIdx !== -1 ? String(args[sourceFlagIdx + 1] ?? '').trim() : '';
   if (sourceFlagIdx !== -1 && (!source || source.startsWith('--'))) throw new Error('--source requires a source id');
@@ -71,7 +73,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
   const positional = args
     .filter((_a, idx) => !valuesConsumedByFlags.has(idx))
     .filter((a) => !knownFlags.has(a))
-    .filter((a) => !a.startsWith('--'));
+    .filter((a) => !a.startsWith('-'));
 
   const subcommand = positional[0] ?? null;
   const disconnect = subcommand?.toLowerCase() === 'disconnect';
@@ -84,6 +86,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): Readonly<{
     includeExperimental,
     subcommand,
     target,
+    help,
     options: {
       profileId: profileId || 'default',
       paste,

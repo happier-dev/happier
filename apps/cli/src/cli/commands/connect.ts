@@ -28,7 +28,7 @@ import { fail, info, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-co
  * - connect gemini: Store Gemini OAuth (gemini)
  */
 export async function handleConnectCommand(args: string[]): Promise<void> {
-    const { includeExperimental, subcommand, target: targetName, options } = parseConnectArgs(args);
+    const { includeExperimental, subcommand, target: targetName, help, options } = parseConnectArgs(args);
 
     const allTargets = await loadConnectTargets({ includeExperimental: true });
     const visibleTargets = includeExperimental ? allTargets : allTargets.filter((t) => t.status === 'wired');
@@ -37,7 +37,7 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
       [target.id, ...target.aliases ?? []].map((name) => [name.toLowerCase(), target] as const),
     ));
 
-    if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
+    if (help || !subcommand || subcommand === 'help') {
         showConnectHelp(visibleTargets, { includeExperimental });
         return;
     }

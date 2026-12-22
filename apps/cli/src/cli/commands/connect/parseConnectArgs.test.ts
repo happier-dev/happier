@@ -51,4 +51,10 @@ describe('parseConnectArgs', () => {
     expect(() => parseConnectArgs(['disconnect', 'claude', '--profile', 'x', '--import'])).toThrow('cannot be combined');
     expect(() => parseConnectArgs(['claude', '--remove-from-pools', '--profile', 'x'])).toThrow('requires the disconnect subcommand');
   });
+
+  it('reports help requests, including short and long forms after other arguments', () => {
+    expect(parseConnectArgs(['disconnect', 'claude', '--profile', 'work', '--help']).help).toBe(true);
+    expect(parseConnectArgs(['disconnect', 'claude', '--profile', 'work', '-h']).help).toBe(true);
+    expect(parseConnectArgs(['claude']).help).toBe(false);
+  });
 });
