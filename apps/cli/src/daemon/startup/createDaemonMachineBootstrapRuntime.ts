@@ -10,7 +10,7 @@ import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quot
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { logger } from '@/ui/logger';
-import type { AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
+import type { AutomationRunCredentials, AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
 import { createDeferredInferenceWorker, type DeferredInferenceWorker } from '../inference/createDeferredInferenceWorker';
@@ -346,7 +346,7 @@ export function createDaemonMachineBootstrapRuntime(
       teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: WorkflowSessionStartup;
-      requesterCredentials?: StoredCredentials;
+      runCredentials?: AutomationRunCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
@@ -884,12 +884,12 @@ export function createDaemonMachineBootstrapRuntime(
         ? Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
           machineId: runtimeMachineId, installationId: automationInstallationId }) : undefined;
       const coordinateWorkflowRun = automationApiMachine && params.createWorkflowRunCoordinatorForMachine
-        ? async (...[claim, requester]: Parameters<NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>>) => {
+        ? async (...[claim, runCredentials]: Parameters<NonNullable<Parameters<typeof startAutomationWorker>[0]['coordinateWorkflowRun']>>) => {
           // Each claim owns its requester lifetime, including parallel leaves.
           // Ordinary local controls remain unprivileged; only this captured
           // Workflow transport carries the admitted Run's captured Account custody.
-          const selectedCredentials = requester?.credentials ?? params.credentials;
-          const selectedAttribution = requester?.attribution ?? requesterWorkAttributionV1;
+          const selectedCredentials = runCredentials.credentials;
+          const selectedAttribution = runCredentials.kind === 'requester' ? runCredentials.attribution : requesterWorkAttributionV1;
           const isCurrent = async () => Boolean(selectedAttribution
             && selectedAttribution.installationId === automationInstallationId
             && connectedApiMachine === automationApiMachine && !params.isShuttingDown()
@@ -942,7 +942,7 @@ export function createDaemonMachineBootstrapRuntime(
                 try { automationApiMachine.settleCombinedSetupRun(run); }
                 catch { logger.warnLocalFile('[Workflow] Could not save the committed Setup receipt', { runId: run.id }); }
               },
-              requesterCredentials: selectedCredentials,
+              runCredentials,
               savedSecretOperationContext,
               ...(selectedAttribution ? { requesterWorkAttributionV1: selectedAttribution } : {}),
               machineAdmissionTransport: async (request, options) =>

@@ -784,7 +784,7 @@ describe('automationWorker', () => {
       credentials: { token: 'custodian-token', encryption: null }, requesterHomeServerIdentityId: homeId,
       requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' },
       coordinateWorkflowRun: async (claim, requester) => {
-        if (!requester) throw new Error('Expected guest requester custody');
+        if (requester.kind !== 'requester') throw new Error('Expected guest requester custody');
         expect(claim.machineAdmission).toEqual(occurrenceAdmission);
         const { credentials, attribution: requesterAttribution } = requester;
         return await createProductionWorkflowRunCoordinator({ token: credentials.token, accountId: requesterAttribution.accountId,

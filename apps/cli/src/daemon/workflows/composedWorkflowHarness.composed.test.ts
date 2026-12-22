@@ -3840,7 +3840,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
         requesterHomeServerIdentityId: homeServerIdentityId,
         requesterWorkAttributionV1: { ...attribution, accountId: custodianAccountId },
         coordinateWorkflowRun: async (input, requester) => {
-          expect(requester?.attribution.accountId).toBe(accountId);
+          expect(requester.kind === 'requester' && requester.attribution.accountId).toBe(accountId);
           expect(input.machineAdmission).toEqual(machineAdmission);
           outcome = await coordinate(input);
           return outcome;

@@ -846,10 +846,10 @@ export async function startDaemon(
     });
     let workflowRuntime: ReturnType<typeof createProductionDaemonWorkflowRuntime> | null = null;
     const getWorkflowRuntime = externalActionAccountId
-      ? async (requester?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string }>) => {
+      ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');
-          if (requester) {
-            return createProductionDaemonWorkflowRuntime({ ...requester, secretSources: daemonSecretSources, admissionDrain });
+          if (scope) {
+            return createProductionDaemonWorkflowRuntime({ ...scope, secretSources: daemonSecretSources, admissionDrain });
           }
           return workflowRuntime ??= createProductionDaemonWorkflowRuntime({
             secretSources: daemonSecretSources,
@@ -5053,11 +5053,13 @@ export async function startDaemon(
                 serverFeaturesSnapshotStore.getSnapshot(),
               ),
               createWorkflowRunCoordinatorForMachine: async (input) => {
-                const selectedCredentials = input.requesterCredentials ?? credentials;
+                const selectedCredentials = input.runCredentials?.credentials ?? credentials;
                 // getWorkflowRuntime is available only with a controller Account.
                 const selectedAccountId = input.requesterWorkAttributionV1?.accountId ?? externalActionAccountId!;
-                const runtime = await getWorkflowRuntime(sameStoredCredentials(selectedCredentials, credentials) ? undefined : {
+                const machineOwnRuntime = input.runCredentials?.kind !== 'requester';
+                const runtime = await getWorkflowRuntime(machineOwnRuntime && selectedCredentials === credentials ? undefined : {
                   credentials: selectedCredentials, accountId: selectedAccountId, serverId: requesterRuntimeServerId,
+                  ...(machineOwnRuntime ? { machineOwnRuntime: true } : {}),
                 });
                 const installation = readInstallationIdentityIfExistsSync();
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();

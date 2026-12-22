@@ -1,5 +1,6 @@
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -19,7 +20,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { commitDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import type { WorkflowSessionStartup } from '../workflows/sessionStepExecutor';
 import { logger } from '@/ui/logger';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import axios from 'axios';
@@ -35,7 +36,7 @@ import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createDeferred } from '@/testkit/async/deferred';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
+import { commitMachineContentRootToCredentials, readStoredCredentials, updateSettings, writeCredentialsDataKey, writeStoredCredentialsForServerId } from '@/persistence';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivation';
 import { readVoiceInferencePaths } from '../voiceInference/voiceInferencePaths';
@@ -111,7 +112,7 @@ import { SessionMessageReplyAccountMutationV1Schema, type SessionMessageReplyPro
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '../workflows/workflowRunStorage.testkit';
 import { createWorkflowRunRecoveryReader } from '../workflows/recovery';
@@ -129,8 +130,9 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { WorkflowInvocationGetRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema, AutomationV3WorkerClaimResponseSchema, DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
 import { createProductionWorkflowRunCoordinator } from '../workflows/production';
+import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 
 const custodyRenameBarrier = vi.hoisted(() => ({
@@ -2038,6 +2040,136 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
   });
 
+  it.each(['before', 'after', 'different sign-in'] as const)('opens scheduled Run Settings only with the installed sign-in (%s)', async (delivery) => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-machine-root-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
+    const serverId = 'workflow-root-profile';
+    const homeId = 'srv_workflow_root';
+    const serverUrl = 'https://workflow-root.invalid';
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverUrl,
+      HAPPIER_API_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+    reloadConfiguration();
+    let worker: AutomationWorkerHandle | null = null;
+    let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
+    try {
+      const profile = { id: serverId, name: 'Workflow', serverUrl, webappUrl: serverUrl,
+        createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact' as const,
+        homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
+          canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }) };
+      await updateSettings(settings => ({ ...settings, activeServerId: serverId, servers: { [serverId]: profile } }));
+      reloadConfiguration();
+      channel = await createRequesterCurrentnessSocketHarness();
+      const machineId = 'machine_1';
+      const accountId = 'workflow-root-account';
+      const runId = 'b0132f42-6ca5-4acd-84c8-2c5a92c43607';
+      const automationId = 'retained-automation';
+      const triggerId = AutomationTriggerIdSchema.parse('retained-schedule');
+      const signIn = { sub: accountId, extras: { session: 'released-session' } };
+      const token = `e30.${Buffer.from(JSON.stringify(signIn)).toString('base64url')}.fixture`;
+      const machineKey = new Uint8Array(32).fill(17);
+      const contentRoot = new Uint8Array(32).fill(23);
+      await writeCredentialsDataKey({ token, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey });
+      const installed = await readStoredCredentials({ serverId });
+      if (installed?.encryption?.type !== 'dataKey') throw new Error('Expected the stored predecessor credential');
+      // The delivery owner persists this exact credential before posting ACK.
+      const persistDeliveredRoot = async () => {
+        expect(await commitMachineContentRootToCredentials(serverId, installed, contentRoot)).toBe(true);
+      };
+      if (delivery === 'before') await persistDeliveredRoot();
+      const credentials = await readStoredCredentials({ serverId });
+      if (!credentials) throw new Error('Expected the launch credential');
+
+      const enrolled = { ...installed, encryption: { ...installed.encryption, contentRoot } };
+      const { data: currentness } = await createAccountEncryptionCurrentnessRequestFixture(enrolled)();
+      const { mode, version, contentKeyFingerprint } = currentness;
+      const ciphertext = sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+        payload: { workDepthLimit: 5 }, randomBytes,
+      });
+      vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+        if (url.includes('/v1/account/') || url.endsWith('/v2/account/settings')) {
+          expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        }
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { ...currentness, accountScopedWriteV2At: 1 } };
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'encrypted', c: ciphertext }, version: 3 } };
+        if (url.endsWith('/v3/automations/worker/run-lifecycle')) return { data: { sources: [] } };
+        if (url.endsWith('/v3/automations/worker/assignments')) return {
+          data: { assignments: [], settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } },
+        };
+        throw new Error(`Unexpected fixture GET ${url}`);
+      });
+      let available = false;
+      const evidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: 1 };
+      const scheduledRun = AutomationV3WorkerClaimResponseSchema.parse({
+        accountCurrentness: { mode, version, contentKeyFingerprint },
+        automation: { id: automationId, name: 'Retained', enabled: true },
+        run: { id: runId, automationId, attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: 0,
+          recipeKind: 'legacy', triggerId, triggerRetired: false, causeWorkDepth: 0,
+          cause: { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurredAt: 1,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), evidence: { scheduledFor: 1 } },
+          executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1', targetType: 'existing_session',
+            templateVersion: 1, templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+            origin: { kind: 'scheduled', scheduledFor: 1 } }) },
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url, _body, options) => {
+        if (!url.endsWith('/runs/claim') || !available) return { data: { run: null, automation: null, accountCurrentness: null } };
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        available = false;
+        return { data: scheduledRun };
+      });
+      const warning = vi.spyOn(logger, 'warn');
+      const admittedRuns: { runId: string; settingsVersion?: number; workDepthLimit?: number }[] = [];
+      const { startAutomationWorker: startRealWorker } = await vi.importActual<typeof import('../automation/automationWorker')>('../automation/automationWorker');
+      automationWorkerMocks.startAutomationWorker.mockImplementationOnce(startRealWorker);
+      await readOrCreateInstallationIdentity();
+      const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+        credentials, requesterServerId: serverId, api: { machineSyncClient: () => ({}) } as never,
+        resolveCurrentServerIdentityId: () => homeId, isWorkflowFeatureEnabled: () => true,
+        // The real Machine transport must open the signed Home Settings before
+        // the Run can hand off to its coordinator. The receiver records that handoff.
+        createWorkflowRunCoordinatorForMachine: ({ savedSecretOperationContext }) => async claim => {
+          const settings = savedSecretOperationContext?.readSnapshot();
+          admittedRuns.push({ runId: claim.runId, settingsVersion: settings?.settingsVersion,
+            workDepthLimit: settings?.settings.workDepthLimit });
+          return { state: 'succeeded' };
+        },
+      }));
+      await runtime.createConnectedApiMachine({ id: machineId, encryptionMode: 'e2ee',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+      worker = await runtime.startAutomationWorkerForMachine(machineId);
+      if (!worker) throw new Error('Expected the ordinary Automation worker');
+      if (delivery === 'after') await persistDeliveredRoot();
+      if (delivery === 'different sign-in') {
+        const replacement = { sub: accountId, sid: 'replacement-sign-in', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+        await writeStoredCredentialsForServerId(serverId, {
+          ...enrolled, token: `e30.${Buffer.from(JSON.stringify(replacement)).toString('base64url')}.fixture`,
+        });
+      }
+      available = true;
+      worker.handleServerUpdate({ id: 'queued-retained-run', seq: 1, createdAt: 1, body: {
+        t: 'automation-run-updated', runId, automationId, state: 'queued', scheduledAt: 1,
+        startedAt: null, finishedAt: null, updatedAt: 1, machineId: null, targetMachineId: machineId,
+      } });
+      const refusal = () => warning.mock.calls.flatMap(([, fields]) =>
+        fields && typeof fields === 'object' && 'runId' in fields && fields.runId === runId && 'errorCode' in fields
+          ? [fields.errorCode] : [])[0];
+      await expect.poll(() => admittedRuns.length > 0 || refusal()).toBeTruthy();
+      expect({ admittedRuns, refusal: refusal() }).toEqual(delivery === 'different sign-in'
+        ? { admittedRuns: [], refusal: 're_link_required' }
+        : { admittedRuns: [{ runId, settingsVersion: 3, workDepthLimit: 5 }], refusal: undefined });
+    } finally {
+      await worker?.stop();
+      await channel?.close();
+      vi.restoreAllMocks();
+      env.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('holds the admitted requester transport until coordination and optional summary finish (%s)', async (postsSummary) => {
     const home = await mkdtemp(join(tmpdir(), 'workflow-summary-requester-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -2069,17 +2201,16 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     await runtime.createConnectedApiMachine({ id: 'machine_1' } as never);
     await runtime.startAutomationWorkerForMachine('machine_1');
 
-    const workerParams = automationWorkerMocks.startAutomationWorker.mock.calls.at(-1)?.[0] as
-      | Parameters<typeof startAutomationWorker>[0]
-      | undefined;
+    const workerParams = automationWorkerMocks.startAutomationWorker.mock.calls.at(-1)![0] as Parameters<typeof startAutomationWorker>[0];
     // Without the admitted Run's Home evidence the worker parks the claim (74de158cc9a).
-    await expect(workerParams?.coordinateWorkflowRun?.({} as never)).rejects.toMatchObject({ code: 'source_unavailable' });
+    await expect(workerParams.coordinateWorkflowRun?.({} as never, { kind: 'installed', credentials: workerParams.credentials }))
+      .rejects.toMatchObject({ code: 'source_unavailable' });
     expect(createWorkflowRunCoordinatorForMachine).not.toHaveBeenCalled();
 
     const { savedSecretOperationContext, requester: fixture } = admitWorkflowRequester();
     const requester = { ...fixture, attribution: { ...fixture.attribution, installationId } };
     try {
-      await expect(workerParams?.coordinateWorkflowRun?.({ runId: 'run_1' } as never, requester as never))
+      await expect(workerParams.coordinateWorkflowRun?.({ runId: 'run_1' } as never, { kind: 'requester', ...requester }))
         .resolves.toEqual({ state: 'succeeded' });
       expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledTimes(postsSummary ? 0 : 1);
     } finally {
@@ -2089,7 +2220,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
     expect(createWorkflowRunCoordinatorForMachine).toHaveBeenCalledWith({
       machineId: 'machine_1',
-      requesterCredentials: requester.credentials,
+      runCredentials: { kind: 'requester', ...requester },
       savedSecretOperationContext,
       requesterWorkAttributionV1: requester.attribution,
       onCommittedTransition: expect.any(Function),
@@ -2164,17 +2295,16 @@ describe('createDaemonMachineBootstrapRuntime', () => {
 
     await runtime.createConnectedApiMachine({ id: 'machine_1' } as never);
     await runtime.startAutomationWorkerForMachine('machine_1');
-    const workerParams = automationWorkerMocks.startAutomationWorker.mock.calls.at(-1)?.[0] as
-      | Parameters<typeof startAutomationWorker>[0]
-      | undefined;
-    const coordinate = workerParams?.coordinateWorkflowRun;
+    const workerParams = automationWorkerMocks.startAutomationWorker.mock.calls.at(-1)![0] as Parameters<typeof startAutomationWorker>[0];
+    const coordinate = workerParams.coordinateWorkflowRun;
     expect(coordinate).toBeDefined();
     admitWorkflowRequester();
     await runtime.recoverWorkflowRuns?.('reconnect');
     expect(recoverWorkflowRuns).toHaveBeenCalledOnce();
     await featureStore.refresh();
     expect(isWorkflowRuntimeEnabled({}, featureStore.getSnapshot())).toBe(false);
-    await expect(coordinate?.({ runId: 'run_1' } as never)).resolves.toEqual(coordinatedOutcome);
+    await expect(coordinate?.({ runId: 'run_1' } as never, { kind: 'installed', credentials: workerParams.credentials }))
+      .resolves.toEqual(coordinatedOutcome);
     await runtime.recoverWorkflowRuns?.('reconnect');
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
     expect(recoverWorkflowRuns).toHaveBeenCalledOnce();
