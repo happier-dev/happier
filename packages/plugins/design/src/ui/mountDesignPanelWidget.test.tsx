@@ -11,7 +11,7 @@ import { designActions } from '../actions/designActions.js';
 import { DesignFrameV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { designProposalActions } from '../actions/designProposalActions.js';
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
     CanvasEditDecisionInputV1Schema, DiscussionCreateResultV1Schema, DocEditDecisionResultV1Schema,
@@ -411,6 +411,22 @@ describe('mounted Design panel result', () => {
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
         expect(read.mock.calls.map(([ref]) => ref)).toEqual([centered, centered]);
         expect(execute.mock.calls).toHaveLength(1);
+    });
+
+    it('says why Open in Details was refused even while an earlier notice is on the card', async () => {
+        const presentFailure = vi.fn(async (error: PluginError) => error.code === 'unavailable'
+            ? 'Details can’t open from this view.' : undefined);
+        const onOpenInDetails = vi.fn(async () => { throw new PluginError({ code: 'unavailable' }); });
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered)],
+            critique: { status: 'completed', reviews: [{ variant: centered, basis: 'rendered', variantIndex: 0, notes: [] }] },
+        } }), launchInput, undefined, undefined, { presentFailure, onOpenInDetails });
+        await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
+            .toContain('The design review could not be read.'));
+
+        await act(async () => panel.button('Open in Details').click());
+        await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
+            .toBe('Details can’t open from this view.'));
     });
 
     it('says once why a stopped run drew nothing: on each variant, not again under the card', async () => {

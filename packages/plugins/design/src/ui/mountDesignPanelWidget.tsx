@@ -489,7 +489,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 },
                 refusal,
             } : undefined}
-            notice={panelNotice(focusedReviewFailure ?? observationFailure, failure ?? reviewFailure) ?? notice} />
+            notice={panelNotice(failure, focusedReviewFailure ?? observationFailure, reviewFailure) ?? notice} />
         <DesignImproveSheetHost setup={improving} models={models} onClose={() => setImproving(undefined)} />
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={{ ref: { serverId: feedbackOn.ref.serverId, artifactId: feedbackOn.ref.artifactId }, revision: feedbackOn.ref.revision, frameId: feedbackOn.frameId,
@@ -499,11 +499,16 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     </div>;
 }
 
-/** Show the relevant failure and its recovery in the card’s existing notice. */
-function panelNotice(observation: { message: string; reload?: () => void } | undefined, failure: string | undefined): DesignPanelNotice | undefined {
+/**
+ * Show the relevant failure and its recovery in the card’s existing notice. The person's own refused press is the
+ * newest thing to say, so it comes first; a standing notice returns when their next press clears it.
+ */
+function panelNotice(actionFailure: string | null, observation: { message: string; reload?: () => void } | undefined,
+    reviewFailure: string | undefined): DesignPanelNotice | undefined {
+    if (actionFailure) return { tone: 'failed', text: actionFailure };
     if (observation) return { tone: 'failed', text: observation.message,
         ...(observation.reload ? { action: { label: 'Load again', onPress: observation.reload } } : {}) };
-    return failure ? { tone: 'failed', text: failure } : undefined;
+    return reviewFailure ? { tone: 'failed', text: reviewFailure } : undefined;
 }
 
 export function mountDesignPanelWidget(input: MountInput): () => void {
