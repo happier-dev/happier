@@ -738,6 +738,61 @@ describe('Saved Secret operations through their real Account and Action owners',
         } finally { context.dispose(); }
     });
 
+    it.each([
+        ['reports the waiting peer after preparing the ready peer during Saved Secret create', 'create', false],
+        ['reports the waiting peer after preparing the ready peer during Saved Secret grants', 'grants', false],
+        ['keeps committed Saved Secret grants successful when recipient repair is refused', 'grants', true],
+    ] as const)('%s', async (_title, operation, repairRefused) => {
+        const account = await openAccount('e2ee');
+        const { recipient } = createTeamSecretRecipient();
+        const ready = await enrollFixtureRecipient(account.homeId, recipient.account.accountId, new Uint8Array(32).fill(28));
+        const owner = await enrollFixtureRecipient(account.homeId, account.scope.accountId, new Uint8Array(32).fill(24));
+        const pending = { ...recipient, account: { ...recipient.account, accountId: 'pending-secret-peer' },
+            readiness: { status: 'unavailable', reason: 'encryption_setup_required' } };
+        const revision = operation === 'create' ? 1 : 2;
+        let resourceId: string | undefined = operation === 'grants' ? 'existing-mixed-secret' : undefined;
+        if (resourceId) {
+            const key = new Uint8Array(32).fill(9);
+            account.materialRow(resourceId, 'e2ee', sealSavedSecretResourceStoredContentV1({
+                resourceId, mode: 'e2ee', resourceDataKey: key,
+                content: { v: 1, name: 'Mixed token', kind: 'token', value: 'test-token' }, randomBytes: tweetnacl.randomBytes,
+            }), 1, key);
+        }
+        account.setEffect((path, body) => {
+            if (path === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) return Response.json({ contentEncryptionMode: 'e2ee',
+                recipients: [{ ...recipient, account: { ...recipient.account, accountId: account.scope.accountId }, ...owner }] });
+            if (path.endsWith('/envelope-census')) return Response.json({ resourceId, revision, nextCursor: null,
+                recipients: [{ ...recipient, ...ready }, ...(repairRefused ? [] : [pending])] });
+            if (path.endsWith('/envelopes/repair')) {
+                return repairRefused ? Response.json({ error: 'resource_changed' }, { status: 409 })
+                    : Response.json({ resourceId, revision });
+            }
+            if (path.endsWith('/grants')) {
+                expect(SharedSavedSecretGrantsSetInputV1Schema.parse(body)).toMatchObject({ resourceId, expectedRevision: 1, teamGrants: ['mixed-team'] });
+                return Response.json({ resourceId, revision });
+            }
+            const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            expect(input.keyEnvelopes?.map(envelope => envelope.recipientAccountId)).toEqual([account.scope.accountId]);
+            resourceId = input.resourceId;
+            return Response.json({ resourceId, revision });
+        });
+        const audience = { accountGrants: [], teamGrants: ['mixed-team'], groupGrants: [] };
+        const result = resourceId
+            ? await setSavedSecretResourceGrants({ scope: account.scope, resourceId, expectedRevision: 1, encryptionMode: 'e2ee', ...audience })
+            : await createSavedSecretResource({ scope: account.scope, name: 'Mixed token', kind: 'token', value: 'test-token', ...audience });
+        expect(result).toMatchObject({
+            ok: true, preparation: repairRefused ? { status: 'pending' }
+                : { status: 'pending', skippedRecipientAccountIds: ['pending-secret-peer'] },
+        });
+        if (repairRefused) expect(result).toEqual({ ok: true, preparation: { status: 'pending' } });
+        const repairs = account.writes.filter(write => write.path.endsWith('/envelopes/repair'));
+        expect(repairs).toHaveLength(1);
+        const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(repairs[0]!.body);
+        expect(repair).toMatchObject({ resourceId, expectedRevision: revision });
+        expect(repair.keyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([recipient.account.accountId]);
+        expect(account.censusReads).toHaveLength(1);
+    });
+
     it.each(['plain', 'e2ee'] as const)('stores an explicitly consented Home deploy token readable, with no envelope or grants, on a %s Account', async mode => {
         const account = await openAccount(mode);
         const consents = [{ service: 'always_on' as const, purpose: 'api_deploy' as const }];

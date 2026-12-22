@@ -6719,8 +6719,8 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     savedSecretRepairAction: async ({ input }) => {
       account.assertCurrent();
       const { repairApprovedSavedSecretResourceEnvelopesBestEffort } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-      const complete = await repairApprovedSavedSecretResourceEnvelopesBestEffort({ scope, ...input });
-      return { resourceId: input.resourceId, revision: input.expectedRevision, status: complete ? 'complete' : 'incomplete' };
+      const { preparation } = await repairApprovedSavedSecretResourceEnvelopesBestEffort({ scope, ...input });
+      return { resourceId: input.resourceId, revision: input.expectedRevision, status: preparation ? 'incomplete' : 'complete' };
     },
     savedSecretReadAction: async ({ actionId, input, context }) => {
       account.assertCurrent();

@@ -87,8 +87,16 @@ function isHealthySavedSecretResourceMaterialV1(
     return 'resourceId' in resource;
 }
 
+type SavedSecretRecipientPreparationPending = Readonly<{
+    status: 'pending';
+    skippedRecipientAccountIds?: readonly string[];
+}>;
+
+type SavedSecretRecipientPreparation = Readonly<{ preparation?: SavedSecretRecipientPreparationPending }>;
+const SAVED_SECRET_RECIPIENT_PREPARATION_PENDING = { preparation: { status: 'pending' } } as const;
+
 export type SavedSecretResourceOperationResult =
-    | Readonly<{ ok: true }>
+    | (Readonly<{ ok: true }> & SavedSecretRecipientPreparation)
     | Readonly<{ ok: false; reason: 'changed' | 'unavailable' | 'failed' | 'outcome_unknown' | 'recipient_mode_unsupported';
         failure?: Readonly<{ code: string; context?: ActionFailureContext; actionFailure?: ActionExecuteFailure }> }>;
 
@@ -165,7 +173,7 @@ export type SavedSecretPromotionResult =
     | Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>;
 
 export type SavedSecretCreationResult =
-    | Readonly<{ ok: true; resourceRef: string; revision: number; preparation?: Readonly<{ status: 'pending' }> }>
+    | (Readonly<{ ok: true; resourceRef: string; revision: number }> & SavedSecretRecipientPreparation)
     | Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>;
 
 export function operationFailureReason(kind: 'conflict' | 'outcome_unknown' | string): Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>['reason'] {
@@ -309,11 +317,24 @@ async function repairSavedSecretResourceEnvelopesBestEffort(params: Readonly<{
     resourceId: string;
     expectedRevision: number;
     resourceDataKey: Uint8Array;
-}>): Promise<boolean> {
-    const census = await readSavedSecretResourceRecipientReadiness(params);
-    if (!census.ok || census.revision !== params.expectedRevision) return false;
-    const recipientsReady = census.recipients.every(recipient => recipient.readiness.status === 'available');
-    return await writeSavedSecretResourceRecipientEnvelopes({ ...params, recipients: census.recipients }) && recipientsReady;
+}>): Promise<SavedSecretRecipientPreparation> {
+    try {
+        const census = await readSavedSecretResourceRecipientReadiness(params);
+        if (!census.ok || census.revision !== params.expectedRevision) {
+            return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
+        }
+        const unavailable = census.recipients.filter(recipient => recipient.readiness.status === 'unavailable');
+        const repaired = await writeSavedSecretResourceRecipientEnvelopes({ ...params, recipients: census.recipients });
+        if (repaired && unavailable.length === 0) return {};
+        const skippedRecipientAccountIds = unavailable.flatMap(recipient =>
+            recipient.signedXWingRecipient ? [] : [recipient.account.accountId]);
+        return skippedRecipientAccountIds.length > 0
+            ? { preparation: { status: 'pending', skippedRecipientAccountIds } }
+            : SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
+    } catch {
+        // The resource mutation already completed. A later census can settle preparation.
+        return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
+    }
 }
 
 /** Seals and writes the envelopes the census says are owed at one revision; nothing owed writes nothing. */
@@ -367,10 +388,10 @@ async function repairCatalogedSavedSecretResourceEnvelopesBestEffort(params: Rea
     resource: HealthySavedSecretResourceMaterialV1;
     expectedRevision: number;
     decryptDataKeyEnvelope: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-}>): Promise<boolean> {
-    if (!params.resource.recipientEnvelope) return false;
+}>): Promise<SavedSecretRecipientPreparation> {
+    if (!params.resource.recipientEnvelope) return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
     const resourceDataKey = await params.decryptDataKeyEnvelope(params.resource.recipientEnvelope.encryptedDataKey);
-    if (!resourceDataKey) return false;
+    if (!resourceDataKey) return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
     try {
         return await repairSavedSecretResourceEnvelopesBestEffort({
             scope: params.scope,
@@ -393,27 +414,27 @@ export async function repairApprovedSavedSecretResourceEnvelopesBestEffort(param
     resourceId: string;
     expectedRevision: number;
     decryptDataKeyEnvelope?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
-}>): Promise<boolean> {
-    return await withProfileAccount(params.scope, undefined, async (context, mode) => {
-        if (mode !== 'e2ee') return true;
+}>): Promise<SavedSecretRecipientPreparation> {
+    return await withProfileAccount<SavedSecretRecipientPreparation>(params.scope, undefined, async (context, mode) => {
+        if (mode !== 'e2ee') return {};
         const { encryption } = await context.resolveAccountEncryption();
-        if (!encryption) return false;
+        if (!encryption) return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
         const catalog = await readSavedSecretCatalogInContext(context, undefined,
             { resourceId: params.resourceId, expectedRevision: params.expectedRevision });
         context.assertCurrent();
-        if (!catalog.ok) return false;
+        if (!catalog.ok) return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
         const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 => (
             isHealthySavedSecretResourceMaterialV1(candidate)
             && candidate.resourceId === params.resourceId
         ));
-        if (!resource || resource.entry.revision !== params.expectedRevision) return false;
+        if (!resource || resource.entry.revision !== params.expectedRevision) return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
         return await repairCatalogedSavedSecretResourceEnvelopesBestEffort({
             scope: params.scope,
             resource,
             expectedRevision: params.expectedRevision,
             decryptDataKeyEnvelope: params.decryptDataKeyEnvelope ?? (encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, { ...params.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' })),
         });
-    }).catch(() => false);
+    }).catch(() => SAVED_SECRET_RECIPIENT_PREPARATION_PENDING);
 }
 
 const owedSavedSecretEnvelopeSweeps = createScopedResolutionSingleFlight<void>();
@@ -1153,25 +1174,20 @@ export async function createSavedSecretResource(params: Readonly<{
                     encryptionMode: prepared.input.encryptionMode, revision, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
                 context.accountLifetime.isCurrent());
-            const creationReceipt = (revision: number, recipientsReady: boolean): Extract<SavedSecretCreationResult, { ok: true }> => ({
-                ok: true, resourceRef, revision,
-                ...(recipientsReady ? {} : { preparation: { status: 'pending' } }),
-            });
-            const finishCreated = async (revision: number) => {
+            const finishCreated = async (revision: number): Promise<Extract<SavedSecretCreationResult, { ok: true }>> => {
                 publishReceipt(revision);
-                const recipientsReady = !resourceDataKey || await repairSavedSecretResourceEnvelopesBestEffort({
+                const preparation = resourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
                     scope: params.scope, resourceId, expectedRevision: revision, resourceDataKey,
-                }).catch(() => false);
-                return creationReceipt(revision, recipientsReady);
+                }) : {};
+                return { ok: true, resourceRef, revision, ...preparation };
             };
             try {
                 const finishApproved = async (value: { resourceId: string; revision: number }) => {
                     publishReceipt(value.revision);
-                    const recipientsReady = storedMode !== 'e2ee' || await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+                    const preparation = storedMode === 'e2ee' ? await repairApprovedSavedSecretResourceEnvelopesBestEffort({
                         scope: params.scope, resourceId, expectedRevision: value.revision,
-                    });
-                    const result = creationReceipt(value.revision, recipientsReady);
-                    await params.onApprovalSucceeded?.(result);
+                    }) : {};
+                    await params.onApprovalSucceeded?.({ ok: true, resourceRef, revision: value.revision, ...preparation });
                 };
                 const outcome = await (params.executeAdmittedMutation ?? runTeamAction)({
                     scope: params.scope,
@@ -2149,7 +2165,7 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         teamGrants: readonly string[];
         groupGrants: readonly string[];
     }>
-) & SavedSecretApprovalHandlers<SavedSecretMutationOutput>): Promise<SavedSecretResourceOperationResult> {
+) & SavedSecretApprovalHandlers<SavedSecretMutationOutput & SavedSecretRecipientPreparation>): Promise<SavedSecretResourceOperationResult> {
     let resourceDataKey: Uint8Array | null = null;
     try {
         if (!params.automationScope && params.encryptionMode === 'e2ee') {
@@ -2183,14 +2199,11 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         }
 
         const finishApproved = async (value: SavedSecretMutationOutput) => {
-            if (!params.automationScope && params.encryptionMode === 'e2ee') {
-                await repairApprovedSavedSecretResourceEnvelopesBestEffort({
-                    scope: params.scope,
-                    resourceId: params.resourceId,
-                    expectedRevision: value.revision,
-                }).catch(() => undefined);
-            }
-            await params.onApprovalSucceeded?.(value);
+            const preparation = !params.automationScope && params.encryptionMode === 'e2ee'
+                ? await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+                    scope: params.scope, resourceId: params.resourceId, expectedRevision: value.revision,
+                }) : {};
+            await params.onApprovalSucceeded?.({ ...value, ...preparation });
         };
         const outcome = await runTeamAction({
             scope: params.scope,
@@ -2209,15 +2222,10 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
         if (outcome.kind !== 'succeeded') {
             return projectSavedSecretResourceOperationFailure(outcome.failure);
         }
-        if (!params.automationScope && params.encryptionMode === 'e2ee' && resourceDataKey) {
-            await repairSavedSecretResourceEnvelopesBestEffort({
-                scope: params.scope,
-                resourceId: params.resourceId,
-                expectedRevision: outcome.value.revision,
-                resourceDataKey,
-            }).catch(() => undefined);
-        }
-        return { ok: true };
+        const preparation = resourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
+            scope: params.scope, resourceId: params.resourceId, expectedRevision: outcome.value.revision, resourceDataKey,
+        }) : {};
+        return { ok: true, ...preparation };
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) throw error;
         return projectSavedSecretResourceOperationError(error);
