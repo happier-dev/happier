@@ -1074,7 +1074,7 @@ test('compilation grants reach parallel and explicit single-threaded payloads', 
   }
 });
 
-test('worker compiler admission enforces CLI and Home scope caps and reserves their headroom', linux, async t => {
+test('worker compiler admission reserves CLI and Home headroom without capping their dedicated scopes', linux, async t => {
   const gib = 1024 * 1024;
   let hostAvailable = 100 * gib;
   const { root } = await fixture(t, { readMemory: () => ({
@@ -1106,16 +1106,15 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     env: { HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(30 * gib),
       NODE_OPTIONS: '--enable-source-maps --max_old_space_size=65536',
       PATH: `${root}:/usr/bin:/bin` } };
-  const mustNotLaunch = () => assert.fail('compiler ran without a safe bounded scope');
+  const mustNotLaunch = () => assert.fail('compiler ran without a dedicated scope or available memory');
   await assert.rejects(runAdmittedTask(options, mustNotLaunch), { code: 'HSTACK_COMPILER_MEMORY_LIMIT' });
   ownScope = scope;
   hostAvailable = admissionMemory.HOST_MEMORY_EMERGENCY_KIB + 18 * gib - 1;
   await assert.rejects(runAdmittedTask({ ...options, noWait: true }, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
   hostAvailable = 49 * gib;
   assert.equal(await runAdmittedTask(options, async env => {
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 18 * gib * 1024);
-    assert.match(env.NODE_OPTIONS, /(?:^| )--enable-source-maps(?: |$)/u);
-    assert.match(env.NODE_OPTIONS, / --max-old-space-size=11520$/u);
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
+    assert.equal(env.NODE_OPTIONS, options.env.NODE_OPTIONS);
     return 0;
   }), 0);
   // Retained launchers can send the previous 16 GiB Home floor. U11
@@ -1126,8 +1125,8 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
   await assert.rejects(runAdmittedTask(home, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
   hostAvailable += 1;
   assert.equal(await runAdmittedTask(home, async () => {
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 24 * gib, 'the granted compiler can still grow to its scope limit');
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 24 * gib);
     return 0;
   }), 0);
   await writeFile(limitFile, String(10 * gib * 1024));

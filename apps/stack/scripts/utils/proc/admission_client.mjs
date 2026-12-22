@@ -276,25 +276,20 @@ function compilerMeasurementFloorKiB(className, projects, { measureFullCoherence
   return COMPILER_MEASUREMENT_MEMORY_KIB[expectedClass];
 }
 
-function resolveWorkerCompilerScopeBudget(className, measurementKiB) {
-  const scope = readOwnJobScopeMemoryMax();
-  // Retain the catalog crash guard when measured admission uses fewer bytes.
-  const ceiling = (measurementKiB ?? HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB) * 1024;
-  const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
-  if (measurementKiB && (!scope || bytes !== ceiling)) {
-    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
-      `compiler measurement requires a jobs scope that can hold ${measurementKiB} KiB`);
-  }
-  return { bytes,
-    ...(Number.isFinite(scope?.bytes) ? { scopeLimitKiB: Math.floor(scope.bytes / 1024) } : {}) };
-}
-
-async function limitWorkerCompilerScope(budget, { env, signal }) {
+function workerCompilerScope(measurementKiB) {
   const scope = readOwnJobScopeMemoryMax();
   if (!scope) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
   }
-  const bytes = Math.min(scope.bytes, budget.bytes);
+  if (measurementKiB && scope.bytes < measurementKiB * 1024) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
+      `compiler measurement requires a jobs scope that can hold ${measurementKiB} KiB`);
+  }
+  return scope;
+}
+
+async function limitCompilerMeasurement(scope, measurementKiB, { env, signal }) {
+  const bytes = measurementKiB * 1024;
   if (scope.bytes > bytes) {
     try {
       const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
@@ -307,7 +302,7 @@ async function limitWorkerCompilerScope(budget, { env, signal }) {
     }
   }
   const applied = readOwnJobScopeMemoryMax();
-  if (!applied || applied.unit !== scope.unit || applied.bytes > bytes) {
+  if (!applied || applied.unit !== scope.unit || applied.bytes !== bytes) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', `compiler MemoryMax was not applied to ${scope.unit}`);
   }
   return applied;
@@ -551,8 +546,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const arrivedAt = runArrivedAt;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
-    const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
-      ? resolveWorkerCompilerScopeBudget(resourceClass, measurementKiB) : null;
+    const dispatchScope = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
+      ? workerCompilerScope(measurementKiB) : null;
     const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
@@ -578,8 +573,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(revisionInstall ? { revisionInstall } : {}),
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
-      ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
-        compilerBudget: { reserveKiB: 0, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
+      ...(measurementKiB ? { compilerMemoryMeasurement: true } : dispatchScope ? {
+        compilerBudget: { reserveKiB: 0, scopeLimitKiB: Number.isFinite(dispatchScope.bytes) ? Math.floor(dispatchScope.bytes / 1024) : undefined },
       } : {}),
       ...(queueFirst ? { queueFirst: true } : {}),
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
@@ -603,7 +598,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       request.publicationScopeId = priorityScope.id;
     }
     let selectedFloorKiB = floorKiB;
-    let selectedCompilerScopeBudget = compilerScopeBudget;
     let selectedWorkers;
     let selectedCpuCores;
     let releaseAddress;
@@ -674,9 +668,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             }
             selectedFloorKiB = response.floorKiB;
             const managedCompilerBudget = request.compilerBudget && response.compilerBudget === true;
-            selectedCompilerScopeBudget = managedCompilerBudget
-              ? { bytes: Math.max(compilerScopeBudget.bytes, selectedFloorKiB * 1024) }
-              : compilerScopeBudget;
             if (measurementKiB && (selectedFloorKiB !== measurementKiB
               || (measureCompilerMemory && response.compilerMemoryMeasurement !== true))) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
@@ -819,13 +810,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             // closes. The broker combines it with its in-flight observations.
             const report = line => Promise.all([...slotConnections].map(socket =>
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
-            const compilerScope = selectedCompilerScopeBudget
-              ? await limitWorkerCompilerScope(selectedCompilerScopeBudget, { env: acquiredEnv, signal: cancellation.signal })
-              : null;
-            if (measurementKiB && compilerScope.bytes !== compilerScopeBudget.bytes) {
-              throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
-                `effective compiler measurement cap is below ${measurementKiB} KiB`);
-            }
+            // A reservation prices admission. Only a deliberate measurement constrains the payload.
+            const compilerScope = measurementKiB
+              ? await limitCompilerMeasurement(workerCompilerScope(measurementKiB), measurementKiB, { env: acquiredEnv, signal: cancellation.signal })
+              : dispatchScope;
             if (ownsWorkerScope) {
               const jobScope = compilerScope ?? readOwnJobScopeMemoryMax();
               // Size the heap only under a real cgroup ceiling; a class envelope alone is a reservation.
@@ -843,7 +831,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               payloadSettled = true;
               if (cancellation.signal.reason instanceof StalledAdmission) throw cancellation.signal.reason;
               if (initialOomCount !== null && readProcessJobScopeOomCount() > initialOomCount) {
-                console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} hit MemoryMax=${compilerScope.bytes}`);
+                console.error(`[preferred-execution] HSTACK_COMPILER_MEMORY_LIMIT: ${compilerScope.unit} reported an OOM kill`);
                 result = 137;
               }
               if (measurementKiB) {

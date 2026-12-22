@@ -2331,7 +2331,7 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
     assert.equal(JSON.parse(await readFile(probePath, 'utf8')).esbuild, '6');
   });
 
-test('worker compiler queues at live emergency, keeps READY ownership and applies its independent scope limit',
+test('worker compiler queues at live emergency and only explicit measurements cap the scope',
   { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
     const gib = 1024 * 1024;
@@ -2472,12 +2472,12 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(acquires[0]?.autoHostMemoryFloorKiB, undefined);
     assert.equal(acquires[0]?.compilerBudget.reserveKiB, 0);
     assert.ok(!stderrLines.some(line => line.includes('HSTACK_HOST_MEMORY_FLOOR')),
-      `must not fail inside limitWorkerCompilerScope with HSTACK_HOST_MEMORY_FLOOR: ${stderrLines.join(' | ')}`);
+      `must wait for admission without HSTACK_HOST_MEMORY_FLOOR: ${stderrLines.join(' | ')}`);
 
     hostAvailable = emergencyKiB + 43.5 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await pending, 0, `compiler must succeed at the emergency boundary: ${stderrLines.join(' | ')}`);
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 43.5 * gib * 1024);
+    const coherenceLimit = await readFile(limitFile, 'utf8');
 
     // Outside pressure consumed headroom after the offer, before the launch handshake.
     const requeued = new Promise(resolve => {
@@ -2612,27 +2612,30 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       readJobPeakKiB: () => null,
       env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
       command: process.execPath,
-      args: ['-e', 'process.exit(0)'],
+      // Simulate the kernel refusing a 21 GiB payload if dispatch capped the scope.
+      args: ['-e', `const max = require('node:fs').readFileSync(process.argv[1], 'utf8');
+        if (max !== 'max' && Number(max) < 21 * 1024 ** 3) process.exit(137)`, limitFile],
     });
     await writeFile(limitFile, 'max');
     hostAvailable = 46 * gib;
     assert.equal(await runWarmedCli(), 0);
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 20 * gib * 1024,
-      'a 16.5 GiB learned CLI peak needs headroom above the 15 GiB class limit');
-    assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib, 'broker must charge the entire scope limit');
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib, 'broker must still charge the learned price');
 
     await writeFile(limitFile, 'max');
     completedPeakBytes = 6 * gib * 1024;
     hostTotal = hostAvailable = 44 * gib;
     assert.equal(await runWarmedCli(), 0);
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 20 * gib * 1024,
-      'changing host size does not reinstate the retired 25 GiB reserve');
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
     assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib);
 
     await writeFile(limitFile, 'max');
-    hostAvailable = emergencyKiB + 6 * gib;
+    hostAvailable = emergencyKiB + 22 * gib;
+    completedPeakBytes = 21 * gib * 1024;
     assert.equal(await runWarmedCli(), 0);
     assert.equal(admittedMessages.at(-1)?.floorKiB, 6 * gib, 'the completed kernel peak funds the next grant');
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 15 * gib * 1024,
-      'a lower admission charge cannot shrink the compiler crash guard below its catalog limit');
+    assert.equal(await readFile(limitFile, 'utf8'), 'max');
+    assert.equal(await runWarmedCli(), 0);
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 21 * gib, 'the larger successful peak reprices the next grant');
+    assert.equal(coherenceLimit, 'max', 'coherence admission must not become a kill limit');
   });

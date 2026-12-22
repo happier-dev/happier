@@ -2196,13 +2196,13 @@ Linux workers use live available memory for job admission. The worker broker kee
 
 A managed Chromium session has a 3 GiB browser-only admission minimum, based on the 2.084 GiB cgroup peak for one tab loading the live cut11 App on nl1. The broker still learns from completed browser scopes. Playwright suites that can start Expo or compile packages retain their own resource envelope.
 
-On Linux workers, an admitted TypeScript job sets a cgroup `MemoryMax` on its
-existing dedicated user-systemd jobs scope before running. Until the class has
-a kernel peak, an ordinary managed compiler uses its current reservation,
-including 20% headroom rounded up to half a GiB when the host can fit it.
-The compiler's existing scope ceiling still applies. A smaller measured
-admission charge alone does not lower the compiler below its catalog limit.
-The compiler is refused if the scope or applied limit cannot be verified. A Node payload in a scope with a cgroup ceiling gets an explicit old-space limit from its admission class and that ceiling, leaving room for other allocations in the same scope. An uncapped scope (any non-compiler class) keeps Node's default heap: a class envelope is an admission reservation, not a ceiling. A scope OOM or Node heap abort makes the typecheck unavailable and produces no code verdict. Run the partitioned CLI script from `apps/cli` through `hstack-exec`; invoking the flat editor project in a raw SSH shell bypasses worker admission and combines the CLI source and tests in one compiler process.
+Linux workers use compiler estimates for admission only. Ordinary jobs inherit
+the fleet jobs slice backstop. Only explicit CLI and full-coherence measurement
+runs set and verify a dedicated scope `MemoryMax`. A Node payload with a finite
+scope ceiling gets an old-space limit that leaves room for other allocations.
+Uncapped scopes keep Node's default heap. A scope OOM or Node heap abort
+produces no typecheck verdict. Run the partitioned CLI script from `apps/cli`
+through `hstack-exec` to avoid combining CLI source and tests in one process.
 
 Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks disk again before granting a turn. A waiting request keeps its original place while its write filesystems lack room for the floor plus its expected writes. An overdue disk waiter leaves unrelated write filesystems available. When even an idle device lacks space for the oldest request, the broker can start smaller jobs that fit. It retries the oldest request first as space returns. Active reservations and rotational writer limits still apply. Requests that exceed a known filesystem’s total capacity receive `HSTACK_DISK_UNAVAILABLE`. A no-wait request can also receive this refusal, and AUTO can consider another worker.
 

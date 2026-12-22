@@ -29,12 +29,14 @@ exec "$@"
 `,
     };
     for (const [name, content] of Object.entries(binaries)) writeFakeBin({ root, name, content });
-    for (const mode of ['ordinary', 'lifeline', 'browser', 'oom-kill', 'signal']) {
+    for (const mode of ['ordinary', 'lifeline', 'browser', 'oom-kill', 'signal', 'abort-oom', 'interrupt']) {
+      const oom = mode === 'oom-kill' || mode === 'abort-oom';
+      const status = ['abort-oom', 'interrupt'].includes(mode) ? 130 : ['oom-kill', 'signal'].includes(mode) ? 143 : 7;
       const spec = join(root, `${mode}.scope`);
       const child = spawn('/bin/bash', [custody, 'run', join(root, `${mode}.pid`), mode,
         '/bin/sh', '-c', 'printf "%s\\n" "${WORKER_SCOPE-unscoped}"; exit "$FAKE_EXIT"'], {
         env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`,
-          TMPDIR: root, SCOPE_SPEC: spec, FAKE_RESULT: mode, FAKE_EXIT: ['oom-kill', 'signal'].includes(mode) ? '143' : '7',
+          TMPDIR: root, SCOPE_SPEC: spec, FAKE_RESULT: oom ? 'oom-kill' : mode, FAKE_EXIT: String(status),
           HAPPIER_REMOTE_EXEC_LIFELINE: mode === 'ordinary' ? '0' : '1',
           HAPPIER_REMOTE_EXEC_CONTROL_STDIN: mode === 'browser' ? '1' : '0',
           HAPPIER_STACK_PROCESS_KIND: mode === 'browser' ? 'browser' : 'session' },
@@ -45,8 +47,8 @@ exec "$@"
       child.stderr.on('data', chunk => { stderr += chunk; });
       const [code] = await once(child, 'exit');
       child.stdin.destroy();
-      assert.equal(code, ['oom-kill', 'signal'].includes(mode) ? 143 : 7, stderr);
-      assert.equal(stderr.includes('HSTACK_SCOPE_OOM'), mode === 'oom-kill', stderr);
+      assert.equal(code, status, stderr);
+      assert.equal(stderr.includes('HSTACK_SCOPE_OOM'), oom, stderr);
       assert.equal(stdout.trim(), 'happier-jobs.slice', `${mode} bypassed worker scheduling`);
       const args = (await readFile(spec, 'utf8')).trim().split('\n');
       for (const option of ['--user', '--scope', '--slice=happier-jobs.slice', '--nice=10', '--property=CPUWeight=100']) {
