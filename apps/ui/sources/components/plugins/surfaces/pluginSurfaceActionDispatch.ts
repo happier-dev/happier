@@ -5,7 +5,7 @@ import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactL
 import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';

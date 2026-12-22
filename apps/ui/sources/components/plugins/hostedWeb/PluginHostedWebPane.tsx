@@ -25,7 +25,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { COPIED_STOCK_MEDIA_V1, KLIPY_GIF_IMAGE_ORIGINS_V1, UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 
 import type { PluginSurfaceTarget, SurfaceContext, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';

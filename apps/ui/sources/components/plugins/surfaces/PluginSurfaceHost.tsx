@@ -25,7 +25,7 @@ import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientD
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { useExpressionMediaSourceContext } from '@/components/expressions/useExpressionMediaSources';
 import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
