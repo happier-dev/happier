@@ -2899,17 +2899,44 @@ test('firstOpen.04.F1 and firstOpen.04.F2 keep a double-click on the Approve ste
     }
 });
 
-test('firstOpen.04.F7 keeps Back usable and returns focus under the system reduced-motion preference', async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await openApp(page);
-    await waitForWelcomeMethods(page);
-    const login = page.getByTestId('welcome-scan-existing-home');
-    const checkContinuity = await sampleWelcomeMove(page);
-    await login.press('Enter');
-    await expect(welcomeSignInDestination(page)).toBeVisible();
-    await checkContinuity();
-    await page.getByTestId('unauth-shell-back-chevron').click();
-    await expect(login).toBeVisible();
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    test(`firstOpen.04.F7 keeps Back usable and returns focus under the system reduced-motion preference at ${width}×${height}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.goto('data:text/html,<title>Previous page</title>');
+        await openApp(page);
+        await waitForWelcomeMethods(page);
+        const login = page.getByTestId('welcome-scan-existing-home');
+        const restore = page.getByTestId('unauth-shell-route-restore');
+        const welcomeUrl = page.url();
+        const welcomeDocument = await page.evaluateHandle(() => document);
+        try {
+            const checkContinuity = await sampleWelcomeMove(page);
+            await login.press('Enter');
+            await expect(welcomeSignInDestination(page)).toBeVisible();
+            await checkContinuity();
+            await page.getByTestId('unauth-shell-back-chevron').click();
+            await expect(login).toBeFocused();
+            await expect(restore).toBeHidden();
 
-    await expect(login).toBeFocused();
-});
+            await login.press('Enter');
+            await expect(welcomeSignInDestination(page)).toBeVisible();
+            await page.goBack({ waitUntil: 'commit' });
+            await expect(page).toHaveURL(welcomeUrl);
+            expect(await page.evaluate(previous => document === previous, welcomeDocument)).toBe(true);
+            await expect(login).toBeFocused();
+            await expect(restore).toBeHidden();
+            const welcomeEntry: unknown = await page.evaluate(() => history.state);
+
+            await page.goForward({ waitUntil: 'commit' });
+            await expect.poll(() => page.evaluate(() => history.state)).toEqual(welcomeEntry);
+            await expect(restore).toBeHidden();
+            await expect(login).toBeFocused();
+
+            await page.goBack({ waitUntil: 'commit' });
+            await expect(page).toHaveTitle('Previous page');
+        } finally {
+            await welcomeDocument.dispose();
+        }
+    });
+}
