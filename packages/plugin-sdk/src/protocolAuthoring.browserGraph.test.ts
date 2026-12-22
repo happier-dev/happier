@@ -45,8 +45,10 @@ async function bundleProtocolAuthoring(exportStatements: readonly string[] = [
 ]): Promise<Readonly<{
     moduleIds: readonly string[];
     code: string;
+    importsByModule: ReadonlyMap<string, readonly string[]>;
 }>> {
     const moduleIds = new Set<string>();
+    const importsByModule = new Map<string, readonly string[]>();
     const result = await build({
         configFile: resolve(import.meta.dirname, '../vitest.source.config.ts'),
         logLevel: 'silent',
@@ -60,7 +62,10 @@ async function bundleProtocolAuthoring(exportStatements: readonly string[] = [
                 return exportStatements.join('\n');
             },
             generateBundle() {
-                for (const id of this.getModuleIds()) moduleIds.add(id);
+                for (const id of this.getModuleIds()) {
+                    moduleIds.add(id);
+                    importsByModule.set(id, this.getModuleInfo(id)?.importedIds ?? []);
+                }
             },
         }],
         build: {
@@ -83,7 +88,7 @@ async function bundleProtocolAuthoring(exportStatements: readonly string[] = [
     if (!entry || entry.type !== 'chunk') {
         throw new Error('Vite did not emit the protocol-authoring browser entry');
     }
-    return { moduleIds: [...moduleIds], code: entry.code };
+    return { moduleIds: [...moduleIds], code: entry.code, importsByModule };
 }
 
 describe('protocol-authoring public browser entrypoint', () => {
@@ -173,6 +178,34 @@ describe('protocol-authoring public browser entrypoint', () => {
         ))).toEqual([]);
         expect(code).not.toMatch(/(?:from\s*|import\s*\(|require\()\s*['"]node:/u);
         expect(code).not.toContain('__vite-browser-external');
+    }, 60_000);
+
+    it('loads Project execution authoring schemas from their domain owners', async () => {
+        const projectExecution = resolve(import.meta.dirname, './protocol/projectExecution.ts');
+        const { importsByModule } = await bundleProtocolAuthoring([
+            `export { ProtocolWorkspaceWorkerPreferenceSetInputV1Schema, ProtocolProjectComputeExecResultV1Schema, ProtocolProjectDefinitionInspectOutputSchema } from ${JSON.stringify(projectExecution)};`,
+        ]);
+        const projectImports = importsByModule.get(projectExecution);
+        expect(projectImports).toBeDefined();
+        expect(projectImports?.filter((id) => (
+            id.endsWith('/actions/specs/projectWorkers.ts')
+            || id.endsWith('/actions/projectActionFamily.ts')
+            || id.endsWith('/actions/projectDefinitionActionFamily.ts')
+        ))).toEqual([]);
+    }, 60_000);
+
+    it('keeps Project operation authoring out of the Action catalog and host API graph', async () => {
+        const projectExecution = resolve(import.meta.dirname, './protocol/projectExecution.ts');
+        const { moduleIds } = await bundleProtocolAuthoring([
+            `export { ActionOperationGetV1ResponseProtocolSchema, PluginUiActionOperationHostReadResultV1ProtocolSchema } from ${JSON.stringify(projectExecution)};`,
+        ]);
+
+        expect(moduleIds).toContain(projectExecution);
+        expect(moduleIds.filter((id) => (
+            id.endsWith('/protocol/src/actions/actionSpecs.ts')
+            || id.includes('/protocol/src/mcp/apps/')
+            || (id.includes('/protocol/src/plugins/ui/hostApi') && !id.endsWith('/hostApiDefinition.ts'))
+        ))).toEqual([]);
     }, 60_000);
 
     it('keeps Deployment header schemas out of runtime mutation and crypto', async () => {

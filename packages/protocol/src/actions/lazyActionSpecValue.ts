@@ -129,24 +129,6 @@ export function readLoadedActionSpecLookup(): ActionSpecLookup | undefined {
   return (cachedActionSpecsNodeModule as { findActionSpec?: ActionSpecLookup } | undefined)?.findActionSpec;
 }
 
-/**
- * Portable Workflow projection may start from a cold Registry reader. Load the
- * catalogue when the projection needs an Action schema, after imports settle.
- */
-export function resolveActionSpecLookupSync(): ActionSpecLookup {
-  const loaded = readLoadedActionSpecLookup();
-  if (loaded) return loaded;
-
-  type LookupModule = Readonly<{ findActionSpec: ActionSpecLookup }>;
-  const fromNode = loadActionSpecsModuleFromNodeSync<LookupModule>();
-  if (fromNode) return fromNode.findActionSpec;
-  if (typeof require === "function") {
-    // The literal module reference lets Metro resolve it without eager evaluation.
-    return (require("./actionSpecs.js") as LookupModule).findActionSpec;
-  }
-  throw new Error("ActionSpec catalog cannot be loaded for portable Workflow projection");
-}
-
 /** Register the already-evaluated `actionSpecs` module so synchronous lazy readers reuse it without a duplicate load. */
 export function registerLoadedActionSpecsModule(mod: unknown): void {
   if (cachedActionSpecsNodeModule === undefined) {

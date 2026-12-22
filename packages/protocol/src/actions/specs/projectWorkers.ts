@@ -14,24 +14,12 @@ import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { ActionInputFieldHint } from '../actionInputHintsRuntime.js';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema } from '../projectWorkerRefusal.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { WorkspaceSyncCommittedCopyPreviewV1Schema, WorkspaceSyncCommittedCopyPreviewResultV1Schema } from '../../sessions/control/handoff/workspaceSyncCommittedCopyV1.js';
 import { PROJECT_SERVICE_PLACEMENT_ACTION_SPECS, ProjectServicePlacementActionInputSchemasV1, ProjectServicePlacementActionOutputSchemasV1 } from './projectServicePlacement.js';
 export type ProjectWorkerActionIdV1 = typeof PROJECT_WORKER_ACTION_IDS_V1[number];
 export const ProjectWorkerActionIdV1Schema = lazyZodSchema(() => z.enum(PROJECT_WORKER_ACTION_IDS_V1));
 
-export const WorkspaceWorkerPreferenceGetInputV1Schema = lazyZodSchema(() => z.strictObject({
-  workspace: workerPreferences.WorkspaceExecutionConfigAddressV1Schema,
-}));
-export const WorkspaceWorkerPreferenceResetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkspaceWorkerPreferenceGetInputV1Schema, {
-  expectedRevision: workerPreferences.WorkspaceExecutionConfigRevisionV1Schema,
-  expected: workerPreferences.WorkspaceWorkerPreferenceExpectationV1Schema,
-})));
-export const WorkspaceWorkerPreferenceSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkspaceWorkerPreferenceResetInputV1Schema, {
-  next: workerPreferences.WorkspaceWorkerPreferenceV1Schema,
-})));
-export const WorkspaceWorkerPreferenceSetInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(WorkspaceWorkerPreferenceSetInputV1Schema));
 export const MachineWorkerPolicyGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: z.string().check(z.trim(), z.minLength(1)), machineId: z.string().check(z.trim(), z.minLength(1)),
 }));
@@ -99,9 +87,9 @@ export type ProjectWorkerCopyRetireResultV1 = z.infer<typeof ProjectWorkerCopyRe
 // initialize. Defer both imported schemas and map spreads until consumption.
 export const ProjectWorkerActionInputSchemasV1 = lazyDefinition(() => ({
   ...ProjectServicePlacementActionInputSchemasV1,
-  'projects.worker.preferences.get': WorkspaceWorkerPreferenceGetInputV1Schema,
-  'projects.worker.preferences.set': WorkspaceWorkerPreferenceSetInputV1Schema,
-  'projects.worker.preferences.reset': WorkspaceWorkerPreferenceResetInputV1Schema,
+  'projects.worker.preferences.get': workerPreferences.WorkspaceWorkerPreferenceGetInputV1Schema,
+  'projects.worker.preferences.set': workerPreferences.WorkspaceWorkerPreferenceSetInputV1Schema,
+  'projects.worker.preferences.reset': workerPreferences.WorkspaceWorkerPreferenceResetInputV1Schema,
   'machines.worker.policy.get': MachineWorkerPolicyGetInputV1Schema,
   'machines.worker.policy.set': MachineWorkerPolicySetInputV1Schema,
   'projects.worker.status': ProjectWorkerStatusInputV1Schema,

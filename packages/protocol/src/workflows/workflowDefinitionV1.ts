@@ -1,6 +1,6 @@
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../registries/registryCopyLineageV1.js';
-import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/registryWorkflowPublicationV1.js';
+import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/storeWorkflowAutomationRecipeV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';

@@ -6,7 +6,7 @@ import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from './workflowDefinitionV1.js';
 import { WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
 import { RegistryCopyMemberKeyV1Schema } from '../registries/registryCopyLineageV1.js';
-import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/registryWorkflowPublicationV1.js';
+import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/storeWorkflowAutomationRecipeV1.js';
 
 export const WorkflowStoreAdoptInputV1Schema = lazyZodSchema(() => z.strictObject({ source: RegistryItemPointerV1Schema }));
 export const WorkflowStoreAdoptResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));

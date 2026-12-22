@@ -6,8 +6,8 @@ import { ValueRefV1Schema, type ValueRefV1 } from '../../valueRefs/valueRefV1.js
 import { PluginAgentAcpStderrRulesV2Schema } from '../../plugins/contributions/agentAcpStderrRules.js';
 import { PluginAgentAcpPermissionModeMappingV2Schema } from '../../plugins/contributions/agentAcpPermissionModeMapping.js';
 import { PinnedArchiveAssetsByPlatformSchema, PinnedArchivePlatformSchema } from '../../installables/sourceKind.js';
-import { RegistryProvenanceV1Schema } from '../../registries/registryItemsV1.js';
-import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamV1.js';
+import { RegistryProvenanceV1Schema } from '../../registries/registryProvenanceV1.js';
+import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamStateV1.js';
 
 const ACP_CATALOG_ID_REGEX = /^[a-z0-9][a-z0-9._-]*$/;
 const ACP_ENV_KEY_REGEX = /^[A-Z_][A-Z0-9_]*$/;
