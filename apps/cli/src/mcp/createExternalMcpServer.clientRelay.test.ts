@@ -8,6 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ACTION_IDS, getActionSpec, normalizeActionsSettingsV1, RPC_METHODS, SignedRootActionIdSchema, UiActionDispatchRequestV1Schema, V2SessionByIdResponseSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -530,6 +531,85 @@ describe('standalone MCP client Action admission', () => {
       expect(displays).toEqual([]);
       expect(requests.some(path => path.includes('/sessions/') || path.includes('/saved-secrets/'))).toBe(false);
       expect(JSON.stringify({ result, approvals })).not.toContain('"value"');
+    } finally {
+      await client.close(); await mcp.close(); await app.close();
+      home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
+  it('delivers an unbound MCP Worker Script proposal to the requester App before authorizing a Worker effect', async () => {
+    const accountId = 'script-requester';
+    const machineId = 'source-machine';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+    const input = {
+      workspace: { serverId: configuration.activeServerId, machineId, workspaceId: 'source-checkout', rootPath: '/owned/checkout' },
+      selection: { kind: 'named', name: 'review-script' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'remote-worker' } },
+    };
+    const features = FeaturesResponseSchema.parse({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: 'srv_script_review' } } });
+    const home = createServer((request, response) => {
+      request.resume();
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') response.end(JSON.stringify(features));
+      else if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+      }));
+      else if (request.url === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const homeAddress = home.address();
+    if (!homeAddress || typeof homeAddress === 'string') throw new Error('Missing Home address');
+    const serverHttpBaseUrl = `http://127.0.0.1:${homeAddress.port}`;
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+    const reviews: Array<ReturnType<typeof UiActionDispatchRequestV1Schema.parse>> = [];
+    const clientActionExecute = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (method, raw, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        reviews.push(UiActionDispatchRequestV1Schema.parse(raw));
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: false,
+          errorCode: 'approval_canceled', error: 'approval_canceled' } } };
+      },
+    }));
+    const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain',
+      ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl }, { clientActionExecute });
+    const executeOriginalAccountAction = vi.fn(async () => ({ ok: false as const,
+      errorCode: 'unexpected_worker_authorization', error: 'unexpected_worker_authorization' }));
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId, controlToken: 'private-script-control',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      externalActionApi: { currentServerId: configuration.activeServerId, currentAccountId: accountId, executor,
+        executeOriginalAccountAction, verifyPat: async () => { throw new Error('The review must use signed root admission'); },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+      },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing daemon address');
+    const { mcp } = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createExternalMcpServer({ credentials, machineId,
+      daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken: 'private-script-control' },
+      serverFeaturesSnapshot: { status: 'ready', features },
+    }));
+    const client = new Client({ name: 'standalone-worker-script', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input } }));
+      const text = result.content.find(entry => entry.type === 'text');
+      expect(result.isError).toBe(true);
+      expect(text?.type === 'text' ? JSON.parse(text.text) : null).toMatchObject({ errorCode: 'approval_canceled' });
+      expect(reviews).toEqual([expect.objectContaining({ actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input,
+        context: expect.objectContaining({ surface: 'mcp', authority: 'account_automation' }) })]);
+      expect(executeOriginalAccountAction).not.toHaveBeenCalled();
     } finally {
       await client.close(); await mcp.close(); await app.close();
       home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));

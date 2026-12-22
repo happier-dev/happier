@@ -254,6 +254,8 @@ type ExecuteExternalActionInput = Readonly<{
   authenticatedLocalRootCustody?: RpcActionExecutorContext['authenticatedLocalRootCustody'];
   /** Stamped by authenticated private terminal ingress, never accepted from an envelope. */
   localRootInvocation?: ExternalActionRequesterInvocationV1;
+  /** Requester App delivery selected by authenticated private root before effect admission. */
+  localRootRequesterAppReview?: true;
   /** The authenticated Home dispatcher's verified signer of this exact relay. */
   sessionCollectorSource?: ExternalActionDaemonDispatchRequest['sessionCollectorSource'];
   /** Exact Home URL captured by the receiving host, never supplied by the envelope. */
@@ -937,6 +939,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     rawInput: decodedInput,
     target: envelope.data.target,
     currentMachineId: input.currentMachineId,
+    ...(input.localRootRequesterAppReview ? { requesterAppReview: true } : {}),
     context: placementContext,
   });
   if (reconciliation.kind === 'rejected') {

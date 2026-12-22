@@ -390,6 +390,7 @@ export function createExternalMcpServer(params: Readonly<{
               rawInput: input,
               target: requestedTarget ?? (params.machineId ? { kind: 'machine', machineId: params.machineId } : undefined),
               currentMachineId: params.machineId ?? '',
+              ...(placement?.requesterAppReview ? { requesterAppReview: true } : {}),
               ...(linkedSourceSession && sessionId && !requestedTarget ? { selectedSessionId: sessionId } : {}),
               context: { actionCaller: context?.actionCaller, surface: toolSurface },
             });
