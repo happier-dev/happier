@@ -733,7 +733,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.warn('[connected-services] Failed-turn recovery report was not accepted by the daemon');
         }
         const projection = projectConnectedServiceRuntimeAuthRecoveryReport({ report, classification });
-        if (projection.requiresFallback && report.statusMessage) {
+        const transcriptEvent = report.projection?.transcriptEvent;
+        if (transcriptEvent && isRecord(report.result) && report.result.status === 'scoped_access_ended') {
+          await params.session.enqueueSessionEventCommitted(transcriptEvent);
+        } else if (projection.requiresFallback && report.statusMessage) {
           await params.session.enqueueSessionEventCommitted({ type: 'message', message: report.statusMessage });
         }
       } catch {

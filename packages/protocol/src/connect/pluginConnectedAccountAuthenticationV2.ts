@@ -425,6 +425,14 @@ export function resolveConnectedAccountExportDeclarationV1(
   return {};
 }
 
+export function readConnectedAccountAccessOnlyExpiryMsV1(
+  declaration: PluginConnectedAccountAccessOnlyExportV1,
+  credential: QualifiedConnectedAccountCredentialPayloadV1,
+): number | null {
+  const expiry = Number(credential.values[declaration.expiresAtMsKey]);
+  return Number.isFinite(expiry) && expiry > 0 ? expiry : null;
+}
+
 export type ConnectedAccountLendableMaterialV1 =
   | Readonly<{ ok: true; credential: QualifiedConnectedAccountCredentialPayloadV1 }>
   | Readonly<{ ok: false; code: 'connected_account_not_lendable' | 'access_only_expiry_unavailable' | 'access_only_expired' }>;
@@ -443,8 +451,8 @@ export function projectConnectedAccountLendableMaterialV1(input: ConnectedAccoun
   const declaration = input.accessOnlyExport;
   if (declaration) {
     const source = input.credential.values;
-    const expiry = Number(source[declaration.expiresAtMsKey]);
-    if (!Number.isFinite(expiry) || expiry <= 0) return { ok: false, code: 'access_only_expiry_unavailable' };
+    const expiry = readConnectedAccountAccessOnlyExpiryMsV1(declaration, input.credential);
+    if (expiry === null) return { ok: false, code: 'access_only_expiry_unavailable' };
     if (!source[declaration.accessTokenKey]?.trim()) return { ok: false, code: 'connected_account_not_lendable' };
     if (expiry <= input.nowMs) return { ok: false, code: 'access_only_expired' };
     const values = Object.fromEntries([declaration.accessTokenKey, declaration.expiresAtMsKey, ...declaration.metadataKeys]

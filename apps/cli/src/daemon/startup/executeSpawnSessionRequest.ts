@@ -1384,6 +1384,7 @@ export async function executeSpawnSessionRequest(
                 if (committed.session.restrictedConnectedServices || committed.session.restrictedTeamCredentials) {
                     sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
                         grants: committed.session.restrictedConnectedServices ?? new Map(),
+                        registry: appliedPluginRuntimeLease.registry,
                         ...(committed.session.restrictedTeamCredentials ? { teamCredentials: committed.session.restrictedTeamCredentials } : {}),
                         reloadController: pluginReloadController });
                 }
@@ -2145,6 +2146,9 @@ export async function executeSpawnSessionRequest(
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
                     if (scopedSessionRequester) trackedSession.scopedSessionRequester = scopedSessionRequester;
+                    if (sessionGrantConnectedAccounts?.accessByServiceId.size) {
+                        trackedSession.sessionGrantConnectedAccountAccess = sessionGrantConnectedAccounts.accessByServiceId;
+                    }
                     if (suppliedAcpDefinition) trackedSession.scopedSessionAgent = suppliedAcpDefinition;
                     const admittedBinding = spawnEnvironment.providerBindingLaunchHandoff?.sessionBindingMetadata;
                     if (normalizedExistingSessionId && admittedBinding

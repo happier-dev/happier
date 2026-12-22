@@ -13,11 +13,22 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { sealMachineSessionSecretGrantV1, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { configuration } from '@/configuration';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createDaemonControlApp } from '../controlServer';
+import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
+import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { legacyPidSessionTrackingKey } from '../sessions/sessionTrackingKey';
+import { readScopedSessionRequester } from './scopedSessionLaunch';
+import { sanitizeConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { createCodexAppServerTurnFailure } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { applySessionRunnerStart } from '@/agent/runtime/identity/metadata/runnerStart';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -33,7 +44,7 @@ import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/accoun
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -55,6 +66,98 @@ import {
   commitDaemonLaunchSession,
   withoutFreshSessionCreationFields,
 } from './commitDaemonLaunchSession';
+
+async function expectScopedCredentialExpiry(input: Readonly<{
+  sessionId: string;
+  machineId: string;
+  token: string;
+  options: SpawnSessionOptions;
+  grants: Parameters<typeof createSessionGrantConnectedAccounts>[0]['grants'] | undefined;
+  serviceId: 'happier.agent.codex/openai-codex';
+  profileId: string;
+  credentialRevision: string;
+}>): Promise<void> {
+  const { sessionId, machineId, serviceId, profileId, credentialRevision } = input;
+  const scopedSessionRequester = readScopedSessionRequester(input);
+  if (!scopedSessionRequester || !input.grants) throw new Error('Session did not retain the admitted requester and grant');
+  const h = await createBuiltInQualifiedRefreshHarness();
+  try {
+    const borrowed = createSessionGrantConnectedAccounts({
+      grants: input.grants,
+      registry: h.registry,
+      reloadController: h.controller,
+    });
+    const tracked = {
+      trackingKey: legacyPidSessionTrackingKey(114),
+      startedBy: 'daemon' as const,
+      pid: 114,
+      happySessionId: sessionId,
+      scopedSessionRequester,
+      sessionGrantConnectedAccountAccess: borrowed.accessByServiceId,
+    };
+    const getChildren = () => [tracked];
+    h.readCredential.mockClear();
+    const resolveRegisteredRuntimeAuthFailureSource = async () => {
+      const credential = await h.readCredential();
+      return { serviceId, groupId: null, profileId: h.account.accountId,
+        generation: null, credentialRevision: credential.credentialRevision };
+    };
+    const resolveConnectedServiceRuntimeAuthResumePromptMode = vi.fn(async () => 'standard' as const);
+    const policy = { getChildren, resolveRegisteredRuntimeAuthFailureSource, nowMs: () => 50_001 };
+    const app = createDaemonControlApp({
+      getChildren, machineId, controlToken: 'control-token',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      authorizeConnectedServiceRuntimeAuthFailure: (report) => authorizeConnectedServiceRuntimeAuthFailureSource({ ...report, ...policy }),
+      handleConnectedServiceRuntimeAuthFailure: (report) => handleConnectedServiceRuntimeAuthFailureForSession({ ...report, ...policy, switchCoordinator: null }),
+      resolveConnectedServiceRuntimeAuthResumePromptMode,
+    });
+    try {
+      // The real Codex turn-failure producer and the runner's ingress sanitizer supply the classification.
+      const report = (attemptedProfileId: string, code: 'token_revoked' | 'unauthenticated') => {
+        const failure = createCodexAppServerTurnFailure({
+          value: { threadId: 'provider-thread', turn: { id: 'provider-turn', status: 'failed', error: {
+            codexErrorInfo: 'Unauthorized', code, message: 'unexpected status 401 Unauthorized: PRIVATE_AUTH_DETAIL' } } },
+          sourceAccountIdentity: { profileId: attemptedProfileId, groupId: null, credentialRevision },
+        }) as Error & { runtimeAuthClassification?: unknown };
+        const classification = sanitizeConnectedServiceRuntimeFailureClassification(failure.runtimeAuthClassification);
+        if (!classification) throw new Error('Codex did not classify the provider auth failure');
+        expect(classification).toMatchObject({ kind: 'auth_expired', serviceId, profileId: attemptedProfileId });
+        return reportConnectedServiceRuntimeAuthFailureToDaemon({
+          sessionId,
+          classification,
+          notify: async payload => {
+            const response = await app.inject({
+              method: 'POST', url: '/connected-service-runtime-auth/failure',
+              headers: { 'x-happier-daemon-token': 'control-token' },
+              payload,
+            });
+            return response.json();
+          },
+        });
+      };
+      expect((await report(profileId, 'unauthenticated')).projection?.transcriptEvent).toMatchObject({
+        type: 'connected-service-runtime-auth-recovery',
+        serviceId,
+        profileId,
+        terminal: true,
+        diagnostic: {
+          code: 'connected_service_credential_reconnect_required',
+          diagnostics: { reason: 'access_only_expired' },
+          suggestedActions: ['reconnect_profile'],
+        },
+      });
+      expect((await report(profileId, 'token_revoked')).projection?.transcriptEvent).toMatchObject({
+        serviceId, profileId, terminal: true,
+        diagnostic: { diagnostics: { reason: 'provider_access_withdrawn' } },
+      });
+      expect((await report(h.account.accountId, 'token_revoked')).result).toEqual({ status: 'not_classified' });
+      expect(h.readCredential).not.toHaveBeenCalled();
+      expect(resolveConnectedServiceRuntimeAuthResumePromptMode).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  } finally { await h.dispose(); }
+}
 
 const credentials = { token: 'token-1', encryption: null } as const;
 const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' };
@@ -200,6 +303,7 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'e2ee', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'pending content root', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'connected grant', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'expiring connected grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'unsigned Before selection', machine: 'signed Restricted' },
   ] as const)('handles $fixture during the $mode Restricted start ($machine)', async ({ fixture, mode, machine }) => {
@@ -236,10 +340,31 @@ describe('commitDaemonLaunchSession', () => {
         });
         expect(grant).not.toBeNull();
         // The member's picked connected account, sealed by their device to this installation for this Session.
-        const connected = fixture === 'connected grant';
-        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
-        const connectedContent = { kind: 'connectedService' as const, authenticationModeId: 'api-key',
-          credentialRevision: 'csr_abcdefghijklmnopqrstuv', payload: { v: 1 as const, values: { token: 'member-token' } } };
+        const expiring = fixture === 'expiring connected grant';
+        const connected = fixture === 'connected grant' || expiring;
+        const service = expiring
+          ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const
+          : { pluginId: 'happier.agent.claude', localId: 'anthropic' } as const;
+        const serviceId = `${service.pluginId}/${service.localId}` as const;
+        let connectedContent: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }> = {
+          kind: 'connectedService', authenticationModeId: 'api-key',
+          credentialRevision: 'csr_abcdefghijklmnopqrstuv', payload: { v: 1, values: { token: 'member-token' } },
+        };
+        if (expiring) {
+          const mode = CODEX_MANIFEST.contributes.connectedAccountDescriptors?.find(account => account.id === service.localId)
+            ?.authentication.modes.find(mode => mode.id === 'oauth');
+          if (!mode) throw new Error('Expected the bundled Codex OAuth declaration');
+          const lent = projectConnectedServiceSessionGrantContentV1({
+            ...resolveConnectedAccountExportDeclarationV1(mode, 'oauth'),
+            authenticationModeId: mode.id, credentialRevision: 'csr_CCCCCCCCCCCCCCCCCCCCCC', nowMs: 49_999,
+            credential: { v: 1, values: {
+              accessToken: 'member-access-token', refreshToken: 'member-refresh-token', expiresAtMs: '50000',
+            } },
+          });
+          if (!lent.ok) throw new Error(`Could not lend the valid Codex credential (${lent.code})`);
+          expect(lent.content.payload.values).not.toHaveProperty('refreshToken');
+          connectedContent = lent.content;
+        }
         const connectedGrant = await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId },
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
@@ -356,7 +481,7 @@ describe('commitDaemonLaunchSession', () => {
               ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
               secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
               ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
-                'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
+                [serviceId]: { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
             },
           });
           if (rejectsAutomations) {
@@ -403,10 +528,19 @@ describe('commitDaemonLaunchSession', () => {
             expect(await readSession()).toBeNull();
             expect(result.ok && result.session.restrictedConnectedServices
               && Object.fromEntries(result.session.restrictedConnectedServices)).toEqual(connected
-              ? { 'happier.agent.claude/anthropic': { account: { service, accountId: 'member-work' }, content: connectedContent } }
+              ? { [serviceId]: { account: { service, accountId: 'member-work' }, content: connectedContent } }
               : undefined);
             // A picked account materializes under the new Session's own identity, as an ordinary birth's does.
             expect(result.ok && Boolean(result.session.options.connectedServiceMaterializationIdentityV1)).toBe(connected);
+            if (expiring) {
+              await expectScopedCredentialExpiry({
+                sessionId, machineId, token, options: result.session.options,
+                grants: result.session.restrictedConnectedServices,
+                serviceId: 'happier.agent.codex/openai-codex',
+                profileId: 'member-work',
+                credentialRevision: connectedContent.credentialRevision,
+              });
+            }
           } else {
             expect(detail.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });

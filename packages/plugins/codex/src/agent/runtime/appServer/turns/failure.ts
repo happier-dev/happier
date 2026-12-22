@@ -486,6 +486,9 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
       : {}),
     ...(providerLimitId ? { providerLimitId } : {}),
     ...(planType ? { planType } : {}),
+    ...(kind === 'auth_expired' && classification.providerAccessWithdrawn === true
+      ? { providerAccessWithdrawn: true }
+      : {}),
     ...(sourceProviderAccountId ? { sourceProviderAccountId } : {}),
     ...(sourceAccountLabel ? { sourceAccountLabel } : {}),
     ...(failingAccessTokenFingerprint ? { failingAccessTokenFingerprint } : {}),

@@ -5,6 +5,7 @@ import {
   type ConnectedAccountEstablishedRuntimeRegistry,
 } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { readConnectedAccountAccessOnlyExpiryMsV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedServiceCredentialRevisionV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
@@ -13,6 +14,12 @@ import { createEstablishedAccountReadScope } from '../establishedAccountRead';
 import { observeCurrentConnectedServiceMaterializationPhase } from '../materialize/materializationPhase';
 import type { RestrictedDaemonSessionConnectedServiceGrant, RestrictedDaemonSessionTeamGrant } from '../../spawn/readRestrictedDaemonSessionEnvironment';
 import { materializeOpenedTeamDirectMaterial } from '../purposeBindings/teamDirectMaterialAdmission';
+
+export type SessionGrantConnectedAccountAccess = Readonly<{
+  profileId: string;
+  credentialRevision: ConnectedServiceCredentialRevisionV1;
+  expiresAtMs: number;
+}>;
 
 function outOfScope(): PluginError {
   return new PluginError({
@@ -31,6 +38,7 @@ function outOfScope(): PluginError {
  */
 export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry>(input: Readonly<{
   grants: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
+  registry: TRegistry;
   teamCredentials?: readonly RestrictedDaemonSessionTeamGrant[];
   reloadController: Readonly<{
     acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
@@ -100,9 +108,23 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
       return findGrant(account)?.content.credentialRevision ?? null;
     },
   });
-  const credentialRevisionsByServiceId = new Map<string, ConnectedServiceCredentialRevisionV1>(
-    [...input.grants].map(([serviceId, grant]) => [serviceId, grant.content.credentialRevision]));
-  return Object.freeze({ owner, credentialRevisionsByServiceId });
+  const credentialRevisionsByServiceId = new Map<string, ConnectedServiceCredentialRevisionV1>();
+  const access = new Map<string, SessionGrantConnectedAccountAccess>();
+  for (const [serviceId, { account, content }] of input.grants) {
+    credentialRevisionsByServiceId.set(serviceId, content.credentialRevision);
+    const contribution = input.registry.connectedAccountContributions?.describe(account.service);
+    const declaration = contribution?.descriptor.authentication.modes.find(
+      mode => mode.id === content.authenticationModeId,
+    )?.accessOnlyExport;
+    if (!declaration || content.accountRefreshSignature) continue;
+    const expiresAtMs = readConnectedAccountAccessOnlyExpiryMsV1(declaration, content.payload);
+    if (expiresAtMs === null) continue;
+    access.set(serviceId, Object.freeze({
+      profileId: account.accountId, credentialRevision: content.credentialRevision, expiresAtMs,
+    }));
+  }
+  const accessByServiceId: ReadonlyMap<string, SessionGrantConnectedAccountAccess> = access;
+  return Object.freeze({ owner, credentialRevisionsByServiceId, accessByServiceId });
 }
 
 export type SessionGrantConnectedAccounts = ReturnType<typeof createSessionGrantConnectedAccounts>;

@@ -57,6 +57,8 @@ export type AgentConnectedAccountRuntimeFailureClassificationV1 = Readonly<{
   sourceAccountLabel?: string | null;
   failingAccessTokenFingerprint?: string | null;
   expectedCredentialRevision?: AgentConnectedAccountCredentialRevisionV1 | null;
+  /** The provider explicitly withdrew the access used by this request. */
+  providerAccessWithdrawn?: true;
   groupGeneration?: number | null;
   quotaScope?: ProviderAccountUsageQuotaScopeV1;
   connectedServiceRecovery?: 'available' | 'unavailable';

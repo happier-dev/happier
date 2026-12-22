@@ -24,6 +24,7 @@ export type CodexConnectedServiceRuntimeFailureClassification = Readonly<{
   resetsAtMs: number | null;
   retryAfterMs: number | null;
   connectedServiceRecovery?: 'available';
+  providerAccessWithdrawn?: true;
   quotaScope?: 'provider' | 'model' | 'account';
   providerLimitId?: string | null;
   planType: string | null;
@@ -116,15 +117,16 @@ function isStructuredUsageLimitCode(value: string | null): boolean {
   return evidence.category === 'usage_limit' && evidence.confidence === 'high';
 }
 
-function isStructuredAuthExpiredCode(value: string | null): boolean {
+function readStructuredAuthExpiry(value: string | null): 'withdrawn' | 'expired' | null {
   const normalized = value?.replace(/[_\-\s]/gu, '').toLowerCase() ?? null;
-  return normalized === 'tokeninvalidated'
-    || normalized === 'tokenrevoked'
+  if (normalized === 'tokenrevoked') return 'withdrawn';
+  const expired = normalized === 'tokeninvalidated'
     || normalized === 'invalidgrant'
     || normalized === 'refreshtokenexpired'
     || normalized === 'unauthenticated'
     || normalized === 'unauthorized'
     || normalized === 'authenticationrequired';
+  return expired ? 'expired' : null;
 }
 
 function isStructuredRefreshFailureCode(value: string | null): boolean {
@@ -434,12 +436,17 @@ export function classifyCodexConnectedServiceAuthFailure(
     });
   }
 
-  if (isStructuredAuthExpiredCode(codexErrorInfo) || isStructuredAuthExpiredCode(structuredCode) || containsOauthTokenInvalidatedMessage(text) || isCodexWorkspaceRoutingUnauthorizedFailure(input.error)) {
-    return buildClassification(input, {
+  const codexAuthExpiry = readStructuredAuthExpiry(codexErrorInfo);
+  const structuredAuthExpiry = readStructuredAuthExpiry(structuredCode);
+  if (codexAuthExpiry || structuredAuthExpiry || containsOauthTokenInvalidatedMessage(text) || isCodexWorkspaceRoutingUnauthorizedFailure(input.error)) {
+    const classification = buildClassification(input, {
       kind: 'auth_expired',
       limitCategory: 'auth_invalid',
       source: record ? 'structured_provider_error' : 'stable_provider_message',
     });
+    return codexAuthExpiry === 'withdrawn' || structuredAuthExpiry === 'withdrawn'
+      ? { ...classification, providerAccessWithdrawn: true }
+      : classification;
   }
 
   if (!input.providerErrorPath) return null;

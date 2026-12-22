@@ -16499,43 +16499,31 @@ export async function startDaemonSessionControlRuntime(
         runConnectedServiceRuntimeAuthFailureRecovery,
       handleConnectedServiceUsageLimitWaitResumeCancel: async (input) =>
         await runtimeAuthRecoveryScheduler.cancelExact(input),
-      authorizeConnectedServiceRuntimeAuthFailure: async ({
-        sessionId,
-        classification,
-      }) => {
-        return await withSessionAccountContext(sessionId, async (accountContext) =>
-          await withSessionAccountHome(accountContext, () =>
-            authorizeConnectedServiceRuntimeAuthFailureSource({
-              getChildren: () => Array.from(params.trackedSessionsByKey.values()),
-              resolveInactiveSession: async ({
-                sessionId: inactiveSessionId,
-              }) => {
-                await assertSessionAccountCurrent(
-                  inactiveSessionId,
-                  accountContext,
-                );
-                const credentials =
-                  accountContext?.bootstrap.credentials ?? params.credentials;
-                return await resolveInactiveConnectedServiceSessionContext({
-                  token: credentials.token,
-                  credentials,
-                  sessionId: inactiveSessionId,
-                  currentMachineId: params.machineId,
-                });
-              },
-              resolveRegisteredRuntimeAuthFailureSource:
-                resolveRegisteredRuntimeAuthFailureSourceForSession,
-              resolveCurrentRuntimeAuthFailureSource:
-                resolveCurrentRuntimeAuthFailureSourceForSession,
-              resolveProviderQualifiedRuntimeAuthFailureSource:
-                resolveProviderQualifiedRuntimeAuthFailureSourceForSession,
-              resolvePinnedTeamPoolSourceMetadata: id => resolvePinnedTeamPoolSourceMetadata(accountContext, id),
-              sessionId,
-              classification,
-            }),
-          ),
-        );
-      },
+      authorizeConnectedServiceRuntimeAuthFailure: ({ sessionId, classification }) =>
+        authorizeConnectedServiceRuntimeAuthFailureSource({
+          getChildren: () => Array.from(params.trackedSessionsByKey.values()),
+          sessionId,
+          classification,
+          withOrdinarySourceResolvers: authorize =>
+            withSessionAccountContext(sessionId, accountContext =>
+              withSessionAccountHome(accountContext, () => authorize({
+                resolveInactiveSession: async ({ sessionId: inactiveSessionId }) => {
+                  await assertSessionAccountCurrent(inactiveSessionId, accountContext);
+                  const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
+                  return await resolveInactiveConnectedServiceSessionContext({
+                    token: credentials.token,
+                    credentials,
+                    sessionId: inactiveSessionId,
+                    currentMachineId: params.machineId,
+                  });
+                },
+                resolveRegisteredRuntimeAuthFailureSource: resolveRegisteredRuntimeAuthFailureSourceForSession,
+                resolveCurrentRuntimeAuthFailureSource: resolveCurrentRuntimeAuthFailureSourceForSession,
+                resolveProviderQualifiedRuntimeAuthFailureSource: resolveProviderQualifiedRuntimeAuthFailureSourceForSession,
+                resolvePinnedTeamPoolSourceMetadata: id => resolvePinnedTeamPoolSourceMetadata(accountContext, id),
+              })),
+            ),
+        }),
       resolveConnectedServiceRuntimeAuthResumePromptMode: async ({
         sessionId,
         classification,

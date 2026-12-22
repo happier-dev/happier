@@ -181,6 +181,8 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
 
   return {
     kind,
+    ...(kind === 'auth_expired' && source === 'structured_provider_error' && value.providerAccessWithdrawn === true
+      ? { providerAccessWithdrawn: true as const } : {}),
     ...(readBoundedString(value.runtimeIssueFingerprint) ? { runtimeIssueFingerprint: readBoundedString(value.runtimeIssueFingerprint) } : {}),
     ...(limitCategory ? { limitCategory } : {}),
     serviceId,
