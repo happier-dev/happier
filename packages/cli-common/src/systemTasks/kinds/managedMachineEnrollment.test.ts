@@ -255,4 +255,93 @@ describe('portable managed enrollment', () => {
       expect(commands).toHaveLength(1);
     }
   });
+
+  it('preserves HAPPIER_FIRST_PARTY_INSTALL_HOME for a prepared native guest through enrollment and detached process fallback, and switches cleanly on in-place CLI update', async () => {
+    const enrollCommands: string[] = [];
+    const pairing = { secretB64Url: 'FxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxc',
+      createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 };
+    const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+      publicKey: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=', homeServerIdentityId: target.homeServerIdentityId,
+      pairing, supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'guest-home' };
+    const completion = { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+      homeServerIdentityId: target.homeServerIdentityId, machineId: 'joined', encryptionType: 'tokenOnly',
+      pairingAuthentication: 'v3', remoteProfileId: 'guest-home' };
+    const carrier = { kind: 'native' as const, transport: { contributionRef: resource.contributionRef, schemaVersion: 1 } };
+    const preparedCliPath = '/opt/happier/cli-dev/current/happier';
+    let running = false;
+
+    const enrolled = await runManagedMachineEnrollment({
+      correlation, homeCorrelation: correlation, target, channel: 'dev',
+      preparedCliPath, carrier,
+    }, {
+      readCurrentManagedRow: async () => ({ ...machine, enrolledMachineId: undefined, enrollmentIdentity: undefined }),
+      createPromptId: () => 'prompt',
+      approveLocalAuthRequest: async () => {},
+      runTask: async kind => {
+        const result = await kind.run({ params: {}, emit: () => {}, prompt: async () => ({ approved: true }) });
+        return { machineId: String((result as { machineId?: string }).machineId ?? '') };
+      },
+      native: {
+        putFile: async () => {},
+        exec: async ({ command }) => {
+          enrollCommands.push(command);
+          const plain = command.replaceAll(/["']/gu, '');
+          if (plain.includes('linger_not_applicable')) return { status: 0, stdout: 'linger_not_applicable\n', stderr: '' };
+          if (plain.startsWith('test -f /opt/happier/cli-dev/current/happier')) return { status: 0, stdout: '', stderr: '' };
+          if (plain.includes('auth request')) return { status: 0, stdout: JSON.stringify(request), stderr: '' };
+          if (plain.includes('auth wait')) return { status: 0, stdout: JSON.stringify(completion), stderr: '' };
+          if (plain.includes('service install')) {
+            return { status: 1, stdout: JSON.stringify({ ok: false, error: 'service_manager_unavailable', serviceStep: 'preflight', serviceStepStatus: 'unavailable' }), stderr: '' };
+          }
+          if (plain.includes('daemon start')) running = true;
+          const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
+            services: [], service: { installed: false }, daemon: { running, healthy: running }, auth: { needsAuth: false, machineId: 'joined' },
+            server: { activeServerId: 'guest-home' } };
+          return { status: 0, stdout: JSON.stringify({ ...status, v: 1, ok: true, kind: 'auth_status', data: status }), stderr: '' };
+        },
+      },
+    });
+    expect(enrolled).toEqual({ machineId: 'joined' });
+    const daemonStartCommand = enrollCommands.find(command => command.replaceAll(/["']/gu, '').includes('daemon start'));
+    expect(daemonStartCommand).toContain("HAPPIER_FIRST_PARTY_INSTALL_HOME='/opt/happier'");
+    expect(daemonStartCommand).toContain("'/opt/happier/cli-dev/current/happier'");
+
+    // In-place CLI update installs into $HOME/.happier and restarts without /opt/happier.
+    const updateCommands: string[] = [];
+    const updated = await runManagedMachineEnrollment({
+      correlation, homeCorrelation: correlation, target, channel: 'dev',
+      preparedCliPath, replacePayload: true, carrier,
+    }, {
+      readCurrentManagedRow: async () => ({ ...machine, enrolledMachineId: 'joined', enrollmentIdentity: undefined }),
+      createPromptId: () => 'prompt',
+      approveLocalAuthRequest: async () => {},
+      runTask: async () => { throw new Error('Update does not re-pair'); },
+      installNativePayload: async input => {
+        expect(input.remoteHomeDir).toBeUndefined();
+        return { binaryPath: '$HOME/.happier/cli-dev/current/happier' };
+      },
+      native: {
+        putFile: async () => {},
+        exec: async ({ command }) => {
+          updateCommands.push(command);
+          const plain = command.replaceAll(/["']/gu, '');
+          if (plain.includes('linger_not_applicable')) return { status: 0, stdout: 'linger_not_applicable\n', stderr: '' };
+          if (command.startsWith('uname -s;')) return { status: 0, stdout: 'Linux\nx86_64\n/home/guest\n', stderr: '' };
+          if (plain.includes('service install')) {
+            return { status: 1, stdout: JSON.stringify({ ok: false, error: 'service_manager_unavailable', serviceStep: 'preflight', serviceStepStatus: 'unavailable' }), stderr: '' };
+          }
+          const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
+            services: [], service: { installed: false }, daemon: { running: true, healthy: true }, auth: { needsAuth: false, machineId: 'joined' },
+            server: { activeServerId: 'guest-home' } };
+          return { status: 0, stdout: JSON.stringify({ ...status, v: 1, ok: true, kind: 'auth_status', data: status }), stderr: '' };
+        },
+      },
+    });
+    expect(updated).toEqual({ machineId: 'joined' });
+    const daemonRestartCommand = updateCommands.find(command => command.replaceAll(/["']/gu, '').includes('daemon restart'));
+    expect(daemonRestartCommand).toBeDefined();
+    expect(daemonRestartCommand).not.toContain('/opt/happier');
+    const serviceInstallCommand = updateCommands.find(command => command.replaceAll(/["']/gu, '').includes('service install'));
+    expect(serviceInstallCommand).toContain(`HAPPIER_FIRST_PARTY_INSTALL_HOME="$HOME"/'.happier'`);
+  });
 });

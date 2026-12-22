@@ -335,7 +335,10 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
       else reportProgress('daemon.service.restart', 'Restarting the guest daemon');
       const args = process ? ['daemon', 'restart', '--json']
         : ['daemon', 'service', step, ...(dedicatedIdentity ? ['--mode=user'] : []), '--json'];
-      const invocation = { binaryPath, args, channel: configuration.channel };
+      const invocation = {
+        binaryPath, args, channel: configuration.channel,
+        ...(!dedicatedIdentity && !nativeGuestHome && !process ? { firstPartyInstallHome: '$HOME/.happier' } : {}),
+      };
       const updated = await payloadExec({
         command: process && nativeGuestHome ? buildManagedNativeGuestDaemonCommand(invocation) : buildRemoteHappierInvocationCommand(invocation),
         signal: input.signal,

@@ -11,7 +11,7 @@ import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 import { AcquireResultV1Schema, projectMachineProvisionerGuestCommandFailure, type ManagedBootstrapCarrierV1, type ManagedGuestPlatformV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { safeBashSingleQuote } from '../../ssh/shellQuote.js';
+import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
 import { buildRemoteHappierInvocationCommand } from '../../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
 import { normalizeRemoteReleaseArch, normalizeRemoteReleaseOs } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
@@ -45,12 +45,21 @@ function readNativeDaemonStartFailure(stdout: string): string | undefined {
 
 /** Reuse the installed identity; starting a retained guest never installs or pairs. */
 export async function startManagedNativeGuestDaemon(input: Readonly<{
-    native: ManagedNativeBootstrapIO; binaryPath: string; channel: PublicReleaseRingLabel;
+    native: ManagedNativeBootstrapIO; binaryPath: string; fallbackBinaryPath?: string; channel: PublicReleaseRingLabel;
     guestHome?: NativeGuestHome; signal?: AbortSignal; timeoutMs?: number;
 }>): Promise<void> {
     input.signal?.throwIfAborted();
-    const detachedCommand = buildManagedNativeGuestDaemonCommand({ binaryPath: input.binaryPath,
-        args: ['daemon', 'start', '--json'], channel: input.channel });
+    const selectBinaryCommand = (build: (binaryPath: string) => string): string => {
+        if (input.guestHome || !input.fallbackBinaryPath || input.fallbackBinaryPath === input.binaryPath) {
+            return build(input.binaryPath);
+        }
+        const primary = quoteRemotePathWithHomeExpansion(input.binaryPath);
+        const fallback = quoteRemotePathWithHomeExpansion(input.fallbackBinaryPath);
+        return `if [ -x ${primary} ] || [ ! -x ${fallback} ]; then ${build(input.binaryPath)}; else ${build(input.fallbackBinaryPath)}; fi`;
+    };
+    const detachedCommand = selectBinaryCommand(binaryPath => buildManagedNativeGuestDaemonCommand({
+        binaryPath, args: ['daemon', 'start', '--json'], channel: input.channel,
+    }));
     const configured = await input.native.exec({
         command: buildManagedNativeGuestCommand(input.guestHome
             ? buildManagedNativeGuestDaemonCommand({ binaryPath: input.binaryPath,
@@ -68,7 +77,7 @@ export async function startManagedNativeGuestDaemon(input: Readonly<{
         // The guest CLI identified its installed owner. Start that service without changing its definition.
         const args = ['daemon', 'service', 'start', '--json'];
         const service = await input.native.exec({
-            command: buildRemoteHappierInvocationCommand({ binaryPath: input.binaryPath, args, channel: input.channel }),
+            command: selectBinaryCommand(binaryPath => buildRemoteHappierInvocationCommand({ binaryPath, args, channel: input.channel })),
             signal: input.signal, timeoutMs: input.timeoutMs ?? null,
         });
         input.signal?.throwIfAborted();

@@ -1,4 +1,4 @@
-import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
@@ -380,6 +380,25 @@ export function resolveRemoteInstalledFirstPartyBinaryPath(params: Readonly<{
     versionId: 'current',
     remoteHomeDir: params.remoteHomeDir,
   }).binaryPath;
+}
+
+const REMOTE_CLI_INSTALL_BINARY_SUFFIXES = PUBLIC_RELEASE_RING_IDS.map((channel) => {
+  const component = getFirstPartyComponentCatalogEntry('happier-cli');
+  const variant = resolveFirstPartyComponentPublicReleaseVariant({ componentId: 'happier-cli', channel });
+  return `/${variant.installRootName}/current/${component.binaryRelativePath}`;
+});
+
+/** Derive the managed first-party install home when a remote binary lives outside $HOME/.happier. */
+export function resolveRemoteFirstPartyInstallHomeFromBinaryPath(binaryPath: string): string | undefined {
+  const trimmed = String(binaryPath ?? '').trim();
+  if (!trimmed) return undefined;
+  for (const suffix of REMOTE_CLI_INSTALL_BINARY_SUFFIXES) {
+    if (!trimmed.endsWith(suffix)) continue;
+    const installHome = trimmed.slice(0, -suffix.length);
+    if (!installHome || installHome === '$HOME/.happier' || installHome === '~/.happier') return undefined;
+    return installHome;
+  }
+  return undefined;
 }
 
 export function normalizeRemoteReleaseOs(value: unknown): 'linux' | 'darwin' {
