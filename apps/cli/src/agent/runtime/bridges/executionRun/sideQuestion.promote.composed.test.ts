@@ -19,7 +19,7 @@ it('lets only the authenticated person who asked stop a running side question', 
     const native = createNativeSessionBoundary();
     fixture.nativeOpen.mockImplementation(native.open);
     const sessionId = fixture.session.sessionId;
-    const requester = { ...fixture.requesterWorkAttributionV1, accountId: 'asking-member' };
+    const requester = fixture.requesterWorkAttributionV1;
     const run = await fixture.start({
       intent: 'side_question', instructions: 'Why?', retentionPolicy: 'resumable', ioMode: 'streaming',
       requesterWorkAttributionV1: requester, launchOrigin: { kind: 'session', sessionId },
@@ -54,10 +54,6 @@ it('lets only the authenticated person who asked stop a running side question', 
     expect(await stop(requester.accountId, 'ui')).toMatchObject({ ok: true });
     await bridge.waitForTerminal(run.runId);
     expect(bridge.getPublic(run.runId)).toMatchObject({ status: 'cancelled' });
-    const owner = buildActionExecutorContextForRpc({ defaultSessionId: sessionId, serverId: requester.serverId,
-      rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
-    expect(await executor.execute('execution.run.stop', { sessionId, runId: run.runId }, owner))
-      .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
     expect(await stop(requester.accountId, 'ui')).toMatchObject({ ok: true,
       result: { ok: true, status: 'cancelled', outcome: 'already_finished' } });
   } });
@@ -104,7 +100,7 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       const bridge = fixture.bridge!;
       const native = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementation(native.open);
-      const requester = { ...fixture.requesterWorkAttributionV1, accountId: 'asking-member' };
+      const requester = fixture.requesterWorkAttributionV1;
       const sessionId = fixture.session.sessionId;
       const started = await fixture.start({
         intent: 'side_question', instructions: 'Why?', retentionPolicy: 'resumable', ioMode: 'streaming',
@@ -139,7 +135,7 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
         callerInputAuthorization: authorization, externalActionExecutionAuthorization: authorization, externalActionContinuation: true as const,
         rpcSessionAuthorization: { kind: 'session.write' as const, sessionId },
       };
-      expect(await promote({ ...person, requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 }))
+      expect(await promote({ ...person, requesterWorkAttributionV1: { ...requester, accountId: 'other-member' } }))
         .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
       expect(await promote({ ...person, surface: 'agent', actionCaller: { kind: 'session', sessionId } }))
         .toMatchObject({ ok: false, errorCode: 'causal_permission_authority_invalid' });

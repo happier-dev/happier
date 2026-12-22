@@ -57,3 +57,13 @@ export function isInstalledAccountExecutionRun(
   return recorded.includes(installedAccountId)
     && [...recorded, ...launching].every(accountId => accountId === undefined || accountId === installedAccountId);
 }
+
+/** A side question in a Session that belongs to another Account. */
+export function isSideQuestionForAnotherAccount(
+  run: Pick<ExecutionRunState, 'intent' | 'sessionId' | 'admittedAccountId' | 'requesterWorkAttributionV1' | 'executionAuthorization'>,
+  sessionAccountId: string | undefined,
+): boolean {
+  return run.intent === 'side_question' && run.sessionId !== null && (run.admittedAccountId === null
+    || [run.admittedAccountId, run.requesterWorkAttributionV1?.accountId, run.executionAuthorization?.binding.accountId]
+      .some(accountId => accountId !== undefined && accountId !== sessionAccountId));
+}

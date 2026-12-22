@@ -14,7 +14,7 @@ import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
@@ -483,6 +483,12 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
   resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
 }>;
+
+/** The daemon can't open the asker's own Agent or Provider for a Session of another Account yet. */
+const SIDE_QUESTION_RUNNER_UNAVAILABLE = {
+  errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
+  error: "Side questions in another person's session aren't available yet. Send a message to the session instead.",
+} as const;
 
 /**
  * Canonical execution-run host-bridge owner. The older March/plan-only
@@ -2908,6 +2914,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<ExecutionRunStartResult> {
     if (request.actionRequestAttributionV1) request = { ...request,
       actionRequestAttributionV1: materializeActionRequestAttributionV1(request.actionRequestAttributionV1) };
+    // It would answer with the Session's own Agent sign-in and conversation.
+    if (isSideQuestionForAnotherAccount({ ...request, executionAuthorization: request.requesterExecutionAuthorization }, this.runtimeAccountId)) {
+      throw markExecutionRunStartPreparationFailure(createExecutionRunCodedError(SIDE_QUESTION_RUNNER_UNAVAILABLE.errorCode,
+        SIDE_QUESTION_RUNNER_UNAVAILABLE.error), 'execution_run_profile_preparation_failed');
+    }
     if (request.intent === 'voice_agent') request.signal?.throwIfAborted();
     const accountSnapshotResolver = capturedAccountSource
       ? capturedAccountSource.resolveAccountSettingsSnapshot
@@ -3250,7 +3261,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                       policy: resolveExecutionRunPolicy(),
                       isExecutionRunsEnabled: () => true,
                       context: {
-                        sessionId, cwd,
+                        sessionId, cwd, ...(this.machineId ? { machineId: this.machineId } : {}),
                         serverId: authorization?.binding.serverIdentityId,
                         serverUrl: requester.serverHttpBaseUrl,
                         runtimeAccountId: this.runtimeAccountId,
@@ -3512,6 +3523,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!run || (params.admittedRun && run !== params.admittedRun)) {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
+    if (isSideQuestionForAnotherAccount(run, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
     const accountSnapshotResolver = this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
     if (params.pendingInput && (run.sessionId === null || run.runClass !== 'bounded'
       || run.status !== 'failed' || params.resume !== true)) {
@@ -3904,6 +3916,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (params.admittedRun && this.runs.get(runId) !== params.admittedRun) {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
+    const retainedRun = this.runs.get(runId);
+    if (retainedRun && isSideQuestionForAnotherAccount(retainedRun, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
     this.ensurePermissionResponseTargetHandlerRegistered();
     const accountSnapshotResolver = Object.hasOwn(params, 'resolveAccountSettingsSnapshot')
       ? params.resolveAccountSettingsSnapshot
