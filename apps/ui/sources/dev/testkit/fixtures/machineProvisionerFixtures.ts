@@ -1,7 +1,7 @@
 import type { MachineProvisionerOptionsResultV1, MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachinePresetV1Schema, type ManagedMachinePresetV1, type ManagedMachinePresetUpdateInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedMachinePresetContentV1Schema, sealManagedMachinePresetContentV1,
-    type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    type ManagedMachinePresetContentSealParamsV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerAccessV1Schema, type ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -10,6 +10,7 @@ import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { Encryption } from '@/sync/encryption/encryption';
 import { PluginPortableReleaseManifestV1Schema, PluginAccountAvailabilityIntentReadResponseV1Schema,
     readDeclaredPackageAssetsV1, type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -22,7 +23,7 @@ import { defineMachineProvisionerPreparationSchemas, defineMachineProvisionerSch
 export function createManagedPresetRecipientCensusFixture(input: Readonly<{
     accountId: string;
     contentPublicKey: Uint8Array;
-    currentness: AccountEncryptionCurrentnessResponse;
+    currentness: Pick<AccountEncryptionCurrentnessResponse, 'recipientEd25519Pk' | 'signedXWingRecipient'>;
 }>) {
     const { accountId, contentPublicKey, currentness } = input;
     return SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
@@ -33,6 +34,17 @@ export function createManagedPresetRecipientCensusFixture(input: Readonly<{
         recipientEd25519Pk: currentness.recipientEd25519Pk,
         signedXWingRecipient: currentness.signedXWingRecipient,
     });
+}
+
+/** Use the production author with the Home and local device that own the fixture preset. */
+export async function sealManagedPresetForFixtureAccount(input: Readonly<{
+    homeId: string;
+    accountId: string;
+    encryption: Encryption;
+    preset: Omit<Extract<ManagedMachinePresetContentSealParamsV1, { mode: 'e2ee' }>, 'mode' | 'homeId' | 'actor'>;
+}>) {
+    return await sealManagedMachinePresetContentV1({ ...input.preset, mode: 'e2ee', homeId: input.homeId,
+        actor: { accountId: input.accountId, readXWingPublicKey: () => input.encryption.readOwnAccountXWingPublicKey() } });
 }
 
 /** Account preset editors consume portable declarations, not a controller's live catalog. */

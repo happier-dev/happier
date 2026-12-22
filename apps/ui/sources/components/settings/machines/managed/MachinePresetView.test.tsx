@@ -5,6 +5,8 @@ import {
   createPlainManagedMachinePresetFixture,
   createMachineProvisionerOptionsFixture,
   createDelegatedManagedPresetFixture,
+  createManagedPresetRecipientCensusFixture,
+  sealManagedPresetForFixtureAccount,
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -583,30 +585,25 @@ describe('reachable preset detail', () => {
 
   it('explains how to get the key for an authorized Team preset without offering a premature retry', async () => {
     const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
-    const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
-    const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     const credentials = {
       token: createAccountTokenForTests('member', { currentAccount: true }),
       secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url'),
     };
+    const ownerSecret = new Uint8Array(32).fill(37);
     const ownerEncryption = await createEncryptionFromAuthCredentials({
       token: createAccountTokenForTests('owner', { currentAccount: true }),
-      secret: encodeBase64(new Uint8Array(32).fill(37), 'base64url'),
+      secret: encodeBase64(ownerSecret, 'base64url'),
     });
-    const contentPublicKey = ownerEncryption.contentDataKey;
     const serverId = await harness.addHome({
       name: 'History', serverUrl: 'https://history.example', serverIdentityId: preset.homeId,
       accountId: 'member', currentAccount: true, teamsEnabled: true, accountEncryptionMode: 'e2ee', credentials,
     });
-    const sealed = sealManagedMachinePresetContentV1({
-      presetId: preset.id, mode: 'e2ee', content: { v: 1, name: preset.name, launch: preset.launch },
-      recipientCensus: [{
-        account: { kind: 'account', accountId: 'owner', name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
-        readiness: { status: 'available', contentPublicKey: encodeBase64(contentPublicKey, 'base64'),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) },
-        envelopeStatus: 'missing',
-      }],
-      randomBytes: length => new Uint8Array(length).fill(23),
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: 'owner', homeId: preset.homeId, secret: ownerSecret });
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId: preset.homeId, accountId: 'owner', encryption: ownerEncryption,
+      preset: { presetId: preset.id, content: { v: 1, name: preset.name, launch: preset.launch },
+        recipientCensus: [createManagedPresetRecipientCensusFixture({ accountId: 'owner', currentness,
+          contentPublicKey: ownerEncryption.contentDataKey })], randomBytes: length => new Uint8Array(length).fill(23) },
     });
     harness.answer(serverId, '/v1/machines/presets/get', {
       body: { kind: 'found', preset: { id: preset.id, homeId: preset.homeId, revision: preset.revision,

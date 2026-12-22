@@ -7,6 +7,8 @@ import {
   createPlainManagedMachinePresetFixture,
   createMachineProvisionerOptionsFixture,
   createDelegatedManagedPresetFixture,
+  createManagedPresetRecipientCensusFixture,
+  sealManagedPresetForFixtureAccount,
   createManagedControllerMachineFixture as createMachineFixture,
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
@@ -2782,27 +2784,26 @@ describe('mounted managed configurator', () => {
   it('keeps the decrypted preset name when saving Edit choices on an E2EE preset', async () => {
     const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
-    const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
-    const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+    const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
     const { ManagedMachinePresetV1Schema, ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
     const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
       secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
     const encryption = await createEncryptionFromAuthCredentials(credentials);
-    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://encrypted-preset-edit.example.test',
-      serverIdentityId: 'srv_add_server', accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    const recipient = { account: { kind: 'account' as const, accountId: 'owner', name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
-      readiness: { status: 'available' as const, contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
-      envelopeStatus: 'prepared' as const };
+    const homeId = 'srv_add_server';
+    const { serverId, currentness } = await addSealingAccountHomeForTests(harness, { name: 'Compute', serverUrl: 'https://encrypted-preset-edit.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true, credentials });
+    const recipient = createManagedPresetRecipientCensusFixture({ accountId: 'owner', currentness, contentPublicKey: encryption.contentDataKey });
     const content = { v: 1 as const, name: 'BL2-RP 190 guest preset',
       launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'bl2-rp-187g', choices: { cpu: 2 } } };
-    const preset = ManagedMachinePresetV1Schema.parse({ id: 'e2ee-preset', homeId: 'srv_add_server', revision: 0,
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'owner', encryption,
+      preset: { presetId: 'e2ee-preset', content, recipientCensus: [recipient],
+        randomBytes: length => new Uint8Array(length).fill(23) } });
+    const preset = ManagedMachinePresetV1Schema.parse({ id: 'e2ee-preset', homeId, revision: 0,
       owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: 'e2ee', controller: defaultController,
-      ...sealManagedMachinePresetContentV1({ presetId: 'e2ee-preset', mode: 'e2ee', content, recipientCensus: [{ ...recipient, envelopeStatus: 'missing' }],
-        randomBytes: length => new Uint8Array(length).fill(23) }) });
+      ...sealed });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
     harness.answer(serverId, '/v1/machines/presets/recipient-census', {
-      body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient] } });
+      body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [{ ...recipient, envelopeStatus: 'prepared' }] } });
     harness.answer(serverId, '/v1/machines/presets/update', { select: value => ({ body: { kind: 'saved',
       preset: applyManagedMachinePresetUpdateFixture(preset, ManagedMachinePresetUpdateInputV1Schema.parse(value)) } }) });
     await publishPresetEditorDeclaration(serverId, createMachineProvisionerEditorManifestFixture({ pluginId: provisioner.contribution.pluginId, descriptor: provisioner.descriptor }));

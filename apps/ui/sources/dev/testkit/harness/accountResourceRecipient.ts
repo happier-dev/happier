@@ -60,12 +60,14 @@ export async function addSealingAccountHomeForTests(homes: HomeGovernanceHarness
 }>) {
     const { decodeBase64 } = await import('@/encryption/base64');
     const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('../fixtures/accountEncryptionCurrentness');
-    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
     const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
         accountId: options.accountId, homeId: options.serverIdentityId,
         secret: decodeBase64(options.credentials.secret, 'base64url'),
     });
     const serverId = await homes.addHome({ ...options, accountEncryptionMode: 'e2ee' });
+    const { recipientEd25519Pk: _recipientEd25519Pk, signedXWingRecipient: _signedXWingRecipient, ...ordinaryCurrentness } = currentness;
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, { body: ordinaryCurrentness });
     homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: currentness });
     return { serverId, currentness };
 }
