@@ -13,8 +13,9 @@
  * issues one production deploy and checks late Stop by default. For Running
  * Stop, add --running-stop --home-sha=LOADED_SHA and use an unused Preview
  * branch with a deliberately slow build. The job
- * detaches its Happier target, leaves the provider receipt for readback, erases
- * its disposable Happier Account and closes its one Chromium browser.
+ * attempts to detach its Happier target, erase its disposable Account and close
+ * its Chromium browser. It leaves the provider receipt for readback. The final
+ * record reports the replay and fixture cleanup separately.
  *
  * Add --check-config to validate arguments without reading credentials or
  * contacting the App, Home or Vercel.
@@ -28,6 +29,8 @@ import { parseArgs } from 'node:util';
 
 import type { BrowserContext } from '@playwright/test';
 import type { TestSigningAuth } from '../auth';
+
+import { reportVercelD2ReplayOutcome } from './vercelD2ReplayOutcome.ts';
 
 function configuration() {
     const { values } = parseArgs({ options: {
@@ -409,7 +412,10 @@ async function replay(config: ReturnType<typeof configuration>) {
         }
         const reconcilePreview = previewDispatched && !previewSettled;
         let accountErased = false;
-        if (reconcilePreview) console.error(JSON.stringify({ stage: 'reconcile dispatched Preview before cleanup', accountId, environmentId }));
+        if (reconcilePreview) {
+            cleanupFailures.push('reconcile the dispatched Preview before fixture cleanup');
+            console.error(JSON.stringify({ stage: 'reconcile dispatched Preview before cleanup', accountId, environmentId }));
+        }
         if (environmentId && !reconcilePreview) {
             try {
                 const result = DeploymentEnvironmentGetResultV1Schema.parse(await invoke(
@@ -449,9 +455,8 @@ async function replay(config: ReturnType<typeof configuration>) {
         } else {
             await rm(testDir, { recursive: true, force: true }).catch(() => cleanupFailures.push('remove the disposable CLI home'));
         }
-        for (const failure of cleanupFailures) console.error(`Vercel D2 cleanup could not ${failure}`);
     }
-    if (failed || cleanupFailures.length) process.exitCode = 1;
+    process.exitCode = reportVercelD2ReplayOutcome(failed ? 'failed' : 'passed', cleanupFailures);
 }
 
 let config: ReturnType<typeof configuration> | undefined;
