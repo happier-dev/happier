@@ -583,8 +583,13 @@ type ServicesColumnSpace = Readonly<{
 
 function ServicesColumnListWithSpace({ view, search, ...list }: React.ComponentProps<typeof CollectionList> & { view: ServicesListViewController }) {
   const header = useServicesSpaceHeader(view, 'services-column-space');
-  return <CollectionList {...list} titleControl={header.titleControl} strip={<>{header.strip}{header.overlays}</>}
-    conditions={header.conditionRow} search={search ? { ...search, trailing: header.filterButton, held: header.searchHeld } : search} />;
+  // The overlays stand beside the list (as All deployments places them), so a strip the owner does not draw stays null and
+  // the column takes no empty band under its title, and the editor stays mounted while search holds the title row.
+  return <>
+    <CollectionList {...list} titleControl={header.titleControl} strip={header.strip}
+      conditions={header.conditionRow} search={search ? { ...search, trailing: header.filterButton, held: header.searchHeld } : search} />
+    {header.overlays}
+  </>;
 }
 
 /**
