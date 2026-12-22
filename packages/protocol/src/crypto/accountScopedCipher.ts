@@ -704,7 +704,7 @@ export type ReadAccountScopedPredecessorHistory = () => Promise<RecoverySelected
 export type AccountScopedPredecessorHistorySource = ReadAccountScopedPredecessorHistory
   | Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
 
-function useAccountScopedPredecessorHistory(source?: AccountScopedPredecessorHistorySource) {
+export function useAccountScopedPredecessorHistory(source?: AccountScopedPredecessorHistorySource) {
   return typeof source === 'object'
     ? { read: source.read, dispose: () => {} }
     : createRecoverySelectedResealHistoryReader(source);

@@ -45,6 +45,7 @@ export function createCliTasksActionDeps(
         ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
           requireCurrent, signal, readHistory, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
         port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
+          readHistory: readHistory ?? null,
           resolveAuthorizationHeaders: async request => {
             requireCurrent();
             if (!requesterHttp) return resolveServerRequestHeaders(context, actionId, request);

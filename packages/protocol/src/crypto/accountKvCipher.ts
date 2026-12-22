@@ -5,7 +5,9 @@ import {
   resolveAccountContentSecretKey,
   resolveAccountScopedCipherKeyV2,
   sealAccountScopedJsonFrameV2,
+  useAccountScopedPredecessorHistory,
   type AccountScopedContentCryptoMaterial,
+  type AccountScopedPredecessorHistorySource,
   type AdmittedAccountWritePolicy,
 } from './accountScopedCipher.js';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_RAW_KV_KIND_BYTE, readAccountScopedCiphertextKindByte } from './accountScopedCipherEnvelope.js';
@@ -47,8 +49,8 @@ export function createAccountKvCipher(params: Readonly<{
   /** Opening requires no write authorization. Sealing encrypted rows does. */
   writePolicy?: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
-  /** Read-only recovery material owned by this open; cleared before it returns. */
-  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
+  /** Each open disposes its own callback result. A borrowed reader remains owned by its caller. */
+  readPredecessorHistory?: AccountScopedPredecessorHistorySource;
 }>): AccountKvCipher {
   // Plain Accounts do not even construct a key-bearing platform adapter.
   const material = params.mode === 'e2ee' ? params.material : null;
@@ -65,17 +67,12 @@ export function createAccountKvCipher(params: Readonly<{
   async function openWithHistory(
     open: (history: RecoverySelectedResealHistory) => Promise<Readonly<{ value: unknown }> | null> | Readonly<{ value: unknown }> | null,
   ): Promise<Readonly<{ value: unknown }>> {
-    const history = await params.readPredecessorHistory?.();
-    if (history) {
-      try {
-        const opened = await open(history);
-        if (opened) return opened;
-      } finally {
-        history.legacyContentKey.fill(0);
-        history.legacySecretboxKey?.fill(0);
-        for (const root of history.predecessorContentRoots) root.fill(0);
-      }
-    }
+    const history = useAccountScopedPredecessorHistory(params.readPredecessorHistory);
+    try {
+      const selected = await history.read();
+      const opened = selected && await open(selected);
+      if (opened) return opened;
+    } finally { history.dispose(); }
     throw new AccountKvCipherError('account_kv_content_unreadable');
   }
   async function openV2(ciphertext: string): Promise<Readonly<{ value: unknown }>> {

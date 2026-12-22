@@ -2,7 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, isRotatedAccountContentRootV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
@@ -27,6 +27,8 @@ export type CliAccountKvJsonTransportParams = Readonly<{
   credentials: StoredCredentials; key: string; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
   /** Storage already admitted with this Account's bearer for the same invocation's read. */
   readStorage?: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+  /** Borrow this invocation's history, or pass null for current-only custody. */
+  readHistory?: AccountScopedPredecessorHistorySource | null;
   resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) =>
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
@@ -284,10 +286,13 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
     ...recipientReadiness, ...unavailableHistory };
 }
 
-export function createCliAccountKvCipher(admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>) {
+export function createCliAccountKvCipher(
+  admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>,
+  readHistory: AccountScopedPredecessorHistorySource | null | undefined = admitted.readPredecessorHistory,
+) {
   return createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
     writePolicy: admitted.admittedWritePolicy,
-    readPredecessorHistory: admitted.readPredecessorHistory,
+    readPredecessorHistory: readHistory ?? undefined,
     dataKeyCipher: key => ({
       seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
       open: async encoded => {
@@ -354,7 +359,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     return mutationResponse.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
-    row, cipher: createCliAccountKvCipher(admitted), requireCurrent: check,
+    row, cipher: createCliAccountKvCipher(admitted, params.readHistory), requireCurrent: check,
   });
   let rowAdmission: Promise<Context> | undefined;
   return {

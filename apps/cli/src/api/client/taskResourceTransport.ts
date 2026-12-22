@@ -4,7 +4,7 @@ import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot }
 import axios from './credentialAxios';
 import { createCliAccountKvCipher, createCliAccountKvJsonCollectionTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
-import { openResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 export function createCliTaskResourceOptions(params: Readonly<{
   credentials: StoredCredentials; accountId: string; serverBaseUrl: string; requireCurrent: () => void; signal?: AbortSignal;
@@ -24,6 +24,14 @@ export function createCliTaskResourceOptions(params: Readonly<{
     return result.value;
   };
   const seal = async (value: unknown, key: Uint8Array) => encodeBase64(encryptWithDataKey(value, key));
+  const readHistory = params.readHistory;
+  const accountHistory = readHistory ? {
+    read: async () => {
+      const history = await readHistory.read();
+      if (!history) throw new ResourceDataKeyUnavailableError();
+      return history;
+    },
+  } : null;
   // This adapter lives for one captured Action; identity admission is shared across its rows.
   let identityAdmission: ReturnType<typeof resolveCliAccountContentStorageContext> | undefined;
   const accountCipher = async (usage: 'identity' | 'fresh-authority') => {
@@ -32,7 +40,7 @@ export function createCliTaskResourceOptions(params: Readonly<{
       authorizationHeaders: headers({ method: 'GET', path: '/v1/account/encryption/currentness' }) });
     const admitted = await (usage === 'identity' ? identityAdmission ??= readContext() : readContext());
     if (admitted.mode !== 'e2ee') throw Object.assign(new Error('task_encryption_mode_mismatch'), { code: 'task_encryption_mode_mismatch' });
-    return createCliAccountKvCipher(admitted);
+    return createCliAccountKvCipher(admitted, usage === 'identity' ? accountHistory : null);
   };
   return {
     accountId: params.accountId, requireCurrent: params.requireCurrent, signal: params.signal,
@@ -40,7 +48,7 @@ export function createCliTaskResourceOptions(params: Readonly<{
       serverUrl: base, signal: params.signal,
     })),
     openAccountRow: createCliAccountKvJsonCollectionTransport({ credentials: params.credentials, serverBaseUrl: base, signal: params.signal,
-      shouldContinue: () => { params.requireCurrent(); return true; }, resolveAuthorizationHeaders: headers }).openRow,
+      shouldContinue: () => { params.requireCurrent(); return true; }, readHistory: accountHistory, resolveAuthorizationHeaders: headers }).openRow,
     crypto: {
       randomBytes: getRandomBytes, open, seal,
       openAccount: async ciphertext => (await accountCipher('identity')).open(ciphertext),
