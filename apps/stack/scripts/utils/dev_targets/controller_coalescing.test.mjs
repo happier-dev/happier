@@ -61,13 +61,16 @@ test('exact request status finds a draining resident after the new resident repo
   const { controllerAddress } = await import('./controller_coalescing.mjs');
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
-  const id = randomUUID();
-  for (const path of [address, address.replace(/\/v\d+-/u, '/v7-')]) {
+  const previous = address.replace(/\/v\d+-/u, '/v9-');
+  const residents = [
+    { path: previous, id: randomUUID(), turn: { phase: 'RED', state: 'pending' } },
+    { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
+  ];
+  for (const { path, id, turn } of residents) {
     const server = createServer(socket => {
       createInterface({ input: socket }).once('line', line => {
         const request = JSON.parse(line);
-        const exactRequest = path !== address && request.status && request.requestId === id
-          ? { phase: 'RED', state: 'pending' } : { state: 'missing' };
+        const exactRequest = request.status && request.requestId === id ? turn : { state: 'missing' };
         socket.end(JSON.stringify({ status: { exactRequest } }) + '\n');
       });
     });
@@ -75,11 +78,13 @@ test('exact request status finds a draining resident after the new resident repo
     server.listen(path);
     await once(server, 'listening', { signal: t.signal });
   }
-  const child = spawn(process.execPath, [owner, '--status', root, '--exact', '--request', id], { signal: t.signal });
-  let output = '';
-  child.stdout.on('data', chunk => { output += chunk; });
-  assert.deepEqual(await once(child, 'close'), [0, null]);
-  assert.deepEqual(JSON.parse(output), { phase: 'RED', state: 'pending' });
+  for (const { id, turn } of residents) {
+    const child = spawn(process.execPath, [owner, '--status', root, '--exact', '--request', id], { signal: t.signal });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    assert.deepEqual(JSON.parse(output), turn);
+  }
 });
 
 test('a focused pair only offers GREEN with RED when the same grant can judge both', { skip: process.platform !== 'linux' }, async t => {
@@ -3002,7 +3007,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v9-/u);
+  assert.match(exactStatus.socketPath, /\/v10-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

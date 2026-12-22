@@ -13,7 +13,7 @@ const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\
 // producers drain their jobs; new requests reach only this lifetime owner.
 // Older exact residents settle an empty placement instead of waiting for rejoin.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v9' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v10' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
