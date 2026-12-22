@@ -31,7 +31,11 @@ import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/appro
 const { mockGet, mockPost, fixtureConfiguration } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
-  fixtureConfiguration: { apiServerUrl: 'http://127.0.0.1:24599', activeServerDir: '' },
+  fixtureConfiguration: {
+    apiServerUrl: 'http://127.0.0.1:24599',
+    activeServerDir: '',
+    organizationPolicy: { status: 'absent' as const },
+  },
 }));
 
 // A Home without selected reads falls back to exact GETs. Count only mutation requests.
