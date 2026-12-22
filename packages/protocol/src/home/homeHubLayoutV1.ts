@@ -401,7 +401,10 @@ export function applyHomeHubLayoutIntent(layout: HomeHubLayoutValue, builtins: r
                 return applyItemIntent(layout, builtins, widgets, { kind: 'add', instance: intent.instance, groupId: intent.groupId, ...presentation, ...(toIndex === undefined ? {} : { toIndex }) });
             }
             const added = applyItemIntent(layout, builtins, widgets, { kind: 'add', instance: intent.instance, ...presentation });
-            const next = { ...added, order: [...added.order.filter(id => id !== intent.instance.id), intent.instance.id] };
+            const rest = added.order.filter(id => id !== intent.instance.id);
+            // R1 (owner): Get set up stays below the widgets, so a widget added without a position goes just above it while it is last.
+            const order = rest.at(-1) === 'setup' ? [...rest.slice(0, -1), intent.instance.id, 'setup'] : [...rest, intent.instance.id];
+            const next = { ...added, order };
             return intent.position ? applyHomeHubLayoutIntent(next, builtins, widgets, { kind: 'move_to', sectionId: intent.instance.id, position: intent.position }) : next;
         }
         case 'widget_remove': case 'widget_size': case 'widget_inputs': case 'widget_inputs_reset': case 'widget_rename': {

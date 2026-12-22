@@ -250,6 +250,20 @@ describe('Home customization intents shared with Actions', () => {
         expect(restored.hidden).not.toContain('setup:addPhone');
         expect(applyHomeHubLayoutIntent(restored, WITH_DEFAULT_HIDDEN, [SHOWN, AVAILABLE], { kind: 'reset' })).toEqual(getHomeHubDefaultLayoutV1());
     });
+    describe('places an added widget above Get set up while setup is the last entry', () => {
+        const instance = { v: 1 as const, id: 'period', definition: { kind: 'builtin' as const, id: 'session_summary' as const }, bindings: {} };
+        const add = (order: string[], position?: { nativeIndex: number }) => applyHomeHubLayoutIntent({ ...EMPTY_LAYOUT, order }, BUILTINS, [],
+            { kind: 'widget_add', instance, ...(position ? { position } : {}) }).order;
+        it('goes directly above setup when setup is last', () => {
+            expect(add(['start', 'attention', 'machines', 'usage', 'setup'])).toEqual(['start', 'attention', 'machines', 'usage', 'period', 'setup']);
+        });
+        it('appends at the end when the person moved setup elsewhere', () => {
+            expect(add(['start', 'setup', 'attention', 'machines', 'usage'])).toEqual(['start', 'setup', 'attention', 'machines', 'usage', 'period']);
+        });
+        it('honours an explicit position', () => {
+            expect(add(['start', 'attention', 'machines', 'usage', 'setup'], { nativeIndex: 1 })).toEqual(['start', 'period', 'attention', 'machines', 'usage', 'setup']);
+        });
+    });
 });
 
 function ids(layout: HomeHubLayoutValue, widgets: readonly HomeHubWidgetInput[] = []) {
