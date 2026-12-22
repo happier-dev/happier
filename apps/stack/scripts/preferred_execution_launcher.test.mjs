@@ -16,6 +16,7 @@ import { flushDevTargetSync } from './utils/dev_targets/sync_project.mjs';
 import { syncDevTarget } from './utils/dev_targets/executor.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
 import { resolveControlledQaBrowserTarget } from './utils/dev_targets/service_placement.mjs';
+import { resolveRemoteStackStorageDir } from './utils/dev_targets/stack_paths.mjs';
 import { HOST_OBSERVATION_PROGRAMS } from './utils/dev_targets/host_observation.mjs';
 import { renderMutagenProject, resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
@@ -1391,7 +1392,7 @@ console.log(JSON.stringify({ priority: process.env.HAPPIER_ADMISSION_PREPARATION
   });
 });
 
-async function privateValidationFixture(t, { nativeComponent } = {}) {
+async function privateValidationFixture(t, { nativeComponent, managedPublication = false } = {}) {
   // Withhold the required-Go test grant while the dependency basis is prepared.
   const fixture = await runtimeAdmissionTransportFixture(t, nativeComponent ? { availableKiB: 4 * 1024 * 1024 } : {});
   // This worker runs on the test host. It needs room only for the fixture,
@@ -1403,11 +1404,15 @@ async function privateValidationFixture(t, { nativeComponent } = {}) {
   // stdin frame. The default SSH observer decoder is only for argv observers.
   const ssh = join(fixture.binDir, 'ssh');
   const worker = fixture.workers.starved;
+  const loginStorageDir = join(worker.admissionRoot, 'stacks');
+  const storageDir = resolveRemoteStackStorageDir(fixture.config.targets.find(target => target.name === 'starved').cliHomeDir);
+  const { prepareRevisionInstall, sourceRevisionTreesRoot, revisionInstallDir } = await import('./build/source_revision_install.mjs');
+  const treesRoot = sourceRevisionTreesRoot(join(storageDir, 'test-stack'));
   // The predecessor bootstrap resolves its host broker in-process. Use the
   // same isolated worker as the launcher, never the outer test runner's slot.
   await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
     .replace('unset NODE_TEST_CONTEXT', `export HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT=${posixQuote(worker.admissionRoot)} HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE=starved
-  export HAPPIER_STACK_STORAGE_DIR=${posixQuote(join(worker.admissionRoot, 'stacks'))}
+  export HAPPIER_STACK_STORAGE_DIR=${posixQuote(loginStorageDir)}
   unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP`), { rawTransport: true });
   const workerRepo = resolve(worker.launcher, '../../../..');
   const privateRepo = join(dirname(resolve(controller, '../../../..')), 'private-worktree');
@@ -1454,6 +1459,9 @@ async function privateValidationFixture(t, { nativeComponent } = {}) {
 import { createRequire } from 'node:module';
 import { lstatSync, realpathSync, statSync, utimesSync } from 'node:fs';
 const require = createRequire(process.cwd() + '/package.json');
+${managedPublication
+  ? `assert.equal(process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR, ${JSON.stringify(revisionInstallDir(treesRoot, installIdentity))});`
+  : ''}
 assert.equal(require('shared-tool'), 42);
 assert.equal(require('@happier-dev/example'), 'private');
 assert.equal(lstatSync('node_modules').isSymbolicLink(), false);
@@ -1478,9 +1486,8 @@ cp apps/server/schema apps/server/generated/default-client/index.js
   // observes the tools and workspace links that a routed typecheck receives.
   await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
   await cp(privateRepo, replica, { recursive: true });
-  const { prepareRevisionInstall } = await import('./build/source_revision_install.mjs');
   await prepareRevisionInstall({ repoDir: workerRepo, baseDir: replica,
-    treesRoot: join(worker.admissionRoot, 'stacks/source-revision-trees'),
+    treesRoot,
     workspaceDirs: ['apps/example', 'apps/stack', 'apps/cli'], env: fixture.invocation.env, snapshotOnly: true });
   // Forward the worker entry identity just like the native fixture's other
   // preparation owners. Transport and external executables are fixture boundaries.
@@ -1524,6 +1531,13 @@ export const { withRemoteValidationDependencies } = await import(${JSON.stringif
   };
   return { fixture, controller, privateRepo, replica, workerRepo, installIdentity, runQueued };
 }
+
+test('a queued private replica borrows its managed target publication', { skip: process.platform !== 'linux' }, async t => {
+  const { workerRepo, runQueued } = await privateValidationFixture(t, { managedPublication: true });
+  const output = await runQueued(['--', 'node', '--test', 'reader.test.mjs'], () =>
+    publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' }));
+  assert.match(output, /private-source-with-shared-dependencies/);
+});
 
 for (const component of ['apps/cli', 'packages/tests']) test(
   `queued private ${component} validation releases the replica and prepares native sources under its grant`, {

@@ -3064,6 +3064,12 @@ if [ "$rust_toolchain_required" = 1 ]; then
 fi
 remote_prepare_borrowed_validation=0
 sibling_runs_dependency_reader && remote_prepare_borrowed_validation=1
+if [ "$remote_prepare_borrowed_validation" = 1 ]; then
+  remote_stack_storage=$(value_for_target stack_storage_dir "$selected_number")
+  if [ -n "$remote_stack_storage" ]; then
+    remote_script="$remote_script export HAPPIER_STACK_STORAGE_DIR=$(quote_remote "$remote_stack_storage");"
+  fi
+fi
 if [ "$remote_repo" != "$remote_executor_repo" ]; then
   remote_script="$remote_script export HAPPIER_STACK_REPO_DIR=$(quote_remote "$remote_repo");"
 fi

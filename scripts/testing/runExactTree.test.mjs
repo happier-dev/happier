@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInstallDir } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { resolveRemoteStackStorageDir } from '../../apps/stack/scripts/utils/dev_targets/stack_paths.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
@@ -166,6 +167,45 @@ test('a different worker Node ABI reuses only its own published exact install ac
   t.mock.restoreAll();
   t.mock.property(process.versions, 'modules', '999');
   assert.ok(await estimateBasisInstallDisk(revisionInstall, env), 'unknown ABI must reserve a cold install');
+});
+
+test('managed install offers use the publisher root with the worker ABI and architecture', async t => {
+  const { repo, baseTree } = fixture(t);
+  const { sourceRevisionTreesRoot } = await import('../../apps/stack/scripts/build/source_revision_install.mjs');
+  const { resolveRemoteStackStatePaths } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+  const command = ['--', 'node', '--test', 'test.mjs'];
+  const request = await prepareExactTreeRequest(repo, ['--base', baseTree, '--component', 'component', ...command]);
+  const { revisionInstall } = await projectExactAdmission({ repoDir: repo, request, phase: 'GREEN' });
+  const publish = (root, installIdentity) => {
+    const dir = revisionInstallDir(root, installIdentity);
+    mkdirSync(join(dir, 'node_modules'), { recursive: true });
+    writeFileSync(join(dir, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
+  };
+  for (const [name, abi, arch, placement] of [
+    ['nl2', '147', 'x64', 'managed'],
+    ['windows1-linux', '137', 'x64', 'login'],
+    ['mac3-linux', '137', 'arm64', 'other-architecture'],
+  ]) {
+    const target = { name, platform: 'posix', repoDir: join(repo, 'mirror'), cliHomeDir: join(repo, name) };
+    const { stackBaseDir } = resolveRemoteStackStatePaths(target, { stackName: 'release', runtimeMode: 'source-snapshot' });
+    const publicationRoot = sourceRevisionTreesRoot(stackBaseDir);
+    const env = { HAPPIER_STACK_STORAGE_DIR: resolveRemoteStackStorageDir(target.cliHomeDir), HAPPIER_STACK_PM_CACHE_BASE_DIR: repo };
+    const login = { ...env, HAPPIER_STACK_STORAGE_DIR: join(repo, name, 'login-stacks') };
+    t.mock.property(process.versions, 'modules', abi);
+    t.mock.property(process, 'arch', arch);
+    const keys = revisionInstall.nodeAbi === abi ? revisionInstall : revisionInstall.byNodeAbi[abi];
+    if (placement === 'managed') publish(publicationRoot, keys[arch]);
+    if (placement === 'login') publish(basisTreesRoot(login), keys[arch]);
+    if (placement === 'other-architecture') publish(publicationRoot, keys.x64);
+    const demand = await estimateBasisInstallDisk(revisionInstall, env);
+    if (placement === 'managed') assert.equal(demand, undefined, name);
+    else {
+      assert.equal(demand.scratchRoot, publicationRoot, name);
+      assert.equal(demand.identity, keys[arch], name);
+      assert.ok(demand.requiredAdditionalBytes > 0, name);
+    }
+    t.mock.restoreAll();
+  }
 });
 
 test('an explicit Windows run keeps the selected CLI tree and refuses paired Linux-only work', t => {
@@ -954,7 +994,7 @@ async function workerFixture(t, { component = 'component', setupSource, setupIns
   const green = git(...gitIdentity, 'commit-tree', request.green, '-p', red, '-m', 'GREEN');
   const ref = 'rolling-exact-tests-turn/a7ce26a8-88eb-4875-90e8-615b90ba54b5';
   if (!scoped) git('push', '--quiet', remote, `${green}:refs/heads/${ref}`);
-  const storage = join(repo, 'storage');
+  const storage = resolveRemoteStackStorageDir(join(repo, 'cli'));
   const { installIdentity } = await inspectDependencyInputs({ installDir: repo });
   const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
   mkdirSync(join(install, 'node_modules'), { recursive: true });
@@ -1710,7 +1750,9 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
   const { readExecutionProvenanceSince } = await import('../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs');
   const { projectExactAdmission, requestAdmissionSample } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
   const flags = ['--enable-source-maps', '--max-old-space-size=256'];
-  const { repo, remote, git, request, toolingTree, env } = await workerFixture(t, { scoped: true, setupSource(source) {
+  const { repo, remote, git, request, toolingTree } = await workerFixture(t, { scoped: true, setupInstall(install) {
+    writeFileSync(join(install, 'node_modules', 'managed-publication'), 'shared revision install');
+  }, setupSource(source) {
     writeFileSync(join(source, 'component/hold.cjs'), `
       const assert = require('node:assert/strict');
       const { execFileSync } = require('node:child_process');
@@ -1720,6 +1762,7 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
       const cargo = execFileSync('/bin/sh', ['-c', 'command -v cargo'], { encoding: 'utf8' }).trim();
       assert.equal(cargo, expectedCargo);
       assert.deepEqual(readFileSync('value'), Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]));
+      assert.equal(readFileSync('../node_modules/managed-publication', 'utf8'), 'shared revision install');
       const check = () => { if (existsSync(release)) watcher.close(); };
       const watcher = watch(require('node:path').dirname(release), check);
       check();
@@ -1731,7 +1774,18 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
   warmExactToolingTip(git, remote);
   const admissionRoot = mkdtempSync('/tmp/ha-phase-');
   t.after(() => rmSync(admissionRoot, { recursive: true, force: true }));
-  const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, totalCpuCores: 8, hostLoad: 0 });
+  const admissionBrokerSourcePath = join(repo, 'disk-observed-broker.mjs');
+  writeFileSync(admissionBrokerSourcePath, `
+    export * from ${JSON.stringify(new URL('../../apps/stack/scripts/utils/proc/admission_broker.mjs', import.meta.url).href)};
+    import { createAdmissionBroker as create } from ${JSON.stringify(new URL('../../apps/stack/scripts/utils/proc/admission_broker.mjs', import.meta.url).href)};
+    import { inspectWorkerDiskBudget } from ${JSON.stringify(new URL('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs', import.meta.url).href)};
+    // Both checkout reservations fit; a checkout plus a cold revision install cannot fit.
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'fixture', totalBytes: 6_000_000_000, availableBytes: 6_000_000_000 }),
+    });
+    export const createAdmissionBroker = options => create({ ...options, admitDisk: disk, checkDisk: disk });
+  `);
+  const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, admissionBrokerSourcePath, totalCpuCores: 8, hostLoad: 0 });
   await native.setMemoryObservation({ totalMemoryKiB: 64 * 1024 * 1024, availableMemoryKiB: 64 * 1024 * 1024 });
   const executorRepoDir = dirname(native.memoryOverridePath);
   const driver = new URL('../../apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', import.meta.url);
@@ -1755,22 +1809,27 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
   const connection = { alias: 'fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'), executorRepoDir,
     remotePath: process.env.PATH.split(':'), hostMemoryFloorKiB: 0, hostDiskFloorBytes: 0 };
   const fixtureEnv = { ...buildNativeAdmissionFixtureEnv(), HOME: repo, PATH: process.env.PATH, CARGO_HOME: cargoHome,
-    HAPPIER_STACK_HOME_DIR: repo,
-    HAPPIER_STACK_STORAGE_DIR: env.HAPPIER_STACK_STORAGE_DIR, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') };
+    HAPPIER_STACK_HOME_DIR: repo, HAPPIER_STACK_RETAINED_QA_CUTS: '[]',
+    HAPPIER_STACK_STORAGE_DIR: join(repo, 'empty-login-storage'), HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') };
   if (fixtureEnv.TMPDIR === fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete fixtureEnv.TMPDIR;
   delete fixtureEnv.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const stop = new AbortController();
   const hasAdmittedAncestor = async ({ pid, slotPid }) => (await requestAdmissionSample(admissionRoot,
     { kind: 'admitted-ancestor', pid, slotPid })).admitted;
   let scope;
+  let diagnostics = '';
   const attempts = [];
   try {
     const loginCargo = spawnSync('/bin/sh', ['-c', 'command -v cargo'], { env: fixtureEnv, encoding: 'utf8' });
     assert.notEqual(loginCargo.stdout.trim(), cargo);
     scope = await openDevTargetExactAdmission({ worker: { name: 'linux1', connection }, env: fixtureEnv,
       signal: AbortSignal.any([t.signal, stop.signal]) }, {
-      spawnProcess: input => defaultSpawnProcess({ ...input, command: '/bin/bash',
-        args: ['-c', input.args.at(-1).replace(/^exec bash -lc /u, 'exec bash -c ')], env: fixtureEnv }),
+      spawnProcess: input => {
+        const child = defaultSpawnProcess({ ...input, command: '/bin/bash',
+          args: ['-c', input.args.at(-1).replace(/^exec bash -lc /u, 'exec bash -c ')], env: fixtureEnv });
+        child.stderr.on('data', data => { diagnostics += data; });
+        return child;
+      },
     });
     let output = '';
     let refusedGrant = false;
@@ -1784,7 +1843,7 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
         throw new Error('The missing-tool offer reached Git staging');
       },
     });
-    assert.equal(refusal.status, 64);
+    assert.equal(refusal.status, 64, `${JSON.stringify(refusal)}: ${diagnostics}`);
     assert.equal(refusal.code, 'HSTACK_COMMAND_REQUIREMENTS_MISSING');
     assert.equal(refusal.ineligible, true);
     assert.equal(refusal.preGrant, undefined);
@@ -1823,7 +1882,7 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
       }).then(async result => { await cleanup?.(result); return result; });
       attempts.push(settled);
       const active = await Promise.race([entered.promise, settled.then(result => {
-        assert.fail(`GREEN ${name} settled before checkout (${JSON.stringify(result)}): ${output}`);
+        assert.fail(`GREEN ${name} settled before checkout (${JSON.stringify(result)}): ${diagnostics}${output}`);
       })]);
       assert.equal(await hasAdmittedAncestor(active), true);
       assert.equal(active.cwd, join(active.scratch, 'GREEN', request.component));
@@ -2151,8 +2210,11 @@ exit 0
 });
 
 workerTest('runs the exact worker trees in RED/GREEN order and retires the execution scratch', async t => {
-  const { start, git, remote, ref, request } = await workerFixture(t, {
+  const { start, git, remote, ref, request, repo, env } = await workerFixture(t, {
     component: 'apps/cli/src',
+    setupInstall(install) {
+      writeFileSync(join(install, 'node_modules', 'managed-publication'), 'shared revision install');
+    },
     setupSource(repo) {
       prepareCliWorkerFixture(repo);
       const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
@@ -2180,6 +2242,7 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
     const path = require('node:path');
     const assert = require('node:assert/strict');
     const bytes = fs.readFileSync('value');
+    assert.equal(fs.readFileSync('../../../node_modules/managed-publication', 'utf8'), 'shared revision install');
     const otherPhase = bytes.toString() === 'red\\n' ? 'GREEN' : 'RED';
     if (fs.existsSync(path.join(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP, otherPhase))) {
       throw Object.assign(new Error('Other phase was materialized'), { code: 'OTHER_PHASE_EXISTS' });
@@ -2193,7 +2256,9 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
     console.log('BYTES=' + bytes.toString('hex'));
     console.log('SCRATCH=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
     process.exitCode = bytes.toString() === 'red\\n' ? 1 : 0;
-  `], undefined, data => { output += data; });
+  `], undefined, data => { output += data; }, {
+    env: { ...env, HAPPIER_STACK_STORAGE_DIR: join(repo, 'empty-login-storage') },
+  });
   assert.equal(result.status, 0, output);
   assert.match(output, /PREP=fixture native owner ran\nPOLICY=red-policy\nBYTES=7265640a[\s\S]*PREP=fixture native owner ran\nPOLICY=green-policy\nBYTES=00ff100d0a/u);
   assert.equal(output.match(/^COLD_INSTALL_TOOLING_READY$/gmu)?.length, 2, output);

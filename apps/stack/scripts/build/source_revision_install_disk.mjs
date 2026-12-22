@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { resolvePackageManagerCachePaths } from '../utils/proc/package_manager_cache.mjs';
 import { resolveStacksStorageRoot } from '../utils/stack/repo_stack_identity.mjs';
 
@@ -33,7 +33,11 @@ export function revisionInstallDiskDemand(treesRoot, env) {
   };
 }
 
-export const basisTreesRoot = env => join(resolveStacksStorageRoot(env), 'source-revision-trees');
+const revisionTreesRoot = storageRoot => join(storageRoot, 'source-revision-trees');
+export const basisTreesRoot = env => revisionTreesRoot(resolveStacksStorageRoot(env));
+
+/** Root for revision bases and installations, beside the shared source bundles. */
+export const sourceRevisionTreesRoot = stackBaseDir => revisionTreesRoot(dirname(resolve(stackBaseDir)));
 
 // This only sizes the offer. The real tree still selects and pins the
 // installation, and a missed pin still requests its write window.

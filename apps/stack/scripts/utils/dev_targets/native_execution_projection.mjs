@@ -12,6 +12,7 @@ import { startRemovedCommandRepositoryRetirement, withCommandReplicaLifecycle } 
 import { renderNativeCommandPolicy } from './remote_commands.mjs';
 import { isYarnWorkspace, readWorkspacePatterns } from '../proc/workspace_package_manifests.mjs';
 import { renderNativeSyncReadinessPolicy, resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
+import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 import {
   EXECUTION_PROVENANCE_FILENAME,
   EXECUTION_PROVENANCE_SCHEMA_VERSION,
@@ -107,6 +108,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
       assignment(`${prefix}_repo_dir`, target.repoDir),
       assignment(`${prefix}_executor_repo_dir`, target.executorRepoDir ?? target.repoDir),
       assignment(`${prefix}_cli_home`, target.cliHomeDir),
+      assignment(`${prefix}_stack_storage_dir`, resolveRemoteStackStorageDir(target.cliHomeDir)),
       assignment(`${prefix}_remote_path`, target.remotePath?.join(':') ?? ''),
       assignment(`${prefix}_automatic`, commandExecutionUsesTarget(policy, target.name) ? '1' : '0'),
       assignment(`${prefix}_auto_resource_classes`, target.autoResourceClasses?.join(' ') ?? '*'),

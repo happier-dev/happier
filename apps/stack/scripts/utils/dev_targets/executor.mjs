@@ -23,6 +23,7 @@ import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import { appendExecutionProvenance, readExecutionDurationP99 } from './execution_provenance.mjs';
 import { buildDevTargetControlLaunch, formatDevTargetSyncServiceScope } from './sync_project.mjs';
 import { classifyDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
+import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 
 async function defaultRunCaptureResult({ command, args, env, streamLabel = '', stdoutDiagnosticStream, timeoutMs, forwardParentSignals }) {
   return await runCaptureResult(command, args, {
@@ -326,6 +327,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     commandArgs: ['node', './apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', '--scope', cliHomeDir, name],
     environment: {
       HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_STORAGE_DIR: resolveRemoteStackStorageDir(cliHomeDir),
       HAPPIER_STACK_PM_CACHE_BASE_DIR: `${cliHomeDir}/cache`,
     },
   }, { ...dependencies, spawnProcess: input => {

@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, revisionInstallDiskDemand } from './source_revision_install_disk.mjs';
+import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot } from './source_revision_install_disk.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
@@ -18,7 +18,7 @@ import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './s
 import { isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { cloneTree, extractRevision, isInsideDir } from './source_immutable_payload.mjs';
 
-export { cloneTree, extractRevision, INSTALLS, revisionInstallDir, revisionInstallDiskDemand };
+export { cloneTree, extractRevision, INSTALLS, revisionInstallDir, revisionInstallDiskDemand, sourceRevisionTreesRoot };
 
 /**
  * The one owner of a source revision's dependency installation, for revision
@@ -38,11 +38,6 @@ async function revisionInstallBinPaths(dir, workspaceDirs) {
     for (const name of names) paths.push(join(bins, name));
   }
   return paths;
-}
-
-/** Host-wide root for revision bases and installations, beside the shared source bundles. */
-export function sourceRevisionTreesRoot(stackBaseDir) {
-  return join(dirname(resolve(stackBaseDir)), 'source-revision-trees');
 }
 
 /** The paths whose bytes form a revision's dependency identity (the refresh owner's inputs). */

@@ -15,6 +15,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../../../../..');
 const owner = join(import.meta.dirname, 'controller_coalescing.mjs');
@@ -1447,7 +1448,8 @@ export const createAdmissionBroker = options => {
     const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16, hostLoad: 0,
       ...(writerPlacement ? { admissionRoot: gates.path(name + '-broker') } : {}),
       admissionBrokerSourcePath: diskBroker });
-    const worker = { name, native, home, storage: join(home, 'storage') };
+    const cliHomeDir = join(home, 'cli');
+    const worker = { name, native, home, storage: resolveRemoteStackStorageDir(cliHomeDir) };
     if (name === 'nl1') await setAvailable(worker, blockedWorkerBudgetKiB, partiallyRecoveredHostKiB);
     else await setAvailable(worker, 768 * 1024);
     await native.brokerStatus();
@@ -1647,7 +1649,7 @@ process.exit(first === ${JSON.stringify(name)} ? 1 : 0);
         void waiting.catch(() => {}); // A cancelled scenario may never join this wait.
         return waiting;
       },
-      connection: { alias: `${name}-fixture`, config: '/dev/null', cliHomeDir: join(home, 'cli'),
+      connection: { alias: `${name}-fixture`, config: '/dev/null', cliHomeDir,
       executorRepoDir, remotePath, hostDiskFloorBytes: 0 } };
   }));
 
