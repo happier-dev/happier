@@ -13,6 +13,7 @@ import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
+import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
 import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1,
@@ -36,6 +37,7 @@ export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertA
  *   open -> rejected | canceled
  *   open -> failed               (bound Session exited before a secret answer)
  *   approved -> failed            (definitive pre-execution failure)
+ *   approved | executing -> open  (the deciding sign-in was refused before any effect)
  *
  * The signed admitted operands (`actionArgs`) stay immutable during replay.
  * A person's spec-admitted choice lives separately on the decision. Execution
@@ -422,6 +424,27 @@ export function canClaimOpenApprovalRequestV2(request: StoredApprovalRequestV2):
 }
 
 /**
+ * The Ask that a refused approval leaves behind. The approval is withdrawn with the choice it
+ * carried, so running the Action needs a new decision. Check results are cleared; the next
+ * approval asks for the checks again, and those may count a run that already passed.
+ * Null when the request has no such approval, or when no other person's sign-in could run it:
+ * a daemon runs a claimed request with its own sign-in, and a live caller waits only once.
+ */
+export function reopenRefusedApprovalRequestV2(request: ApprovalRequest): StoredApprovalRequestV2 | null {
+  if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request)
+    || request.status !== 'approved' && request.status !== 'executing'
+    || request.decision?.kind !== 'approve' || request.approval?.flow !== 'deferred' || request.requesterConfirmation
+    || request.status === 'executing' && resolveApprovalExecutor(request).kind !== 'app') return null;
+  const { decision: _decision, automaticChecks, ...ask } = request;
+  if (!automaticChecks) return { ...ask, status: 'open' };
+  const { humanDecision: _humanDecision, ...checks } = automaticChecks;
+  return { ...ask, status: 'open', automaticChecks: checks.humanApprovalRequired
+    ? { ...checks, phase: 'consent', runs: [], results: [] }
+    // Only a failed check asked for this approval; its results still stand.
+    : { ...automaticChecks, phase: 'override' } };
+}
+
+/**
  * Decide whether `next` may replace the stored `existing` request. `changed:
  * false` is an idempotent repeat of a non-claiming write; an identical
  * `executing` write is refused so a second executor can never believe it won the
@@ -433,6 +456,10 @@ export function decideApprovalRequestTransition(
   options?: Readonly<{ expectedStatus?: ApprovalRequest['status'] }>,
 ): ApprovalRequestTransitionDecision {
   if (options?.expectedStatus !== undefined && existing.status !== options.expectedStatus) return INVALID_TRANSITION;
+  if (next.status === 'open' && options?.expectedStatus === existing.status && next.updatedAtMs >= existing.updatedAtMs) {
+    const reopened = reopenRefusedApprovalRequestV2(existing);
+    if (reopened && durablyEqual({ ...reopened, updatedAtMs: next.updatedAtMs }, next)) return { ok: true, changed: true };
+  }
   const settling = !isSettled(existing.status) && isSettled(next.status);
   const expected = settling ? settleApprovalRequestReplayInputs(existing, next.execution) : existing;
   if (!durablyEqual(immutableSubject(expected, expected.actionArgs), immutableSubject(next, next.actionArgs))) {

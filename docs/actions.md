@@ -1906,6 +1906,16 @@ failure becomes recoverable `approval_context_unavailable` because this invocati
 has not attempted an execution claim; deciding the same approval again uses the
 existing claim owner.
 
+In 0.3 development, a sign-in that may not approve an Action does not end the request.
+When the Action is refused with `present_user_required` before any effect,
+`reopenRefusedApprovalRequestV2` (`packages/protocol/src/approvals/approvalRequestTransition.ts`)
+withdraws the approval, whichever sign-in stored it, with its narrowed choice, and the same request
+stays open for an app sign-in or a denial. Check results are cleared; the next approval asks for the
+checks again, and those may count a run that already passed. After an execution claim, only the producer's `effectAttempted: false` proves
+that nothing ran; an Action that is one Home request reports it when the Home refuses the caller.
+A claimed request that a daemon runs with its own sign-in, and a one-time live caller, still
+settle as `failed`.
+
 In 0.3 development, approval detail and transcript cards read nested domain failures through
 `readApprovalExecutionFailure`. An executed receipt can record successful Action dispatch while
 its catalog-validated output reports a failed effect. The reader projects the typed code and

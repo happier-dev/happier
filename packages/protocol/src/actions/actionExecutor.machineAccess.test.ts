@@ -7,7 +7,10 @@ import { getActionSpec } from './actionSpecs.js';
 import { listActionSpecsForCatalogSurface } from './actionCatalog.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
-import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
+import type { ActionExecutorContext } from './executor/types.js';
 import { MachineAccessGrantsListInputV1Schema, MachineAccessGrantsListResponseV1Schema } from '../machines/machineAccessV1.js';
 import { bindMachineAccessActionHttpRequestV1 } from './machineAccessActionFamily.js';
 
@@ -202,5 +205,95 @@ describe('Machine access Action front door', () => {
     } as unknown as ActionExecutorDeps);
     expect(await waivedExecutor.execute(actionId, input, context)).toEqual({ ok: true, result: saved });
     expect(savedCount).toBe(1);
+  });
+
+  // The Home admits this change only from an app sign-in. A refused approval is not an answer to the request.
+  describe('when the Home refuses the deciding sign-in', () => {
+    const actionId = ActionIdSchema.parse('machines.access.grant.remove');
+    const person = { authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
+      serverIdentityId: 'srv_home', runtimeAccountId: 'alice' } as const;
+    const terminal: ActionExecutorContext = { ...person, surface: 'cli', actionRequestId: 'remove-share' };
+    const app: ActionExecutorContext = { ...person, surface: 'ui', actionRequestId: 'app-decision' };
+
+    async function ask(refusal: Readonly<Record<string, unknown>> = {}) {
+      let stored: ApprovalRequest | undefined;
+      let removed = 0;
+      const executor = createActionExecutor({
+        actionAutomations: createActionAutomationPortV1({ accountId: 'alice', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'approval.request.decide': ['agent'] } }),
+        isApprovalExecutionOriginCurrent: async () => true,
+        admitOpenApprovalDecision: () => ({ kind: 'local' }),
+        approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
+          stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request)));
+          return { artifactId: 'approval' };
+        },
+        approvalsGet: async () => structuredClone(stored) ?? null,
+        approvalsUpdate: async ({ request, expectedStatus }: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]) => {
+          const transition = decideApprovalRequestTransition(stored!, request, { expectedStatus });
+          if (!transition.ok) return transition;
+          stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request)));
+          return { ok: true };
+        },
+        // The Home route is the boundary: it admits an app sign-in and refuses a terminal one.
+        machineAccessAction: async ({ context }: Parameters<NonNullable<ActionExecutorDeps['machineAccessAction']>>[0]) => {
+          if (context.surface !== 'ui') return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false, ...refusal };
+          removed++;
+          return { kind: 'removed', effectiveAccess: 'none' };
+        },
+      } as unknown as ActionExecutorDeps);
+      expect(await executor.execute(actionId, { ...target, principal }, terminal))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } });
+      const decide = (decision: 'approve' | 'reject', context: ActionExecutorContext) =>
+        executor.execute('approval.request.decide', { artifactId: 'approval', decision }, context);
+      const store = (patch: Readonly<Record<string, unknown>>) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify({ ...stored, ...patch }))); };
+      return { decide, store, read: () => structuredClone(stored), removals: () => removed };
+    }
+
+    it.each([['approve', 1, 'executed'], ['reject', 0, 'rejected']] as const)(
+      'keeps the request open for the person to %s in the app', async (decision, removals, status) => {
+        const request = await ask();
+        const asked = request.read();
+        for (let attempt = 0; attempt < 2; attempt++) {
+          expect(await request.decide('approve', terminal))
+            .toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+          expect({ ...request.read(), updatedAtMs: asked?.updatedAtMs }).toEqual(asked);
+          expect(request.removals()).toBe(0);
+        }
+        expect(await request.decide(decision, app)).toMatchObject({ ok: true, result: { status } });
+        expect(request.removals()).toBe(removals);
+      });
+
+    it('does not let an agent that may decide end the request', async () => {
+      const request = await ask();
+      const asked = request.read();
+      const agent: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', defaultSessionId: 'other-session',
+        actionCaller: { kind: 'session', sessionId: 'other-session', starterDepth: 0, turnDepth: 0 }, serverId: 'home',
+        serverIdentityId: 'srv_home', runtimeAccountId: 'alice', actionRequestId: 'agent-decision' };
+      expect(await request.decide('approve', agent)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect({ ...request.read(), updatedAtMs: asked?.updatedAtMs }).toEqual(asked);
+      expect(request.removals()).toBe(0);
+    });
+
+    it('asks again when the refused call spent an approval stored earlier', async () => {
+      const request = await ask();
+      const asked = request.read();
+      request.store({ status: 'approved', automaticChecks: undefined,
+        decision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() } });
+      expect(await request.decide('approve', terminal)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(request.read()).toMatchObject({ status: 'open', actionArgs: asked?.actionArgs });
+      expect(request.read()?.decision).toBeUndefined();
+      expect(await request.decide('approve', app)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(request.removals()).toBe(1);
+    });
+
+    it.each([
+      ['the Action failed for another reason', { errorCode: 'machine_unavailable', error: 'machine_unavailable' }],
+      ['part of the change already happened', { effectAttempted: true }],
+      ['nothing proves that the change did not happen', { effectAttempted: undefined }],
+    ])('still ends the request when %s', async (_reason, refusal) => {
+      const request = await ask(refusal);
+      expect(await request.decide('approve', terminal)).toMatchObject({ ok: true, result: { status: 'failed' } });
+      expect(request.read()).toMatchObject({ status: 'failed', decision: { kind: 'approve' } });
+    });
   });
 });

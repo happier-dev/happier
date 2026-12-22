@@ -16,7 +16,7 @@ import { ApprovalRequestV2Schema, HistoricalPublishApprovalRequestV2Schema, Stor
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { createApprovalAutomaticChecksV1 } from '../actions/executor/automaticApprovalContinuation.js';
 import { projectSettledApprovalExecution } from '../actions/executor/approvalResults.js';
-import { decideApprovalRequestTransition, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
+import { decideApprovalRequestTransition, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
@@ -222,6 +222,43 @@ describe('Environment binding person selection approval transition', () => {
     expect(decideApprovalRequestTransition(approved, { ...approved, status: 'executing', updatedAtMs: 3,
       decision: { ...approved.decision!, narrowedInput: { ...chosen, expectedRevision: 8 } } }))
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+  });
+});
+
+describe('withdrawing a refused approval', () => {
+  const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
+  const check = { automationId: 'check', triggerId: 'trigger', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+    ownerAccountId: 'alice', actionIds: ['session.stop'], phase: 'before', mode: 'wait' } as const;
+  const run = { automationId: 'check', triggerId: 'trigger', runId: 'run' };
+  const claimed = (patch: Readonly<Record<string, unknown>> = {}) => ApprovalRequestV2Schema.parse({ v: 2, status: 'executing',
+    createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'cli' }, requestedSurface: 'cli', summary: 'Remove access',
+    actionId: 'machines.access.leave', actionArgs: { serverId: 'home', machineId: 'machine' },
+    approval: { flow: 'deferred', result: 'required' }, decision,
+    executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: 'home',
+      serverIdentityId: 'srv_home', accountId: 'alice', actionId: 'machines.access.leave', requestId: 'request' }, ...patch });
+
+  it('needs a new decision, and accepts nothing but that exact request', () => {
+    const existing = claimed({ automaticChecks: { phase: 'passed', humanApprovalRequired: true, humanDecision: decision,
+      selectionStatus: 'ready', subjects: [], selected: [check], consents: [], notices: [], runs: [run],
+      results: [{ ...run, outcome: 'passed' }] } });
+    const open = ApprovalRequestV2Schema.parse(reopenRefusedApprovalRequestV2(existing));
+    expect(open).toMatchObject({ status: 'open', actionArgs: existing.actionArgs,
+      automaticChecks: { phase: 'consent', selected: [check], runs: [], results: [] } });
+    expect(open.decision).toBeUndefined();
+    expect(open.automaticChecks?.humanDecision).toBeUndefined();
+    const options = { expectedStatus: 'executing' } as const;
+    expect(decideApprovalRequestTransition(existing, open, options)).toEqual({ ok: true, changed: true });
+    expect(decideApprovalRequestTransition(existing, open)).toMatchObject({ ok: false });
+    for (const changed of [{ ...open, actionArgs: { serverId: 'home', machineId: 'other' } }, { ...open, updatedAtMs: 1 },
+      { ...open, automaticChecks: { ...open.automaticChecks!, selected: [] } }]) {
+      expect(decideApprovalRequestTransition(existing, changed, options)).toMatchObject({ ok: false });
+    }
+  });
+
+  it('never reopens a finished request or a one-time live caller', () => {
+    expect(reopenRefusedApprovalRequestV2(claimed({ status: 'failed', execution: { executedAtMs: 2, ok: false,
+      effectAttempted: false, errorCode: 'present_user_required', error: 'present_user_required' } }))).toBeNull();
+    expect(reopenRefusedApprovalRequestV2(claimed({ approval: { flow: 'blocking', result: 'required' } }))).toBeNull();
   });
 });
 

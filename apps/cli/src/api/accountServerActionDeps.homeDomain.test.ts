@@ -127,6 +127,10 @@ describe('Home family CLI adapter', () => {
     // Protocol's closed scope refusal carries Action failure details (e1847f913a4).
     { name: 'scope refusal with details', payload: { error: 'credential_scope_denied', details: {} },
       expected: { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: {} } },
+    // The Home refuses the caller before the change, so a request to approve it can stay open.
+    { name: 'app sign-in required', payload: { error: 'present_user_required' },
+      expected: { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false,
+        details: { error: 'present_user_required' } } },
     // A key outside that closed shape is not a scope refusal; the typed 403 keeps its code (1ccab2ad626).
     { name: 'unknown key', payload: { error: 'credential_scope_denied', reason: 'private' }, rejected: 'credential_scope_denied' },
     { name: 'other typed refusal', payload: { error: 'unknown_denial' }, rejected: 'unknown_denial' },

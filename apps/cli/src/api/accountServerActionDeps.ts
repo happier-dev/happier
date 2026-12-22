@@ -1434,7 +1434,8 @@ export function createAccountServerActionDeps(input: Readonly<{
       const { response } = dispatch;
       if (response.status === 403) {
         const refusal = readHomeDomainActionErrorV1(response.data);
-        if (refusal?.code === 'present_user_required') return { ok: false, errorCode: refusal.code, error: refusal.code };
+        // This Action is one Home request, and the Home refused the caller before running it.
+        if (refusal?.code === 'present_user_required') return { ok: false, errorCode: refusal.code, error: refusal.code, effectAttempted: false };
       }
       if (isAuthenticationStatus(response.status)) throw createAuthenticationHttpStatusError(response.status, 'Machine access Action authentication failed', response.data);
       if (response.status < 200 || response.status >= 300) {
@@ -2119,8 +2120,12 @@ export function createAccountServerActionDeps(input: Readonly<{
         : bindHomeDomainActionHttpRequestV1(actionId,
           organizationDisplay ? organizationDisplay.prepareInput(actionId, actionInput) : actionInput);
       await organizationDisplay?.assertCurrent();
-      const settled = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
+      const answered = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
         getActionSpec(actionId).sideEffectClass);
+      const refusal = parseActionExecuteFailure(answered);
+      // This Action is one Home request, and the Home refused the caller before running it.
+      const settled = refusal?.errorCode === 'present_user_required' && refusal.effectAttempted !== true
+        ? { ...refusal, effectAttempted: false } : answered;
       if (actionId === 'review.get') {
         const opened = await openReviewGetHeaderV1(settled, async header => {
           const requester = actionContext.externalActionExecutionAuthorization?.binding.accountId ?? actionContext.runtimeAccountId;

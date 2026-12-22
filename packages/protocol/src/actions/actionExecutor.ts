@@ -110,7 +110,7 @@ import { isPresentUserApprovalDecisionForOrigin, resolveMachineServiceLogsApprov
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { projectDeploymentReviewedCandidateV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } from './executor/approvalReplayAuthorization.js';
-import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
+import { isRefusedApprovalDecision, observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
 import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
@@ -492,7 +492,7 @@ import { resolveSubagentCommandStructuredSend } from '../messages/structured/sub
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
-import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
+import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { ProviderConnectionIdSchema } from '../providers/ids.js';
 import { BackendTargetKeySchema } from '../backends/targets/backendTargetRef.js';
@@ -2316,6 +2316,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       | Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult }>
       | ActionExecuteFailure
     > => {
+      if (!outcomeUnknown && request.status === 'approved' && isRefusedApprovalDecision(failure)) {
+        const refusal = { ...failure, effectAttempted: false as const };
+        // The combined claim was never written, so the stored Ask is still open.
+        if (args.claimFromOpen) return refusal;
+        const reopened = reopenRefusedApprovalRequestV2(request);
+        if (reopened) {
+          const updateFailure = readActionFailureEnvelope(await approvalsUpdate({ artifactId: args.artifactId,
+            request: reopened, serverId: args.artifactServerId, expectedStatus: 'approved' }));
+          return updateFailure ?? refusal;
+        }
+      }
       // If preparation refuses before the combined claim, record the decision
       // through its ordinary owner so consent retains its existing recovery path.
       if (args.claimFromOpen && request.status === 'approved' && !outcomeUnknown) {
@@ -3154,8 +3165,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : { ok: false, ...failure, error: redactBugReportSensitiveText(failure.error) };
     });
     const executedAtMs = Date.now();
-    const { request: nextExecuted, exec: settledExec } = projectSettledApprovalExecution({ request, actionId, exec,
+    const settlement = projectSettledApprovalExecution({ request, actionId, exec,
       dispatchEffectAttempted: effectAttempted, executedAtMs });
+    const settledExec = settlement.exec;
+    const reopened = !settledExec.ok && isRefusedApprovalDecision(settledExec, true)
+      ? reopenRefusedApprovalRequestV2(request) : null;
+    const nextExecuted = reopened ?? settlement.request;
+    const finishSettlement = (persisted: ApprovalRequest) => reopened && !settledExec.ok
+      ? { ...settledExec, effectAttempted: false } : finishExecution(persisted, settledExec);
 
     // The side effect ran after the durable execution claim. If its terminal
     // projection cannot be committed, the Artifact intentionally remains
@@ -3182,7 +3199,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const persisted = await readMatchingApprovalRequestReceipt({
         artifactId: args.artifactId, serverId: args.artifactServerId, request: nextExecuted,
       });
-      if (persisted) return finishExecution(persisted, settledExec);
+      if (persisted) return finishSettlement(persisted);
       if (actionId === MACHINE_REMOVE_ACTION_ID_V1 && !settledExec.ok && settledExec.errorCode === 'revoke_outcome_unknown') {
         return settledExec;
       }
@@ -3191,15 +3208,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     try {
       let updated: unknown;
       try {
-        updated = await approvalsUpdate({ artifactId: args.artifactId, request: nextExecuted, serverId: args.artifactServerId });
+        updated = await approvalsUpdate({ artifactId: args.artifactId, request: nextExecuted, serverId: args.artifactServerId,
+          ...(reopened ? { expectedStatus: 'executing' as const } : {}) });
       } catch (error) {
         return await terminalPersistenceFailure({ ok: false, ...normalizeActionExecutorThrownError(error, 'approval.settlement') });
       }
       const updateFailure = readActionFailureEnvelope(updated);
       if (updateFailure) return await terminalPersistenceFailure(updateFailure);
-      return await finishExecution(nextExecuted, settledExec);
+      return await finishSettlement(nextExecuted);
     } finally {
-      if (originIsCurrent && actionId !== null && args.observeExecution) {
+      if (!reopened && originIsCurrent && actionId !== null && args.observeExecution) {
         void observeTerminalAction(actionId, replayInput, executionContext, exec,
           executionContext.actionCaller ?? replayCaller);
       }
@@ -9942,7 +9960,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               // cli-v0.2.17 / cli-v0.2.17-preview.1 failures omit the producer
               // fact. Missing proof after dispatch remains unknown.
               const outcomeUnknown = isActionOutcomeUnknownErrorCodeV1(replayFailure.errorCode)
-                || replayDispatched && replayFailure.effectAttempted !== false;
+                || replayDispatched && replayFailure.effectAttempted !== false && !isRefusedApprovalDecision(replayFailure);
               // Preserve a definitive refusal; an unconfirmed dispatched call
               // instead requires a receipt before claiming any effect outcome.
               return await settleApprovedFailure(replayFailure, outcomeUnknown);

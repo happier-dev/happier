@@ -32,6 +32,12 @@ import { executeOriginalAccountRequesterOperation } from '@/api/externalActionEx
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { canUseCustodianAccountForMachineRequest, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 
+/** Removing or replacing a Machine starts with one Home request; a refused caller means that nothing changed. */
+function readRefusedMachineCaller(refusal: Readonly<{ status?: number; error: string }>) {
+  return refusal.status === 403 && refusal.error === 'present_user_required'
+    ? { ok: false as const, errorCode: refusal.error, error: refusal.error, effectAttempted: false as const } : null;
+}
+
 export function createCliMachineActionDeps(
   params: Pick<CliActionDepsParams, 'explicitMachineId' | 'credentials' | 'machineActionDirectTargetTransport' | 'serverHttpBaseUrl' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'token' | 'serverId' | 'serverIdentityId'>,
   { callMachineAction, isMachineActionServerScopeCurrent, resolveServerRequestHeaders }: Readonly<{
@@ -266,7 +272,7 @@ export function createCliMachineActionDeps(
         const raw = response.data;
         const error = raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string'
           ? raw.error : `http_${response.status}`;
-        return { ok: false, status: response.status, error };
+        return readRefusedMachineCaller({ status: response.status, error }) ?? { ok: false, status: response.status, error };
       }
       if (actionId === 'machines.remove') {
         const authorization = context.externalActionExecutionAuthorization;
@@ -318,7 +324,7 @@ export function createCliMachineActionDeps(
                 operationContext, signal: context.signal, isCredentialCurrent }, { afterChange: true });
             } catch { /* Projection failure cannot erase the durable Provider row receipt. */ }
           }
-          return outcome;
+          return outcome.ok ? outcome : readRefusedMachineCaller(outcome) ?? outcome;
         });
       }
       if (actionId !== 'machines.daemon.stop') {

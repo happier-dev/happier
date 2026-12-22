@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import fastify from 'fastify';
+import fastify, { type FastifyReply } from 'fastify';
 import { AccountSettingsSchema, ActionIdSchema, normalizeActionsSettingsV1, RPC_METHODS, type ActionId } from '@happier-dev/protocol';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -83,5 +83,21 @@ describe('ordinary Machine administration through CLI, Agent and MCP', () => {
         expect(stopped).toBe(true);
         expect(await invoke('machines.remove')).toEqual({ ok: true, result: { ok: false, status: 403, error: 'forbidden' } });
         expect(revoked).toBe(true);
+    });
+
+    // The Home admits these only from an app sign-in. Nothing changed, so a request to approve them can stay open.
+    it.each([
+        ['machines.remove', {}], ['machines.replacement.set', { replacementMachineId: 'new' }], ['machines.replacement.clear', {}],
+    ] as const)('reports that %s changed nothing when the Home needs an app sign-in', async (actionId, patch) => {
+        const refuse = async (_request: unknown, reply: FastifyReply) => reply.code(403).send({ error: 'present_user_required' });
+        app.post('/v1/machines/old/revoke', refuse);
+        app.post('/v1/machines/old/replacement', refuse);
+        app.delete('/v1/machines/old/replacement', refuse);
+        const credentials = { token: 'bound', encryption: { type: 'legacy' as const, secret: new Uint8Array(32) } };
+        const cli = createCliActionExecutor({ token: credentials.token, credentials,
+            sessionId: 'cli-global', serverId: 'route-home', serverHttpBaseUrl: 'http://home.test', mode: 'plain', ctx: null });
+        expect(await cli.execute(actionId, { serverId: 'route-home', machineId: 'old', ...patch },
+            { surface: 'cli', authority: 'present_user', serverId: 'route-home', actionsSettings: policy }))
+            .toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
     });
 });
