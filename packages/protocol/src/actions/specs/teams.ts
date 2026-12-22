@@ -1466,7 +1466,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputSchema: TeamInvitationAcceptInputV1Schema,
     outputSchema: TeamInvitationAcceptResultV1Schema,
     inputHints: { description: 'Accept the invitation and join the Team with your current Account.', fields: [
-      INVITATION_TOKEN_FIELD,
+      { ...INVITATION_TOKEN_FIELD, requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'continuation' } } },
       approvalField('continuation.reference', 'Invitation continuation', { widget: 'secret' }),
       approvalField('homeServerId', 'Home ID'),
       approvalField('continuation.teamId', 'Team ID', { required: true }),

@@ -44,6 +44,36 @@ describe('declared built-in confidential Action inputs', () => {
     expect(readActionSecretInputAdmission(getActionSpec('identity.providers.create'), {}).missingPaths).toEqual(['clientSecret']);
   });
 
+  it('lets an Agent request Team invitation acceptance without receiving the bearer', async () => {
+    const actionId = 'teams.invitations.accept';
+    const requests: ApprovalRequest[] = [];
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => {
+        requests.push(request);
+        return { artifactId: 'invitation-approval' };
+      },
+      homeDomainAction: async () => {
+        throw new Error('The Home must receive no acceptance before confidential entry');
+      },
+    });
+
+    await expect(executor.execute(actionId, { v: 1 }, context)).resolves.toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'invitation-approval' },
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      actionId, actionArgs: { v: 1 },
+      preview: { confidentialInputs: { kind: 'action_inputs', paths: ['token'] } },
+    });
+    await expect(executor.execute(actionId, { v: 1, token: 'malformed' }, context)).resolves
+      .toMatchObject({ ok: false, errorCode: 'invitation_token_expected' });
+    await expect(executor.execute(actionId, { v: 2 }, context)).resolves.toMatchObject({ ok: false });
+    expect(requests).toHaveLength(1);
+    expect(readActionSecretInputAdmission(getActionSpec(actionId), {
+      v: 1, continuation: { v: 1, kind: 'post_auth_invitation', reference: 'home-bound-reference', teamId: 'team' },
+    }).missingPaths).toEqual([]);
+  });
+
   it('does not turn malformed Home secret mutations into confidential questions', async () => {
     const requests: ApprovalRequest[] = [];
     const executor = createActionExecutor({ approvalsCreate: async ({ request }) => {
