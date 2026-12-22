@@ -15,7 +15,7 @@ it('retains positive provider absence evidence through the lifecycle result boun
         providerResourceAbsent: false }).success).toBe(false);
 });
 
-it('requires reviewed create coordinates without fabricating a provider resource identity', () => {
+it('parses reviewed Create for new and existing provider resources while refusing Target Link coordinates', () => {
     const credentialRef = { service: { pluginId: 'example.provider', localId: 'account' }, accountId: 'profile' };
     const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1,
         credentialRef, credentialPrincipal: { kind: 'account', accountId: 'owner',
@@ -23,15 +23,19 @@ it('requires reviewed create coordinates without fabricating a provider resource
             target: { kind: 'account', account: credentialRef } },
         providerAccountId: 'native-account', providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
         requestKey: 'reviewed-request', resourceName: 'application', productionBranch: 'trunk', sourceMethod: 'upload' };
-    const schema = Reflect.get(inputs, 'create');
+    const schema = inputs.create;
     expect(schema.parse(input)).toEqual(input);
     for (const key of ['environmentId', 'expectedRevision', 'providerAccountId', 'requestKey', 'resourceName']) {
         const missing = { ...input };
         Reflect.deleteProperty(missing, key);
         expect(schema.safeParse(missing).success).toBe(false);
     }
-    expect(schema.safeParse({ ...input, providerIdentity: {
-        providerAccountId: 'native-account', providerResourceId: 'fabricated', providerEnvironment: 'production',
+    const existing = { ...input, sourceMethod: 'gitIntegration', existingResource: true, providerIdentity: {
+        providerAccountId: input.providerAccountId, providerResourceId: 'existing-worker', providerEnvironment: 'production',
+    } };
+    expect(schema.parse(existing)).toEqual(existing);
+    expect(schema.safeParse({ ...existing, providerIdentity: {
+        providerAccountId: existing.providerAccountId, providerEnvironment: 'production',
     } }).success).toBe(false);
-    expect(schema.safeParse({ ...input, targetLinkId: 'existing', expectedTargetLinkRevision: 1 }).success).toBe(false);
+    expect(schema.safeParse({ ...existing, targetLinkId: 'existing', expectedTargetLinkRevision: 1 }).success).toBe(false);
 });
