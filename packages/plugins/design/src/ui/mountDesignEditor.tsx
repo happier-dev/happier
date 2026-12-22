@@ -158,7 +158,7 @@ export type DesignEditorMountInput = Readonly<{
   executeAction: ExecuteAction;
   initialDiscussions?: ReturnType<typeof readDesignWorkDiscussions>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
@@ -272,7 +272,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return artifact;
   }
   const workRef = repo?.ref ?? artifactBasis().ref;
+  const draftDevice = input.hostApi?.deviceState?.bind(input.hostApi);
   const recordId = artifact?.ref.artifactId ?? (repo ? JSON.stringify([repo.ref.machineId, repo.ref.workspaceId, repo.ref.path]) : '');
+  const markupDraftDevice = draftDevice && !input.frozenPreview && !input.readOnly
+    ? { request: draftDevice, key: `designMarkup:${JSON.stringify([input.serverId, artifact ? 'artifact' : 'repo', recordId])}` }
+    : undefined;
   const options = { signal: input.signal };
   let committed: DesignWorkV1 | undefined = input.opened.work;
   let work = input.opened.work;
@@ -2259,6 +2263,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(input.hostApi ? { onAskAgent: askAgent } : {}),
               onMix: mix,
             } : {})}
+            markupDraftDevice={markupDraftDevice}
             {...(editable() ? { onSendMarkup: sendMarkup } : {})}
           />
         </DesignMixDraftObserver.Provider>

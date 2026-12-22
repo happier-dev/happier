@@ -87,6 +87,7 @@ import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistor
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection } from '../DesignAssetImportPicker.js';
+import { createDesignMarkupDrafts, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { DesignMenu } from './DesignMenu.js';
 import { designLibrarySelection } from './designLibraryPlacements.js';
 import { DESIGN_LIBRARY_CSS, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls, type DesignLibraryInsertItem, type DesignLibraryParameterFocus } from './DesignLibrary.js';
@@ -234,6 +235,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Targeted Mix: picked parts (or none, for whole variants) and the optional prompt. */
   onMix?: (parts: readonly DesignMixPart[], prompt: string) => void;
   /** Markup drawn on the design, in design pixels, with the person's note. */
+  markupDraftDevice?: DesignDraftDevice;
   onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string, image: DesignMarkupImage) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
@@ -634,9 +636,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>('list');
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
-  const [markups, setMarkups] = useState<Readonly<Record<string, Readonly<{
-    strokes: readonly DesignMarkupStroke[]; note: string; failure?: string; approvalPending?: true;
-  }>>>>({});
+  const { markupDraftDevice, onEditError } = props;
+  const markupDrafts = useMemo(() => createDesignMarkupDrafts(markupDraftDevice,
+    () => onEditError?.('Could not save this drawing on this device.')), [markupDraftDevice, onEditError]);
   const [markupSending, setMarkupSending] = useState(false);
   const [thread, setThread] = useState<{ threadId: string | null; openingThreadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
   const [review, setReview] = useState<{ proposalId: string; mode: 'side' | 'slider' } | null>(null);
@@ -658,21 +660,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // Use the page/variant root from the existing scene projection, so scene switches retain each local draft.
   // Frame edits within that scene do not strand its marks under a different placement list.
   const markupScene = JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeId]);
-  const markup = markups[markupScene];
-  const strokes = markup?.strokes ?? [];
-  const markNote = markup?.note ?? '';
-  const markupFailure = markup?.failure;
-  const markupApprovalPending = markup?.approvalPending === true;
-  const updateMarkup = (update: (draft: NonNullable<typeof markup>) => NonNullable<typeof markup>) => {
-    setMarkups(current => ({ ...current, [markupScene]: update(current[markupScene] ?? { strokes: [], note: '' }) }));
-  };
-  const clearMarkup = () => setMarkups(current => {
-    const next = { ...current }; delete next[markupScene]; return next;
-  });
-  const addStroke = useCallback((stroke: DesignMarkupStroke) => setMarkups(current => ({ ...current,
-    [markupScene]: { ...current[markupScene], strokes: [...(current[markupScene]?.strokes ?? []), stroke],
-      note: current[markupScene]?.note ?? '' },
-  })), [markupScene]);
+  useEffect(() => { markupDrafts.open(markupScene); }, [markupDrafts, markupScene]);
+  const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
+  const { strokes, note: markNote, failure: markupFailure, approvalPending: markupApprovalPending } =
+    useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
+  const addStroke = useCallback((stroke: DesignMarkupStroke) => markupDrafts.edit(markupScene, { stroke }), [markupDrafts, markupScene]);
   const viewPage = useCallback((nextPageId: string) => {
     setPageId(nextPageId);
     setNodeId(null);
@@ -1547,16 +1539,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const markupBar = strokes.length ? (
     <DesignMarkupBar
       count={strokes.length}
-      target="session"
       note={markNote}
       pending={markupSending}
-      failure={markupFailure}
+      failure={markupSending ? null : markupFailure}
       waitingForApproval={markupApprovalPending}
-      onNote={note => updateMarkup(draft => ({ ...draft, note }))}
-      onClear={clearMarkup}
+      onNote={note => markupDrafts.edit(markupScene, { set: { note } })}
+      onClear={() => markupDrafts.edit(markupScene, 'clear')}
       onSend={sendMarkup && (async () => {
         if (markupSending || markupApprovalPending) return;
-        setMarkupSending(true); updateMarkup(draft => ({ ...draft, failure: undefined }));
+        setMarkupSending(true);
         try {
           if (exportRevision === undefined) throw new Error('The Work revision is unavailable. Reopen this Work before sending.');
           const captured = await rasterizeMountedDesignMarkup(document, placements.map(placement => {
@@ -1566,11 +1557,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
           const result = await sendMarkup(strokes, markNote, { frames: captured.frames, title: props.title, revision: exportRevision,
             pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') });
-          if (!result.delivered) {
-            updateMarkup(draft => ({ ...draft, approvalPending: result.approvalPending,
-              failure: result.approvalPending ? undefined : result.outcome }));
-          }
-        } catch (error) { updateMarkup(draft => ({ ...draft, failure: errorMessage(error, 'The markup could not be sent.') })); }
+          markupDrafts.edit(markupScene, { set: { approvalPending: result.approvalPending === true,
+            failure: result.delivered || result.approvalPending ? null : result.outcome } });
+        } catch (error) {
+          markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, 'The markup could not be sent.') } });
+        }
         finally { setMarkupSending(false); }
       })}
     />

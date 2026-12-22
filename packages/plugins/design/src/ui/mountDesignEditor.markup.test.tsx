@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it, vi } from 'vitest';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesignEditor.js';
@@ -11,11 +13,11 @@ import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 // Action transport and the browser's image decoder/encoder are genuine boundaries.
 // Real Work parsing, page placement, SVG compilation and Draw interaction remain live.
 describe('Draw → Send', () => {
-  it('keeps the drawing and note after refusal and opening either Session composer', async () => {
+  it('keeps the drawing and note until Clear across a refused send, Studio reopen and either Session composer', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const host = document.createElement('div');
     document.body.append(host);
-    const lifetime = new AbortController();
+    let lifetime = new AbortController();
     const opened: DesignArtifactEditorOpened = { artifactId: 'work-markup', revision: { headerVersion: 1, bodyVersion: 7 },
       title: 'Pricing review', work: createPricingWork(), canEdit: true };
     const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
@@ -39,9 +41,30 @@ describe('Draw → Send', () => {
     const button = (name: string) => Array.from(host.querySelectorAll('button')).find(
       item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name,
     );
-    try {
+    const drawHandoff = () => button('Tell the agent') ?? button('Send to session');
+    const stored = new Map<string, JsonValue>();
+    const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
+      if (request.operation === 'read') return { status: 'ready', value: structuredClone(stored.get(request.key) ?? null) };
+      if (request.operation === 'remove') stored.delete(request.key);
+      if (request.operation === 'write') stored.set(request.key, structuredClone(request.value));
+      if (request.operation === 'update') {
+        const previous = stored.get(request.key) as Record<string, JsonValue> | undefined;
+        const next = { ...(previous ?? request.initial), ...request.set };
+        if (request.append) {
+          const { field, items } = request.append;
+          const values = next[field];
+          next[field] = [...(Array.isArray(values) ? values : []), ...items];
+        }
+        stored.set(request.key, structuredClone(next));
+      }
+      return { status: 'ready', value: null };
+    };
+    const mount = async () => {
       await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
         opened, reopen: async () => opened, onStatus,
+        hostApi: { deviceState, openSideChat: async () => { throw new Error('Unexpected Side Chat'); },
+          publishCurrentUiContext() {},
+          watchCurrentUiAction: async () => ({ dispose() {} }) },
         async executeAction(id, value) {
           if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
           if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId } };
@@ -58,6 +81,14 @@ describe('Draw → Send', () => {
           throw new Error(id);
         },
       }); });
+    };
+    const remount = async () => {
+      await act(async () => { lifetime.abort(); detach?.(); });
+      lifetime = new AbortController();
+      await mount();
+    };
+    try {
+      await mount();
       await act(async () => button('Draw')!.click());
       const svg = host.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
       Object.defineProperty(svg, 'setPointerCapture', { configurable: true, value: () => {} });
@@ -90,7 +121,7 @@ describe('Draw → Send', () => {
       expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
       await act(async () => page('Pricing').click());
       expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
-      await act(async () => button('Send to session')!.click());
+      await act(async () => drawHandoff()!.click());
       await vi.waitFor(() => expect(requests).toHaveLength(1));
       expect(SessionInputHandoffInputV1Schema.safeParse(requests[0]).success).toBe(true);
       expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'new', seed: {} }, delivery: 'compose' },
@@ -115,6 +146,9 @@ describe('Draw → Send', () => {
       for (const refused of [
         { kind: 'unavailable', reason: 'configuredDestinationUnavailable' },
         { kind: 'selectionRequired', fields: ['delivery'] },
+        { kind: 'cancelled' },
+        { kind: 'sendResult', session: existing, result: { status: 'rejected', code: 'session_input_target_unavailable' } },
+        { kind: 'sendResult', session: existing, result: { status: 'outcomeUnknown', localId: 'uncertain-markup', code: 'session_input_target_unavailable' } },
         { kind: 'failed', phase: 'compose', failure: { ok: false, errorCode: 'attachment_too_large', error: 'attachment_too_large' } },
       ]) {
         answer = refused;
@@ -126,6 +160,12 @@ describe('Draw → Send', () => {
           expect(readDesignHandoff(refused)).toMatchObject({ delivered: false, failure: { errorCode: 'attachment_too_large' } });
         }
       }
+      await remount();
+      expect(host.querySelector<HTMLInputElement>('.dce-markbar input')?.value).toBe('Give this more room');
+      expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
+      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('attachment size limit');
+      expect(button('Retry')).toBeDefined();
       answer = undefined;
       await act(async () => button('Retry')!.click());
       expect(onStatus).toHaveBeenLastCalledWith('Opened for you to finish and send.');
@@ -133,8 +173,8 @@ describe('Draw → Send', () => {
       expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
 
       redesignSessionId = existing.sessionId;
-      await act(async () => button('Send to session')!.click());
-      expect(requests[5]).toMatchObject({
+      await act(async () => drawHandoff()!.click());
+      expect(requests.at(-1)).toMatchObject({
         defaults: { destination: { kind: 'existing', session: redesignSessionId }, delivery: 'compose' },
         input: { text: expect.stringContaining('Give this more room') },
       });
@@ -145,7 +185,9 @@ describe('Draw → Send', () => {
       await act(async () => button('Clear')!.click());
       expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
       expect(host.querySelector('.dce-markbar')).toBeNull();
-      await act(async () => button('Select')!.click());
+      await remount();
+      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      expect(host.querySelector('.dce-markbar')).toBeNull();
       // Both published approval envelopes are waiting, not a second retryable request.
       const approval = { kind: 'approval_request_created', artifactId: 'markup-approval', actionId: 'session.input.handoff' };
       for (const pending of [approval, { kind: 'approvalPending', phase: 'compose', result: approval }]) {
@@ -159,7 +201,7 @@ describe('Draw → Send', () => {
           }
         });
         answer = pending;
-        await act(async () => button('Send to session')!.click());
+        await act(async () => drawHandoff()!.click());
         const count = requests.length;
         expect(host.querySelector('.dce-markbar [role="status"]')?.textContent).toContain('Waiting for approval');
         expect(host.querySelector('.dce-markbar [role="alert"]')).toBeNull();

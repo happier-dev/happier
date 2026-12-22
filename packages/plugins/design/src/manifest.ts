@@ -132,7 +132,7 @@ export const plugin = definePlugin({
             renderer: DESIGN_SETTINGS_RENDERER, keywords: ['Design', 'breakpoints', 'responsive'] }],
         renderers: [{
             id: DESIGN_PAGE_RENDERER, kind: 'hostedWeb', source: { kind: 'artifact', artifact: DESIGN_PAGE_RENDERER },
-            requiredHostMethods: ['context', 'executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction'], mountedRender: true,
+            requiredHostMethods: ['context', 'executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'deviceState'], mountedRender: true,
         }, {
             id: DESIGN_HOME_RENDERER, kind: 'reactNative', artifact: DESIGN_HOME_ARTIFACT,
             requiredHostMethods: ['executeAction', 'openSurface'],

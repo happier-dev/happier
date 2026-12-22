@@ -1192,7 +1192,6 @@ export function DesignMarkupLayer(props: {
 
 export function DesignMarkupBar(props: {
   count: number;
-  target: string;
   note: string;
   onNote: (note: string) => void;
   onClear: () => void;
@@ -1219,7 +1218,7 @@ export function DesignMarkupBar(props: {
       </button>
       <button type="button" className="dce-btn primary" disabled={!props.onSend || props.pending || props.waitingForApproval} onClick={props.onSend}>
         <DesignIcon name="arrowUp" />
-        {props.pending ? 'Sending…' : props.waitingForApproval ? 'Waiting for approval' : props.failure ? 'Retry' : `Send to ${props.target}`}
+        {props.pending ? 'Sending…' : props.waitingForApproval ? 'Waiting for approval' : props.failure ? 'Retry' : 'Tell the agent'}
       </button>
       {props.failure ? <span role="alert">{props.failure}</span> : null}
       {props.waitingForApproval ? <span role="status">Waiting for approval before it is sent.</span> : null}

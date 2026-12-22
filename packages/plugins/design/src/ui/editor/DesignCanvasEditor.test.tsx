@@ -188,7 +188,7 @@ describe('DesignCanvasEditor', () => {
         layer.dispatchEvent(new MouseEvent('pointermove', { clientX: 40, clientY: 40 }));
         layer.dispatchEvent(new MouseEvent('pointerup'));
       });
-      const send = editor.button('Send to session')!;
+      const send = editor.button('Tell the agent')!;
       expect(send.disabled).toBe(true);
       await act(async () => send.click());
       expect(editor.container.querySelector('[role="region"][aria-label="Markup"]')?.textContent).toContain('1 mark');
@@ -274,7 +274,7 @@ describe('DesignCanvasEditor', () => {
         pointer('pointermove', target.x + 40, target.y + 40);
         pointer('pointerup', target.x + 40, target.y + 40);
       });
-      await act(async () => editor.button('Send to session')!.click());
+      await act(async () => editor.button('Tell the agent')!.click());
       expect(onSendMarkup).toHaveBeenCalledOnce();
       expect(onSendMarkup.mock.calls[0]?.[2].frames.map(frame => frame.frameId)).toEqual(['welcome']);
       expect(renderedSvg).toContain('Welcome');
