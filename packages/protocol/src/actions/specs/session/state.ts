@@ -164,6 +164,9 @@ function createSessionStateActionSpecs() {
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
       { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json', required: true },
     ] },
+    // The reviewer reads the profile by name; a detach returns the Session to the person's Account settings.
+    approvalPresentation: { referenceForField: (path, value) => path === 'approvalProfileId' && (value === null || typeof value === 'string' && value.trim())
+      ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined },
     inputSchema: SessionApprovalProfileSetInputV1Schema, outputSchema: StrictJsonValueSchema,
     invocationServerIdForInput: actionInputServerId(SessionApprovalProfileSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'approval-profile', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },

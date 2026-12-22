@@ -1312,4 +1312,30 @@ it('keeps the invoking Home and the viewer\'s own Account out of the facts, one 
     // A Home the Action acts on is its operand, not the invocation context: it stays even when it is this Home.
     const operand = describeApprovalActionFields({ actionId: 'home.reachNudge.dismiss', actionArgs: { homeServerId: 'home-a' } });
     expect(shown(demoteSelfReferences(operand, 'home-a', { serverId: 'home-a', accountId: 'viewer' }).rows)).toEqual(['home']);
+    // A new Session placed on the approval's own Home is that same context (p301); another Home stays a fact.
+    const start = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+        executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' }, title: 'Child' } });
+    const startHomes = (approvalServerId: string) => shown(demoteSelfReferences(start, approvalServerId,
+        { serverId: approvalServerId, accountId: 'viewer' }).rows).filter(kind => kind === 'home');
+    expect(startHomes('home-a')).toEqual([]);
+    expect(startHomes('home-b')).toEqual(['home']);
+});
+
+it.each([
+    { name: 'a Session detach', actionId: 'session.approval_profile.set' as const, reads: () => t('approvalProfilePage.startAccount'),
+        actionArgs: { sessionId: 'session-1', serverId: 'home-a', expectedMetadataRevision: 3, approvalProfileId: null } },
+    { name: 'a new Session on this Home', actionId: 'session.spawn_new' as const, reads: () => t('teams.settings.memberDefaults.approvalProfile'),
+        actionArgs: { executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+            title: 'Child session', approvalProfileId: 'profile-1' } },
+])('reads the approval profile a request runs under before Details, as its permission: $name', async ({ actionId, actionArgs, reads }) => {
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a"
+        presentation={describeApprovalActionFields({ actionId, actionArgs })} />);
+    const shut = screen.getTextContent();
+    // The fold starts at Details when other facts wait there, otherwise at Technical details.
+    const fold = shut.includes(t('approvals.details')) ? t('approvals.details') : t('approvals.technicalDetails');
+    expect(shut.indexOf(reads())).toBeGreaterThanOrEqual(0);
+    expect(shut.indexOf(reads())).toBeLessThan(shut.indexOf(fold));
+    // A placement on the approval's own Home never takes the lead from what the person decides.
+    expect(shut).not.toContain('home-a');
+    await screen.unmount();
 });

@@ -39,6 +39,7 @@ import {
     readTriggerUpdateApprovalAutomationId,
     presentTriggerUpdateAutomationName,
     isPermissionFieldPath,
+    isPermissionModeFieldPath,
     type ApprovalActionFieldsPresentation,
 } from './approvalFieldValues';
 import { presentPluginInstallApprovalRows } from './pluginInstallApprovalFacts';
@@ -92,8 +93,9 @@ export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentati
  * said by the page that asks ("Delete this account?" on this Home), so those rows read as filler ("Invoking Home · This
  * Home", "Your Account · Your account") and keep their exact ids in Technical details (R16-D9). A Home or Account the
  * Action acts on (its operand, e.g. `homeServerId`) always stays visible, even when it is this Home or this Account.
+ * A new Session placed on the approval's own Home (`executionTarget.serverId`) says the same filler (p301).
  */
-const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId']);
+const INVOCATION_CONTEXT_PATHS = new Set(['serverId', 'accountId', 'executionTarget.serverId']);
 export function demoteSelfReferences(presentation: ApprovalFieldsPresentation, approvalServerId: string | null | undefined,
     viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
     if (!approvalServerId) return presentation;
@@ -129,6 +131,10 @@ function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && isPermissionFieldPath(row.path);
 }
 
+function isPermissionModeRow(row: ApprovalFieldRow): boolean {
+    return row.kind === 'value' && isPermissionModeFieldPath(row.path);
+}
+
 /**
  * A Run request stored before every start recorded its permission: the person deciding it reads that the fact is
  * missing, never a choice nobody made. A settled request keeps what it was decided on.
@@ -136,7 +142,7 @@ function isPermissionRow(row: ApprovalFieldRow): boolean {
 function sayMissingRunPermission(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
     const start = request?.status === 'open' ? readAgentStartActionV1(request.actionId) : undefined;
     // A Review starts Runs too; a new Session's request may leave its permission to the saved default.
-    if (!request || !start || start.kind === 'spawn_new' || presentation.rows.some(isPermissionRow)
+    if (!request || !start || start.kind === 'spawn_new' || presentation.rows.some(isPermissionModeRow)
         || !findActionSpec(request.actionId)?.inputHints?.fields?.some(field => field.path === 'permissionMode')) return presentation;
     return { ...presentation, rows: [...presentation.rows, { kind: 'value', path: 'permissionMode',
         title: t('agentInput.permissionMode.title'), value: t('approvals.permissionNotSpecified') }] };
@@ -366,7 +372,8 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const subject = summary && props.request ? readActionApprovalSubject(props.request) : undefined;
     const subjectReading = useApprovalReferenceReading(subject, '', serverId, exactRead ? EXACT_READ : undefined);
     // The permission always stands on its own line: a sentence that happens to hold its word does not say its limit.
-    const permissionKey = props.collapsed ? cardRows[rows.findIndex(isPermissionRow)]?.key : undefined;
+    const permissionKeys = React.useMemo(() => new Set(props.collapsed
+        ? cardRows.filter((_, index) => isPermissionRow(rows[index]!)).map(row => row.key) : []), [cardRows, props.collapsed, rows]);
     const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isPermissionRow(rows[index]!) || !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
@@ -416,11 +423,11 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // Inside the prompt card the first fact (the deciding value) always reads, at every width, so a person sees
         // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
         // the remaining facts wait behind one quiet "Details" line.
-        const isLead = (row: typeof foldedRows[number], index: number) => index === 0 || row.key === permissionKey;
+        const isLead = (row: typeof foldedRows[number], index: number) => index === 0 || permissionKeys.has(row.key);
         const leadRows = foldedRows.filter(isLead);
         const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
         return (
-            <FoldedApprovalFacts keepInView={permissionKey !== undefined} before={threads}
+            <FoldedApprovalFacts keepInView={permissionKeys.size > 0} before={threads}
                 lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}
                 // "Details" names facts: with none left after the lead, the codes fold behind Technical details itself.
                 after={remainingRows.length === 0 ? technicalDetails : null}

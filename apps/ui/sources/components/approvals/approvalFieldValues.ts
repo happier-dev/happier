@@ -26,16 +26,21 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
 
-/** The argument a request keeps its permission in, whichever Action carries it. */
-export function isPermissionFieldPath(path: string): boolean {
+/** The argument a request keeps its permission mode in, whichever Action carries it. */
+export function isPermissionModeFieldPath(path: string): boolean {
     const key = path.split('.').at(-1);
     return key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride';
+}
+
+/** What a request lets the agent do: its permission mode, or the approval profile it runs under (read by its name). */
+export function isPermissionFieldPath(path: string): boolean {
+    return isPermissionModeFieldPath(path) || path.split('.').at(-1) === 'approvalProfileId';
 }
 
 /** Review choices read exactly as the controls that author them, across every Action. */
 function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescription | null {
     if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
-    if (isPermissionFieldPath(key)) return describePermissionChoice(value);
+    if (isPermissionModeFieldPath(key)) return describePermissionChoice(value);
     if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
         if (value === 'persisted') return { label: t('sessionsList.storagePersistedTab') };
         if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };

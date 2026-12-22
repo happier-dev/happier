@@ -62,6 +62,26 @@ describe('approval principal names', () => {
     });
 
     it.each([
+        { case: 'a saved profile', approvalProfileId: profileId, reads: profileName },
+        { case: 'detach', approvalProfileId: null, reads: 'approvalProfilePage.startAccount' },
+    ])('reads $case in a Session approval profile change by what it selects', async ({ approvalProfileId, reads }) => {
+        const accountId = 'viewer';
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://session-profile.test', accountId });
+        harness.artifacts(home).replaceStoredRow(savedProfile(profileName, accountId));
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-session-profile.test', accountId: 'other' });
+        const expected = approvalProfileId === null ? t(reads as 'approvalProfilePage.startAccount') : reads;
+        const screen = await renderScreen(<ApprovalReviewFacts actionId="session.approval_profile.set"
+            actionArgs={{ sessionId: 'session-1', serverId: home, expectedMetadataRevision: 3, approvalProfileId }}
+            preview={null} status="open" serverId={home} testID="session-profile-review" />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected));
+            const text = screen.getTextContent();
+            expect(text).not.toContain(profileId);
+            expect(text).not.toContain(t('teams.settings.memberDefaults.approvalProfileNone'));
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
         { operation: 'Team default', change: { managedDefaults: { team: { approvalProfileId: profileId }, groups: {} } }, names: [profileName] },
         { operation: 'Group override', change: { managedGroupDefaults: { teamGroupId: groupId, defaults: { approvalProfileId: profileId } } },
             names: [groupName, profileName] },

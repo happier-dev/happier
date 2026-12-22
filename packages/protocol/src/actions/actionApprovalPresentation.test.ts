@@ -701,6 +701,15 @@ describe('approval field presentation', () => {
     });
   });
 
+  it.each(['selected-profile', null])('names the approval Profile a Session change selects (%s), never its schema text', approvalProfileId => {
+    const { rows } = describeApprovalActionFields({ actionId: 'session.approval_profile.set', actionArgs: {
+      sessionId: 'session', serverId: 'home', expectedMetadataRevision: 3, approvalProfileId } });
+    // A Session without its own profile goes back to the person's Account settings, not to "None".
+    expect(rows.find(row => row.path === 'approvalProfileId')).toMatchObject({
+      reference: { kind: 'approvalProfile', id: approvalProfileId, unset: 'accountSettings' },
+    });
+  });
+
   it.each(['session.spawn_new', 'template.instantiate'] as const)('keeps raw launch environment and private connected references out of %s observations and review', actionId => {
     const creation = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

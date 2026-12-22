@@ -1069,7 +1069,9 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'approvalProfile') {
         const label = t('teams.settings.memberDefaults.approvalProfile');
-        if (reference.id === null) return { text: approvalProfileDefaultNoneTitle(), named: true, label };
+        // A detached Session follows the person's Account settings; a default picker's null is its None choice.
+        if (reference.id === null) return { text: reference.unset === 'accountSettings'
+            ? t('approvalProfilePage.startAccount') : approvalProfileDefaultNoneTitle(), named: true, label };
         if (sources.approvalProfileName) return { text: sources.approvalProfileName, named: true, label };
         if (sources.approvalProfileResolving) return { text: t('common.loading'), named: false, resolving: true, label };
         return { text: t('common.unavailable'), named: false, label };

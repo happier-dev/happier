@@ -277,8 +277,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'teamCredentialExternalKey'; id: string; resourceId: string }>
   | Readonly<{ kind: 'teamCredentialLimit'; id: string; resourceId: string; resourceRevision: number }>
   | Readonly<{ kind: 'teamCredentialAudience'; id: string; resourceId: string; audience: 'group' | 'teamMembership' }>
-  /** An explicit null is the default picker’s None choice. An omitted field has no reference. */
-  | Readonly<{ kind: 'approvalProfile'; id: string | null }>
+  /** An explicit null is the default picker’s None choice, or, with `unset`, what the target falls back to. An omitted field has no reference. */
+  | Readonly<{ kind: 'approvalProfile'; id: string | null; unset?: 'accountSettings' }>
   | Readonly<{ kind: 'setting'; id: string }>
   | Readonly<{ kind: 'providerConnection'; id: string; displayName?: string; catalogSourceKey?: string; agentTargetKey?: string }>
   | Readonly<{ kind: 'providerModel'; id: string; connectionId: string; agentTargetKey: string; catalogSourceKey?: string }>
