@@ -140,16 +140,6 @@ export function prepareConfiguredManagedCertificateForUrl(
   return resolveManagedHomeHttpsTransport({ scope, origin, reference, proxyUrl, recheck, signal, trial: trial ? true : undefined });
 }
 
-export function assertManagedClientCertificateAvailable(
-  targetUrl: string,
-  options: Readonly<{ unattended?: true }> = {},
-): void {
-  if (readManagedReference(targetUrl, 'home', options.unattended ? undefined : true) !== undefined) {
-    // Explicit file trials and unattended startup cannot use the interactive grant.
-    throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
-  }
-}
-
 export async function resolveConfiguredHomeTransportForUrl(
   targetUrl: string,
   signal?: AbortSignal,
@@ -235,8 +225,8 @@ export async function prepareHomeCertificateTrial(
       trial: { personalFiles: files?.origin === readHomeHttpsOrigin(targetUrl) },
     });
     if (managed) return managed;
-  } else {
-    assertManagedClientCertificateAvailable(targetUrl);
+  } else if (readManagedReference(targetUrl, 'home', true) !== undefined) {
+    throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
   }
   if (!files || files.origin !== readHomeHttpsOrigin(targetUrl)) return undefined;
   return resolveHomeTransportForUrl({

@@ -66,14 +66,10 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       return;
     }
     void import('@/utils/proxy/resolveHomeTransportForUrl').then(async (homeTransport) => {
-      homeTransport.assertManagedClientCertificateAvailable(destination.href, { unattended: true });
       const transport = await homeTransport.resolveConfiguredHomeTransportForUrl(destination.href, undefined, process.env, true);
       if (target !== destination || socket.destroyed) return;
-      if (transport && 'managed' in transport) {
-        socket.destroy();
-        return;
-      }
-      send({ target: destination.href, agent: transport?.socketAgent });
+      const agent = transport && 'managed' in transport ? transport.axios.httpsAgent : transport?.socketAgent;
+      send({ target: destination.href, agent });
     }).catch(() => socket.destroy());
   };
   const server = createServer((request, response) => {

@@ -1,20 +1,33 @@
 import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { Socket } from 'node:net';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import { HOME_HTTPS_LOCAL_ADMISSION_HEADER } from '@happier-dev/iroh-native/node';
+import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createHomeCarrierOrigin } from './homeCarrierOrigin';
+
+const native = vi.hoisted(() => ({
+  prepareManagedHomeHttps: vi.fn(),
+  stopManagedHomeHttps: vi.fn(),
+}));
+
+// The OS-held HTTPS forwarder is the boundary. The daemon bridge and its HTTP and WebSocket traffic are real.
+vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
+  ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
+  loadIrohNodeNative: () => ({ available: true, native }),
+}));
 
 async function listen(server: Server | ReturnType<typeof createHttpsServer>, protocol = 'http'): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -29,6 +42,69 @@ async function listen(server: Server | ReturnType<typeof createHttpsServer>, pro
 }
 
 describe('Home carrier client lifetime', () => {
+  it('uses the interactive managed identity after verified HTTPS replaces Iroh', async () => {
+    const initial = createServer((_request, response) => response.end('iroh'));
+    const admitted = (request: IncomingMessage) =>
+      request.headers[HOME_HTTPS_LOCAL_ADMISSION_HEADER] === 'fixture-admission';
+    const nativeListener = createServer((request, response) => {
+      response.writeHead(admitted(request) ? 200 : 403).end(request.url);
+    });
+    const websocket = new WebSocketServer({ noServer: true });
+    websocket.on('connection', (socket, request) => socket.send(request.url ?? ''));
+    nativeListener.on('upgrade', (request, socket, head) => {
+      if (admitted(request)) websocket.handleUpgrade(request, socket, head, client => websocket.emit('connection', client, request));
+      else socket.destroy();
+    });
+    const [initialOrigin, listenerOrigin] = await Promise.all([listen(initial), listen(nativeListener)]);
+    const carrier = await createHomeCarrierOrigin(initialOrigin);
+    const originalPolicy = configuration.organizationPolicy;
+    const env = createEnvKeyScope(['NO_PROXY', 'no_proxy', 'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_DAEMON_SERVICE_LABEL']);
+    const protectedHome = 'https://managed-home.invalid:8443/home';
+    try {
+      native.prepareManagedHomeHttps.mockResolvedValue({
+        handle: 'fixture', port: Number(new URL(listenerOrigin).port), capability: 'fixture-admission',
+      });
+      native.stopManagedHomeHttps.mockResolvedValue(undefined);
+      env.patch({
+        NO_PROXY: 'managed-home.invalid:8443,127.0.0.1', no_proxy: undefined,
+        HAPPIER_DAEMON_STARTUP_SOURCE: 'manual', HAPPIER_DAEMON_SERVICE_LABEL: undefined,
+      });
+      Object.defineProperty(configuration, 'organizationPolicy', { value: resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
+        schemaVersion: 4, organization: 'Example',
+        home: { url: protectedHome, locked: true, clientCertificate: { reference: 'interactive-grant', locked: true } },
+      }) } }) });
+      const verified = await fetchWithRecheckedHomeTransport(`${protectedHome}/verify`);
+      expect(await verified.text()).toBe('/home/verify');
+      expect(await (await fetch(carrier.origin)).text()).toBe('iroh');
+
+      carrier.setVerifiedUpstream(protectedHome);
+      const client = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
+      const message = once(client, 'message').then(([data]) => String(data));
+      try {
+        const [response, frame] = await Promise.allSettled([
+          fetch(`${carrier.origin}/features`).then(result => result.text()),
+          message,
+        ]);
+        expect(response).toEqual({ status: 'fulfilled', value: '/home/features' });
+        expect(frame).toEqual({ status: 'fulfilled', value: '/home/socket' });
+      } finally {
+        client.terminate();
+      }
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+      env.restore();
+      await prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'home');
+      await Promise.all([
+        carrier.release(),
+        new Promise<void>(resolve => websocket.close(() => resolve())),
+        ...[initial, nativeListener].map(server => new Promise<void>(resolve => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        })),
+      ]);
+    }
+  });
+
   it('uses the saved Home certificate for HTTP and WebSocket traffic after an HTTPS replacement', async () => {
     await withTempDir('home-origin-mtls-', async homeDir => {
       const [serverIdentity, clientIdentity] = await Promise.all([
