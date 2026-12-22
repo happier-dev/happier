@@ -120,7 +120,7 @@ export async function sealGeneratedAccountPrivateLabelInTx(tx: Tx, params: Reado
 }>): Promise<PrivateLabelStoredV1 | null> {
     const { accountId, mode, binding, value } = params;
     if (mode === "plain") return sealPrivateLabelV1({ mode, binding, value });
-    const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId });
+    const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, purpose: 'seal' });
     if (recipients.length === 0) return null;
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     const random = (length: number) => new Uint8Array(randomBytes(length));

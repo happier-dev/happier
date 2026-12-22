@@ -1,4 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+    ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+    ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+    PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PrivateLabelRecipientCensusResponseV1Schema,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -7,6 +14,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import {
     registerAccountDirectoryPrivateLabelRecipientCensusRoute,
@@ -61,23 +69,74 @@ describe('private-label recipient census route authentication', () => {
         });
     });
 
-    it('reads PQ availability for a fresh label without changing the classical census', async () => {
+    it.each([
+        { transport: 'Account', readPath: PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+            sealPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, tokenKind: 'account' },
+        { transport: 'Directory', readPath: ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH,
+            sealPath: ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, tokenKind: 'account_directory' },
+    ])('reports fresh label readiness independently from classical readiness on the $transport route', async ({
+        readPath, sealPath, tokenKind,
+    }) => {
         await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
-        await withAuthenticatedTestApp(registerPrivateLabelRecipientCensusRoute, async app => {
-            const read = (suffix = '') => app.inject({ method: 'POST',
-                url: `/v1/account/private-labels/recipient-census${suffix}`,
-                headers: { 'x-test-user-id': account.id }, payload: { owner: { kind: 'account', accountId: account.id } } });
-            const legacy = await read();
-            expect(legacy.statusCode).toBe(200);
-            expect(legacy.json().recipients).toMatchObject([{ readiness: { status: 'available' } }]);
-            const unenrolled = await read('?recipient=seal');
-            expect(unenrolled.statusCode).toBe(200);
-            expect(unenrolled.json().recipients).toMatchObject([{ readiness: { status: 'unavailable', reason: 'encryption_setup_required' } }]);
+        await withAuthenticatedTestApp(app => {
+            registerPrivateLabelRecipientCensusRoute(app);
+            registerAccountDirectoryPrivateLabelRecipientCensusRoute(app);
+        }, async app => {
+            const read = async (url: string) => {
+                const response = await app.inject({ method: 'POST', url,
+                    headers: { 'x-test-user-id': account.id, 'x-test-auth-token-kind': tokenKind },
+                    payload: { owner: { kind: 'account', accountId: account.id } } });
+                expect(response.statusCode, response.body).toBe(200);
+                return PrivateLabelRecipientCensusResponseV1Schema.parse(response.json()).recipients;
+            };
+            expect(await read(readPath)).toMatchObject([{ readiness: { status: 'available' } }]);
+            expect(await read(sealPath)).toMatchObject([
+                { readiness: { status: 'unavailable', reason: 'encryption_setup_required' } },
+            ]);
             await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: Buffer.alloc(1952, 1) } });
-            const broken = await read('?recipient=seal');
-            expect(broken.statusCode).toBe(200);
-            expect(broken.json().recipients).toMatchObject([{ readiness: { status: 'unavailable', reason: 'encryption_inconsistent' } }]);
+            expect(await read(readPath)).toMatchObject([{ readiness: { status: 'available' } }]);
+            expect(await read(sealPath)).toMatchObject([
+                { readiness: { status: 'unavailable', reason: 'encryption_inconsistent' } },
+            ]);
+        });
+    });
+
+    it('serves the prepared Team label audience while keeping the ordinary census complete', async () => {
+        const author = await createRotatedE2eeAccount({ seed: 68 });
+        const peer = await createRotatedE2eeAccount({ seed: 69 });
+        const waiting = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const inconsistent = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', pqSigningPublicKey: Buffer.alloc(1952, 1),
+        } });
+        const team = await db.team.create({ data: { name: 'Mixed label audience' } });
+        for (const [accountId, role] of [
+            [author.accountId, 'owner'], [peer.accountId, 'member'], [waiting.id, 'member'], [inconsistent.id, 'member'],
+        ] as const) {
+            const admission = await inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId, role, historyAccess: 'all_existing',
+            }));
+            expect(admission.ok).toBe(true);
+        }
+        await withAuthenticatedTestApp(registerPrivateLabelRecipientCensusRoute, async app => {
+            const read = async (url: string, authorId = author.accountId) => {
+                const response = await app.inject({ method: 'POST', url,
+                    headers: { 'x-test-user-id': authorId }, payload: { owner: { kind: 'team', teamId: team.id } } });
+                expect(response.statusCode, response.body).toBe(200);
+                return PrivateLabelRecipientCensusResponseV1Schema.parse(response.json()).recipients;
+            };
+            const ids = (recipients: Awaited<ReturnType<typeof read>>) => recipients.map(({ account }) => account.accountId).sort();
+            const ordinary = await read(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH);
+            expect(ids(ordinary)).toEqual([author.accountId, peer.accountId, waiting.id, inconsistent.id].sort());
+            expect(ordinary.find(({ account }) => account.accountId === peer.accountId)?.signedXWingRecipient)
+                .toMatchObject({ binding: { accountId: peer.accountId } });
+            const prepared = await read(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH);
+            expect(ids(prepared)).toEqual([author.accountId, peer.accountId, inconsistent.id].sort());
+            expect(prepared.find(({ account }) => account.accountId === inconsistent.id)?.readiness)
+                .toEqual({ status: 'unavailable', reason: 'encryption_inconsistent' });
+            const waitingAuthor = await read(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, waiting.id);
+            expect(waitingAuthor.find(({ account }) => account.accountId === waiting.id)?.readiness)
+                .toEqual({ status: 'unavailable', reason: 'encryption_setup_required' });
         });
     });
 

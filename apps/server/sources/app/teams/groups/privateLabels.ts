@@ -135,7 +135,7 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
     const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(params.tx, {
         ...(params.ownerAccountId === undefined ? {} : { ownerAccountId: params.ownerAccountId }),
         teamIds: [params.teamId],
-        forTeamSeal: true,
+        purpose: 'team-seal',
     });
     if (recipients.length === 0) {
         return { kind: 'recipient_unavailable' };

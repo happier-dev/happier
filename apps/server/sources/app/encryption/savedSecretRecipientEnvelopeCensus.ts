@@ -265,6 +265,7 @@ export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input
 export async function readSavedSecretAudienceRecipientEnvelopeCensusInTx(
     tx: Tx,
     input: SavedSecretAudience & Readonly<{ envelopes?: readonly ResourceRecipientEnvelopeRow[] }>,
+    purpose: ResourceRecipientReadinessPurpose = 'seal',
 ) {
     const { recipientAccountIds, accountsById } = await readSavedSecretAudienceRecipientAccountsInTx(tx, input);
     const accounts = recipientAccountIds.flatMap((accountId) => {
@@ -280,6 +281,7 @@ export async function readSavedSecretAudienceRecipientEnvelopeCensusInTx(
             accounts,
             envelopes: input.envelopes ?? [],
             supporterEnabled,
+            purpose,
         }),
     };
 }
@@ -296,15 +298,19 @@ function requiresTeamResourceRecipientEnvelope(
     return required || account?.sealRecipientRefusal?.reason !== 'encryption_setup_required';
 }
 
+type ResourceRecipientReadinessPurpose = 'classical' | 'seal';
+export type PrivateLabelRecipientCensusPurpose = ResourceRecipientReadinessPurpose | 'team-seal';
+
 export async function readPrivateLabelRecipientEnvelopeCensusInTx(
     tx: Tx,
-    input: SavedSecretAudience & Readonly<{ forTeamSeal?: true }>,
-) {
-    const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
+    input: SavedSecretAudience & Readonly<{ purpose: PrivateLabelRecipientCensusPurpose }>,
+): Promise<SavedSecretResourceEnvelopeCensusRecipientV1[]> {
+    const readinessPurpose = input.purpose === 'classical' ? 'classical' : 'seal';
+    const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input, readinessPurpose);
     return recipients.filter(({ account: { accountId } }) => {
         const account = accountsById.get(accountId);
         return isResourceEnvelopeRecipientCandidate(account)
-            && (!input.forTeamSeal || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
+            && (input.purpose !== 'team-seal' || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
     });
 }
 
@@ -423,8 +429,10 @@ export function validateTeamResourceRecipientEnvelopeCoverageV1(
 export function projectResourceRecipientReadinessV1(
     account: ResourceRecipientAccountRow,
     supporterEnabled: boolean,
+    purpose: ResourceRecipientReadinessPurpose = 'seal',
 ): Omit<SavedSecretResourceEnvelopeCensusRecipientV1, "envelopeStatus"> {
-    const readiness = account.sealRecipientRefusal ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    const sealRefusal = purpose === 'seal' ? account.sealRecipientRefusal : undefined;
+    const readiness = sealRefusal ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
     return {
         account: { kind: "account", accountId: account.id, ...projectAccountDisplayProfileV1(account, supporterEnabled) },
         readiness: readiness.status === "available"
@@ -444,8 +452,9 @@ export function projectStoredResourceRecipientEnvelopeCensusV1(
     account: ResourceRecipientAccountRow,
     fingerprint: string | null,
     supporterEnabled: boolean,
+    purpose: ResourceRecipientReadinessPurpose = 'seal',
 ): SavedSecretResourceEnvelopeCensusRecipientV1 {
-    const recipient = projectResourceRecipientReadinessV1(account, supporterEnabled);
+    const recipient = projectResourceRecipientReadinessV1(account, supporterEnabled, purpose);
     const exactBinding = readResourceRecipientEnvelopeBinding(account);
     return {
         ...recipient,
@@ -466,13 +475,14 @@ export function projectSavedSecretRecipientEnvelopeCensusRecipientsV1(
         accounts: readonly ResourceRecipientAccountRow[];
         envelopes: readonly ResourceRecipientEnvelopeRow[];
         supporterEnabled: boolean;
+        purpose?: ResourceRecipientReadinessPurpose;
     }>,
 ): readonly SavedSecretResourceEnvelopeCensusRecipientV1[] {
     const envelopesByAccountId = new Map(input.envelopes.map((envelope) => [envelope.accountId, envelope]));
     return input.accounts.map((account): SavedSecretResourceEnvelopeCensusRecipientV1 => {
         const envelope = envelopesByAccountId.get(account.id);
         const recipient = projectStoredResourceRecipientEnvelopeCensusV1(
-            account, envelope?.recipientContentPublicKeyFingerprint ?? null, input.supporterEnabled,
+            account, envelope?.recipientContentPublicKeyFingerprint ?? null, input.supporterEnabled, input.purpose,
         );
         return envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === null
             ? { ...recipient, envelopeStatus: "invalid" }

@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import * as accountKeyBinding from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
-    ManagedMachinePresetEnvelopeV1Schema, openManagedMachinePresetContentV1,
+    ManagedMachinePresetEnvelopeV1Schema, openManagedMachinePresetRecipientProjectionWithDataKeyV1,
+    projectManagedMachinePresetForRecipientV1,
     rewrapManagedMachinePresetRecipientsV1, sealManagedMachinePresetContentV1,
     type ManagedMachinePresetRecipientsV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -15,7 +19,7 @@ import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machine
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { databaseQueryDurationHistogram } from '@/app/monitoring/metrics/databaseDriverMetrics';
 import { db } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerMachinePresetRoutes } from './registerMachinePresetRoutes';
@@ -38,9 +42,17 @@ describe('Machine preset owed recipient delivery', () => {
     afterAll(async () => { try { await app?.close(); } finally { await database?.close(); } });
 
     async function account(accountId: string) {
-        const key = nacl.box.keyPair();
-        await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(key.publicKey) } });
-        return key.secretKey;
+        const recoverySecret = nacl.randomBytes(32);
+        const binding = createSignedAccountContentBinding(nacl.box.keyPair().publicKey, nacl.sign.keyPair.fromSeed(recoverySecret));
+        await db.account.create({ data: { id: accountId, encryptionMode: 'e2ee', ...binding } });
+        await enrollE2eeFixtureAccount(accountId, recoverySecret);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+        const kem = await loadXWingDraft11();
+        return {
+            publicKey: recipient.publicKey,
+            openDataKey: async (envelope: string) =>
+                await openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'machine-preset', recipient, kem }),
+        };
     }
 
     it('returns only the requested page of full Team preset bodies and preserves access across a cursor', async () => {
@@ -61,7 +73,7 @@ describe('Machine preset owed recipient delivery', () => {
             url: `/v1/machines/presets/${endpoint}`, headers: { 'x-test-user-id': accountId }, payload });
         const id = 'page-a';
         const content = { v: 1, name: 'Encrypted preset', setup: { scripts: [{ body: 'echo private setup' }] } };
-        const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content,
+        const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null, content,
             recipientCensus: census.recipients, randomBytes: nacl.randomBytes });
         const created = await post('create', { id, homeId, owner, contentEncryptionMode: 'e2ee', ...sealed }, manager);
         expect(created.statusCode, created.body).toBe(200);
@@ -83,8 +95,9 @@ describe('Machine preset owed recipient delivery', () => {
         if (page.kind !== 'listed') throw new Error('Expected a page of full presets');
         expect(page.presets.map(preset => preset.id)).toEqual([id]);
         expect(page.cursor).toBe(id);
-        expect(openManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', ...page.presets[0],
-            accountId: viewer, accountKey: viewerKey })).toMatchObject(content);
+        expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id,
+            projection: projectManagedMachinePresetForRecipientV1({ ...page.presets[0]!, recipientAccountId: viewer }),
+            openDataKey: viewerKey.openDataKey })).toMatchObject(content);
 
         const second = await post('list', { ...input, cursor: id, limit: 2 });
         expect(second.statusCode, second.body).toBe(200);
@@ -121,16 +134,19 @@ describe('Machine preset owed recipient delivery', () => {
         const input = { homeId, owner };
         const initial = await readMachinePresetRecipientCensus({ accountId: manager, input });
         if (initial.kind !== 'ready') throw new Error('Expected manager census');
-        const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+        const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null,
             content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } }, recipientCensus: initial.recipients, randomBytes: nacl.randomBytes });
         const row = { id, homeId, teamId, name: '' };
         await db.managedMachinePreset.create({ data: { ...row, launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...sealed }) } });
-        expect(openManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', ...sealed, accountId: member, accountKey: memberKey })).toBeNull();
+        expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id,
+            projection: projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: member }),
+            openDataKey: memberKey.openDataKey })).toBeNull();
         await db.teamMembership.create({ data: { teamId, accountId: member, role: 'member' } });
         const current = await readMachinePresetRecipientCensus({ accountId: manager, input });
         if (current.kind !== 'ready') throw new Error('Expected current census');
-        const prepared = rewrapManagedMachinePresetRecipientsV1({ recipients: sealed.recipients, accountId: manager,
-            accountKey: managerKey, recipientCensus: current.recipients, randomBytes: nacl.randomBytes });
+        const prepared = await rewrapManagedMachinePresetRecipientsV1({ recipients: sealed.recipients, accountId: manager, homeId,
+            openDataKey: managerKey.openDataKey, readXWingPublicKey: async () => managerKey.publicKey,
+            recipientCensus: current.recipients, randomBytes: nacl.randomBytes });
         if (!prepared) throw new Error('Expected current recipients');
         const preparedLaunch = storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: prepared });
         const request = (url: string, accountId: string, payload?: object) => app.inject({ url, method: payload ? 'POST' : 'GET',
@@ -153,7 +169,6 @@ describe('Machine preset owed recipient delivery', () => {
             (_, index) => ({ ...row, id: `preset-prepared-${index}`, launch: preparedLaunch })) });
 
         const parses = vi.spyOn(ManagedMachinePresetEnvelopeV1Schema, 'parse');
-        const verifies = vi.spyOn(accountKeyBinding, 'verifyAccountContentKeyBindingV1');
         try {
             const { response: owed, statements } = await requestManagerCensus();
             expect(statements).toBe(single.statements);
@@ -165,15 +180,15 @@ describe('Machine preset owed recipient delivery', () => {
                 census: { kind: 'ready', contentEncryptionMode: 'e2ee' } });
             expect(items[0]).not.toHaveProperty('content');
             expect(parses).not.toHaveBeenCalled();
-            expect(verifies).toHaveBeenCalledTimes(3);
             for (const accountId of [viewer, member, 'owed-outsider']) {
                 const refused = await request(path, accountId);
                 expect(refused.statusCode, refused.body).toBe(200);
                 expect(refused.json()).toEqual({ items: [] });
             }
             const item = items[0]!;
-            const recipients = rewrapManagedMachinePresetRecipientsV1({ recipients: item.recipients, accountId: manager,
-                accountKey: managerKey, recipientCensus: item.census.recipients, randomBytes: nacl.randomBytes });
+            const recipients = await rewrapManagedMachinePresetRecipientsV1({ recipients: item.recipients, accountId: manager, homeId,
+                openDataKey: managerKey.openDataKey, readXWingPublicKey: async () => managerKey.publicKey,
+                recipientCensus: item.census.recipients, randomBytes: nacl.randomBytes });
             expect(recipients).not.toBeNull();
             const update = { homeId: item.homeId, id: item.id, expectedRevision: item.expectedRevision, patch: { recipients } };
             expect((await request('/v1/machines/presets/update', viewer, update)).statusCode).toBe(404);
@@ -183,16 +198,14 @@ describe('Machine preset owed recipient delivery', () => {
             const read = await request('/v1/machines/presets/get', member, { homeId, id });
             expect(read.statusCode, read.body).toBe(200);
             const { preset } = read.json();
-            expect(openManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', ...preset,
-                accountId: member, accountKey: memberKey })).toMatchObject({ name: 'Saved before join' });
+            expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id,
+                projection: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: member }),
+                openDataKey: memberKey.openDataKey })).toMatchObject({ name: 'Saved before join' });
             expect((await request('/v1/machines/presets/get', 'owed-outsider', { homeId, id })).statusCode).toBe(404);
-            verifies.mockClear();
             parses.mockClear();
             expect((await request(path, manager)).json()).toEqual({ items: [] });
-            expect(verifies).not.toHaveBeenCalled();
             expect(parses).not.toHaveBeenCalled();
         } finally {
-            verifies.mockRestore();
             parses.mockRestore();
         }
     });
@@ -230,7 +243,7 @@ describe('Machine preset owed recipient delivery', () => {
         const initial = await readMachinePresetRecipientCensus({ accountId: manager, input: { homeId, owner: { kind: 'team', teamId } } });
         if (initial.kind !== 'ready') throw new Error('Expected manager census');
         const seal = (id: string, omitManager: boolean) => sealManagedMachinePresetContentV1({
-            presetId: id, mode: 'e2ee', content: { v: 1, name: id, setup: { scripts: [{ body: 'echo ready' }] } },
+            presetId: id, mode: 'e2ee', homeId, actor: null, content: { v: 1, name: id, setup: { scripts: [{ body: 'echo ready' }] } },
             recipientCensus: initial.recipients.filter(recipient => !omitManager || recipient.account.accountId !== manager),
             randomBytes: nacl.randomBytes,
         });
@@ -239,16 +252,16 @@ describe('Machine preset owed recipient delivery', () => {
         ] });
         const direct = { controllerMachineId: controllerId, controllerInstallationId: 'old-installation' };
         const expected = ['direct-a', 'direct-b', 'pool-a', 'pool-b'];
-        await db.managedMachinePreset.createMany({ data: [
+        await db.managedMachinePreset.createMany({ data: await Promise.all([
             ...expected.map(id => ({ id, ...(id.startsWith('direct') ? direct : { controllerPoolId: poolId }) })),
             { id: 'foreign-pool', controllerPoolId: foreignPoolId },
             { id: 'former-member-pool', controllerPoolId: formerPoolId },
             { id: 'missing-controller', ...direct, controllerMachineId: 'missing' },
             { id: 'no-manager-envelope', controllerPoolId: poolId, omitManager: true },
-        ].map(({ id, controllerPoolId, omitManager, ...controller }) => ({
+        ].map(async ({ id, controllerPoolId, omitManager, ...controller }) => ({
             id, homeId, teamId, name: '', ...controller,
-            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...seal(id, omitManager ?? false), controllerPoolId }),
-        })) });
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', ...await seal(id, omitManager ?? false), controllerPoolId }),
+        }))) });
 
         const reads: { model?: string; action: string; args: unknown }[] = [];
         const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
