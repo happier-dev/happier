@@ -491,46 +491,123 @@ if [ "$1" = refs/heads/v0.3 ] && git log -1 --format=%s "$3" | grep -q '^chore(g
   assert.deepEqual(posts, []);
 });
 
-test('publish-first rolling checks authored closure before advancing a no-output proof', async t => {
+test('an unrelated broken import does not hold back the generated proof', async t => {
   allowFixtureCapture(t);
-  const producer = 'scripts/fixture/producer.mjs';
-  const importer = 'scripts/fixture/importer.mjs';
   const { repo, git, base, commit } = fixture(t, {
-    [producer]: 'export const required = true;\n',
-    [importer]: 'export { required } from "./producer.mjs";\n',
+    'scripts/fixture/producer.mjs': 'export function required() {}\n',
+    'scripts/fixture/importer.mjs': 'import { required } from "./producer.mjs"; required();\n',
+    'scripts/fixture/caller.mjs': 'import { other } from "./missing.mjs"; import "./producer.mjs"; required();\n',
   });
   git('branch', '-m', 'v0.3');
   const origin = join(repo, 'fixture-origin.git');
   git('init', '--bare', '-qb', 'v0.3', origin);
   git('remote', 'add', 'origin', origin);
-  const proofRef = 'refs/p03/generated-current';
-  git('push', '-q', 'origin', 'HEAD', `${base}:${proofRef}`);
-  git('update-ref', proofRef, base);
-  const proof = () => git('ls-remote', '--refs', 'origin', proofRef).split('\t')[0];
+  git('push', '-q', 'origin', 'HEAD');
+  const proof = () => git('ls-remote', '--refs', 'origin', 'refs/p03/generated-current').split('\t')[0];
   const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
-  assert.equal(await rollingGenerated(repo), 0);
-  const initialProof = proof();
-  assert.equal(git('rev-parse', `${initialProof}^`), base);
-  assert.equal(git('diff', '--name-only', base, initialProof), '');
-
-  const broken = commit(producer, 'export const replacement = true;\n');
+  const notices = [];
+  const run = () => rollingGenerated(repo, { post: entry => notices.push(entry), log: () => {} });
+  // The first proof has no earlier ref to compare with.
+  assert.equal(await run(), 0, notices.join('\n'));
+  assert.equal(git('rev-parse', `${proof()}^`), base);
+  const broken = commit('scripts/fixture/producer.mjs', 'export function replacement() {}\n');
   git('update-ref', 'HEAD', broken, base);
   git('push', '-q', 'origin', 'HEAD');
-  const notices = [];
-  const log = [];
-  const result = () => rollingGenerated(repo, { post: entry => notices.push(entry), log: entry => log.push(entry) });
-  assert.equal(await result(), 75, log.join('\n'));
-  assert.equal(proof(), initialProof);
-  assert.equal(notices.length, 1);
-  assert.ok(notices[0].includes(importer) && notices[0].includes('required'), notices[0]);
+  assert.equal(await run(), 0, notices.join('\n'));
+  assert.equal(git('rev-parse', `${proof()}^`), broken);
+  assert.deepEqual(notices, []);
+});
 
-  commit(producer, 'export const required = false;\n');
-  const repaired = git('commit-tree', git('write-tree'), '-p', broken, '-m', 'fix: repair authored closure\n\nLane: FIXTURE');
-  git('update-ref', 'HEAD', repaired, broken);
+for (const [label, specifier, file] of [
+  ['a file name', '../generated/agentIds.js', 'packages/agents/src/catalog/reader.ts'],
+  ['a package export', '@happier-dev/agents/ids', 'apps/cli/src/reader.ts'],
+  ['a package export through a barrel', '@happier-dev/agents', 'apps/cli/src/reader.ts'],
+]) test('the generated proof refuses a removed generated export still imported by ' + label, async t => {
+  allowFixtureCapture(t);
+  const output = 'packages/agents/src/generated/agentIds.ts';
+  const { repo, git, base, commit } = fixture(t, {
+    [output]: 'export const agentIds = 1; export const retired = 2;\n',
+    [file]: `import { retired } from '${specifier}';\nexport const value = retired;\n`,
+    'packages/agents/src/index.ts': "export * from './generated/agentIds.js';\n",
+    'packages/agents/package.json': JSON.stringify({ name: '@happier-dev/agents', exports: {
+      '.': { 'happier-source': './src/index.ts' }, './ids': { 'happier-source': './src/generated/agentIds.ts' } } }),
+    'apps/cli/package.json': '{"name":"@happier-dev/cli","dependencies":{"@happier-dev/agents":"workspace:*"}}',
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+  });
+  git('update-ref', 'refs/heads/v0.3', base);
+  const { validateRollingGeneratedProof } = await import('./commitGate.mjs');
+  const prove = candidate => validateRollingGeneratedProof({ repo, candidate, ref: 'refs/heads/v0.3', rollingGeneratedInputs: [output] });
+  const kept = await prove(commit(output, 'export const agentIds = 3; export const retired = 2;\n'));
+  assert.equal(kept.gate.verdict, 'pass', JSON.stringify(kept));
+  const { gate } = await prove(commit(output, 'export const agentIds = 3;\n'));
+  assert.equal(gate.check, 'local import closure', JSON.stringify(gate));
+  assert.ok(gate.findings.join('\n').includes(file) && gate.findings.join('\n').includes('retired'), gate.findings.join('\n'));
+  if (specifier === '@happier-dev/agents') return;
+  // Outputs that this render leaves alone are judged as well.
+  git('read-tree', base);
+  const stale = git('commit-tree', git('rev-parse', commit(output, 'export const agentIds = 3;\n') + '^{tree}'), '-m', 'base');
+  const unchanged = git('commit-tree', stale + '^{tree}', '-p', stale, '-m', 'chore(generated): fixture\n\nLane: FIXTURE');
+  assert.equal((await prove(unchanged)).gate.check, 'local import closure');
+});
+
+test('the generated proof accepts a Protocol subpath that Git ignores and refuses one that is gone', async t => {
+  allowFixtureCapture(t);
+  const consumer = 'apps/cli/src/reader.ts';
+  const { repo, git, base } = fixture(t, {
+    [consumer]: "import { policies } from '@happier-dev/protocol/policies.generated';\nexport const value = policies;\n",
+    'packages/protocol/package.json': JSON.stringify({ name: '@happier-dev/protocol',
+      exports: { './*': { 'happier-source': './src/*.ts' } } }),
+    'packages/protocol/src/policies.generated.ts': 'export const policies = 1;\n',
+    'apps/cli/package.json': '{"name":"@happier-dev/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+    '.gitignore': 'packages/protocol/src/policies.generated.ts\n',
+  });
+  assert.equal(git('ls-files', 'packages/protocol/src'), '');
+  mkdirSync(join(repo, 'apps/cli/node_modules/@happier-dev'), { recursive: true });
+  symlinkSync(join(repo, 'packages/protocol'), join(repo, 'apps/cli/node_modules/@happier-dev/protocol'), 'junction');
+  git('update-ref', 'refs/heads/v0.3', base);
+  const { validateRollingGeneratedProof } = await import('./commitGate.mjs');
+  const candidate = git('commit-tree', base + '^{tree}', '-p', base, '-m', 'chore(generated): fixture\n\nLane: FIXTURE');
+  const prove = () => validateRollingGeneratedProof({ repo, candidate, ref: 'refs/heads/v0.3', rollingGeneratedInputs: [] });
+  const ignored = await prove();
+  assert.equal(ignored.gate.verdict, 'pass', JSON.stringify(ignored));
+  rmSync(join(repo, 'packages/protocol/src/policies.generated.ts'));
+  const { gate } = await prove();
+  assert.equal(gate.check, 'local import closure', JSON.stringify(gate));
+  assert.ok(gate.findings.join('\n').includes(consumer), gate.findings.join('\n'));
+});
+
+test('a finished generated proof publishes its capture when tooling lands during the check', async t => {
+  allowFixtureCapture(t);
+  const { repo, git, base, commit } = fixture(t);
+  git('branch', '-m', 'v0.3');
+  const origin = join(repo, 'fixture-origin.git');
+  git('init', '--bare', '-qb', 'v0.3', origin);
+  git('remote', 'add', 'origin', origin);
   git('push', '-q', 'origin', 'HEAD');
-  assert.equal(await result(), 0, log.join('\n'));
-  assert.equal(git('rev-parse', `${proof()}^`), repaired);
-  assert.equal(git('diff', '--name-only', repaired, proof()), '');
+  const gatePath = 'scripts/workspaces/commitGate.mjs';
+  const replacement = commit(gatePath, 'export const updated = true;');
+  const nativeExec = childProcess.execFileSync;
+  let landed = false;
+  // The comparison before the check is the first to look for the gate in Git.
+  const land = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    const result = nativeExec(command, args, options);
+    if (!landed && command === 'git' && args.includes('ls-tree') && args.includes(gatePath)) {
+      landed = true;
+      git('update-ref', 'refs/heads/v0.3', replacement, base);
+      git('push', '-q', 'origin', 'HEAD');
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { land.mock.restore(); syncBuiltinESMExports(); });
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  // The next capture starts with outdated tools, so this process must refuse it.
+  assert.equal(await rollingGenerated(repo, { post: () => {}, log: () => {} }), 75);
+  assert.ok(landed);
+  const proof = git('ls-remote', '--refs', 'origin', 'refs/p03/generated-current').split('\t')[0];
+  assert.ok(proof, 'the finished check must publish its proof');
+  assert.equal(git('rev-parse', proof + '^'), base);
 });
 
 test('publish-first rolling loses the older sibling proof lease to a newer capture', async t => {
@@ -1677,6 +1754,22 @@ test('stale tooling during repeated preparation retains admission across bootstr
   assert.ok(result.commit, JSON.stringify(result));
   assert.equal(git('rev-parse', result.commit + '^'), latest);
   assert.equal(turns, 5, 'reloaded tooling must recheck the last moved parent before publishing');
+});
+
+test('a generated proof reloads tooling that landed before its check', async t => {
+  const { repo, git, base, freeze } = committedToolingFixture(t);
+  symlinkSync(new URL('../../node_modules', import.meta.url), join(repo, 'node_modules'), 'junction');
+  const candidate = git('commit-tree', base + '^{tree}', '-p', base, '-m', 'chore(generated): fixture\n\nLane: FIXTURE');
+  const current = readFileSync(join(repo, gatePath), 'utf8');
+  const successor = freeze(gatePath, current + '\nexport const reloaded = true;\n');
+  const attempts = [];
+  const result = await withCommittedCommitGate({ repo, ref, toolingRepo: repo }, async (loaded, verifyTooling) => {
+    if (!attempts.length) git('update-ref', ref, successor, base);
+    attempts.push(loaded.reloaded === true);
+    return await loaded.validateRollingGeneratedProof({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs: [] });
+  });
+  assert.deepEqual(attempts, [false, true]);
+  assert.equal(result.gate?.verdict, 'pass', JSON.stringify(result));
 });
 
 test('stale-tooling bootstrap returns a stale result at an unchanged tip', async t => {

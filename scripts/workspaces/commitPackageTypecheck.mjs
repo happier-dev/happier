@@ -4363,8 +4363,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           let gate;
           const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling) => {
             gate = loaded;
-            return loaded.validateRollingGeneratedProof?.({ repo, candidate: proofCandidate, ref, verifyTooling, rollingGeneratedInputs: [...inputs],
-              closureBase: hasBaseline && recordedProof?.versioned ? recorded : EMPTY_TREE });
+            return loaded.validateRollingGeneratedProof?.({ repo, candidate: proofCandidate, ref, verifyTooling, rollingGeneratedInputs: [...inputs] });
           });
           if (!result) return 0;
           if (result.gate?.verdict !== 'pass') {

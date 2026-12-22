@@ -1101,7 +1101,9 @@ runtime allowlist, family tables, RPC registration table, SDK browser barrel,
 public toolchain metadata and Protocol package exports. Generator and
 publication failures appear on the board and in `verdicts.log`. Healthy families
 can land during a failed batch, while the checkpoint waits for the failed families.
-An import failure names the importing file. A changed failure posts a new RED.
+The proof checks the rendered outputs and the files that
+import them. Broken imports elsewhere stay with the ordinary checks and do not
+hold back `refs/p03/generated-current`. An import failure names the importing file. A changed failure posts a new RED.
 Successful rechecks log `ROLLING-GENERATED-GREEN`, and follow-up publications log
 `ROLLING-GENERATED-LANDED`.
 A complete compiler and broad verdict on integrated HEAD covers its landed

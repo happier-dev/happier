@@ -8,7 +8,7 @@ import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
   commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, authoredExportFindings, commitChangedPaths, commitLocalImportClosure,
-  canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
+  canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, generatedOutputImportFindings, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
@@ -24,9 +24,9 @@ export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 export const supportsPublishFirstGeneratedOutputs = true;
 
-export function validateRollingGeneratedProof({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs, closureBase }) {
+export function validateRollingGeneratedProof({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs }) {
   return publishFrozenCommit({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs,
-    rollingGeneratedOutputs: true, proofOnly: { closureBase } });
+    rollingGeneratedOutputs: true, proofOnly: true });
 }
 
 const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy === true;
@@ -127,7 +127,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
   cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining,
-  registeredOutput, rollingOwnsProtocolExports = false, closureBase = base, checkUncommitted = true, git = gitIn(repo) }) {
+  registeredOutput, rollingOwnsProtocolExports = false, checkUncommitted = true, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -163,7 +163,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
-  if (!intervening && (sources.length || closureBase !== base)) {
+  if (!intervening && sources.length) {
     const prior = failedImports ?? replay?.passed;
     const sourcePaths = new Set(sources.map(({ path }) => path));
     const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
@@ -188,7 +188,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
         reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
       const started = performance.now();
       ({ findings, generatedImports } = commitLocalImportClosure({
-        repo, base: closureBase, tree, observe, generatedModuleTables, registeredOutput, checkUncommitted,
+        repo, base, tree, observe, generatedModuleTables, registeredOutput, checkUncommitted,
       }));
       onCheck?.('local import closure', Math.round(performance.now() - started));
     }
@@ -546,8 +546,13 @@ async function publishFrozenCommit({
     const changedTooling = currentTooling('generated-proof');
     if (changedTooling) return changedTooling;
     const gate = await runCommitGate({ repo, base, tree: originalTree, git, rollingOwnsProtocolExports: usesRollingWriter,
-      closureBase: proofOnly.closureBase, checkUncommitted: false });
-    return currentTooling('generated-proof') ?? { gate };
+      checkUncommitted: false });
+    if (gate.verdict !== 'pass') return { gate };
+    // The proof judges the rendered outputs and their importers. Other broken imports belong to the ordinary
+    // checks. It names its captured commit, so tooling that lands meanwhile applies to the next capture.
+    const findings = generatedOutputImportFindings({ repo, tree: originalTree, generated: isRegisteredGeneratedOutput,
+      manifests: [PROTOCOL_EXPORTS_MANIFEST] });
+    return { gate: findings.length ? refusal('local import closure', findings) : gate };
   }
   const excludedOutput = change => copiedOutput(change) && !isServerSchemaOutput(change.path);
   const excludedOutputs = sourcePublisher ? changed.filter(excludedOutput).map(({ path }) => path) : [];

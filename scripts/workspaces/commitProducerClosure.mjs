@@ -1060,6 +1060,60 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, gen
   return { findings: [...faults.keys.values()].sort(), generatedImports };
 }
 
+/** Imports of registered generated outputs that the outputs in this tree do not export. */
+export function generatedOutputImportFindings({ repo, tree, generated, manifests = [] }) {
+  // Outputs may import build files that Git ignores, so no committed tree contains them.
+  const view = createRevisionViewReader(repo)(tree);
+  const outputs = new Set(nul(gitIn(repo)(['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree]))
+    .filter(path => COMMIT_SOURCE_PATH.test(path) && generated(path)));
+  // A specifier ends in the output's own name, or is a package export that points at it. Barrels that
+  // forward an output are its importers. Their consumers are judged when an output drops a name.
+  const terms = new Set();
+  const addSpecifier = specifier => { for (const quote of ["'", '"']) terms.add(specifier + quote); };
+  for (const path of outputs) for (const ending of ['', '.js', '.mjs', '.cjs', '.jsx', posix.extname(path)]) {
+    addSpecifier(`/${stemOf(path)}${ending}`);
+  }
+  for (const [name, dir] of view.workspaces) {
+    const owned = [...outputs].find(path => path.startsWith(`${dir}/`));
+    if (!owned) continue;
+    for (const key of Object.keys(view.sourceExports.get(name) ?? {})) {
+      if (!key.startsWith('.') || key.includes('*')) continue;
+      const specifier = name + key.slice(1);
+      if (outputs.has(view.resolveImport(owned, specifier).path)) addSpecifier(specifier);
+    }
+  }
+  const importers = reverseImportCandidates({ repo, after: view, terms });
+  view.prefetch(importers);
+  const findings = new Set();
+  for (const file of importers) {
+    for (const { specifier, names } of view.importsOf(file)?.imports ?? []) {
+      const target = view.resolveImport(file, specifier);
+      if (target.kind !== 'file' || !outputs.has(target.path)) continue;
+      for (const name of names) if (view.exportsName(target.path, name) === false)
+        findings.add(`missing export: ${label(`${file} imports { ${name} } from ${specifier}`)}`);
+    }
+  }
+  // A generated package manifest owns its subpaths. Resolve each distinct one before parsing any importer.
+  for (const [name, dir] of view.workspaces) {
+    if (!manifests.includes(`${dir}/package.json`)) continue;
+    let matches = '';
+    try {
+      matches = gitIn(repo)(['grep', '-z', '-h', '-o', '-I', '-E', `['"]${name}/[^'"[:space:]]+['"]`, view.tree, '--', ...SOURCE_GLOBS]);
+    } catch (error) {
+      if (error.status !== 1) throw error; // 1: no match
+    }
+    // A wildcard can still match a removed subpath, so its target has to exist as well.
+    const missing = new Set([...new Set(matches.split(/[\0\n]/u).filter(Boolean))]
+      .filter(match => view.resolveImport(`${dir}/package.json`, match.slice(1, -1)).kind === 'missing'));
+    const importers = reverseImportCandidates({ repo, after: view, terms: missing });
+    for (const [key, finding] of view.findings(importers, { localOnly: true })) {
+      const [, specifier, missingName] = key.split('\0');
+      if (missingName === '' && specifier.startsWith(`${name}/`)) findings.add(finding);
+    }
+  }
+  return [...findings].sort();
+}
+
 export const observedRevisionInputChanged = (observe, { path, status }) => observe.files.has(path)
   || COMMIT_RESOLUTION_CONFIG.test(path)
   || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/')));
