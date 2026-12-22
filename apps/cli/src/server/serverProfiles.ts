@@ -1,4 +1,4 @@
-import { clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
@@ -66,6 +66,11 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
           || await hasDeliberateHomeSignOut(params.targetServerId)) return current;
         await adoptMachineRegistrationIfMissing(candidateId, params.targetServerId, async () => {
           await mkdir(targetDir, { recursive: true, mode: 0o700 });
+          // The sign-in brings the Home it belongs to, so another machine at this address is noticed here too.
+          for (const serverUrl of [params.serverUrl, params.localServerUrl ?? '']) {
+            const homeServerIdentityId = readSavedHttpHomeIdentityId(candidateId, serverUrl);
+            if (homeServerIdentityId) await saveHttpHomeIdentityId({ serverId: params.targetServerId, serverUrl, homeServerIdentityId, replace: true });
+          }
           await copyFile(sourceKeyPath, targetKeyPath);
           await chmod(targetKeyPath, 0o600).catch(() => {});
           await copyServerAccountChangesCursors(candidateId, params.targetServerId);
@@ -98,6 +103,8 @@ export type RemoveServerProfileResult = Readonly<{
   removed: ServerProfile;
   /** No Home is active after the active one is removed and no Cloud entry is saved. */
   active: ServerProfile | null;
+  /** This computer held a sign-in for the entry; it was deleted here and not ended at the Home. */
+  signInRemoved: boolean;
 }>;
 
 export type ServerProfileIdentityConflict = Readonly<{
@@ -1153,9 +1160,16 @@ export async function removeServerProfile(
     throw new Error(`Cannot remove the active server profile (${resolvedId}). Use --force to remove it.`);
   }
 
+  const { readDaemonPresenceForServerId } = await import('@/daemon/multiDaemon');
+  if (await readDaemonPresenceForServerId(resolvedId) === 'running') {
+    throw new Error(`The daemon on this computer is still running for ${resolvedId}, so nothing was removed. `
+      + `Run "happier server use ${resolvedId}", then "happier daemon stop", and try again.`);
+  }
+  const signInRemoved = await readStoredCredentialCustodyForServerId(resolvedId) !== null;
+
   let removedProfile!: ServerProfile;
   let activeProfileAfterRemoval!: ServerProfile | null;
-  await updateSettings((current: any) => {
+  await updateSettings(async (current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
     const existing = (servers as any)[resolvedId];
@@ -1171,11 +1185,13 @@ export async function removeServerProfile(
     // Without a saved Cloud entry no Home stays active, as on a fresh install.
     const nextActive = [current?.activeServerId, 'cloud'].find(id => id && id in rest) ?? '';
     activeProfileAfterRemoval = nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive) : null;
+    // A later entry can get the same id, so the sign-in goes with its entry, once nothing can refuse the removal anymore.
+    await clearCredentials({ serverId: resolvedId, deliberateSignOut: true });
     return { ...current, activeServerId: nextActive, servers: rest };
   });
 
   const removed = await withProfileUsage(removedProfile);
   await clearServerProfileObservations(removed.id);
   if (await hasDeliberateHomeSignOut(removed.id)) await clearDeliberateHomeSignOut(removed.id);
-  return { removed, active: activeProfileAfterRemoval && await withProfileUsage(activeProfileAfterRemoval) };
+  return { removed, active: activeProfileAfterRemoval && await withProfileUsage(activeProfileAfterRemoval), signInRemoved };
 }

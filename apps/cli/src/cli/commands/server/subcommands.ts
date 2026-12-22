@@ -524,6 +524,9 @@ async function cmdRemove(args: string[]): Promise<void> {
   }
   console.log(ok(`Removed relay profile: ${out.removed.name} (${out.removed.id})`));
   console.log(chalk.gray(out.active ? `  Active relay: ${out.active.name} (${out.active.id})` : '  No relay is active now.'));
+  if (out.signInRemoved) {
+    console.log(chalk.gray('  The sign-in on this computer was removed too. To end it at the Home as well, run happier auth logout before removing.'));
+  }
 }
 
 async function cmdTest(args: string[]): Promise<void> {

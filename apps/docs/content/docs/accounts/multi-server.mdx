@@ -126,6 +126,8 @@ happier server remove company
 happier server test company
 ```
 
+`server remove` also deletes this computer's sign-in for that entry. It refuses while the daemon still runs for it. To end the sign-in at the Home as well, select the entry and run `happier auth logout` before you remove it.
+
 ### Per-command targeting (no default switch)
 
 Target a server for one command only:
