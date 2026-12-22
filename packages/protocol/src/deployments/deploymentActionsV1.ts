@@ -11,7 +11,7 @@ import {
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
   DEPLOYMENT_CANCEL_ACTION_ID_V1,
   DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1,
-  DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1,
+  DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
   isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1,
   isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentNativeReadActionIdV1,
@@ -1498,7 +1498,8 @@ export async function resolveDeploymentEnvironmentExecutionPlacementV1(
   if (!controller.ok) return controller;
   // An admitted native read addresses an installed member or its captured builder.
   if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
-  if (controller.machineId === null && actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1) {
+  // Without a controller, Home settles a cancel and a saved Check runs where it was asked.
+  if (controller.machineId === null && (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)) {
     return { ok: true, machineId: null, environmentId: input.environmentId };
   }
   if (controller.machineId === null) return actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1

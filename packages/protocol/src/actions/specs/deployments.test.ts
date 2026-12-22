@@ -5,7 +5,7 @@ import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { bindHomeDomainHttpRequestV1 } from '../homeDomainHttpBinding.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../../deployments/deploymentApprovalScopeV1.js';
-import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTemplateInstantiateInputV1Schema, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentEnvironmentExecutionPlacementV1, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import tweetnacl from 'tweetnacl';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema,
@@ -995,6 +995,27 @@ describe('Deployment Action front door', () => {
       expect(await executor.execute(id, input, { surface: 'ui', serverId: 'home',
         authority: 'present_user' })).toEqual({ ok: true, result: expected });
     }
+  });
+
+  it('places a saved Environment Check on its recorded controller, keeping the App and Environment-less Checks on the Account', async () => {
+    const spec = getActionSpec(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1);
+    const saved = { serverId: 'srv_home', projectSourceId: 'source', environmentId: 'env', target: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' },
+      fields: {}, credentialRef: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'cf-1' } };
+    const place = (input: unknown, surface: 'cli' | 'mcp' | 'agent' | 'ui' | 'api') => resolveActionExecutionPlacementForInput(spec, input, undefined, surface);
+    for (const surface of ['cli', 'mcp', 'agent'] as const) expect(place(saved, surface)).toBe('machine');
+    for (const surface of ['ui', 'api'] as const) expect(place(saved, surface)).toBe('account');
+    const { environmentId: _environmentId, ...beforeEnvironment } = saved;
+    expect(place(beforeEnvironment, 'cli')).toBe('account');
+    const { credentialRef: _credentialRef, ...hosted } = saved;
+    expect(place({ ...hosted, controllerMachineId: null, hostedCredential: {} }, 'cli')).toBe('account');
+    expect(spec.executionPlacements).toEqual(['account', 'machine']);
+
+    const readEnvironmentController = (machineId: string | null) => async () => ({ ok: true as const, machineId });
+    expect(await resolveDeploymentEnvironmentExecutionPlacementV1(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, saved,
+      { readEnvironmentController: readEnvironmentController('controller-machine') })).toEqual({ ok: true, machineId: 'controller-machine' });
+    // An Environment with no controller has no Machine to place at; the Check stays where it was asked.
+    expect(await resolveDeploymentEnvironmentExecutionPlacementV1(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, saved,
+      { readEnvironmentController: readEnvironmentController(null) })).toEqual({ ok: true, machineId: null, environmentId: 'env' });
   });
 
   it('includes deployments.targets.check in DEPLOYMENT_ACTION_IDS_V1 as a specialized non-transport action with inputHints', () => {

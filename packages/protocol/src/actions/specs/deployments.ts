@@ -773,6 +773,13 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     id: deploymentActionIds.DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, title: 'Check deployment target',
     description: 'Check a chosen provider target and report a saved Environment already linked to the same provider scope. Fields are the target Inspect Action’s product operands. No resource is attached.',
     executionPlacement: 'account', originalExecution: { accountRoot: 'allowed' },
+    // A saved Environment's Check reads its provider on the recorded controller. The App and Checks without an Environment stay Account-placed.
+    executionPlacements: ['account', 'machine'],
+    executionPlacementForInput: (input: unknown, _caller: unknown, surface?: string): 'account' | 'machine' => {
+      const check = readRecord(input);
+      return (surface === 'cli' || surface === 'mcp' || surface === 'agent')
+        && typeof check.environmentId === 'string' && 'credentialRef' in check ? 'machine' : 'account';
+    },
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('targetCheck'),
