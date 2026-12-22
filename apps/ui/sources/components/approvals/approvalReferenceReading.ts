@@ -920,10 +920,11 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return { text: sources.teamDomainName ?? t(sources.teamDomainResolving ? 'common.loading' : 'common.unavailable'),
             named: sources.teamDomainName != null, ...(sources.teamDomainResolving ? { resolving: true } : {}) };
     }
-    if (reference?.kind === 'usageSource') {
+    if (reference?.kind === 'usageSource' || reference?.kind === 'usageResetLimits') {
         if (sources.usageText) return { text: sources.usageText, named: true };
         if (sources.usageResolving) return { text: t('common.loading'), named: false, resolving: true };
-        return { text: t('common.unavailable'), named: false };
+        return reference.kind === 'usageSource' ? { text: t('common.unavailable'), named: false }
+            : { text: t('approvals.usageReview.limitsUnreadable'), named: false, explained: true };
     }
     if (reference?.kind === 'homeSetupStep') {
         return { text: sources.homeSetupStepName ?? t('common.unavailable'), named: sources.homeSetupStepName != null };

@@ -18,6 +18,8 @@ import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoiceV1Schema, N
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalStaleFailureDetailsSchema, buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
+import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
+import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
 import { StoredApprovalRequestSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, type StoredApprovalRequestV2, type ApprovalExecutionOriginV1, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -305,6 +307,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'mcpServer' | 'project' | 'agent' | 'registrySource' | 'builtinWidget'; id: string }>
   /** A usage source, named live by its Machine. Its folder path never travels in the request. */
   | Readonly<{ kind: 'usageSource'; id: string; machineId: string }>
+  /** Every limit one named reset credit clears, read live from that account's usage. `used`: this request's own receipt says it spent the credit. */
+  | Readonly<{ kind: 'usageResetLimits'; id: string; service: string; accountId: string; used?: true }>
   /** A saved, built-in or plugin Workflow (its canonical definition reference), read by its title. */
   | Readonly<{ kind: 'workflow'; id: string }>
   /** An existing Workflow Run, read by its Workflow's title and when it started. */
@@ -1931,8 +1935,42 @@ function isTargetActionApprovalFieldsRequest(request: object): request is Target
   return 'kind' in request && request.kind === 'plugin_target_action';
 }
 
+const USAGE_RESET_OUTCOMES = {
+  consumed: { value: 'used', label: 'This reset was used.', labelKey: 'approvals.usageReview.resetUsed' },
+  nothing_to_reset: { value: 'not_used', labelKey: 'session.usageLimitRecovery.resetCreditNotUsed',
+    label: "This request didn't use a reset credit. The limit had already reset, or a credit was already applied to it." },
+  already_consumed: { value: 'already_used', label: "This reset had already been used. It can't be used again.",
+    labelKey: 'approvals.usageReview.resetAlreadyUsed' },
+} as const;
+
+/**
+ * What a settled reset may claim. Only `consumed` proves that this request spent the credit: `already_consumed` also
+ * follows a lost reply to the request that spent it. Any other result, and the native Session reset, whose own notice
+ * states it, drops the "one usage reset" row rather than suggest a spend.
+ */
+function presentUsageResetOutcome(request: Readonly<{ actionId: string; execution?: ApprovalRequest['execution'] }>,
+  rows: readonly ApprovalActionFieldRow[]): readonly ApprovalActionFieldRow[] {
+  const { execution } = request;
+  const account = request.actionId === CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1;
+  if (!execution || !account && request.actionId !== 'session.usageLimit.consumeResetCredit') return rows;
+  const result = account && execution.ok
+    ? ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema.safeParse(execution.result).data : undefined;
+  const status = result?.receipt?.status
+    ?? (account && execution.errorCode === 'connected_service_quota_recovery_credit_nothing_to_reset' ? 'nothing_to_reset' : undefined);
+  const outcome = status && status in USAGE_RESET_OUTCOMES
+    ? USAGE_RESET_OUTCOMES[status as keyof typeof USAGE_RESET_OUTCOMES] : null;
+  return rows.flatMap((row): readonly ApprovalActionFieldRow[] => {
+    if (row.kind !== 'value') return [row];
+    if (row.path === 'spends') return outcome ? [{ kind: 'value', path: row.path, title: 'Usage reset',
+      value: outcome.label, selectedOptions: [outcome] }] : [];
+    if (outcome && outcome.value !== 'used' && (row.path === 'limit' || row.path === 'limitCreditId')) return [];
+    return outcome?.value === 'used' && row.reference?.kind === 'usageResetLimits'
+      ? [{ ...row, reference: { ...row.reference, used: true } }] : [row];
+  });
+}
+
 export function describeApprovalRequestFields(
-  request: (Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>)
+  request: (Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status' | 'execution'>>)
     | TargetActionApprovalFieldsRequest,
   context?: ApprovalPresentationContext,
 ): ApprovalActionFieldsPresentation {
@@ -1957,7 +1995,7 @@ export function describeApprovalRequestFields(
   // A consumed request is history, not another admission attempt. Missing historical
   // operands remain visibly unavailable; never offer rejection/re-submission as its next action.
   if (request.status && ['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(request.status)) {
-    return { rows: presentation.rows.map(row => row.kind === 'unrepresentable'
+    return { rows: presentUsageResetOutcome(request, presentation.rows).map(row => row.kind === 'unrepresentable'
       ? { kind: 'value' as const, path: row.path, title: row.title, value: '', valueFormat: 'unavailable' as const } : row),
       unrepresentable: null };
   }

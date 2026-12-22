@@ -21,6 +21,7 @@ import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../../../inputs/inputTypes.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
+import { CODEX_RESET_LIMIT_OPTION } from '../usageResetReview.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
 
@@ -258,6 +259,26 @@ function createSessionLifetimeControlActionSpecs() {
 export const SESSION_LIFETIME_CONTROL_ACTION_SPECS: ReturnType<typeof createSessionLifetimeControlActionSpecs> = lazyActionSpecArray(createSessionLifetimeControlActionSpecs);
 
 
+const resetCreditReviewSchema = lazyZodSchema(() => z.object({ sessionId: z.string(), issueFingerprint: z.optional(z.string()),
+  agentId: z.optional(z.string()), resumePromptMode: z.optional(z.enum(['standard', 'off', 'custom'])),
+  spends: z.literal('one'), limit: z.literal('codex_unstated') }));
+const resetCreditReview = {
+  technicalInputPaths: ['issueFingerprint', 'agentId'], inputSchema: resetCreditReviewSchema, retainInputOnSettlement: true,
+  projectInput: (raw: unknown) => resetCreditReviewSchema.parse({ ...SessionUsageLimitConsumeResetCreditRequestV1Schema.parse(raw),
+    spends: 'one', limit: 'codex_unstated' }),
+  inputHints: { fields: [
+    { path: 'sessionId', title: 'Session', widget: 'text' },
+    { path: 'spends', title: 'Uses', widget: 'select', options: [
+      { value: 'one', label: 'One usage reset from the Codex login on that computer. It cannot be returned.',
+        labelKey: 'approvals.usageReview.oneCodexLoginReset' }] },
+    { path: 'limit', title: 'Limit', widget: 'select', options: [
+      CODEX_RESET_LIMIT_OPTION] },
+    { path: 'resumePromptMode', title: 'Continue with', widget: 'select', options: [
+      { value: 'standard', label: 'Standard' }, { value: 'off', label: 'Off' }, { value: 'custom', label: 'Custom' }] },
+    { path: 'issueFingerprint', title: 'Usage limit', widget: 'text' },
+    { path: 'agentId', title: 'Agent', widget: 'text' },
+  ] },
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
 function createSessionRecoveryActionSpecs() {
   return Object.freeze([
   {
@@ -468,6 +489,7 @@ function createSessionRecoveryActionSpecs() {
         },
       ],
     },
+    approvalPresentation: resetCreditReview,
     outputSchema: StrictJsonValueSchema,
     inputSchema: SessionUsageLimitConsumeResetCreditRequestV1Schema,
   } satisfies PreNormalizedActionSpec,

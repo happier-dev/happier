@@ -6,6 +6,9 @@ import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 as inputs, CONN
   isConnectedServiceConfigurationMachineRequiredV1 } from '../../connect/configurationActionsV1.js';
 import { projectConnectedAccountAuthenticationObservation } from '../../connect/authenticationActionsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '../../connect/connectedServiceBindings.js';
+import { CODEX_RESET_LIMIT_OPTION } from './usageResetReview.js';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '../../connect/qualifiedConnectedAccountPersistence.js';
 
 const common = {
@@ -45,6 +48,46 @@ const borrowedPoolMemberField: ActionInputFieldHint = {
   requiredWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectedAccountId' } },
 };
 const existingPoolMemberFields = [...poolRevisionFields, ownedPoolMemberField('memberKey'), borrowedPoolMemberField];
+const quotaReset = inputs[CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1];
+const quotaResetReviewSchema = lazyZodSchema(() => z.extend(quotaReset, { spends: z.literal('one'),
+  limit: z.optional(z.enum(['codex_unstated', 'first_available', 'unstated'])), limitCreditId: z.optional(z.string()) }));
+/** Codex never says what a credit clears. Claude spends its first available credit when the request names none. */
+function projectQuotaResetReview(raw: unknown) {
+  const input = quotaReset.parse(raw);
+  const service = readBuiltInLegacyConnectedAccountServiceKeyIngress(input.serviceId);
+  const is = (id: 'openai-codex' | 'claude-subscription') => service === readBuiltInLegacyConnectedAccountServiceKeyIngress(id);
+  return { ...input, spends: 'one' as const, ...(is('openai-codex') ? { limit: 'codex_unstated' as const }
+    : input.providerCreditId ? { limitCreditId: input.providerCreditId }
+    : { limit: is('claude-subscription') ? 'first_available' as const : 'unstated' as const }) };
+}
+const quotaResetReview = {
+  technicalInputPaths: ['serviceId', 'providerCreditId', 'sourceSnapshotFetchedAtMs'],
+  inputSchema: quotaResetReviewSchema, retainInputOnSettlement: true,
+  projectInput: projectQuotaResetReview,
+  referenceForField: (path, value, input) => {
+    if (typeof value !== 'string' || path !== 'profileId' && path !== 'limitCreditId') return undefined;
+    const { serviceId, profileId } = input as z.infer<typeof quotaResetReviewSchema>;
+    const service = readBuiltInLegacyConnectedAccountServiceKeyIngress(serviceId) ?? serviceId;
+    return path === 'profileId' ? { kind: 'connectedAccount', id: value, service }
+      : { kind: 'usageResetLimits', id: value, service, accountId: profileId };
+  },
+  inputHints: { fields: [
+    { path: 'profileId', title: 'Account', widget: 'text' },
+    { path: 'spends', title: 'Uses', widget: 'select', options: [
+      { value: 'one', label: 'One usage reset. It cannot be returned.', labelKey: 'approvals.usageReview.oneReset' }] },
+    { path: 'limit', title: 'Limit', widget: 'select', options: [
+      CODEX_RESET_LIMIT_OPTION,
+      { value: 'first_available', label: 'Uses the first available reset; the limits it clears depend on that reset',
+        labelKey: 'approvals.usageReview.firstAvailable' },
+      { value: 'unstated', label: 'The provider doesn\'t say which limits this resets', labelKey: 'approvals.usageReview.unstated' }] },
+    { path: 'limitCreditId', title: 'Limit', widget: 'text' },
+    { path: 'machineId', title: 'Machine', widget: 'text' },
+    { path: 'sessionId', title: 'Session', widget: 'text' },
+    { path: 'serviceId', title: 'Service', widget: 'text' },
+    { path: 'providerCreditId', title: 'Reset credit', widget: 'text' },
+    { path: 'sourceSnapshotFetchedAtMs', title: 'Usage read at', widget: 'number' },
+  ] },
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
 function createConnectedServiceConfigurationActionSpecs() {
   return [
   { ...common, id: 'connectedServices.accounts.credentials.save', approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
@@ -248,6 +291,7 @@ function createConnectedServiceConfigurationActionSpecs() {
     description: 'Spend one usage reset for the admitted Connected Account. A requester using a shared Machine must name their Session on that Machine and its exact credit. A timed-out provider reply leaves the result unknown until a fresh quota observation.',
     bindings: { mcpToolName: 'connected_services_quota_reset' },
     inputSchema: inputs[CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1], outputSchema: outputs[CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1],
+    approvalPresentation: quotaResetReview,
     inputHints: { fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
       { path: 'sessionId', title: 'Session id', widget: 'text' },

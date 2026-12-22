@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { describeApprovalActionFields, type ApprovalActionFieldRow } from '../actionApprovalPresentation.js';
+import { describeApprovalActionFields, describeApprovalRequestFields, type ApprovalActionFieldRow } from '../actionApprovalPresentation.js';
 import { settleApprovalRequestActionArgs } from '../../approvals/approvalRequestTransition.js';
 
 const DELETE = 'usage.sources.history.delete';
 const source = { serverId: 'home', machineId: 'machine-1', sourceId: 'source-1' };
 const startMs = 1_797_000_000_000;
 const endMs = 1_797_600_000_000;
+const accountReset = { machineId: 'machine-1', sessionId: 'session-1', serviceId: 'openai-codex', profileId: 'work',
+    providerCreditId: 'credit-1', sourceSnapshotFetchedAtMs: startMs };
+const sessionReset = { sessionId: 'session-1', issueFingerprint: 'usage-limit:codex:turn-1:1000:5000' };
 
 /** What a person reads before opening Technical details. */
 function readable(rows: readonly ApprovalActionFieldRow[]) {
@@ -18,6 +21,7 @@ function describeRequest(actionId: string, actionArgs: unknown, status: 'open' |
 }
 const machine = { title: 'Machine', value: 'machine-1', reference: { kind: 'machine', id: 'machine-1' } };
 const collection = { title: 'Collection', value: 'Stops until you allow it again' };
+const session = { title: 'Session', reference: { kind: 'session', id: 'session-1' } };
 
 describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
     it('names the source, says everything goes and that collection stops', () => {
@@ -46,4 +50,62 @@ describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
         expect(readable(describeRequest(DELETE, { ...source, dateRange: {} }, status).rows))
             .toContainEqual({ title: 'Deletes', value: 'Everything collected from this source' });
     });
+
+    const codexUnstated = { title: 'Limit', value: 'Codex doesn\'t say which limits this resets' };
+    const claude = { ...accountReset, serviceId: 'claude-subscription' };
+    const claudeAccount = { service: 'happier.agent.claude/claude-subscription' };
+
+    it.each([
+        ['Codex, even with a named credit', accountReset, { service: 'happier.agent.codex/openai-codex' }, codexUnstated],
+        ['Claude with a named credit', claude, claudeAccount,
+            { title: 'Limit', reference: { kind: 'usageResetLimits', id: 'credit-1', accountId: 'work', ...claudeAccount } }],
+        ['Claude without a credit', { ...claude, providerCreditId: undefined }, claudeAccount,
+            { title: 'Limit', value: 'Uses the first available reset; the limits it clears depend on that reset' }],
+        ['another service without a credit', { ...accountReset, serviceId: 'acme.agent/acme', providerCreditId: undefined }, { service: 'acme.agent/acme' },
+            { title: 'Limit', value: 'The provider doesn\'t say which limits this resets' }],
+    ] as const)('names the account and what is known about the limit: %s', (_name, input, account, limit) => {
+        const described = describeRequest('connectedServices.quota.reset', input, status);
+        expect(described.unrepresentable).toBeNull();
+        expect(readable(described.rows)).toMatchObject([
+            { title: 'Account', reference: { kind: 'connectedAccount', id: 'work', ...account } },
+            { title: 'Uses', value: 'One usage reset. It cannot be returned.' }, limit, machine, session,
+        ]);
+    });
+
+    it.each([sessionReset, { ...sessionReset, provider: 'codex' }])(
+        'says a Session reset is spent from the computer’s own Codex login', input => {
+            const described = describeRequest('session.usageLimit.consumeResetCredit', input, status);
+            expect(described.unrepresentable).toBeNull();
+            expect(readable(described.rows)).toMatchObject([session,
+                { title: 'Uses', value: 'One usage reset from the Codex login on that computer. It cannot be returned.' }, codexUnstated]);
+        });
+});
+
+const NOT_USED = "This request didn't use a reset credit. The limit had already reset, or a credit was already applied to it.";
+const ALREADY_USED = "This reset had already been used. It can't be used again.";
+const receipt = (status: string) => ({ ok: true, result: { ok: true, snapshot: null, receipt: { idempotencyKey: 'attempt-1', status } } });
+const nothingToReset = { ok: false, errorCode: 'connected_service_quota_recovery_credit_nothing_to_reset', error: 'nothing to reset' };
+const settledRows = (actionId: string, actionArgs: unknown, status: string, execution: unknown) => describeApprovalRequestFields({ actionId, status, execution,
+    actionArgs: settleApprovalRequestActionArgs({ v: 1, status: 'open', actionId, actionArgs } as never) } as never).rows
+    .flatMap(row => row.kind === 'value' && !row.technical ? [row] : []);
+
+describe.each(['openai-codex', 'claude-subscription'])('a settled %s reset', serviceId => {
+    it.each([
+        ['consumed', 'executed', receipt('consumed'), 'This reset was used.', true],
+        ['nothing_to_reset', 'failed', nothingToReset, NOT_USED, false],
+        ['already_consumed', 'executed', receipt('already_consumed'), ALREADY_USED, false],
+        ['an unconfirmed result', 'outcome_unknown', { ok: false, errorCode: 'outcome_unknown', error: 'unknown' }, undefined, true],
+        ['another refusal', 'failed', { ok: false, errorCode: 'connected_service_quota_recovery_credit_not_available', error: 'gone' }, undefined, true],
+    ] as const)('claims only what %s proves', (_result, status, execution, text, keepsLimit) => {
+        const rows = settledRows('connectedServices.quota.reset', { ...accountReset, serviceId }, status, execution);
+        expect(rows.filter(row => row.path === 'spends').map(row => row.value)).toEqual(text ? [text] : []);
+        expect(rows.some(row => row.title === 'Limit')).toBe(keepsLimit);
+        expect(rows.flatMap(row => row.reference?.kind === 'usageResetLimits' ? [row.reference.used] : []))
+            .toEqual(serviceId === 'claude-subscription' && keepsLimit ? [text ? true : undefined] : []);
+    });
+});
+
+it('leaves a settled Session reset to its own notice', () => {
+    expect(settledRows('session.usageLimit.consumeResetCredit', sessionReset, 'executed', { ok: true, result: { ok: true } })
+        .map(row => row.path)).toEqual(['sessionId', 'limit']);
 });
