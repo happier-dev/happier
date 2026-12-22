@@ -16,6 +16,7 @@
  * uses the immutable project id and takes its current locator from the response.
  */
 
+import { GITLAB_EVENT_LOCAL_IDS } from '../eventActionIds.js';
 import type {
   TriageGetInputV1,
   TriageGetResultV1,
@@ -195,10 +196,19 @@ async function executeGitlabTriageEntry(
   });
 
   const projected = projectGitlabPresentObservation({ ...entry, viewer: { involvement } });
-  const endpoints = kindId === 'merge-request' ? readGitlabComparisonEndpoints(item.response.body) : null;
   const number = Number(entry.identity.entryId);
-  if (endpoints === null || !Number.isSafeInteger(number)) return projected;
-  return { ...projected, comparisonSource: { kind: 'pullRequest', locator: {
+  if (kindId !== 'merge-request' || !Number.isSafeInteger(number) || number < 1) return projected;
+  const scope = projected.repository;
+  const exact = scope === undefined ? projected : {
+    ...projected, snapshot: { ...projected.snapshot, pullRequestAutomation: {
+      number,
+      eventLocalId: GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle,
+      repositoryInput: { baseUrl: scope.deployment, repository: scope.repository },
+    } },
+  };
+  const endpoints = readGitlabComparisonEndpoints(item.response.body);
+  if (endpoints === null) return exact;
+  return { ...exact, comparisonSource: { kind: 'pullRequest', locator: {
     providerId: 'gitlab', repository: buildGitlabComparisonRepositoryKey(origin, entry.locator.repositoryKey), number,
     baseOid: endpoints.baseOid, headOid: endpoints.headOid,
     sourceAction: { action: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges },

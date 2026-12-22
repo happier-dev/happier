@@ -1042,7 +1042,7 @@ export function createPluginUiPrivatePresentationHost(
                 const target = automations.context?.externalActionTarget;
                 return <PluginPageHostSection><React.Suspense fallback={null}>
                     <LazySubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
-                        accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />
+                        accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} pullRequestScope={input.pullRequestScope} />
                 </React.Suspense></PluginPageHostSection>;
             },
             renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {

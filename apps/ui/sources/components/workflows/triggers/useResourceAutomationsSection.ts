@@ -3,6 +3,7 @@ import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import type { AutomationsSectionProps } from '@happier-dev/plugin-ui/components';
 import type { WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -34,6 +35,7 @@ import { useAccountWorkflowEditor } from './useAccountWorkflowEditor';
 import { projectAccountTriggerRows, projectAlsoRunsHereRows, type AccountTriggerRow, type TriggerSubject } from './accountTriggerRows';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import { useSessionWorkflowContext, type SessionWorkflowContextRead } from './useSessionWorkflowContext';
+import { useSessionPullRequestTriggerSelection } from './useSessionPullRequestTriggerSelection';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { createSessionWorkflowSentenceIntent, type SessionWorkflowSentenceOptions, type WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import { useProjectedWorkflowActionCatalog, useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '../presentation/useWorkflowActionCatalog';
@@ -73,6 +75,7 @@ export type ResourceAutomationsSectionInput = Readonly<{
     deploymentEnvironment?: DeploymentEnvironmentRefV1;
     /** Recipient intent admitted by the accepted Source's grant owner. */
     sourceAudience?: readonly PrincipalRefV1[];
+    pullRequestScope?: AutomationsSectionProps['pullRequestScope'];
 }>;
 type ResourceSectionInput = Omit<ResourceAutomationsSectionInput, 'subject'> & Readonly<{ subject: AutomationSubjectV1 | TriggerSubject }>;
 type LegacyResourceAutomationsSectionInput = ResourceSectionInput & Readonly<{ subject: TriggerSubject }>;
@@ -280,9 +283,15 @@ export function useResourceAutomationsSectionDeferred(
     props: Omit<ResourceSectionInput, 'subject'> & Readonly<{ subject: ResourceSectionInput['subject'] | null; accountDestinationsDemanded?: boolean }>,
 ): ResourceAutomationsSectionDeferredRead {
     const { subject, serverId, legacySubject, binding, accountLifetime, demanded, read } = useResourceAutomationSelection(props);
+    const pullRequestScope = subject?.kind === 'session' ? props.pullRequestScope : undefined;
     const sessionContext = useSessionWorkflowContext(subject?.kind === 'session' ? subject.sessionId : null,
-        { demanded, accountDemanded: props.accountDestinationsDemanded, accountLifetime });
-    const selected = useSelectedAutomationsProjection(read, accountLifetime,
+        { demanded, accountDemanded: pullRequestScope ? false : props.accountDestinationsDemanded, accountLifetime });
+    const scoped = useSessionPullRequestTriggerSelection({ scope: pullRequestScope, attachments: read.attachedPage,
+        sessionRead: sessionContext.read, lifetime: accountLifetime, demanded });
+    const scopedRetry = useEventCallback(() => { read.retry(); scoped.retry(); });
+    const selected = useSelectedAutomationsProjection(pullRequestScope ? { ...read, attachedPage: scoped.page,
+        status: read.status === 'ready' ? scoped.status : read.status, failure: read.failure ?? scoped.failure,
+        retry: scopedRetry } : read, accountLifetime,
         subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets } : undefined);
     const { editor } = selected;
     const legacyMachineId = legacySubject?.machineId;

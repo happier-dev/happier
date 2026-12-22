@@ -326,6 +326,16 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
          * `observedAtMs` before it can request local preparation.
          */
         reviewRevision: TriagePullRequestReviewRevisionV1Schema.optional(),
+        /** Exact Get's PR number and repository selectors for the native event draft.
+         * The selected Account binding supplies credentials when the draft is opened. */
+        pullRequestAutomation: defineProtocolObject({
+            number: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+            eventLocalId: TriageIdentifierV1ProtocolSchema,
+            repositoryInput: defineProtocolObject({}, {
+                policy: 'additive-open/preserve',
+                additionalProperties: defineProtocolString(),
+            }),
+        }, { policy: 'closed' }).optional(),
         /** Source PR id for preview lookup, scoped by the enclosing observation's repository. */
         previewKey: TriageIdentifierV1ProtocolSchema.optional(),
         /**

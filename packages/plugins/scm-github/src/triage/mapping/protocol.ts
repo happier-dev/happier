@@ -3,6 +3,7 @@ import {
   projectTriageDisplayTextV1,
 } from '@happier-dev/triage-protocol/v1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/events';
 
 import type {
   TriageEntryLocatorV1,
@@ -309,8 +310,20 @@ export function toTriageGetResult(
     routingToken: observation.locator.routingToken,
     revision: observation.snapshot.reviewRevision,
   });
-  const withDetail = observation.detailData === undefined ? exact : { ...exact, detailData: observation.detailData };
-  return comparisonSource === null ? Object.freeze(withDetail) : Object.freeze({ ...withDetail, comparisonSource });
+  const number = Number(observation.localRef.entryId);
+  const scope = projected.repository;
+  return Object.freeze({
+    ...exact,
+    ...(scope === undefined || !Number.isSafeInteger(number) || number < 1 ? {} : {
+      snapshot: { ...exact.snapshot, pullRequestAutomation: {
+        number,
+        eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+        repositoryInput: { repository: scope.repository },
+      } },
+    }),
+    ...(observation.detailData === undefined ? {} : { detailData: observation.detailData }),
+    ...(comparisonSource === null ? {} : { comparisonSource }),
+  });
 }
 
 /**

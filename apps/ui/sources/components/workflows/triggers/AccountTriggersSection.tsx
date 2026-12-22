@@ -376,8 +376,11 @@ function AccountTriggerPopover(props: Readonly<{
     const triggerId = props.triggerId;
     const savedTrigger = set.triggers.find(trigger => trigger.id === triggerId);
     const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
+    const whenKind = form?.when.kind;
+    const pullRequestWhen = whenKind === 'prComment' || whenKind === 'ciFailed' ? whenKind : undefined;
     const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? ['turnEnds']
         : set.observationOnly ? ['pluginEvent']
+        : pullRequestWhen ? [pullRequestWhen, 'schedule', 'pluginEvent']
         : form !== null && isSessionLifecycleWhen(form.when) ? [form.when.kind, 'schedule', 'pluginEvent']
         : ['schedule', 'pluginEvent'];
     const controllerField = set.deploymentEnvironment
@@ -462,7 +465,7 @@ function AccountTriggerPopover(props: Readonly<{
             pushedPage={props.pushedPage}
             triggerSet={set.context}
             whenKinds={whenKinds}
-            sessionId={null}
+            sessionId={pullRequestWhen === undefined ? null : set.scopeSessionId ?? null}
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}
             initial={form}

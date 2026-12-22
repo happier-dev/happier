@@ -6,9 +6,10 @@ import { GITLAB_PLUGIN_ID, GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID } from './triage/
 import { normalizeGitlabConfiguredBaseUrl } from './triage/origin.js';
 import { buildGitlabComparisonRepositoryKey, buildGitlabEntryIdentity, buildGitlabProjectCollisionScope } from './triage/identity.js';
 
+import { GITLAB_EVENT_LOCAL_IDS } from './eventActionIds.js';
+
 export const GITLAB_WEBHOOK_CONTRIBUTION_ID = 'gitlab-events';
-export const GITLAB_EVENT_LOCAL_IDS = { push: 'automation/repository-pushed-v1', merge: 'automation/pull-request-merged-v1',
-  pullRequestLifecycle: 'automation/pull-request-lifecycle-v1' } as const;
+export { GITLAB_EVENT_LOCAL_IDS } from './eventActionIds.js';
 const Identifier = defineProtocolString({ minLength: 1, pattern: '^[1-9][0-9]*$' });
 const Sha = defineProtocolString({ pattern: '^[a-fA-F0-9]{40}$' });
 export const GitlabEventRepositorySchema = defineProtocolObject({ repositoryId: Identifier,

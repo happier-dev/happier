@@ -9,20 +9,23 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import {
   TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
   TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1,
-  TriageDetailSurfaceInputV1JsonSchema, type TriageConfiguredSourceInstanceV1,
+  MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1, TriageDetailSurfaceInputV1JsonSchema, type TriageConfiguredSourceInstanceV1,
 } from '@happier-dev/triage-protocol/v1';
 import { AZURE_DEVOPS_PLUGIN } from '../../../../scm-azure-devops/src/manifest.js';
+import { AZURE_DEVOPS_PULL_REQUEST_EVENT_ID } from '../../../../scm-azure-devops/src/events.js';
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS } from '../../../../scm-azure-devops/src/triage/actions.js';
 import { AZURE_DEVOPS_CONNECTED_ACCOUNT_ID, AZURE_DEVOPS_TRIAGE_DESCRIPTOR, AZURE_DEVOPS_TRIAGE_PURPOSE } from '../../../../scm-azure-devops/src/triage/descriptor.js';
 import { encodeAzureSourceConfiguration } from '../../../../scm-azure-devops/src/triage/configuration.js';
 import { buildAzureCollisionScope } from '../../../../scm-azure-devops/src/triage/identity.js';
 import { normalizeAzureDevOpsBaseUrl } from '../../../../scm-azure-devops/src/triage/origin.js';
 import { renderSurface as renderAzure } from '../../../../scm-azure-devops/src/ui/renderSurface.js';
+import { GITLAB_EVENT_LOCAL_IDS } from '../../../../scm-gitlab/src/events.js';
 import { GITLAB_PLUGIN } from '../../../../scm-gitlab/src/manifest.js';
 import { GITLAB_TRIAGE_ACTION_IDS, GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../scm-gitlab/src/triage/contribution.js';
-import { createStubGitlabTransport, gitlabTestConfiguredInstance, GITLAB_TEST_COLLISION_SCOPE } from '../../../../scm-gitlab/src/triage/testkit/gitlabTriage.test-support.js';
+import { createStubGitlabTransport, gitlabTestConfiguredInstance, GITLAB_TEST_COLLISION_SCOPE, GITLAB_TEST_ORIGIN } from '../../../../scm-gitlab/src/triage/testkit/gitlabTriage.test-support.js';
 import { renderSurface as renderGitlab } from '../../../../scm-gitlab/src/ui/renderSurface.js';
 import { readTriageEntryDetail } from '../../actions/readEntryDetail.js';
+import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksInputV1Schema } from '../../actions/sessionLinksProtocol.js';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema } from '../../actions/entryDetailProtocol.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../actions/reobserveEntryProtocol.js';
 import { reobserveTriageEntry } from '../../actions/reobserveEntry.js';
@@ -53,7 +56,7 @@ function gitlabFixture() {
     const path = url.pathname;
     if (path.endsWith('/user')) return { status: 200, body: { id: 41, username: 'viewer' } };
     if (path.endsWith('/merge_requests/7')) return { status: 200, body: {
-      id: 700, project_id: 3, iid: 7, references: { full: route + '!7' }, title: 'Change 7',
+      id: 700, project_id: 3, iid: 7, diff_refs: { base_sha: 'b'.repeat(40), head_sha: 'a'.repeat(40) }, references: { full: route + '!7' }, title: 'Change 7',
       state: 'opened', draft: false, sha: 'a'.repeat(40), author: { username: 'author' },
       source_branch: 'feature', target_branch: 'main', detailed_merge_status: 'mergeable', reviewers: [],
     } };
@@ -75,6 +78,8 @@ function gitlabFixture() {
     get: GITLAB_TRIAGE_ACTION_IDS.get, instance: gitlabTestConfiguredInstance(),
     localRef: { kindId: 'merge-request', collisionScope: GITLAB_TEST_COLLISION_SCOPE, entryId: '7' },
     route, services: { http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts },
+    eventLocalId: GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle, number: 7,
+    repositoryInput: { baseUrl: GITLAB_TEST_ORIGIN, repository: route },
     status: 'Mergeable', checks: 'No checks', body: 'Author',
     reviewer: 'reviewer-one', checksPanel: 'No pipelines', checksReads: () => checksReads, reviewReads: () => reviewReads,
   };
@@ -131,13 +136,23 @@ function azureFixture() {
     get: AZURE_DEVOPS_TRIAGE_ACTION_IDS.get, instance,
     localRef: { kindId: 'pull-request', collisionScope, entryId: '22' },
     route: 'QACollection/Payments/gateway', services: { http, connectedAccounts },
+    eventLocalId: AZURE_DEVOPS_PULL_REQUEST_EVENT_ID, number: 22,
+    repositoryInput: { baseUrl: normalized.origin.baseUrl, project: repository.project.id,
+      repository: repository.id, changes: 'sourceBranch' },
     status: 'Succeeded', checks: '1 failing', body: 'Build gate', reviewer: 'Not available from this source',
     checksPanel: 'Policy evaluations', checksReads: () => checksReads, reviewReads: null,
   };
 }
 
 describe('mounted change-request header and Overview', () => {
-  it.each([['GitLab', gitlabFixture], ['Azure DevOps', azureFixture]] as const)('uses the settled %s detail facts', async (_name, fixture) => {
+  it.each([
+    ['GitLab without a linked Session', gitlabFixture, 'composer'],
+    ['GitLab with more linked Sessions than the detail page carries', gitlabFixture, 'many-sessions'],
+    ['Azure DevOps without a linked Session', azureFixture, 'composer'],
+    ['Azure DevOps with a linked Session', azureFixture, 'session'],
+    ['GitLab', gitlabFixture, null],
+    ['Azure DevOps', azureFixture, null],
+  ] as const)('uses the settled %s detail facts and available actions', async (_name, fixture, automation) => {
     const provider = fixture();
     const instance = { ...provider.instance, locator: { v: 1 as const, displayLabel: provider.route } };
     const source = instance.instance.source;
@@ -159,6 +174,23 @@ describe('mounted change-request header and Overview', () => {
       declaredPurpose: instance.binding.purpose, request: { kind: 'create', draft: { ...draft, keyStability: 'stable' } }, nowMs: 1,
       mintSourceInstanceId: () => instance.instance.sourceInstanceId });
     const relations = createTestkitSourceSessionRelations({ collections: corpus.collections, contributions: admitted });
+    const sessionCount = automation === 'many-sessions' ? MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1
+      : automation === 'session' ? 2 : 0;
+    const sessionIds = Array.from({ length: sessionCount }, (_, index) => `session-pr-${index}`);
+    if (sessionIds.length > 0) {
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        for (const [index, sessionId] of sessionIds.entries()) {
+          clock.mockReturnValue(2_000 + index);
+          await expect(relations.write({ entryRef, sessionId, sourceInstanceId: selection.sourceInstanceId,
+            display: { locator: selection.lastKnownLocator, scopeLabel: provider.route }, linked: true }))
+            .resolves.toMatchObject({ status: 'linked' });
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    }
+    const openAutomationEvent = vi.fn();
     function Open() {
       const [tab, setTab] = React.useState('overview');
       const [session, setSession] = React.useState<string | null>(null);
@@ -193,7 +225,7 @@ describe('mounted change-request header and Overview', () => {
       await act(async () => {
         shell = await createPluginUiTestkit({ identity: { instanceId: 'source-open', mountNonce: 'source-open' },
           authorPlugin: { id: target.pluginId, version: '0.0.0' }, surface,
-          surfaceContext: createSurfaceContextFixture({ targetedContributions: { target, points: [{ pointId: point.pointId,
+          surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'srv_test', accountId: 'alice' }, targetedContributions: { target, points: [{ pointId: point.pointId,
             protocols: [{ protocol, contributions: [{ contributor, protocol, descriptor: provider.descriptor,
               operations: [get], surfaces: [detailSurface] }] }] }] } }),
           adapter: createPluginUiRnwSemanticSurfaceAdapter({
@@ -201,7 +233,7 @@ describe('mounted change-request header and Overview', () => {
             targetedSurfaces: { readCurrentMounts: () => [mount], readContributorManifest: () => contributorManifest,
               renderAdmittedContent: ({ launchInput }) => provider.render({ ...context, launchInput, activity: { active: true } }) as React.ReactElement },
           }),
-          handlers: { executeAction: async request => {
+          handlers: { openAutomationEvent, executeAction: async request => {
             const id = typeof request.action === 'string' ? request.action : request.action.localId;
             if (typeof request.action !== 'string' && request.action.pluginId === source.pluginId) {
               return kit.invokeAction(id, request.input!, { surface: 'ui', signal: request.signal });
@@ -216,6 +248,11 @@ describe('mounted change-request header and Overview', () => {
               if (result.kind !== 'observed') return result;
               const { entryRef: ref, ...observation } = result.observation;
               return { ...result, entryRef: ref, observation: toTriageWireObservation(observation) };
+            }
+            if (id === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1) {
+              const input = TriageReadSourceSessionLinksInputV1Schema.parse(request.input);
+              if (!('entryRef' in input)) throw new Error('Automate must read the one mounted PR');
+              return relations.read(input);
             }
             if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
               return readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(request.input), { sourceRelations: relations, signal: request.signal });
@@ -233,6 +270,25 @@ describe('mounted change-request header and Overview', () => {
       });
       if (shell === undefined) throw new Error('Detail did not mount');
       const view = shell;
+      if (automation !== null) {
+        await act(async () => { await view.press(await view.getByRole('button', { name: 'More actions' })); });
+        await act(async () => { await view.press(await view.getByRole('menuitem', { name: 'Automate' })); });
+        if (automation === 'composer') {
+          await vi.waitFor(() => expect(openAutomationEvent).toHaveBeenCalledWith(expect.objectContaining({ request: {
+            eventRef: { pluginId: source.pluginId, localId: provider.eventLocalId },
+            connectedAccount: instance.binding.account,
+            setupInput: { credentialRef: instance.binding.account, ...provider.repositoryInput },
+            initialFilter: { v: 1, all: [{ field: '/pullRequest/number', op: 'eq', value: provider.number }] },
+          } })));
+        } else {
+          await vi.waitFor(() => expect(Array.from(document.querySelectorAll('[data-testid^="triage-pr-automations:"]'),
+            section => section.getAttribute('data-testid'))).toEqual(
+            sessionIds.toReversed().map(sessionId => `triage-pr-automations:${sessionId}-unavailable`),
+          ));
+          expect(openAutomationEvent).not.toHaveBeenCalled();
+        }
+        return;
+      }
       await act(async () => { await view.press(await view.getByRole('tab', { name: 'Checks' })); });
       await expect(view.getByText(provider.checksPanel)).resolves.toBeDefined();
       expect(cell('checks')).toContain(provider.checks);

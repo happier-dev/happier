@@ -1,3 +1,4 @@
+import { BITBUCKET_EVENT_LOCAL_ID } from '../../bitbucketContracts.js';
 import type {
   TriageGetResultV1,
   TriageSourceEntryLocalRefV1,
@@ -95,7 +96,13 @@ export async function observeBitbucketEntryWithFacts(
   }
 
   return {
-    observation,
+    observation: observation.repository === undefined ? observation : {
+      ...observation, snapshot: { ...observation.snapshot, pullRequestAutomation: {
+        number: Number(outcome.entry.entryId),
+        eventLocalId: BITBUCKET_EVENT_LOCAL_ID,
+        repositoryInput: { repository: observation.repository.repository },
+      } },
+    },
     state: outcome.entry.state.native,
     headCommit: outcome.entry.source?.commitHash ?? null,
     viewerReviewVerdict: readViewerReviewVerdict(outcome.entry, viewer.viewer.accountUuid),

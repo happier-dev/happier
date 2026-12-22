@@ -8,4 +8,5 @@
  * modules import them.
  */
 export const AZURE_DEVOPS_PLUGIN_ID = 'happier.scm.forge.azure-devops';
+export const AZURE_DEVOPS_PULL_REQUEST_EVENT_ID = 'automation/pull-request-lifecycle-v1';
 export const AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID = 'azure-devops';

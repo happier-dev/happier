@@ -7,6 +7,7 @@ import { presentRetiredTriageSourceConnection, presentTriageSourceConnectionFail
 import { deriveTriageDetailMountInstanceKey } from './mountKey.js';
 import {
   Action,
+  AutomationsSection,
   Banner,
   Button,
   DetailsPaneFooter,
@@ -18,6 +19,7 @@ import {
   Heading,
   Icon,
   IconButton,
+  Popover,
   Row,
   ScrollArea,
   Stack,
@@ -44,13 +46,14 @@ import type {
   TriageSourceEntrySnapshotV1,
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
-import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
 import { readTriageComparisonSource } from './readComparison.js';
-import type { PluginUiActionControlController, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../../actions/configuredActionRunProtocol.js';
+import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 import { applyTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/plugin-sdk/sessions';
@@ -108,7 +111,7 @@ import {
   readTriageSourceGetOperationV1,
 } from './sourceSurface.js';
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
-import { TriageLinkedSessions } from './linkedSessions.js';
+import { TriageLinkedSessions, TriageLinkedSessionsAttention } from './linkedSessions.js';
 import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
 import { TriageDetailPageLeadProvider, TriageDetailPanelMount, TriageDetailTabbedBody, type TriageDetailActionsNavigationV1, type TriageDetailSourceMountV1, type TriageDetailTabSelectionV1 } from './body.js';
 import { TriageAgentStep, TriagePermissionCard, type TriageAgentEntryV1 } from './storyRail.js';
@@ -337,6 +340,38 @@ function renderEntrySessionNotice(
  * render. Keeping the hooks inside this boundary is load-bearing: a keyed JSX
  * wrapper around hooks owned by the parent would remount no state at all.
  */
+type TriagePrAutomationLinks = Readonly<{
+  scope: Readonly<{
+    repository: NonNullable<TriageEntrySessionStartRequestV1['repository']>;
+    number: number;
+    lifecycleEvent: OpenAutomationEventRequest['eventRef'];
+  }>;
+  sessionIds: readonly string[];
+  needsAttention: boolean;
+}>;
+
+function TriagePrSessionAutomations({ links, serverId, label, close }: Readonly<{
+  links: TriagePrAutomationLinks;
+  serverId: string;
+  label: string;
+  close(): void;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const { sessions } = useSessionStates(links.sessionIds, { includeActivity: false });
+  return (
+    <Popover open triggerHidden trigger={label} triggerAccessibilityLabel={label} contentAccessibilityLabel={label}
+      sheet={{ title: label }} onOpenChange={open => { if (!open) close(); }}>
+      <Stack gap="small">
+        {links.sessionIds.map(sessionId =>
+          <AutomationsSection key={sessionId} subject={{ kind: 'session', serverId, sessionId }}
+            subjectName={readTriageSessionTitle(sessions.get(sessionId), text)}
+            pullRequestScope={links.scope} testID={`triage-pr-automations:${sessionId}`} />)}
+        {links.needsAttention ? <TriageLinkedSessionsAttention /> : null}
+      </Stack>
+    </Popover>
+  );
+}
+
 function TriageEntryScopedActionRegion(props: Readonly<{
   target: TriageActionTargetV1;
   actions: TriageMountedActionsV1;
@@ -355,6 +390,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   }>;
   linkedSessionIds: readonly string[];
   linkedSessions: readonly TriageLinkedSessionProjectionV1[];
+  pullRequestAutomation?: TriageSourceEntrySnapshotV1['pullRequestAutomation'];
   taskSessionId?: string;
   /** Whether the reader opened this entry; it decides which action leads. */
   viewerIsAuthor: boolean;
@@ -448,6 +484,47 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     return readTriageComparisonSource({ host, read, entryRef: props.target.entryRef,
       ...(props.lastKnownLocator === undefined ? {} : { lastKnownLocator: props.lastKnownLocator }) });
   }, [host, props.comparisonRead, props.lastKnownLocator, props.target]);
+  const [automateRead, setAutomateRead] = React.useState<'reading' | 'unavailable' | TriageNewSessionFailureV1>();
+  const [automateSessionLinks, setAutomateSessionLinks] = React.useState<TriagePrAutomationLinks>();
+  const automateLabel = text('plugins.triage.surface.automate', 'Automate');
+  const automate = async () => {
+    if (automateRead === 'reading' || props.target.kind !== 'entry' || !props.comparisonRead
+        || !props.repository || !props.pullRequestAutomation) return;
+    const { entryRef, sourceInstanceId } = props.target;
+    const instance = props.comparisonRead.instance;
+    const { number, eventLocalId, repositoryInput } = props.pullRequestAutomation;
+    const lifecycleEvent = { pluginId: entryRef.source.pluginId, localId: eventLocalId };
+    setAutomateRead('reading');
+    try {
+      // Automate needs the full relation ordered by link time. The detail's
+      // small, cursor-ordered preview cannot decide between these two hosts.
+      const links = normalizeTriageSourceSessionLinksCoverageV1(TriageReadSourceSessionLinksResultV1Schema.parse(
+        await host.executeAction(TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, { v: 1, entryRef, sourceInstanceId }),
+      ));
+      if (!mounted.current) return;
+      const needsAttention = links.kind !== 'complete' || links.nextCursor !== undefined;
+      if (links.links.length > 0 || needsAttention) {
+        setAutomateSessionLinks({ scope: { repository: props.repository, number, lifecycleEvent }, needsAttention,
+          sessionIds: [...links.links].sort((a, b) => b.linkedAtMs - a.linkedAtMs).map(link => link.sessionId) });
+      } else if (isTriageSourceConnectedAccountInstanceV1(instance)) {
+        const connectedAccount = instance.binding.account;
+        await host.openAutomationEvent({
+          eventRef: lifecycleEvent, connectedAccount,
+          setupInput: { ...repositoryInput, credentialRef: connectedAccount },
+          initialFilter: { v: 1, all: [{ field: '/pullRequest/number', op: 'eq', value: number }] },
+        });
+      } else {
+        setAutomateRead('unavailable');
+        return;
+      }
+      if (mounted.current) setAutomateRead(undefined);
+    } catch (error) {
+      if (mounted.current) setAutomateRead(projectTriageNewSessionFailureV1(error) ?? 'unavailable');
+    }
+  };
+  const offerAutomate = props.workflowSubject === 'pullRequest' && viewerScope !== undefined && viewerScope !== null
+    && props.comparisonRead !== undefined && props.repository !== undefined && props.pullRequestAutomation !== undefined
+    && (props.linkedSessions.length > 0 || isTriageSourceConnectedAccountInstanceV1(props.comparisonRead.instance));
   const resolveStartRequest = React.useCallback(async (request: TriageEntryActionRequestV1) => {
     // The pressed action travels WHOLE: its mode, its profile, its prompt, its
     // delivery and its arm are all read by the one controller below. This is
@@ -635,6 +712,12 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             disabled: busy,
             onPress: editOrchestration,
           }] : []),
+          ...(offerAutomate ? [{
+            id: 'automate',
+            label: automateLabel,
+            disabled: automateRead === 'reading',
+            onPress: () => { void automate(); },
+          }] : []),
           ...(props.workflowSubject === 'pullRequest' && props.comparisonRead !== undefined ? [{
             id: 'walkthrough',
             label: text('plugins.triage.surface.walkthrough', 'Walk through'),
@@ -673,6 +756,14 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           </Row>
         </Stack>
       )}
+      {automateSessionLinks === undefined || !viewerScope ? null : <TriagePrSessionAutomations
+        links={automateSessionLinks} serverId={viewerScope.serverId} label={automateLabel}
+        close={() => setAutomateSessionLinks(undefined)} />}
+      {automateRead === undefined || automateRead === 'reading' ? null : <ActionFailureDetails
+        {...(automateRead === 'unavailable' ? {} : { requestId: automateRead.requestId })} inline={{
+          fallback: text('plugins.triage.surface.automateUnavailable', 'Automations could not open for this pull request.'),
+          diagnostics: automateRead === 'unavailable' ? [] : automateRead.codes,
+        }} />}
       {controller.review === null ? null : (
         <TriagePullRequestReviewChooser
           pending={controller.review}
@@ -1608,6 +1699,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           presentation={actionPresentation}
           linkedSessionIds={linkedSessionIds}
           linkedSessions={header.linkedSessions}
+          {...(snapshot?.pullRequestAutomation === undefined ? {} : { pullRequestAutomation: snapshot.pullRequestAutomation })}
           {...(selectedSessionId === null ? {} : { taskSessionId: selectedSessionId })}
           {...(comparisonRead === undefined ? {} : { comparisonRead })}
           {...(locator === undefined ? {} : { lastKnownLocator: locator })}

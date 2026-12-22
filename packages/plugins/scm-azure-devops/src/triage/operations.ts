@@ -1,3 +1,4 @@
+import { AZURE_DEVOPS_PULL_REQUEST_EVENT_ID } from '../azureDevopsContracts.js';
 import type {
   ConnectedAccountBindingSummary,
   ConnectedAccountListRequest,
@@ -730,12 +731,19 @@ export async function runAzureTriageGet(input: Readonly<{
   ]);
   if (!viewer.ok) return { kind: 'unresolved', localRef, failure: viewer.failure };
 
-  return projectAzureEntryObservation({
-    reread,
-    viewerId: viewer.viewerId,
-    origin,
-    localRef,
-  }).observation;
+  const { observation } = projectAzureEntryObservation({ reread, viewerId: viewer.viewerId, origin, localRef });
+  if (observation.kind !== 'present' || observation.repository === undefined || reread.kind !== 'resolved') return observation;
+  const { row, scope } = reread;
+  return { ...observation, snapshot: { ...observation.snapshot, pullRequestAutomation: {
+    number: row.pullRequestId,
+    eventLocalId: AZURE_DEVOPS_PULL_REQUEST_EVENT_ID,
+    repositoryInput: {
+      baseUrl: origin.baseUrl,
+      project: scope.projectId,
+      repository: scope.repository.id,
+      changes: 'sourceBranch',
+    },
+  } } };
 }
 
 /**

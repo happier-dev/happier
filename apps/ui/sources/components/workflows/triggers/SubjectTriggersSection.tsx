@@ -107,6 +107,7 @@ export type SubjectTriggersSectionProps = Readonly<{
   showFailedRunLinks?: boolean;
       /** A legacy page subject (Machine, Environment, service) keeps its starters; a canonical subject is read as itself. */
       subject: TriggerSubject | AutomationSubjectV1 | ActionAutomationsSubject;
+      pullRequestScope?: import('@happier-dev/plugin-ui/components').AutomationsSectionProps['pullRequestScope'];
       contextSubjects?: readonly AutomationSubjectV1[];
       /** The admitted host Machine for Action/event catalogs; does not imply an execution directory. */
       machineId?: string;
@@ -270,6 +271,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
     const subjectKind = props.subject.kind;
+    const scopedSession = subjectKind === 'session' && props.pullRequestScope !== undefined;
     const openRun = React.useCallback((runId: string) => {
       if (serverId) router.push(createWorkflowRunRoute(runId, serverId) as never);
     }, [router, serverId]);
@@ -349,9 +351,10 @@ export const SubjectTriggersSectionContent = React.memo(
     const unsettled = !held && status !== 'ready';
     const refusal = unsettled && status === 'failed' && isDemoUnavailable(read.failure);
     // Settled with nothing to show (no rows, no starter, nothing broader): say what belongs here in one line, never a blank sheet.
-    const nothingHere = !held && !unsettled && !starters.some(starterAvailable) && also.length === 0 && skippedNotSharedCount === 0;
+    const nothingHere = !held && !unsettled && !starters.some(starterAvailable) && also.length === 0 && skippedNotSharedCount === 0
+      && (!scopedSession || !read.attachedPage?.nextCursor);
     const widget = props.presentation === 'widget';
-    const description = describeAutomationsSection(props.subject.kind, empty && !unsettled);
+    const description = scopedSession ? '' : describeAutomationsSection(props.subject.kind, empty && !unsettled);
     const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
       && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
     const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
@@ -382,8 +385,8 @@ export const SubjectTriggersSectionContent = React.memo(
     return (
       <>
         <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} testID={props.testID} page={page} widget={widget}
-          title={t('workflows.triggers.section.title')} description={description}
-          controls={{
+          title={scopedSession && props.subjectName ? props.subjectName : t('workflows.triggers.section.title')} description={description}
+          controls={scopedSession ? undefined : {
             automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
             addAnchor: attachAddAnchor, linkAnchor: attachLinkAnchor, onAutomate: openAutomate,
             link: canLink ? { kind: 'offered', expanded: linkExpanded, onPress: openLink } : null,

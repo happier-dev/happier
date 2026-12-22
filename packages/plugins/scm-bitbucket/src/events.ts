@@ -2,14 +2,14 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, ScmH
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
-import { BITBUCKET_PLUGIN_ID, BITBUCKET_TRIAGE_CONTRIBUTION_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from './bitbucketContracts.js';
+import { BITBUCKET_PLUGIN_ID, BITBUCKET_EVENT_LOCAL_ID, BITBUCKET_TRIAGE_CONTRIBUTION_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from './bitbucketContracts.js';
 import { readBitbucketBracedUuid, readBitbucketRepositoryKey, readBitbucketEntryId,
   buildBitbucketCollisionScope, BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1 } from './triage/identity.js';
 import { BITBUCKET_PULL_REQUEST_KIND_ID } from './triage/source/descriptor.js';
 import { buildBitbucketEntryLocator } from './triage/source/observations.js';
 
 export const BITBUCKET_WEBHOOK_CONTRIBUTION_ID = 'bitbucket-events';
-export const BITBUCKET_EVENT_LOCAL_ID = 'automation/pull-request-lifecycle-v1';
+export { BITBUCKET_EVENT_LOCAL_ID } from './bitbucketContracts.js';
 export const BitbucketEventRepositorySchema = defineProtocolObject({
   repositoryId: defineProtocolString({ minLength: 1 }), nameWithOwner: defineProtocolString({ minLength: 3 }),
 }, { policy: 'closed' });
