@@ -189,10 +189,11 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
   }
 });
 
-it('lists an owned Artifact through signed Session Action read admission without preparing keys', async () => {
+it('lists an owned Artifact and reviews a Team audience through a signed Session Action without preparing keys', async () => {
   const artifactId = 'owned-workflow';
   const serverHttpBaseUrl = 'https://artifact-grants.test';
   const target = { kind: 'machine' as const, machineId: 'machine' };
+  const audience = [{ kind: 'team', teamId: 'requested-team' }] as const;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root-proof', binding: {
     accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
     serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation',
@@ -202,7 +203,8 @@ it('lists an owned Artifact through signed Session Action read admission without
   let allowed = true;
   const reads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-    const path = new URL(String(url)).pathname;
+    const request = new URL(String(url));
+    const path = request.pathname;
     reads.push(path);
     expect(options?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
     expect(options?.headers?.Authorization).toBeUndefined();
@@ -215,7 +217,9 @@ it('lists an owned Artifact through signed Session Action read admission without
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
     if (path === `/v1/artifacts/${artifactId}/access/grants`) return allowed
-      ? { status: 200, data: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [] } }
+      ? { status: 200, data: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [],
+        ...(request.searchParams.get('requestedAudience') === JSON.stringify(audience) ? { missingAudience: audience } : {}),
+      } }
       : { status: 403, data: { error: 'artifact_access_forbidden' } };
     throw new Error(`Unexpected read: ${path}`);
   });
@@ -231,10 +235,14 @@ it('lists an owned Artifact through signed Session Action read admission without
   await expect(executor.execute('artifact.access.grants.list', { artifactId }, context)).resolves.toEqual({
     ok: true, result: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [] },
   });
+  await expect(executor.execute('artifact.access.grants.list', { artifactId, requestedAudience: [...audience] }, context)).resolves.toEqual({
+    ok: true, result: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [], missingAudience: audience },
+  });
   allowed = false;
   await expect(executor.execute('artifact.access.grants.list', { artifactId }, context))
     .resolves.toMatchObject({ ok: false, error: 'artifact_access_forbidden' });
-  expect(reads).toEqual([
+  expect(reads.filter(path => path.startsWith(`/v1/artifacts/${artifactId}/`))).toEqual([
+    `/v1/artifacts/${artifactId}/access/grants`,
     `/v1/artifacts/${artifactId}/access/grants`, `/v1/artifacts/${artifactId}/access/grants`,
   ]);
   expect(reads.some(path => path.includes('/access/recipients'))).toBe(false);

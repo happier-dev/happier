@@ -41,7 +41,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PIN
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
   ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
   ArtifactSharedFolderFailureV1Schema,
@@ -814,10 +814,15 @@ export function createAccountArtifactStore(params: Readonly<{
     authorizedArtifactRequestConfig(accessUrl(artifactId, leaf), method, signal, authorizationHeaders, body);
   const artifactContentUrl = (artifactId: string, leaf: string) =>
     `${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(artifactId)}/${leaf}`;
-  const readAccessGrants = async (artifactId: string, signal?: AbortSignal,
-    authorizationHeaders?: ArtifactRequestAuthorizationHeaders): Promise<ArtifactAccessGrantsListResponseV1> =>
-    ArtifactAccessGrantsListResponseV1Schema.parse(requireAccessResponse(await axios.get(accessUrl(artifactId, 'grants'),
-      await authorizedAccessConfig(artifactId, 'grants', 'GET', signal, authorizationHeaders))));
+  const readAccessGrants = async (input: ArtifactAccessGrantsListInputV1, signal?: AbortSignal,
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders): Promise<ArtifactAccessGrantsListResponseV1> => {
+    const url = new URL(accessUrl(input.artifactId, 'grants'));
+    if (input.requestedAudience !== undefined) {
+      url.searchParams.set('requestedAudience', JSON.stringify(input.requestedAudience));
+    }
+    return ArtifactAccessGrantsListResponseV1Schema.parse(requireAccessResponse(await axios.get(url.href,
+      await authorizedArtifactRequestConfig(url.href, 'GET', signal, authorizationHeaders))));
+  };
   const requestPublicLink = async (request: ArtifactPublicLinkRequestV1, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
     request.signal?.throwIfAborted();
     const url = `${resolveServerHttpBaseUrl()}${request.path}`;
@@ -1959,7 +1964,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Exposure admission reads existing grants/publications without opening content or repairing keys. */
     readExposure: async (artifactId: string, options?: Readonly<{ signal?: AbortSignal; authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
       options?.signal?.throwIfAborted();
-      const grants = await readAccessGrants(artifactId, options?.signal, options?.authorizationHeaders);
+      const grants = await readAccessGrants({ artifactId }, options?.signal, options?.authorizationHeaders);
       options?.signal?.throwIfAborted();
       const publicShares = grants.access === 'owner' ? await readArtifactPublicLinksV1({ artifactId, signal: options?.signal,
         request: request => requestPublicLink(request, options?.authorizationHeaders) }) : null;
@@ -2050,8 +2055,8 @@ export function createAccountArtifactStore(params: Readonly<{
       });
     },
     accessGrants: {
-      list: async (input: Readonly<{ artifactId: string }>, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
-        const result = await readAccessGrants(input.artifactId, signal, options?.authorizationHeaders);
+      list: async (input: ArtifactAccessGrantsListInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
+        const result = await readAccessGrants(input, signal, options?.authorizationHeaders);
         signal?.throwIfAborted();
         return result;
       },
