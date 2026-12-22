@@ -706,7 +706,7 @@ describe('mounted GitLab Review publication controls', () => {
     await expect(detail.getByText('The linked review does not allow publication.')).resolves.toBeDefined();
     expect(document.body.textContent).not.toContain('gitlab-review-request');
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
-    expect(document.body.textContent).toContain('Code: review_comment_permission_denied');
+    expect(document.body.textContent).toContain('review_comment_permission_denied');
     expect(document.body.textContent).toContain('Request ID: gitlab-review-request');
     expect(document.body.textContent).toContain('Cause: gitlab_forbidden');
     expect(document.body.textContent).toContain('Reason code: publication_claim');

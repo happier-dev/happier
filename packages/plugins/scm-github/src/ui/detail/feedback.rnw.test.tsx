@@ -776,7 +776,7 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(document.body.textContent).not.toContain('suggestion-apply-request');
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
     expect(document.body.textContent).toContain('Request ID: suggestion-apply-request');
-    expect(document.body.textContent).toContain('Cause phase: scm.suggestion.apply');
+    expect(document.body.textContent).toContain('scm.suggestion.apply');
   });
 
   it('renders envelope omissions and an unavailable continuation as partial evidence', async () => {

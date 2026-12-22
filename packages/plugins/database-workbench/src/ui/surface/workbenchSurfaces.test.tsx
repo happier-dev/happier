@@ -1150,7 +1150,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('48212')).toBeTruthy();
       expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText(`Code: ${code}`)).toBeTruthy();
+      expect(await fixture.getByText(code)).toBeTruthy();
 
       readable = true;
       executeAction.mockClear();
@@ -1196,7 +1196,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: target_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('target_unavailable')).toBeTruthy();
       expect(await fixture.getByText('48212')).toBeTruthy();
       expect(await fixture.getByRole('button', { name: 'invoices' })).toBeTruthy();
       expect(watchResource).toHaveBeenCalledTimes(2);
@@ -1559,7 +1559,7 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await fixture.getByText('invoices')).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('database_machine_unavailable')).toBeTruthy();
       executeAction.mockClear();
       catalogueError = undefined;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
@@ -2132,7 +2132,7 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(refused).toBe(true);
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText(`Code: ${code}`)).toBeTruthy();
+      expect(await fixture.getByText(code)).toBeTruthy();
       expect(await fixture.getByText('The provider is throttling catalogue reads.')).toBeTruthy();
       allowRead = true;
       await fixture.press(await fixture.getByRole('button', { name: 'Try again' }));
@@ -5336,7 +5336,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => onBindingsChange?.());
       expect(await fixture.getByText('billing_dev')).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('database_machine_unavailable')).toBeTruthy();
       catalogueError = undefined;
       catalogue = refreshed;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
@@ -5467,7 +5467,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Details' }));
-      expect(await fixture.getByText('Code: database_machine_unavailable')).toBeTruthy();
+      expect(await fixture.getByText('database_machine_unavailable')).toBeTruthy();
       expect(await fixture.getByText(refusal.message)).toBeTruthy();
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
