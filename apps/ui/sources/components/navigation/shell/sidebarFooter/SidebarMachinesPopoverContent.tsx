@@ -557,7 +557,8 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
         <Item
             rowRole="item"
             testID={`sidebar-machines-row.${row.serverId}.${id}`}
-            title={row.title}
+            title={row.titleParts.name}
+            titleQualifier={row.titleParts.hint}
             titleRef={nameRef}
             // A roster row keeps the name on its one line, as the list column does.
             titleLines={1}
@@ -643,20 +644,29 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
                     {shown.map(row => {
                         const at = lastSeenAt(row);
                         return (
-                            <HappierPressable
+                            <Item
                                 key={machineCollectionRowKey(row)}
+                                rowRole="item"
                                 testID={`sidebar-machines-offline.row.${machineCollectionRowKey(row)}`}
                                 accessibilityRole="link"
+                                webRole="link"
                                 accessibilityLabel={row.title}
                                 onPress={() => props.onOpenRow(row)}
-                                style={(state) => [styles.offlineRow, state.hovered ? { backgroundColor: theme.colors.surface.hover } : null]}
-                            >
-                                <View style={styles.foldMark}>
-                                    <Icon name={resolveMachineKindGlyph({ isThisComputer: false, platform: row.platform })} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
-                                </View>
-                                <Text style={styles.offlineName} numberOfLines={1}>{row.title}</Text>
-                                {at !== null ? <Text style={styles.offlineWhen} numberOfLines={1}>{formatLastSeen(at, false, props.nowMs)}</Text> : null}
-                            </HappierPressable>
+                                title={row.titleParts.name}
+                                titleQualifier={row.titleParts.hint}
+                                titleStyle={styles.offlineName}
+                                titleLines={1}
+                                leftElement={<Icon name={resolveMachineKindGlyph({ isThisComputer: false, platform: row.platform })} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
+                                iconBoxSize={HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox}
+                                rightElement={at !== null ? (
+                                    <Text style={styles.offlineWhen} numberOfLines={1}>{formatLastSeen(at, false, props.nowMs)}</Text>
+                                ) : undefined}
+                                rightElementPassive
+                                density="compact"
+                                showDivider={false}
+                                showChevron={false}
+                                style={styles.offlineRow}
+                            />
                         );
                     })}
                     {found.length > shown.length ? (
@@ -834,16 +844,12 @@ const styles = StyleSheet.create((theme) => ({
         paddingBottom: theme.space.s6,
     },
     offlineRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
         minHeight: theme.space.s32 + theme.space.s4,
         paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
+        paddingVertical: 0,
     },
     offlineName: {
         ...Typography.variant('body'),
-        flex: 1,
-        minWidth: 0,
         color: theme.colors.text.secondary,
     },
     offlineWhen: {

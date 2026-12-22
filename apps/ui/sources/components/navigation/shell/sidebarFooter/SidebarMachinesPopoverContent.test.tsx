@@ -671,8 +671,8 @@ describe('SidebarMachinesPopoverContent', () => {
         }
     });
 
-    function attentionFleet() {
-        return Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
+    function attentionFleet(count = 400) {
+        return Array.from({ length: count }, (_, index) => machine(`worker-${index}`, {
             ...(index === 2 ? { presenceProtocolVersion: 1 as const } : {}),
             daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
@@ -681,6 +681,41 @@ describe('SidebarMachinesPopoverContent', () => {
                     : { level: 'calm', reasons: [] } } },
         }));
     }
+
+    it('keeps quiet identifiers separate from long Machine names across the desktop popover', async () => {
+        const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+        const ids = ['2c7e0000-0000-4000-8000-000000000001', '50600000-0000-4000-8000-000000000002'];
+        const machines = attentionFleet(ids.length).map((row, index) => ({
+            ...row, id: ids[index]!, metadata: { ...row.metadata!, displayName: name, host: 'shared-host' },
+        }));
+        const offline = machine('71ec0000-0000-4000-8000-000000000003', {
+            active: false, activeAt: 1, metadata: { ...machines[0]!.metadata! },
+        });
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [...machines, offline] }];
+        state.source = source([]);
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        const readRow = (testID: string) => {
+            const row = screen.findHostByTestId(testID);
+            expect(row?.props.accessibilityLabel).toContain(name);
+            return row!.findAll(node => node.type === 'Text' && typeof node.props.children === 'string')
+                .map(node => node.props.children);
+        };
+
+        for (const id of ids) {
+            const testID = `sidebar-machines-needs-you.${HOME}.${id}.header`;
+            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, id.slice(0, 4)]));
+        }
+        await screen.pressByTestIdAsync('sidebar-machines-offline.toggle');
+        expect.soft(readRow(`sidebar-machines-offline.row.machine:${HOME}:${offline.id}`))
+            .toEqual(expect.arrayContaining([name, offline.id.slice(0, 4)]));
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        for (const id of ids) {
+            const testID = `sidebar-machines-row.${HOME}.${id}`;
+            expect.soft(readRow(testID)).toEqual(expect.arrayContaining([name, id.slice(0, 4)]));
+        }
+    });
 
     it('keeps ordinary Machine filtering and open search held on an equal-membership rank swap', async () => {
         const collection = await import('@/components/settings/machines/collection/machineCollectionModel');
