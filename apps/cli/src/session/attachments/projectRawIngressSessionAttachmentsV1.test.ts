@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol';
 import { RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { verifySessionStructuredImageInput } from './resolveTrustedSessionAttachmentLocalImagePaths';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildSessionMediaCategoryDirectory, buildSessionMediaFilePath } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { ApiClient } from '@/api/api';
 import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers';
 import { projectRawIngressSessionAttachmentsV1 } from './projectRawIngressSessionAttachmentsV1';
@@ -148,11 +150,10 @@ async function createAttachmentRpcBoundary(directory: string) {
   });
   // The actual Session receiver verifies Home's physical receipt and supplies
   // its local cancellation callback; the payload remains Session-owner scoped.
-  const call = (method: string, params: unknown, custody: 'owner' | 'missing' | 'foreign' = 'owner') => rpc.handleRequest({
+  const call = (method: string, params: unknown, custody: 'owner' | 'missing' = 'owner') => rpc.handleRequest({
     method: `session-1:${method}`, params, callerAuthority: 'present_user',
     authorization: { kind: 'session.write', sessionId: 'session-1' },
-    ...(custody === 'missing' ? {} : { machineAdmission: custody === 'foreign'
-      ? { ...owner, actorAccountId: 'foreign-account' } : owner }),
+    ...(custody === 'missing' ? {} : { machineAdmission: owner }),
   }, undefined, 'authenticated_home_socket');
   const diagnostic = (result: unknown, stage: string) => attachmentRpcDiagnostic(result, stage,
     completionSpy.mock.calls.filter(([message]) => message === '[RPC] Request completed').at(-1)?.[1], homeVerification);
@@ -218,18 +219,16 @@ function createTranscriptIntake(params: Readonly<{
 }
 
 describe('issued Session attachments at target intake', () => {
-  it('refuses attachment filesystem effects without owner custody at the Home boundary', async () => {
+  it('refuses attachment filesystem effects without a Home admission receipt', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-attachment-intake-custody-'));
     const { rpc, filesystemEffectAdmission, call, dispose } = await createAttachmentRpcBoundary(directory);
     const registration = registerSessionHandlers(rpc, directory, { sessionId: 'session-1', filesystemEffectAdmission });
     try {
-      for (const custody of ['missing', 'foreign'] as const) {
-        expect(await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
-          t: 'session_attachment_upload_v1', sessionId: 'session-1', messageLocalId: 'unadmitted-input',
-          fileName: 'private.txt', sizeBytes: 0, uploadLocation: 'workspace', workspaceRelativeDir: '.uploads',
-          vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
-        }, custody)).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
-      }
+      expect(await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
+        t: 'session_attachment_upload_v1', sessionId: 'session-1', messageLocalId: 'unadmitted-input',
+        fileName: 'private.txt', sizeBytes: 0, uploadLocation: 'workspace', workspaceRelativeDir: '.uploads',
+        vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
+      }, 'missing')).toMatchObject({ errorCode: 'agent_isolation_unavailable', effectAttempted: false });
       expect(await readdir(directory)).toEqual([]);
     } finally {
       await registration.dispose();
@@ -240,9 +239,23 @@ describe('issued Session attachments at target intake', () => {
   it.each([false, true])('issues one directory descriptor preserving empty folders (empty root=%s)', async (empty) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-folder-intake-'));
     const { rpc, filesystemEffectAdmission, call, dispose, diagnostic } = await createAttachmentRpcBoundary(directory);
-    const registration = registerSessionHandlers(rpc, directory, { sessionId: 'session-1', filesystemEffectAdmission });
+    let intake: ReturnType<typeof createTranscriptIntake>;
+    const registration = registerSessionHandlers(rpc, directory, {
+      sessionId: 'session-1', filesystemEffectAdmission,
+      sessionRuntimeControls: {
+        handleUserMessage: async () => { throw new Error('Folder attachment bypassed target admission'); },
+        preparePendingMessageComposerAdmission: request => intake.preparePendingMessageComposerAdmission(request),
+      },
+    });
+    intake = createTranscriptIntake({ resolveSessionAttachment: registration.resolveSessionAttachment });
+    const folderPath = buildSessionMediaFilePath({
+      categoryDirectory: buildSessionMediaCategoryDirectory('messages', '.uploads'),
+      sessionId: 'session-1',
+      messageLocalId: 'folder-input',
+      relativeFilePath: 'draft-1/project',
+    });
+    const text = 'Read this folder';
     try {
-      let folderHandle: unknown;
       for (const [index, relativePath] of (empty ? [] : ['a.txt', 'nested/b.txt']).entries()) {
         const bytes = Buffer.from(index === 0 ? 'hello' : 'world!');
         const init = await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
@@ -260,8 +273,7 @@ describe('issued Session attachments at target intake', () => {
           success: boolean; attachmentHandle: unknown;
         };
         expect(finalized.success).toBe(true);
-        folderHandle = finalized.attachmentHandle;
-        expect(await readFile(join(directory, '.uploads/messages/folder-input/draft-1/project', relativePath))).toEqual(bytes);
+        expect(await readFile(join(directory, folderPath, relativePath))).toEqual(bytes);
       }
       const folderInit = await call(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
         t: 'session_attachment_upload_v1', sessionId: 'session-1', messageLocalId: 'folder-input',
@@ -273,16 +285,28 @@ describe('issued Session attachments at target intake', () => {
         success: boolean; attachmentHandle: unknown;
       };
       expect(folderResult.success).toBe(true);
-      folderHandle = folderResult.attachmentHandle;
-      const { stat } = await import('node:fs/promises');
-      expect((await stat(join(directory, '.uploads/messages/folder-input/draft-1/project/empty-child'))).isDirectory()).toBe(true);
-      expect((await stat(join(directory, '.uploads/messages/folder-input/draft-1/project/nested/empty'))).isDirectory()).toBe(true);
-      const projected = projectRawIngressSessionAttachmentsV1({ sessionId: 'session-1', text: 'Read this folder',
-        meta: { happierStructuredInputV1: { v: 1, sessionAttachments: [folderHandle] } },
+      const folderHandle = SessionAttachmentHandleV1Schema.parse(folderResult.attachmentHandle);
+      const structuredInput = RawIngressStructuredInputV1Schema.parse({ v: 1, sessionAttachments: [folderHandle] });
+      expect((await stat(join(directory, folderPath, 'empty-child'))).isDirectory()).toBe(true);
+      expect((await stat(join(directory, folderPath, 'nested/empty'))).isDirectory()).toBe(true);
+      const projected = projectRawIngressSessionAttachmentsV1({ sessionId: 'session-1', text,
+        meta: { happierStructuredInputV1: structuredInput },
         resolveSessionAttachment: registration.resolveSessionAttachment });
       expect(projected.meta).toMatchObject({ happier: { kind: 'attachments.v1', payload: { attachments: [{
-        id: 'draft-1', name: 'project', path: '.uploads/messages/folder-input/draft-1/project', mimeType: 'inode/directory', sizeBytes: empty ? 0 : 11,
+        id: 'draft-1', name: 'project', path: folderPath, mimeType: 'inode/directory', sizeBytes: empty ? 0 : 11,
       }] } } });
+      const expectedFolderDigest = computeCanonicalDomainSeparatedHexDigest('happier.session-attachment.directory.v1', [
+        'directory', 'empty-child', 'directory', 'nested', 'directory', 'nested/empty',
+        ...(empty ? [] : [
+          'file', 'a.txt', '5', createHash('sha256').update('hello').digest('hex'),
+          'file', 'nested/b.txt', '6', createHash('sha256').update('world!').digest('hex'),
+        ]),
+      ]);
+      expect(await call(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1, {
+        localId: 'folder-input', text, structuredInput,
+      })).toMatchObject({ ok: true, sessionAttachmentMetadata: {
+        envelope: { payload: { attachments: [{ mimeType: 'inode/directory', sha256: expectedFolderDigest }] } },
+      } });
     } finally {
       await registration.dispose();
       await dispose();

@@ -135,13 +135,14 @@ export function registerTransferUploadRpcHandlers(
           ? {
               ...resolved.target,
               finalizeUpload: async (input) => {
-                const mimeType = uploadRequest.directoryEntries === undefined
+                const mimeType = resolved.directoryPaths === undefined
                   ? await sniffSessionMediaMimeTypeFromFile(input.tempPath) : null;
                 const finalized = await resolved.target.finalizeUpload(input);
                 if (finalized.success) {
-                  if (uploadRequest.directoryEntries !== undefined) deps.store.issueDirectoryAttachment({
+                  if (resolved.directoryPaths !== undefined) deps.store.issueDirectoryAttachment({
                     uploadId: input.uploadId, sessionId: deps.sessionAttachment!.sessionId,
                     filePath: resolved.target.destPath, name: basename(resolved.target.destPath), displayPath: finalized.path,
+                    directoryPaths: resolved.directoryPaths,
                     ...(uploadRequest.attachmentId ? { attachmentId: uploadRequest.attachmentId } : {}),
                   });
                   else deps.store.issueAttachment({

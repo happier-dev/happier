@@ -62,6 +62,7 @@ export type ResolveTransferUploadInitTargetResult =
   | Readonly<{
       success: true;
       target: ResolvedTransferUploadTarget;
+      directoryPaths?: readonly string[];
       sha256Expected?: string;
       diagnosticContext: TransferLifecycleDiagnosticContext;
     }>
@@ -206,6 +207,7 @@ async function resolveTransferUploadInitTarget(
     const directoryTargets = directoryPaths;
     return {
       success: true,
+      ...(directoryTargets === null ? {} : { directoryPaths: directoryTargets }),
       target: directoryTargets === null ? target.target : { ...target.target,
         finalizeUpload: async ({ tempPath }) => {
           for (const directoryPath of directoryTargets) await mkdir(directoryPath, { recursive: true });
