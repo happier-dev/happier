@@ -24,6 +24,7 @@ import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
 import { HomeRecoveryAuthenticationFlow } from './HomeRecoveryAuthenticationFlow';
 import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
@@ -176,6 +177,26 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         expect(catalog.getCurrent()).toMatchObject({ incompatible: true, actions: [], transport: null });
         expect(catalog.getCurrent().refusal).toBeUndefined();
         expect(getActiveServerSnapshot()).toEqual(focused);
+    });
+
+    it('says that another Home answers at a plain-HTTP address, and offers no Retry that cannot help', async () => {
+        const serverUrl = 'http://192.0.2.10:3005';
+        const signedPaths: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (new Headers(init?.headers).has('Authorization')) signedPaths.push(url.pathname);
+            return url.pathname === '/v1/features' ? Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                serverIdentity: { serverIdentityId: 'srv_reinstalled_home' },
+            } })) : Response.json({ status: 'ok' });
+        });
+        const saved = await adoptHomeProfile({ source: 'url', suggestedName: 'Home B',
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, homeServerIdentityId: 'srv_saved_plain_home' } });
+        const screen = await renderRecovery(saved.id);
+        await vi.waitFor(() => expect(screen.findByTestId('home-recovery-authentication-unavailable')).not.toBeNull());
+        const card = screen.findByType(SurfaceStateCard);
+        expect(card.props.reason).toBe(t('errors.homeIdentityMismatch', { home: resolveHomeDisplayLabel(saved, saved.id) }));
+        expect(card.props.action).toBeUndefined();
+        expect(signedPaths).toEqual([]);
     });
 
     it('offers a way back when a recovery link names a Home absent from this device', async () => {

@@ -6,9 +6,9 @@ import {
 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
-import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
 import type { IrohHomeTunnelVerification } from '@/sync/runtime/nativeIrohTunnels/types';
 import { HappyError } from '@/utils/errors/errors';
@@ -285,6 +285,7 @@ export async function acquireHomeAuthenticationTransport(
         return { transport, close: async () => {} };
     }
     let address = 'runtimeOrigin' in target ? target.runtimeOrigin : transport?.runtimeOrigin;
+    let checkedOrigin: string | undefined;
     if ('canonicalServerUrl' in target && !address) {
         const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
         const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
@@ -311,13 +312,24 @@ export async function acquireHomeAuthenticationTransport(
                 close: route.close,
             };
         }
-        address = getSavedHomeConnectionAddress(target);
+        // A Home saved with only its identity has no shareable descriptor; over plain HTTP its carrier
+        // policy still compares that identity first, and the address it answered at is the one used below.
+        const identityBound = profile.kind === 'resolved' && !profile.profile.homeConnectionDescriptor
+            ? getSavedHomeConnectionSnapshot(target)?.homeConnectionDescriptor : undefined;
+        if (identityBound) {
+            const acquired = await acquireEligibleHomeCarrier({ descriptor: identityBound, verification: { kind: 'enrollment' } });
+            if (acquired.kind === 'fail_closed') throw acquired.error;
+            if (acquired.kind !== 'https') throw new ServerScopedTransportUnavailableError();
+            signal?.throwIfAborted();
+            checkedOrigin = acquired.runtimeOrigin;
+        }
+        address = checkedOrigin ?? getSavedHomeConnectionAddress(target);
     }
     if (!address) throw new TypeError('An exact Home address is required');
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, null, signal, certificateScope);
     return {
         transport: {
-            ...('runtimeOrigin' in target || transport?.runtimeOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
+            ...('runtimeOrigin' in target || transport?.runtimeOrigin || checkedOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
             ...(certificateEndpoint ? { certificateEndpoint } : {}),
         },
         close: certificateEndpoint?.endpoint.release ?? (async () => {}),

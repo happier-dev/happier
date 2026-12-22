@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal, type HomeAuthEntryFetchResult } from '@/auth/entry/authEntryClient';
@@ -19,6 +20,8 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     keyChallengeV2Available: boolean;
     /** Whether an `unavailable` Home answered as incompatible rather than unreachable. */
     incompatible: boolean;
+    /** Another Home answers at the saved address (a reinstalled Home, or a reused address); asking again cannot help. */
+    differentHome: boolean;
     refusal?: HomeAuthEntryRefusal;
     retry: () => void;
 }>;
@@ -34,6 +37,7 @@ type EntryObservation = Readonly<{
     entry: HomeAuthEntryFetchResult;
     featuresSnapshot: ServerFeaturesSnapshot | null;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
+    differentHome?: boolean;
 }>;
 
 const NO_ACTIONS: AuthenticationActions = [];
@@ -103,8 +107,9 @@ export function useExactSavedHomeAuthenticationCatalog(
                     source: 'endpoint_probe',
                 } : undefined,
             });
-        })().catch(() => {
-            if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null });
+        })().catch((error: unknown) => {
+            if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null,
+                differentHome: error instanceof HomeCarrierPolicyError && error.code === 'identity_mismatch' });
         });
         return () => {
             controller.abort();
@@ -124,7 +129,8 @@ export function useExactSavedHomeAuthenticationCatalog(
     const projection = entry?.kind === 'ready' && entry.projection.state === 'ready' ? entry.projection : null;
     const features = snapshot?.status === 'ready' ? snapshot.features : null;
     const observedHomeServerIdentityId = features?.capabilities.serverIdentity.serverIdentityId;
-    const identityConflict = observedHomeServerIdentityId != null && observedHomeServerIdentityId !== homeServerIdentityId;
+    const identityConflict = current?.differentHome === true
+        || (observedHomeServerIdentityId != null && observedHomeServerIdentityId !== homeServerIdentityId);
     // Older Homes without contextual auth entry still use the released feature catalog.
     const usable = React.useMemo(() => features && (projection || entry?.kind === 'unsupported')
         ? createUsableAuthEntryObservation({ features, entryProjection: projection, authEntryUnavailable: false })
@@ -138,12 +144,13 @@ export function useExactSavedHomeAuthenticationCatalog(
             keyChallengeV2Available: false,
             incompatible: identityConflict || snapshot?.status === 'unsupported' || entry?.kind === 'incompatible'
                 || (entry?.kind === 'ready' && entry.projection.state === 'update_required'),
+            differentHome: identityConflict,
             refusal: entry && !identityConflict ? readHomeAuthEntryRefusal(entry) : undefined,
             retry,
         };
     }
     if (!usable || !current) {
-        return { state: 'loading', actions: NO_ACTIONS, transport: null, keyChallengeV2Available: false, incompatible: false, retry };
+        return { state: 'loading', actions: NO_ACTIONS, transport: null, keyChallengeV2Available: false, incompatible: false, differentHome: false, retry };
     }
     return {
         state: 'ready',
@@ -152,6 +159,7 @@ export function useExactSavedHomeAuthenticationCatalog(
         verifiedServerFeatures: current.verifiedServerFeatures,
         keyChallengeV2Available: usable.options.keyChallengeV2Available,
         incompatible: false,
+        differentHome: false,
         retry,
     };
 }

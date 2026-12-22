@@ -125,17 +125,21 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
             kind="warning"
             title={refusal?.title ?? (catalog.state === 'ready'
                 ? t('welcome.signInServiceMethodlessTitle')
+                : catalog.differentHome
+                ? t('connectionStatus.summary.unavailable')
                 : catalog.incompatible
                 ? t('welcome.serverIncompatibleTitle')
                 : t('welcome.serverUnavailableTitle'))}
-            reason={refusal ? refusal.reason : catalog.state === 'ready'
+            reason={refusal ? refusal.reason : catalog.differentHome
+                ? t('errors.homeIdentityMismatch', { home: label })
+                : catalog.state === 'ready'
                 ? label
                 // "We can't connect to this Home" names it mid-sentence; the incompatible body opens with it.
                 : catalog.incompatible
                 ? t('welcome.serverIncompatibleBody', { serverUrl: label })
                 : t('welcome.serverUnavailableBody', { serverUrl: homeInSentence ?? label })}
             actionGlyph="retry"
-            action={refusal ? undefined : { label: t('common.retry'), onPress: catalog.retry }}
+            action={refusal || catalog.differentHome ? undefined : { label: t('common.retry'), onPress: catalog.retry }}
             accessibilitySemantics="status" />,
     });
 }
