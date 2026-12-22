@@ -12,7 +12,7 @@ export {
 } from './createAccountAndReachConnectMachineState';
 
 type GotoPage = Pick<Page, 'goto' | 'url' | 'waitForTimeout'>;
-type NavigationOptions = Readonly<{ exactOrigin?: boolean }>;
+export type NavigationOptions = Readonly<{ exactOrigin?: boolean }>;
 
 const AUTHENTICATED_ROUTE_REVISIT_INTERVAL_MS = 1_000;
 
@@ -191,10 +191,12 @@ export async function gotoDomContentLoadedWithPathFallback(
   url: string,
   expectedPathname: string,
   timeoutMs = 90_000,
+  options: NavigationOptions = {},
 ): Promise<void> {
   try {
-    await gotoDomContentLoadedWithRetries(page, url, timeoutMs);
+    await gotoDomContentLoadedWithRetries(page, url, timeoutMs, options);
   } catch (error) {
+    if (options.exactOrigin && URL.parse(page.url())?.origin !== URL.parse(url)?.origin) throw error;
     if (
       isGotoTimeoutOnExpectedPath(page, expectedPathname, error)
       || isGotoRedirectInterruptionOnExpectedPath(page, expectedPathname, error)

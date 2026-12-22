@@ -491,13 +491,15 @@ describe('createSessionFromNewSessionComposer', () => {
     expect(inputPressSpy).not.toHaveBeenCalled();
   });
 
-  it('clicks the first exact machine match when the picker exposes duplicate machine rows', async () => {
+  it.each(['/new', '/'])('sends from the mounted composer at %s after choosing a Machine with duplicate rows', async (composerPath) => {
     let nowMs = 0;
     let currentUrl = 'http://127.0.0.1:3000/new';
     let sessionComposerVisible = false;
 
     const machineChipClickSpy = vi.fn(async () => {});
-    const exactMachineClickSpy = vi.fn(async () => {});
+    const exactMachineClickSpy = vi.fn(async () => {
+      currentUrl = `http://127.0.0.1:3000${composerPath}`;
+    });
     const sendClickSpy = vi.fn(async () => {
       currentUrl = 'http://127.0.0.1:3000/session/session-456';
       sessionComposerVisible = true;

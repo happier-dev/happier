@@ -259,6 +259,20 @@ describe('gotoDomContentLoadedWithRetries', () => {
       gotoDomContentLoadedWithPathFallback(page as never, targetUrl, '/dev/voice-qa', 1),
     ).resolves.toBeUndefined();
   });
+
+  it('refuses a matching picker pathname on the wrong certificate origin', async () => {
+    const target = 'https://localhost:3000/new/pick/machine';
+    const timeout = new Error('page.goto: Timeout 1000ms exceeded.');
+    const page = {
+      goto: vi.fn().mockRejectedValue(timeout),
+      waitForTimeout: vi.fn(async () => {}),
+      url: () => 'https://127.0.0.1:3000/new/pick/machine',
+    };
+
+    await expect(gotoDomContentLoadedWithPathFallback(page, target, '/new/pick/machine', 1_000, { exactOrigin: true }))
+      .rejects.toBe(timeout);
+    expect(page.goto.mock.calls.map(([url]) => url)).toEqual([target]);
+  });
 });
 
 describe('gotoCommittedWithRetries', () => {
