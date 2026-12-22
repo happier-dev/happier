@@ -423,8 +423,8 @@ Stack. That derivation also writes each plugin package's ignored
 carries only the committed ones), so Plugin UI preparation finds every
 manifest; a change to the generator itself builds a new base. Each reload prepares a new tree beside the running one; `stack stop`
 (including a restart's stop) releases every tree except the selected one, and a
-base no Stack tree references is deleted (the newest base per host is kept). QA Stacks never build their own
-web export: they adopt the producer's shared export or use live Expo.
+base no Stack tree references is deleted (the newest base per host is kept). QA Stacks
+use the shared Expo producer or adopt the shared web export for the named cut.
 
 Native runtime support (packaged Provider runtime binaries, process-custody
 helpers, the Iroh addon and Session holders) comes from the daemon support owner,
@@ -462,13 +462,13 @@ capture; this does not provide automatic rollback or overlapping handover.
 Execution hosts have no Git metadata: the controller ships a description of the
 selected revision to each host's reload worker, which deletes it after use.
 
-App-only screen edits are served by borrowed Expo/Metro, which reads the live
-checkout; refresh the app or browser to replay them. A QA verdict on a revision
-uses that revision's shared web export (`--ui=export` builds it once; every Stack
-on the same revision and overlay adopts it). On a source tree the export reads the
-Stack's server tree, so commits and edits in the checkout while it waits for
-admission neither change nor refuse it; a base also keeps the UI's generated
-inputs (vendored `public/` assets).
+For shared QA, borrowed Expo serves the producer's committed checkout. To
+verify an App change, have the producer load the commit that carries it, then
+reopen the browser and verify the loaded App revision and the intended Home.
+A source Stack using `--ui=export` adopts the shared export for its named cut
+and matching overlay. The export reads the Stack's server tree, which keeps
+its selected inputs while it waits for admission, including generated UI inputs
+such as vendored `public/` assets.
 
 Every verdict includes elapsed milliseconds. `NOT_READY` identifies the failing
 check and its evidence; `READY` includes the component identities. Verification
@@ -702,7 +702,9 @@ Refresh a named participant with the same command and `--identity=<name>`, then 
 
 For an exported-UI-only change, use `node ./apps/stack/scripts/repo_local.mjs stack build exp1 --web --runtime=source --json`. This follows the observed server host and replaces its served export through the existing publication owner, keeping the server and daemons running. Reload the browser after publication. These component commands report their own results; they do not run the full reload READY verification. `stack runtime activate --web|--server|--daemon` selects native artifact snapshots and does not restart running source components.
 
-Source startup with `--ui=borrowed` skips the web export and uses the configured `HAPPIER_STACK_EXPO_SOURCE_STACK`. Setting the producer reference alone does not select borrowed UI. UI-only changes need a deliberate browser reload.
+Select `--ui=borrowed` at source startup to use the producer named by
+`HAPPIER_STACK_EXPO_SOURCE_STACK`. Reopen the browser after the producer loads
+a new App revision.
 
 On a revision-tree source Stack, include `--managed-guest` on the reload when the daemon will install a source-built CLI into a managed guest. Ordinary daemon reloads skip the native guest payload. Source Homes configured to export guest CLI archives still prepare their advertised payloads.
 
