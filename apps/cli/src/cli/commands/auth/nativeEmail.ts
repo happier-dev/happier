@@ -1162,6 +1162,14 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey } : null;
         const credentials = { token, encryption };
         phase = 'machine_registration';
+        if (rePair && !plain && parsed.locator) {
+          const { signOwnInstallationBinding } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
+          if (!await signOwnInstallationBinding({ installation: rePair.installation, machineId: rePair.machineId, token,
+            homeServerIdentityId: serverIdentityId, recoverySecret: parsed.bytes })) {
+            const { MachineSignInRePairUnavailableError } = await import('@/api/machine/machineRegistrationErrors');
+            throw new MachineSignInRePairUnavailableError('The Machine registration on this computer changed during sign-in.');
+          }
+        }
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
         retireUnadmittedSignIn = undefined;
         const registration = await registerMachineWithAuthenticatedHomeRuntime({

@@ -12,6 +12,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
@@ -197,12 +198,16 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const body = request.body as Record<string, unknown> & { id: string; rePairSignIn?: boolean };
     const incumbent = state.machines.get(body.id);
     // The Home's registration rule: a sent content key must match the claimed fingerprint, and a Machine keeps the
-    // first fingerprint it was registered with (only an App approve-again after a key replacement may move it).
+    // first fingerprint it was registered with. After a key replacement a re-pair may move it, with an installation
+    // binding signed by the Account's current key.
     const sentKey = typeof body.contentPublicKey === 'string'
       ? computeContentPublicKeyFingerprint(new Uint8Array(Buffer.from(body.contentPublicKey, 'base64'))) : null;
     const claimed = typeof body.contentPublicKeyFingerprint === 'string' ? body.contentPublicKeyFingerprint : sentKey;
     const kept = state.machineFingerprints.get(body.id) ?? null;
-    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint;
+    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint
+      && await verifyMachineInstallationBindingV1({ binding: body.installationBinding, accountMlDsa65Pk: account.history.binding.mlDsa65Pk,
+        expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
+          installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) } }) !== null;
     if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed && !approvedAgain)) {
       return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
     }
