@@ -1332,7 +1332,8 @@ const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
 const standaloneProductProjections = [
   { entry: 'apps/website/scripts/generate-plugin-manifest-schema.mjs', args: [],
     outputs: ['apps/website/public/schemas/plugin-manifest-v2.json'], requiresFeaturePolicies: true, scoped: true,
-    inputs: ['packages/protocol/src/plugins/manifest', websiteWriteChangedFile], capture: ['apps/website/package.json'] },
+    inputs: ['packages/protocol/src/plugins/manifest', 'packages/protocol/src/plugins/contributions/agentCliMetadata.ts',
+      websiteWriteChangedFile], capture: ['apps/website/package.json'] },
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
   { entry: 'packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs', args: [],
     outputs: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'],
