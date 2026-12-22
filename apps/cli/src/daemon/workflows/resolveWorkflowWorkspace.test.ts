@@ -116,6 +116,56 @@ async function createTemporaryGitProject() {
 }
 
 describe('resolveWorkflowWorkspace', () => {
+  it.each(['step', 'workflow'] as const)('keeps commits when a PR-triggered worktree forks from the %s workspace', async kind => {
+    const fixture = await createTemporaryGitProject();
+    const git = createGitWorkflowWorkspaceTestDependencies();
+    const projectWorkspace = { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root };
+    const shared = {
+      defaultSelection: { kind: 'project_checkout' as const },
+      projectWorkspace,
+      runId: 'pr-run',
+      expectedHeadSha: fixture.revision,
+    };
+    try {
+      let creationIntent: WorkflowWorkspaceCreationIntent | undefined;
+      const prepared = await resolveWorkflowWorkspace({
+        ...shared,
+        selection: { kind: 'new_worktree', source: { kind: 'original' } },
+        logicalInvocationRecordId: 'producer',
+        deps: {
+          ...git,
+          persistCreationIntent: async (intent) => { creationIntent = intent; },
+        },
+      });
+      if (!prepared.ok) throw new Error(`Could not prepare producer worktree: ${prepared.code}`);
+      if (!creationIntent) throw new Error('Producer worktree did not record its creation intent');
+      const cwd = prepared.workspace.checkoutRootPath;
+      await writeFile(join(cwd, 'producer.txt'), 'producer output\n');
+      await execFileAsync('git', ['add', 'producer.txt'], { cwd });
+      await execFileAsync('git', [
+        '-c', 'user.name=Workflow Test', '-c', 'user.email=workflow-test@example.invalid',
+        'commit', '-m', 'test: commit producer output',
+      ], { cwd });
+      const producerRevision = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+      const source = { descriptor: prepared.workspace, creationIntent };
+      const fork = await resolveWorkflowWorkspace({
+        ...shared,
+        selection: { kind: 'new_worktree', source: kind === 'step'
+          ? { kind, producer: { blockId: 'producer', scope: { kind: 'current' } } }
+          : { kind } },
+        logicalInvocationRecordId: 'consumer',
+        workflowWorkspace: kind === 'workflow' ? source : undefined,
+        deps: { ...git, resolveProducerWorkspace: async () => source },
+      });
+      if (!fork.ok) throw new Error(`Could not fork producer worktree: ${fork.code}`);
+      expect((await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: fork.workspace.checkoutRootPath })).stdout.trim())
+        .toBe(producerRevision);
+      expect(await readFile(join(fork.workspace.checkoutRootPath, 'producer.txt'), 'utf8')).toBe('producer output\n');
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['/participant-only/repo', 'C:\\Users\\participant\\repo'])
   ('retains an authorized remote Session cwd without coordinator filesystem inspection (%s)', async directory => {
     const store = createInMemoryWorkflowCoordinatorStore();

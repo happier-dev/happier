@@ -498,30 +498,36 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     return { ok: true, workspace: sourceWorkspace };
   }
 
+  // The approved PR head pins forks of the project checkout. A fork of an
+  // earlier step's or Workflow's worktree keeps that producer's commits; the
+  // producer was itself pinned to the approved head.
+  const expectedHeadSha = selection.source.kind === 'step'
+    || (selection.source.kind === 'workflow' && input.workflowWorkspace)
+    ? undefined : input.expectedHeadSha;
   const intent = input.recorded?.creationIntent ?? (() => null)();
   let creationIntent = intent;
   if (!creationIntent) {
-    const baseRef = input.expectedHeadSha ?? selection.baseRef ?? (selection.source.kind === 'original'
+    const baseRef = expectedHeadSha ?? selection.baseRef ?? (selection.source.kind === 'original'
       ? input.originalCommittedRevision ?? null
       : await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(sourceWorkspace.checkoutRootPath));
     if (!baseRef) return { ok: false, code: 'committed_revision_unavailable' };
     creationIntent = { kind: 'git_worktree', sourceDirectory: sourceWorkspace.directory, baseRef, displayName: selection.displayName ?? creationDisplayName(input.runId, input.logicalInvocationRecordId, input.creationSlot), branchMode: 'new' };
     await input.deps.persistCreationIntent?.(creationIntent);
   }
-  if (input.expectedHeadSha && creationIntent.baseRef !== input.expectedHeadSha) {
+  if (expectedHeadSha && creationIntent.baseRef !== expectedHeadSha) {
     return { ok: false, code: 'committed_revision_unavailable' };
   }
   let realized;
   try {
     realized = await (input.deps.realizeWorktree ?? realizeWorktree)(creationIntent);
   } catch (error) {
-    if (input.expectedHeadSha && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
+    if (expectedHeadSha && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
       return { ok: false, code: 'committed_revision_unavailable' };
     }
     throw error;
   }
-  if (input.expectedHeadSha && (!realized
-    || await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(realized.checkoutRootPath) !== input.expectedHeadSha)) {
+  if (expectedHeadSha && (!realized
+    || await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(realized.checkoutRootPath) !== expectedHeadSha)) {
     return { ok: false, code: 'committed_revision_unavailable' };
   }
   if (!realized) return { ok: false, code: 'scm_unavailable' };
