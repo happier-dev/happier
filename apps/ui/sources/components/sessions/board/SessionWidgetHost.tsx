@@ -330,10 +330,6 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         const height = Math.ceil(event.nativeEvent.layout.height);
         onReportIntrinsicHeight(height);
     }, [onReportIntrinsicHeight]);
-    React.useLayoutEffect(() => {
-        measuredHeightRef.current = null;
-        setHostedFrameReportedHeight(props.reportedHeight ?? null);
-    }, [props.item.itemId, props.item.revision]);
     const headingRef = React.useRef<Readonly<{ focus?: () => void }> | null>(null);
     const handledHeadingFocusRequestRef = React.useRef<number | null>(null);
     React.useEffect(() => {
@@ -741,6 +737,13 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         () => widgetInstance ? stableJsonStringify(widgetInstance) : null,
         [widgetInstance],
     );
+    // An installed frame stays mounted when only Board chrome changes. Its
+    // reporter emits distinct heights, so Fit content must retain that measurement.
+    const measuredBodyRevision = widgetRecordRevision ?? props.item.revision;
+    React.useLayoutEffect(() => {
+        measuredHeightRef.current = null;
+        setHostedFrameReportedHeight(props.reportedHeight ?? null);
+    }, [props.item.itemId, measuredBodyRevision]);
     const body = presentation.kind === 'state'
         ? (
             <SurfaceStateCard

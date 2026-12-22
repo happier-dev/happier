@@ -997,11 +997,17 @@ describe('SessionWidgetHost installed surface placements', () => {
 
         const iframe = { postMessage: vi.fn<(message: { method?: string; params?: { html?: string } }) => void>() };
         Object.defineProperty(iframe, 'document', { get() { throw new DOMException('Cross origin', 'SecurityError'); } });
-        const screen = await renderScreen(<InstalledWidgetHostFixture sessionId="session-1" session={state.session ?? undefined}
-            item={item} host="details" density="full" canEdit heightBounds={{ min: 96, max: 520 }}
-            pluginRuntime={runtime({ pluginUiProjection: projection({ hosted: true }) })}
-            resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver()} testID="widget" />,
-        { createNodeMock: element => element.type === 'iframe' ? { contentWindow: iframe } : null });
+        const onSetHeight = vi.fn<(height: SessionSurfaceItemV1['height']) => void>();
+        const pluginRuntime = runtime({ pluginUiProjection: projection({ hosted: true }) });
+        const resolveSourceAvailability = createSessionBoardSourceAvailabilityResolver();
+        const renderWidget = (current: SessionBoardItemProjection) => (
+            <InstalledWidgetHostFixture sessionId="session-1" session={state.session ?? undefined}
+                item={current} host="details" density="full" canEdit heightBounds={{ min: 96, max: 520 }}
+                pluginRuntime={pluginRuntime} resolveSourceAvailability={resolveSourceAvailability}
+                onSetHeight={onSetHeight} testID="widget" />
+        );
+        const screen = await renderScreen(renderWidget(item),
+            { createNodeMock: element => element.type === 'iframe' ? { contentWindow: iframe } : null });
         stage = 'waiting for the mounted iframe';
         await vi.waitFor(async () => {
             await flushHookEffects();
@@ -1063,6 +1069,22 @@ describe('SessionWidgetHost installed surface placements', () => {
         await act(async () => { contentHeight = 474; resized?.(); resized?.(); });
         await expectViewportHeight(474);
         await act(async () => { contentHeight = 410; resized?.(); });
+        await expectViewportHeight(410);
+        stage = 'fitting the already mounted iframe after a saved height change';
+        if (item.state.kind !== 'ready') throw new Error('Expected the installed Board item');
+        const fixed = { ...item.state.item, height: { mode: 'fixed', size: 'tall' } as const };
+        await screen.update(renderWidget({ ...item, revision: 'rev-2', state: { kind: 'ready', item: fixed } }));
+        await expectViewportHeight(440);
+
+        const fitContent = actionsOf(screen).find(action => action.id === 'height-auto');
+        expect(fitContent?.onPress).toBeTypeOf('function');
+        await act(async () => { (fitContent!.onPress as () => void)(); });
+        const fitted = onSetHeight.mock.lastCall?.[0];
+        expect(fitted).toMatchObject({ mode: 'auto' });
+        if (!fitted) throw new Error('Expected the persisted Fit content height');
+        await screen.update(renderWidget({
+            ...item, revision: 'rev-3', state: { kind: 'ready', item: { ...fixed, height: fitted } },
+        }));
         await expectViewportHeight(410);
         const distinctReports = channel.port1PostMessage.mock.calls
             .map(([message]) => message)
