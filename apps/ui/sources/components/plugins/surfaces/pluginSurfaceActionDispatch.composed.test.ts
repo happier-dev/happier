@@ -15253,8 +15253,8 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
 
 describe('mounted Design browser Account placement', () => {
     it('settles an explicitly confirmed mounted Design proposal through the exact Home decision owner', async () => {
-        const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
-        const { designProposalActions } = await import('../../../../../../packages/plugins/design/src/actions/designProposalActions');
+        const { plugin, activateAccount } = await import('../../../../../../packages/plugins/design/src/manifest');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
         const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
         const { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/artifacts/artifactCollaborationActionsV1');
         const homes = createHomeGovernanceHarness();
@@ -15265,19 +15265,13 @@ describe('mounted Design browser Account placement', () => {
             accountId, currentAccount: true, accountEncryptionMode: 'plain' });
         const lifetime = clientAccountLifetime(serverId);
         const localId = DESIGN_ACTION_IDS.proposalsDecide;
-        const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
-        if (declaration.execution.target !== 'account' || declaration.personOnly !== true) throw new Error('Expected the person-only Account decision');
-        const target = declaration.execution.account;
-        const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
-        const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version,
-            localId, personOnly: declaration.personOnly, accountPlacement: true, accountLifetime: lifetime,
-            accountActionDeclaration: declaration, readOnly: declaration.readOnly, inputSchema: declaration.inputSchema,
-            dangerLevel: declaration.dangerLevel, accountHandler: designProposalActions[localId].run,
-            artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
-                artifactId: target.artifactId, executable: { exports: [target.exportName] }, entry,
-                files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
-            }),
-        });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
+            activate: activateAccount, accountLifetime: lifetime });
+        const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+        const action = { pluginId: DESIGN_PLUGIN_ID, localId };
+        const decision = resolveContributedAction(action);
+        if (!decision?.available) throw new Error('Expected the installed Design Account decision');
         const proposalRef = { kind: 'discussion' as const, discussion: { serverId: lifetime.scope.serverId,
             discussionId: 'original-discussion' }, messageId: 'selected-proposal' };
         const result = { proposalRef, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId, atMs: 20 } } };
@@ -15290,16 +15284,13 @@ describe('mounted Design browser Account placement', () => {
         const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-studio' };
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
             callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
-                occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
-            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
+                occurrenceId: decision.occurrenceId, pluginVersion: plugin.manifest.version },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
             hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
         });
         try {
-            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
-                .toEqual([{ ok: true }]);
             const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true);
             try {
-                const action = { pluginId: DESIGN_PLUGIN_ID, localId };
                 const input = { proposalRef, decision: 'decline' };
                 nestedActionConfirmation.onShow = (_confirm, cancel) => cancel();
                 expect(await settleComposed(carrier.api.executeAction(action, input))).toMatchObject({ settled: 'rejected' });
@@ -15311,7 +15302,7 @@ describe('mounted Design browser Account placement', () => {
             } finally { await carrier.dispose(); }
         } finally {
             nestedActionConfirmation.onShow = null;
-            host.dispose?.(); await activation.composition.unload(); lifetime.retire(); await homes.reset();
+            host.dispose?.(); await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset();
         }
     });
 

@@ -3031,6 +3031,7 @@ function deriveAccountUiProjection(input: Readonly<{
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
                 ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),
                 placementBindings: action.placementBindings, dangerLevel: action.dangerLevel,
+                ...(action.personOnly ? { personOnly: action.personOnly } : {}),
                 ...(action.approvalScope === undefined ? {} : { approvalScope: action.approvalScope }),
                 ...(action.confirmation ? { confirmation: action.confirmation } : {}),
                 ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
