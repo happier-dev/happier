@@ -75,6 +75,7 @@ beforeEach(async () => {
     await homes.reset();
     boundary.clear.mockReset();
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
+    vi.mocked(Modal.show).mockClear();
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); });
 async function addHome(name: string) {
@@ -196,9 +197,14 @@ describe('Prepare walkthrough preference', () => {
         if (deleted) expect(usageReads.at(-1)).toBe(false);
         expect(screen.getTextContent()).toContain(costText);
         expect(Modal.confirm).toHaveBeenCalledTimes(prompts);
-        if (prompts > 0) expect(Modal.confirm).toHaveBeenCalledWith(t('walkthroughSettings.clearTitle'),
-            t('walkthroughSettings.clearDescription', { machine: 'Studio' }), expect.objectContaining({ destructive: true,
-                confirmText: t('walkthroughSettings.clear') }));
+        if (prompts > 0) expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({
+                testID: 'actions.confirmation-review.modal',
+                title: t('walkthroughSettings.clearTitle'),
+                subtitle: t('walkthroughSettings.clearDescription', { machine: 'Studio' }),
+            }),
+            props: expect.objectContaining({ destructive: true, confirmLabel: t('walkthroughSettings.clear') }),
+        }));
         expect(exists).toBe(!deleted);
         expect(boundary.clear).toHaveBeenCalledTimes(deleted ? 1 : 0);
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.clearFailed'));
