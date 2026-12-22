@@ -13,7 +13,7 @@ type BoundColumn = Readonly<{ title: HTMLElement; edge: HTMLElement | null; sort
 
 /** The column's own control, and the edge that resizes it. */
 function readHeaderCell(cell: unknown): Readonly<{ title: HTMLElement; edge: HTMLElement | null }> | null {
-  if (!(cell instanceof HTMLElement)) return null;
+  if (typeof HTMLElement === 'undefined' || !(cell instanceof HTMLElement)) return null;
   const controls = [...cell.querySelectorAll<HTMLElement>('[tabindex], button')];
   const edge = controls.find(control => control.getAttribute('role') === 'slider') ?? null;
   const title = controls.find(control => control !== edge);
