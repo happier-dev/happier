@@ -1,11 +1,11 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { link, mkdtemp, mkdir, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, open, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
@@ -46,6 +46,323 @@ async function fixture(t) {
   git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'fixture');
   return { repo, env, git, availableBytes: 2 * CONTROLLER_DISK_FLOOR_BYTES - 1 };
 }
+
+function publishLaneFixture(git, message, ...paths) {
+  git('add', '--', ...paths);
+  git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', message);
+  git('update-ref', 'refs/remotes/origin/v0.3', 'HEAD');
+  return git('rev-parse', 'HEAD');
+}
+
+test('refresh advances an existing sparse lane and retains just the unpublished staged and working changes', async t => {
+  const repo = await fixture(t);
+  repo.git('config', 'worktree.useRelativePaths', 'true');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const landed = 'selected/source.txt';
+  const staged = 'selected/staged.txt';
+  const draft = 'source.txt';
+  const omitted = 'omitted/new.txt';
+  const notes = 'selected/notes.txt';
+  const original = 'old\n' + Array.from({ length: 10 }, (_, index) => `line ${index}\n`).join('') + 'last\n';
+  const upstream = original.replace('old\n', 'published\n');
+  const stagedBefore = original.replace('last\n', 'staged\n');
+  const workingBefore = stagedBefore.replace('line 5\n', 'working\n');
+  const stagedText = stagedBefore.replace('old\n', 'published\n');
+  const workingText = workingBefore.replace('old\n', 'published\n');
+  await writeFile(join(repo.repo, staged), original);
+  publishLaneFixture(repo.git, 'base with staged path', staged);
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  const gitLane = (...args) => repo.git('-C', lane.path, ...args);
+  const sparse = gitLane('sparse-checkout', 'list');
+  await writeFile(join(lane.path, landed), 'published\n');
+  await writeFile(join(lane.path, staged), stagedBefore);
+  gitLane('add', '--', staged);
+  await writeFile(join(lane.path, staged), workingBefore);
+  await writeFile(join(lane.path, draft), 'local draft\n');
+  await writeFile(join(lane.path, notes), 'untracked notes\n');
+  await writeFile(join(repo.repo, landed), 'published\n');
+  await writeFile(join(repo.repo, staged), upstream);
+  await writeFile(join(repo.repo, omitted), 'published outside lane\n');
+  const target = publishLaneFixture(repo.git, 'publish overlapping edits', landed, staged, omitted);
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'primary ahead of origin');
+  const primaryHead = repo.git('rev-parse', 'HEAD');
+  await writeFile(join(repo.repo, draft), 'primary draft\n');
+
+  const entrypoint = fileURLToPath(new URL('./laneWorktree.mjs', import.meta.url));
+  const refreshed = JSON.parse(execFileSync(process.execPath, [entrypoint, 'refresh', lane.path], {
+    cwd: repo.repo, env: repo.env, encoding: 'utf8',
+  }));
+
+  assert.deepEqual(refreshed, { ...lane, base: target });
+  assert.deepEqual(await run('list'), [refreshed]);
+  assert.equal(gitLane('rev-parse', 'HEAD'), target);
+  assert.equal(gitLane('sparse-checkout', 'list'), sparse);
+  assert.equal(gitLane('diff', '--cached', '--name-only'), staged);
+  assert.equal(gitLane('show', `:${staged}`) + '\n', stagedText);
+  assert.deepEqual(gitLane('diff', '--name-only', 'HEAD').split('\n'), [staged, draft]);
+  assert.equal(await readFile(join(lane.path, staged), 'utf8'), workingText);
+  assert.equal(await readFile(join(lane.path, notes), 'utf8'), 'untracked notes\n');
+  await assert.rejects(readFile(join(lane.path, omitted)), { code: 'ENOENT' });
+  assert.equal(gitLane('ls-files', '-t', '--', omitted), `S ${omitted}`);
+  assert.equal(repo.git('rev-parse', 'HEAD'), primaryHead);
+  assert.equal(await readFile(join(repo.repo, draft), 'utf8'), 'primary draft\n');
+  assert.deepEqual(await run('refresh', lane.lane), refreshed);
+});
+
+test('refresh reports a conflicting tracked edit before mutating the lane or registry', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  const gitLane = (...args) => repo.git('-C', lane.path, ...args);
+  const paths = ['source.txt', 'selected/source.txt'];
+  await writeFile(join(lane.path, paths[0]), 'staged local\n');
+  gitLane('add', '--', paths[0]);
+  await writeFile(join(lane.path, paths[1]), 'conflicting local\n');
+  await writeFile(join(repo.repo, paths[1]), 'conflicting upstream\n');
+  const target = publishLaneFixture(repo.git, 'conflicting publication', paths[1]);
+  assert.notEqual(target, lane.base);
+  const before = gitLane('status', '--porcelain');
+
+  await assert.rejects(run('refresh', lane.lane), /conflict.*selected\/source\.txt/is);
+
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(gitLane('rev-parse', 'HEAD'), lane.base);
+  assert.equal(gitLane('status', '--porcelain'), before);
+  assert.equal(gitLane('show', ':source.txt'), 'staged local');
+  assert.equal(await readFile(join(lane.path, paths[1]), 'utf8'), 'conflicting local\n');
+});
+
+test('refresh refuses upstream paths occupied by untracked lane files', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const ignored = 'selected/notes.txt';
+  const visible = 'selected/untracked.txt';
+  await writeFile(join(repo.repo, '.gitignore'), `${ignored}\n`);
+  publishLaneFixture(repo.git, 'ignore lane notes', '.gitignore');
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  await writeFile(join(lane.path, ignored), 'local notes\n');
+  await writeFile(join(lane.path, visible), 'untracked notes\n');
+  await writeFile(join(repo.repo, '.gitignore'), '');
+  await writeFile(join(repo.repo, ignored), 'upstream notes\n');
+  await writeFile(join(repo.repo, 'source.txt'), 'clean upstream update\n');
+  await writeFile(join(repo.repo, visible), 'upstream untracked target\n');
+  publishLaneFixture(repo.git, 'track the notes paths', '.gitignore', ignored, visible, 'source.txt');
+
+  await assert.rejects(run('refresh', lane.lane), /conflict.*selected\/notes\.txt/is);
+
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(repo.git('-C', lane.path, 'rev-parse', 'HEAD'), lane.base);
+  assert.equal(await readFile(join(lane.path, ignored), 'utf8'), 'local notes\n');
+  assert.equal(await readFile(join(lane.path, visible), 'utf8'), 'untracked notes\n');
+  assert.equal(await readFile(join(lane.path, 'source.txt'), 'utf8'), 'base\n');
+
+  await rm(join(lane.path, ignored));
+  await assert.rejects(run('refresh', lane.lane), /conflict.*selected\/untracked\.txt/is);
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(await readFile(join(lane.path, visible), 'utf8'), 'untracked notes\n');
+  assert.equal(await readFile(join(lane.path, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('refresh preserves ignored descendants and symlink ancestors of incoming paths', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const directory = 'selected/local-directory';
+  const linkPath = 'selected/local-link';
+  const descendant = `${directory}/ignored.txt`;
+  await writeFile(join(repo.repo, '.gitignore'), `${descendant}\n${linkPath}\n`);
+  publishLaneFixture(repo.git, 'base ignores lane data', '.gitignore');
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  await mkdir(join(lane.path, directory));
+  await writeFile(join(lane.path, descendant), 'ignored draft\n');
+  const outside = join(dirname(repo.repo), 'outside');
+  await mkdir(outside);
+  await symlink(outside, join(lane.path, linkPath), 'dir');
+  await writeFile(join(repo.repo, directory), 'upstream file\n');
+  await mkdir(join(repo.repo, linkPath));
+  await writeFile(join(repo.repo, linkPath, 'new.txt'), 'upstream nested file\n');
+  await writeFile(join(repo.repo, '.gitignore'), '');
+  publishLaneFixture(repo.git, 'publish paths occupied by local data', '.gitignore', directory, linkPath);
+
+  await assert.rejects(run('refresh', lane.lane), /conflict.*local-directory\/ignored\.txt/is);
+  assert.equal(await readFile(join(lane.path, descendant), 'utf8'), 'ignored draft\n');
+  await rm(join(lane.path, descendant));
+  await assert.rejects(run('refresh', lane.lane), /conflict.*local-link/is);
+  assert.equal(await readlink(join(lane.path, linkPath)), outside);
+  assert.deepEqual(await run('list'), [lane]);
+});
+
+test('refresh and release preserve an unpublished edit when a required checkout filter fails', async t => {
+  const repo = await fixture(t);
+  const env = { ...repo.env, LANE_CHECKOUT_FILTER_MARKER: join(dirname(repo.repo), 'filter-called') };
+  const messages = [];
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, isInUse: async () => false, write: message => messages.push(message) });
+  const filtered = 'selected/filtered.txt';
+  const baseText = 'first\n' + Array.from({ length: 10 }, (_, index) => `line ${index}\n`).join('') + 'last\n';
+  const workingText = baseText.replace('last\n', 'unique unpublished draft\n');
+  await writeFile(join(repo.repo, filtered), baseText);
+  await writeFile(join(repo.repo, '.gitattributes'), '');
+  publishLaneFixture(repo.git, 'base with filtered path', filtered, '.gitattributes');
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  await writeFile(join(lane.path, filtered), workingText);
+  await writeFile(join(repo.repo, 'source.txt'), 'upstream\n');
+  await writeFile(join(repo.repo, filtered), baseText.replace('first\n', 'upstream\n'));
+  await writeFile(join(repo.repo, '.gitattributes'), `${filtered} filter=fail\n`);
+  publishLaneFixture(repo.git, 'publish with a required filter in the target', 'source.txt', filtered, '.gitattributes');
+  repo.git('config', 'filter.fail.clean', 'cat');
+  repo.git('config', 'filter.fail.smudge', 'false');
+  repo.git('config', 'filter.fail.required', 'true');
+
+  await assert.rejects(run('refresh', lane.lane), /could not apply the target checkout conversions/);
+
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(repo.git('-C', lane.path, 'rev-parse', 'HEAD'), lane.base);
+  assert.equal(await readFile(join(lane.path, filtered), 'utf8'), workingText);
+  assert.equal(await readFile(join(lane.path, 'source.txt'), 'utf8'), 'base\n');
+
+  // Pass the preview and fail during Git's real checkout.
+  repo.git('config', 'filter.fail.smudge', 'test ! -e "$LANE_CHECKOUT_FILTER_MARKER" && touch "$LANE_CHECKOUT_FILTER_MARKER" && cat');
+  let retained;
+  await assert.rejects(run('refresh', lane.lane), error => {
+    retained = /retained in (.+) \(Git tree ([0-9a-f]+)\)/u.exec(error.message);
+    return retained !== null;
+  });
+  const [, recoveryPath, recoveryTree] = retained;
+  await assert.rejects(readFile(join(lane.path, filtered)), { code: 'ENOENT' });
+
+  const released = await run('release', lane.lane);
+
+  assert.ok(released.releasedAt);
+  assert.equal(released.archive, undefined);
+  assert.ok(messages.some(message => message.includes(recoveryPath)));
+  assert.deepEqual(await run('list'), [released]);
+  assert.equal(execFileSync('git', ['show', `${recoveryTree}:${filtered}`], {
+    cwd: repo.repo,
+    env: { ...env, GIT_OBJECT_DIRECTORY: join(recoveryPath, 'objects'), GIT_ALTERNATE_OBJECT_DIRECTORIES: join(repo.repo, '.git', 'objects') },
+    encoding: 'utf8',
+  }), workingText);
+});
+
+test('refresh refuses a registered path pointing at a different Git worktree', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  const other = await run('create', 'LANE-OTHER', '--sparse=selected');
+  await writeFile(join(lane.path, '.git'), await readFile(join(other.path, '.git')));
+  await writeFile(join(repo.repo, 'source.txt'), 'upstream\n');
+  publishLaneFixture(repo.git, 'start refresh', 'source.txt');
+
+  await assert.rejects(run('refresh', lane.lane), /location does not match its Git worktree/);
+
+  assert.deepEqual(await run('list'), [lane, other]);
+  assert.equal(repo.git('-C', other.path, 'rev-parse', 'HEAD'), other.base);
+  assert.equal(await readFile(join(other.path, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('refresh leaves the lane untouched when Git rejects the prepared HEAD update', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  await writeFile(join(lane.path, 'source.txt'), 'working draft\n');
+  await writeFile(join(repo.repo, 'selected/source.txt'), 'upstream\n');
+  publishLaneFixture(repo.git, 'start refresh', 'selected/source.txt');
+  const hook = join(repo.repo, '.git', 'hooks', 'reference-transaction');
+  await writeFile(hook, '#!/bin/sh\n[ "$1" != prepared ]\n', { mode: 0o755 });
+
+  await assert.rejects(run('refresh', lane.lane), /ref updates aborted by hook/);
+
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(repo.git('-C', lane.path, 'rev-parse', 'HEAD'), lane.base);
+  assert.equal(await readFile(join(lane.path, 'source.txt'), 'utf8'), 'working draft\n');
+  assert.equal(await readFile(join(lane.path, 'selected/source.txt'), 'utf8'), 'selected\n');
+});
+
+test('refresh refuses an ignored obstruction created by the prepared HEAD hook', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const directory = 'selected/local-directory';
+  const draft = `${directory}/draft.txt`;
+  await writeFile(join(repo.repo, '.gitignore'), `${draft}\n`);
+  publishLaneFixture(repo.git, 'base ignores lane data', '.gitignore');
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  await writeFile(join(repo.repo, 'source.txt'), 'upstream\n');
+  await writeFile(join(repo.repo, directory), 'upstream file\n');
+  publishLaneFixture(repo.git, 'publish file at the obstructed directory path', 'source.txt', directory);
+  const hook = join(repo.repo, '.git', 'hooks', 'reference-transaction');
+  await writeFile(hook, `#!/bin/sh
+[ "$1" = prepared ] || exit 0
+mkdir -p ${directory} || exit
+printf '%s\\n' 'hook draft' > ${draft}
+`, { mode: 0o755 });
+
+  await assert.rejects(run('refresh', lane.lane), /conflict.*local-directory\/draft\.txt/is);
+
+  assert.equal(await readFile(join(lane.path, draft), 'utf8'), 'hook draft\n');
+  assert.equal(await readFile(join(lane.path, 'source.txt'), 'utf8'), 'base\n');
+  assert.equal(repo.git('-C', lane.path, 'rev-parse', 'HEAD'), lane.base);
+  assert.deepEqual(await run('list'), [lane]);
+});
+
+test('refresh preserves both layers of local edits when the final registry rename fails', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  const gitLane = (...args) => repo.git('-C', lane.path, ...args);
+  await writeFile(join(lane.path, 'source.txt'), 'staged draft\n');
+  gitLane('add', '--', 'source.txt');
+  await writeFile(join(lane.path, 'source.txt'), 'working draft\n');
+  await writeFile(join(repo.repo, 'selected/source.txt'), 'upstream\n');
+  const target = publishLaneFixture(repo.git, 'start refresh', 'selected/source.txt');
+  const entrypoint = new URL('./laneWorktree.mjs', import.meta.url);
+  // Fail just the registry's filesystem rename in the real CLI process.
+  const filesystem = `
+    export * from 'node:fs/promises';
+    import { rename as move } from 'node:fs/promises';
+    export async function rename(source, destination) {
+      if (destination.endsWith('p03-lane-worktrees.json')) throw new Error('injected registry rename failure');
+      return await move(source, destination);
+    }
+  `;
+  const preload = `
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === 'node:fs/promises' && context.parentURL === ${JSON.stringify(entrypoint.href)}) {
+        return { url: ${JSON.stringify(`data:text/javascript,${encodeURIComponent(filesystem)}`)}, shortCircuit: true };
+      }
+      return next(specifier, context);
+    } });
+  `;
+  const invocation = ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(entrypoint), 'refresh', lane.lane];
+
+  assert.throws(() => execFileSync(process.execPath, invocation, { cwd: repo.repo, env: repo.env, stdio: 'pipe' }),
+    error => error.status === 1 && /registry could not record the base: injected registry rename failure/.test(error.stderr.toString()));
+
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(gitLane('rev-parse', 'HEAD'), target);
+  assert.equal(gitLane('show', ':source.txt'), 'staged draft');
+  assert.equal(await readFile(join(lane.path, 'source.txt'), 'utf8'), 'working draft\n');
+});
+
+test('refresh and release reclaim a lane whose updated base is retained only by origin/v0.3', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, isInUse: async () => false, write() {} });
+  const lane = await run('create', 'LANE-REFRESH', '--sparse=selected');
+  await writeFile(join(repo.repo, 'selected/source.txt'), 'upstream\n');
+  repo.git('add', '--', 'selected/source.txt');
+  const tree = repo.git('write-tree');
+  const target = repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid',
+    'commit-tree', tree, '-p', lane.base, '-m', 'commit referenced only by origin');
+  repo.git('update-ref', 'refs/remotes/origin/v0.3', target);
+  assert.equal(repo.git('for-each-ref', `--contains=${target}`, 'refs/heads', 'refs/tags'), '');
+  assert.equal((await run('refresh', lane.lane)).base, target);
+
+  const released = await run('release', lane.lane);
+
+  assert.ok(released.archive);
+  assert.equal(await readFile(join(released.archive, 'HEAD'), 'utf8'), `${target}\n`);
+  await assert.rejects(readFile(join(lane.path, 'selected/source.txt')), { code: 'ENOENT' });
+  assert.equal(repo.git('rev-parse', 'HEAD'), lane.base);
+  assert.deepEqual(await run('list'), []);
+});
 
 test('release retires an idle command replica session while a held checkout remains', async t => {
   const f = await fixture(t);
