@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import {
   approvalArtifactBodyMatchesHeaderV1,
   buildApprovalRequestArtifactHeaderV1,
@@ -4030,7 +4031,7 @@ describe('ApprovalDetailScreen', () => {
   });
 
   it.each([true, false])('shows the reviewed Profile values or withholds Approve when complete=%s', async (complete) => {
-    const profile = { v: 2, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2 };
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2 };
     currentArtifact = await createBuiltInApprovalArtifact({ actionId: 'launch_profiles.save',
       actionArgs: { id: profile.id, expectedRevision: 'absent', profile },
       summary: 'Save launch profile', preview: { actionId: 'launch_profiles.save', actionArgs: { id: profile.id } },

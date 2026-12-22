@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import {
     buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
@@ -744,7 +745,7 @@ describe('createActionApprovalContinuation', () => {
     it('binds the producer private Profile review even without a separate review schema', async () => {
         const actionId = 'launch_profiles.save';
         const input = { id: 'profile-a', expectedRevision: 4, profile: {
-            v: 2, id: 'profile-a', name: 'Reviewed draft', createdAt: 1, updatedAt: 2,
+            v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Reviewed draft', createdAt: 1, updatedAt: 2,
         } };
         let recorded: ApprovalRequest | undefined;
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
