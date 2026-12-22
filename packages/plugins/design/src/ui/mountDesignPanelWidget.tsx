@@ -193,6 +193,7 @@ type ImprovementCard = Readonly<{
     view: DesignImprovementView;
     candidates: ReadonlyMap<number, { selection: DesignPanelCandidateSelection; preview: DesignPanelPreview }>;
     focus: number;
+    previewFailures: ReadonlyMap<number, string | undefined>;
     select(round: number): void;
     name: string;
     engines: { improve?: unknown; judge?: unknown; labels?: DesignPanelImproveEngineLabels };
@@ -235,7 +236,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         return { index: round.round, selection: candidate?.selection, variant: designImprovementVariant(
             improvement.view, round, roundWords, candidate?.preview, refinement && {
                 revision: refinement.revision.bodyVersion, showing: refinement.showing,
-            }) };
+            }, improvement.previewFailures.get(round.round)) };
     }) : panelRows ?? [];
     const [panelFocus, setPanelFocus] = useState(() => (rows.find(row => row.selection) ?? rows[0])?.variant.id ?? '');
     const focus = improvement ? String(rows.some(row => row.index === improvement.focus) ? improvement.focus : 0) : panelFocus;
@@ -322,7 +323,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     }
     function refreshVisible() {
         refreshExplore();
-        if (focus) void refreshSelected(Number(focus)).catch(() => undefined);
+        if (focus && (!improvement || find(focus))) void refreshSelected(Number(focus)).catch(() => undefined);
     }
     const refreshOnActivity = useEffectEvent(refreshVisible);
     const refreshExploreOnMount = useEffectEvent(refreshExplore);
@@ -560,7 +561,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (!improvement || selectedRound === round) return;
             selectedRound = round;
             render();
-            void refreshImproved(round).catch(error => retainCard(errorMessage(error, 'A saved round could not be opened.')));
+            if (improveCandidates.has(round)) {
+                void refreshImproved(round).catch(error => retainCard(errorMessage(error, 'A saved round could not be opened.')));
+            }
             void input.displayedRound?.writeRound(improvement.ref, runId, round, options);
         }
         let improveRounds = improvement && projectDesignImprovementFacts(improvement.revision, []);
@@ -570,7 +573,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             publication: JudgeThread | undefined;
         }>();
         const improveCandidates = new Map<number, { selection: DesignPanelCandidateSelection; preview: DesignPanelPreview }>();
-        const improveReading = new Set<number>();
+        // Membership records the initial read attempt. A failed round is retried through Open again.
+        const improvePreviewAttempts = new Map<number, string | undefined>();
         const roundSaves = new Map<number, Promise<DesignPanelCandidateSelection>>();
         let lastRoundSave: Promise<ArtifactRevisionV1 | undefined> = Promise.resolve(undefined);
         let improveEnded: DesignImprovementView['ended'];
@@ -589,11 +593,15 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const key = designPanelVariantRevisionKey(ref);
             let pending = previews.get(key);
             if (!pending) {
-                pending = input.readCandidate(ref, options).then(opened => {
+                const reading = input.readCandidate(ref, options).then(opened => {
                     lifetime.signal.throwIfAborted();
                     return { opened, preview: candidatePreview(opened) };
+                }).catch(error => {
+                    if (previews.get(key) === reading) previews.delete(key);
+                    throw error;
                 });
-                previews.set(key, pending);
+                previews.set(key, reading);
+                pending = reading;
             }
             return pending;
         }
@@ -697,21 +705,27 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             roundSaves.set(candidate.index, settling);
             return settling;
         }
+        function openImprovementPreview(round: number, saved?: DisplayedDesignRevision) {
+            improvePreviewAttempts.set(round, undefined);
+            void refreshImproved(round, saved).catch(error => {
+                if (lifetime.signal.aborted) return;
+                improvePreviewAttempts.set(round, errorMessage(error, 'A saved round could not be opened.'));
+                render();
+            });
+        }
         function renderImprovement(improve: NonNullable<typeof improvement>, { bestRevision, rounds }: NonNullable<typeof improveRounds>) {
             for (const round of rounds) {
-                if ((round.status !== 'saved' && round.status !== 'rejected') || improveReading.has(round.round)) continue;
-                improveReading.add(round.round);
+                if ((round.status !== 'saved' && round.status !== 'rejected') || improvePreviewAttempts.has(round.round)) continue;
                 const basis = round.status === 'saved' ? round.revision : round.baseRevision;
-                void refreshImproved(round.round, initialRoundState?.displayed(round.round, basis))
-                    .catch(error => retainCard(errorMessage(error, 'A saved round could not be opened.')));
+                openImprovementPreview(round.round, initialRoundState?.displayed(round.round, basis));
             }
             const asDrawn = improveCandidates.get(0)?.selection.opened;
             const name = asDrawn?.work.nodes[improve.frameId]?.title || asDrawn?.title || 'Design';
             const view: DesignImprovementView = { improve, bestRevision, rounds, published: improvePublished, ended: improveEnded };
             root.render(<PanelResults input={input} signal={lifetime.signal}
                 improvement={{ view, candidates: improveCandidates, focus: selectedRound, select: selectRound, name,
-                    engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels }, settle: settleImproved }}
-                refreshSelected={refreshImproved} readPinned={readPinned}
+                    previewFailures: improvePreviewAttempts, engines: { improve: engines[0], judge: accepted.judgeEngine, labels: improveEngineLabels }, settle: settleImproved }}
+                refreshSelected={refreshImproved} readPinned={readPinned} reopen={reopen}
                 readFocusedReview={readFocusedReview} reviewTargets={reviewTargets}
                 current={current} mode={mode} observationFailure={observationFailure}
                 stop={pendingRun && run.availability.cancel ? stop : undefined}
@@ -754,6 +768,10 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
         }
         function reopen(index: number) {
+            if (improvement) {
+                if (improvePreviewAttempts.get(index) !== undefined) openImprovementPreview(index);
+                return;
+            }
             const outcome = outcomes.get(index);
             if (outcome?.status !== 'completed') return;
             const candidate = outcome.results.variant.variant;

@@ -889,7 +889,8 @@ it.each([
         } } },
     } as unknown as PluginAccountActionContext;
     const start = { runId, sessionId: originSessionId, brief: 'Create a clearer hero', target, engines };
-    async function openFinishedPanel(result?: unknown, following = false, failFirstNoteRead = false) {
+    async function openFinishedPanel(result?: unknown, following = false, failFirstNoteRead = false,
+        failFirstPreviewRevision?: number) {
         const source = result === undefined ? undefined : (await readInvocations()).invocationDetails.find(({ index, progress }) =>
             index.lifecycle === 'completed' && progress.invocationPath.blockId === 'summary');
         if (result !== undefined && !source) throw new Error('Expected the retained Panel output invocation');
@@ -908,6 +909,8 @@ it.each([
         const notePages: (string | null)[] = [];
         const noteRunIds: (string | undefined)[] = [];
         const interruptedNotes = new Set<string>();
+        const previewReads: typeof target.revision[] = [];
+        const onOpenInDetails = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['onOpenInDetails']>();
         let receive: ((page: unknown) => void) | undefined;
         function deliver(page: unknown) {
             if (!receive) throw new Error('Expected the card to follow the Workflow');
@@ -919,9 +922,14 @@ it.each([
                 receive = callback;
                 return { dispose() {} };
             } } : {}),
-            onImplement: vi.fn(), onOpenInDetails: vi.fn(),
+            onImplement: vi.fn(), onOpenInDetails,
             async readCandidate({ artifactId, revision }) {
                 if (artifactId === target.ref.artifactId) {
+                    const firstRead = !previewReads.some(previous => previous.bodyVersion === revision.bodyVersion);
+                    previewReads.push(revision);
+                    if (firstRead && revision.bodyVersion === failFirstPreviewRevision) {
+                        throw new Error('Temporary interruption opening the saved round');
+                    }
                     const work = improvementWorks.get(revision.bodyVersion);
                     if (!work) throw new Error('Expected the exact saved round');
                     return { artifactId, revision, title: 'Original hero', work };
@@ -986,7 +994,7 @@ it.each([
         const review = () => element.querySelector<HTMLElement>('[role=group][aria-label="Design review"]');
         const notes = () => [...review()?.querySelectorAll<HTMLElement>('.dpc-note') ?? []];
         const tabs = () => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')];
-        return { element, review, notes, tabs, reads, notePages, noteRunIds, close, deliver };
+        return { element, review, notes, tabs, reads, notePages, noteRunIds, close, deliver, previewReads, onOpenInDetails };
     }
     async function observeArrivals(acceptedInputs: Record<string, unknown>) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1182,7 +1190,7 @@ it.each([
             expect(noteThreads).toHaveLength(4);
             const first = await openFinishedPanel(undefined, false, true);
             const showRound = async (card: typeof first, round: number) => {
-                const tab = card.tabs().find(item => item.getAttribute('aria-label') === `Round ${round}`);
+                const tab = card.tabs().find(item => item.getAttribute('aria-label')?.split(',')[0] === `Round ${round}`);
                 expect(tab).toBeDefined();
                 await act(async () => tab?.click());
             };
@@ -1205,11 +1213,33 @@ it.each([
             await first.close();
 
             discussions.resolve(noteThreads[1]!);
-            const reopened = await openFinishedPanel();
+            const runCount = store.list().length;
+            const reopened = await openFinishedPanel(undefined, false, false, afterSaveRevision.bodyVersion);
+            const button = (label: string) => [...reopened.element.querySelectorAll('button')]
+                .find(item => item.textContent?.trim() === label || item.getAttribute('aria-label') === label);
+            await showRound(reopened, 2);
+            expect(reopened.notes().map(note => note.textContent)).toEqual([
+                expect.stringContaining('Round 2 heading'), 'Consider the overall flow',
+            ]);
             await showRound(reopened, 1);
+            expect(reopened.previewReads.filter(revision => revision.bodyVersion === afterSaveRevision.bodyVersion))
+                .toEqual([afterSaveRevision]);
+            expect(button('Open Round 1 again')).toBeDefined();
+            expect(reopened.element.querySelector('[role=alert]')?.textContent)
+                .toContain('Temporary interruption opening the saved round');
+            await act(async () => button('Open Round 1 again')?.click());
+            expect(reopened.previewReads.filter(revision => revision.bodyVersion === afterSaveRevision.bodyVersion))
+                .toEqual([afterSaveRevision, afterSaveRevision]);
             await vi.waitFor(() => expect(reopened.notes().map(note => note.textContent)).toEqual([
                 expect.stringContaining('Round 1 heading'),
             ]));
+            expect(button('Open Round 1 again')).toBeUndefined();
+            await act(async () => button('Open in Details')?.click());
+            expect(reopened.onOpenInDetails).toHaveBeenCalledWith(expect.objectContaining({
+                ref: { ...target.ref, revision: afterSaveRevision },
+                round: { runId, round: 1 },
+            }), expect.anything());
+            expect(store.list()).toHaveLength(runCount);
             await showRound(reopened, 2);
             expect(reopened.notes().map(note => note.textContent)).toEqual([
                 expect.stringContaining('Round 2 heading'), 'Consider the overall flow',

@@ -113,7 +113,8 @@ const roundTitle = (round: number) => (round === 0 ? 'As drawn' : `Round ${round
 
 /** `words`: the host's words for a failed round's code, once read; a bare code is never shown. */
 export function designImprovementVariant(view: DesignImprovementView, round: DesignImprovementRound,
-    words: ReadonlyMap<string, string>, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement']): DesignPanelVariant {
+    words: ReadonlyMap<string, string>, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement'],
+    previewFailure?: string): DesignPanelVariant {
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
     const notes = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? []
@@ -130,6 +131,7 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         }
         case 'rejected':
         case 'saved':
+            if (previewFailure !== undefined) return { ...base, ...review, status: 'unopenable', error: previewFailure };
             return preview ? { ...base, ...review, ...preview, status: 'ready', ...(refinement ? { refinement } : {}) }
                 : { ...base, ...review, status: 'queued' };
     }
