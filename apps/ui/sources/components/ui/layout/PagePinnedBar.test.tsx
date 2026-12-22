@@ -5,7 +5,11 @@ import { StyleSheet, View } from 'react-native';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ModalBoundaryProvider } from '@/modal/context/ModalBoundaryContext';
-import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import {
+    SessionCockpitBottomChromeHeightContext,
+    SessionCockpitChromeRegistryProvider,
+    useReportSessionCockpitPageFloatingCover,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,9 +19,14 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // The device's home-indicator inset is the platform boundary.
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
-}));
+// The native safe-area boundary: the page's insets, and its context for readers that tolerate no provider.
+vi.mock('react-native-safe-area-context', async () => {
+    const ReactModule = await import('react');
+    return {
+        useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
+        SafeAreaInsetsContext: ReactModule.createContext(null),
+    };
+});
 
 const { PagePinnedBar } = await import('./PagePinnedBar');
 
@@ -86,5 +95,36 @@ describe('PagePinnedBar', () => {
         const plain = await renderScreen(<PagePinnedBar testID="plain-bar" />);
         expect(StyleSheet.flatten(plain.findByTestId('plain-bar')!.props.style).marginHorizontal ?? 0).toBe(0);
     });
-});
 
+    it('keeps a page footer\'s actions above the docked New session card that covers the page bottom', async () => {
+        // VC p298 (repo-dev 390): New App's Continue stood under the open docked composer, which reports what it
+        // covers of the page from the page's bottom edge; only page scrollers reserved it, so the pinned footer
+        // stayed beneath the card.
+        function DockedCard(props: Readonly<{ cover: number }>) {
+            const report = useReportSessionCockpitPageFloatingCover(true);
+            React.useEffect(() => { report(props.cover); }, [props.cover, report]);
+            return null;
+        }
+        const page = (inModal: boolean) => (
+            <SessionCockpitChromeRegistryProvider>
+                <DockedCard cover={160} />
+                <SessionCockpitBottomChromeHeightContext.Provider value={84}>
+                    {inModal ? (
+                        <ModalBoundaryProvider>
+                            <KeyboardStickyFooter testID="modal-sticky" style={{ paddingVertical: 12 }}><PagePinnedBar testID="modal-bar" /></KeyboardStickyFooter>
+                        </ModalBoundaryProvider>
+                    ) : (
+                        <KeyboardStickyFooter testID="sticky" style={{ paddingVertical: 12 }}><PagePinnedBar testID="bar" /></KeyboardStickyFooter>
+                    )}
+                </SessionCockpitBottomChromeHeightContext.Provider>
+            </SessionCockpitChromeRegistryProvider>
+        );
+        const screen = await renderScreen(page(false));
+        // The card reaches higher than the tab bar, so the footer clears the card once and its bar adds nothing.
+        expect(StyleSheet.flatten(screen.findByTestId('sticky')!.props.style).paddingBottom).toBe(12 + 160);
+        expect(StyleSheet.flatten(screen.findByTestId('bar')!.props.style).paddingBottom).toBe(12);
+        // A dialog's footer is never under the page's card.
+        const modal = await renderScreen(page(true));
+        expect(StyleSheet.flatten(modal.findByTestId('modal-sticky')!.props.style).paddingBottom ?? 12).toBe(12);
+    });
+});

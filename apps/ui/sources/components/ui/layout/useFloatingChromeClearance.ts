@@ -2,15 +2,15 @@ import * as React from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 
 // A pinned footer reserves the overlay for its whole subtree, including a nested page bar.
 export const FloatingChromeClearanceReservedContext = React.createContext(false);
 
 /**
- * How far the phone's floating bottom chrome (the tab bar and the docked Voice Island above it) covers
- * the bottom of the current page, in px (0 when none overlays it, or when the page is inside a modal that covers the bar). The one reading of that
+ * How far the phone's floating bottom chrome (the tab bar and the docked Voice Island above it, or the open
+ * docked New session card when it reaches higher) covers the bottom of the current page, in px (0 when none overlays it, or when the page is inside a modal that covers the bar). The one reading of that
  * reservation: `PagePinnedBar` applies it to a pinned bar, a host that embeds a scrolling view applies
  * it to the view's body.
  */
@@ -19,7 +19,9 @@ export function useFloatingChromeClearance(): number {
 }
 
 export function useFloatingChromeClearanceReservation(): Readonly<{ clearance: number; reserved: boolean }> {
-    const chromeHeight = useSessionCockpitPageBottomClearance();
+    // The docked New session card's cover is measured from the page's bottom edge, bar included, so a page's
+    // bottom clears whichever reaches higher (as page scrollers do), never their sum.
+    const chromeHeight = Math.max(useSessionCockpitPageBottomClearance(), useSessionCockpitPageFloatingCover());
     const inModal = useIsInsideModalBoundary();
     const reserved = React.useContext(FloatingChromeClearanceReservedContext);
     return {
