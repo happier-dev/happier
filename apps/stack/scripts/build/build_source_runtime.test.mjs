@@ -2469,7 +2469,7 @@ test('source daemon rejects a failed projection generator before replacing its w
   await mkdir(join(sourceToolsDir, 'node_modules'), { recursive: true });
   await symlink(dirname(createRequire(import.meta.url).resolve('tsx/package.json')),
     join(sourceToolsDir, 'node_modules/tsx'), process.platform === 'win32' ? 'junction' : 'dir');
-  for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'cliRuntimeSidecars.mjs']) {
+  for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'cliRuntimeSidecars.mjs']) {
     await cp(new URL('../../../../packages/cli-common/' + name, import.meta.url), join(sourceToolsDir, name));
   }
   await writeFile(join(pluginDir, 'src/value.ts'), 'export const value = 42;');
@@ -5026,7 +5026,7 @@ export function namedUnicodeFailure() { throw new Error('雪 😀'); }
   await symlink(dirname(createRequire(import.meta.url).resolve('tsx/package.json')), join(repoDir, 'node_modules/tsx'), process.platform === 'win32' ? 'junction' : 'dir');
   const sourceToolsDir = join(repoDir, 'packages/cli-common');
   await mkdir(sourceToolsDir, { recursive: true });
-  for (const file of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'cliRuntimeSidecars.mjs']) {
+  for (const file of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'cliRuntimeSidecars.mjs']) {
     await cp(new URL('../../../../packages/cli-common/' + file, import.meta.url), join(sourceToolsDir, file));
   }
   const { stdout: sdkSourceValue } = await promisify(execFile)(process.execPath, [

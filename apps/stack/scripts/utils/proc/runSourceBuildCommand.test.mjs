@@ -29,7 +29,7 @@ for (const publication of ['absent', 'replaced']) {
     for (const name of ['localSourceRuntimeBootstrap.mjs', 'localToolingPackagePin.mjs']) {
       await cp(new URL(`../../../bin/${name}`, import.meta.url), fixture.path('apps/stack/bin', name));
     }
-    for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'cliRuntimeSidecars.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs']) {
+    for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'cliRuntimeSidecars.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs']) {
       await cp(new URL(`../../../../../packages/cli-common/${name}`, import.meta.url), fixture.path('packages/cli-common', name));
     }
     // Keep the bootstrap's real installed-tree owner and its complete graph.

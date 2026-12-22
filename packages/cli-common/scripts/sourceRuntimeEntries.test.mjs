@@ -222,7 +222,7 @@ assert.equal(zombies.size, 0, 'defunct esbuild children after six source Worker 
         join(cli, 'src/cli/actions'), join(cli, 'src/cli/commands/shared'), join(ui, 'sources'), join(ui, 'scripts')]) {
         await mkdir(directory, { recursive: true });
       }
-      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs', 'cliSourceLoader.mjs']) {
+      for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs', 'cliSourceLoader.mjs']) {
         await cp(join(repoDir, 'packages/cli-common', name), join(common, name));
       }
       await cp(join(repoDir, 'apps/cli/src/cli/readStartedByArg.mjs'), join(cli, 'src/cli/readStartedByArg.mjs'));
@@ -276,7 +276,7 @@ finally { await loader.unregister(); }`);
       const ui = join(fixture, 'apps/ui');
       await mkdir(common, { recursive: true });
       await mkdir(ui, { recursive: true });
-      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
+      for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
         await cp(join(repoDir, 'packages/cli-common', name), join(common, name));
       }
       await symlink(join(repoDir, 'node_modules'), join(fixture, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -467,7 +467,7 @@ console.log(JSON.stringify([esm.Value.answer, cjs.Value.answer, (await import('n
       const cli = join(fixture, 'apps/cli/src');
       await mkdir(common, { recursive: true });
       await mkdir(join(cli, 'cli'), { recursive: true });
-      for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+      for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
         'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
         await cp(join(repoDir, 'packages/cli-common', name), join(common, name));
       }

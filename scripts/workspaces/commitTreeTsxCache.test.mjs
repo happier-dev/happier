@@ -168,7 +168,7 @@ test('disposable publication CLI transforms do not index or populate the host ca
   mkdirSync(join(cli, 'cli'), { recursive: true });
   mkdirSync(tsxRoot);
   symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(root, 'node_modules'));
-  for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+  for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
     'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
     cpSync(new URL('../../packages/cli-common/' + name, import.meta.url), join(common, name));
   }

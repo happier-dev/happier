@@ -114,7 +114,7 @@ test('named candidate reload uses the configured launcher tooling with a sparse 
   await mkdir(join(repoDir, 'apps/stack/scripts'), { recursive: true });
   await writeFile(join(repoDir, 'apps/stack/scripts/stack.mjs'), 'export {};');
   await mkdir(join(repoDir, 'packages/cli-common'), { recursive: true });
-  for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+  for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
     'cliRuntimeSidecars.mjs', 'packageExportMatch.cjs']) {
     await cp(join(toolingRoot, 'packages/cli-common', name), join(repoDir, 'packages/cli-common', name));
   }

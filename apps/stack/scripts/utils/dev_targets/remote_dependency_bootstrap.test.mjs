@@ -158,7 +158,7 @@ test('cold source bootstrap resolves readiness imports after installation withou
   const relocate = (source, url) => source.replace(/(from\s*|import\()(['"])(\.[^'"]+)\2/gu,
     (_match, prefix, quote, specifier) => `${prefix}${quote}${new URL(specifier, url).href}${quote}`);
   await writeFile(bootstrap, relocate(await readFile(bootstrapSource, 'utf8'), bootstrapSource));
-  for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'cliRuntimeSidecars.mjs',
+  for (const name of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'cliRuntimeSidecars.mjs',
     'sourceRuntimeDependencies.mjs', 'packageExportMatch.cjs']) {
     await cp(new URL(`../../../../../packages/cli-common/${name}`, import.meta.url), fixture.path('packages/cli-common', name));
   }

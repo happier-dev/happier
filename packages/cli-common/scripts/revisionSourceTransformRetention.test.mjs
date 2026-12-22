@@ -14,7 +14,7 @@ it.each(['mutable checkout', 'immutable revision'])('reuses %s daemon TypeScript
   try {
     await mkdir(common, { recursive: true });
     await mkdir(join(cli, 'cli'), { recursive: true });
-    for (const file of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+    for (const file of ['registerSourceRuntime.mjs', 'tsx-esbuild-proxy.cjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
       'packageExportMatch.cjs', 'cliRuntimeSidecars.mjs']) {
       await cp(join(repo, 'packages/cli-common', file), join(common, file));
     }
