@@ -764,6 +764,41 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             : layout.sections,
         [briefOpen, heroComposer, layout.sections],
     );
+    // Under the atmosphere the composer's suggestions step back so it stays the one hero (quiet links over
+    // Horizon, glass pills over a Wallpaper and Rise), wherever the composer sits; tiles only on the plain page.
+    // With no machine yet no suggestion could run, so the composer stands alone until the first one joins (58d AF1).
+    const firstRun = guidance.kind === 'connect_machine';
+    const firstRunLeadId = firstRun ? resolveHomeHubFirstRunLeadId(layout.sections) : null;
+    const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
+    const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
+    const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
+    // A hero measurement only reaches the section list when it changes below-hero admission.
+    const sectionList = React.useMemo(() => {
+        const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker: widgetViewport, widgetDrag,
+            customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
+        return (
+            <HomeHubSectionList
+                // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
+                // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
+                sections={listSections}
+                // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
+                leadCardId={firstRunLeadId}
+                renderSection={(section, index, placement) => {
+                    if (section.kind === 'builtin') {
+                        if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
+                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
+                    }
+                    return (
+                        // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
+                        <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
+                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
+                        </WidgetGroupMembershipArrivalView>
+                    );
+                }}
+            />
+        );
+    }, [arrivals, childTitle, composerSuggestions, customizeOpen, firstRunLeadId, greeting.subtitle, groupNames, groupOperations, layout,
+        listSections, movement.sourceItem, openCustomize, showBelowHeroSections, surface, topLevelIds, widgetDrag, widgetViewport]);
 
     // Until the model knows, the pane holds Home's own shape (the greeting, the composer, the rows under it), the
     // same placeholder the shell draws while Home's page loads, so the two waits read as one and nothing is blank.
@@ -790,18 +825,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
         </HomeReachabilityGate>);
     }
 
-    // Under the atmosphere the composer's suggestions step back so it stays the one hero (quiet links over
-    // Horizon, glass pills over a Wallpaper and Rise), wherever the composer sits; tiles only on the plain page.
-    // With no machine yet no suggestion could run, so the composer stands alone until the first one joins (58d AF1).
-    const firstRun = guidance.kind === 'connect_machine';
-    const firstRunLeadId = firstRun ? resolveHomeHubFirstRunLeadId(layout.sections) : null;
     const homeEmpty = observedGuidance.kind !== 'loading' && observedGuidance.kind !== 'select_session';
     const inboxPresented = briefOpen || layout.sections.some(section => section.id === HOME_HUB_ATTENTION_SECTION_ID && !section.hidden);
-    const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
-    const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
-    const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
-    const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker: widgetViewport, widgetDrag,
-        customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
     // Desktop Brief me sits on the greeting's line (lab B0): the hero's headline, or the page header's
     // actions; phone gives it the page's width under the Bots' faces (lab B0p).
     const briefEntry = phone ? null : <VoiceBriefButton open={briefOpen} />;
@@ -838,25 +863,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             <SessionSurfaceEntityFeedback kind="home-section" scope={accountScope} address={null} testID="home-hub.widget-move" />
             <SessionSurfaceEntityTargetFeedback drag={homeDrop} testID="home-hub.widget-move" />
             <UsageWidgetBatchProvider enabled={!prepainting && !layout.preview} clauses={usageClauses} queryWidgetIds={usageWidgetIds}>
-                <HomeHubSectionList
-                    // Under the atmosphere a composer that leads Home stands in the hero; moved lower, it stays where it was put.
-                    // While open, the brief replaces Needs your attention (lab B1): one list of those facts, not two.
-                    sections={listSections}
-                    // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
-                    leadCardId={firstRunLeadId}
-                    renderSection={(section, index, placement) => {
-                        if (section.kind === 'builtin') {
-                            if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
-                            return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
-                        }
-                        return (
-                            // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
-                            <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
-                                <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
-                            </WidgetGroupMembershipArrivalView>
-                        );
-                    }}
-                />
+                {sectionList}
             </UsageWidgetBatchProvider>
             {customizeOpen && widgetDrag && surface ? (
                 <HomeNewRowTarget widgetDrag={widgetDrag} surface={surface} layout={layout} topLevelIds={topLevelIds} sourceItem={movement.sourceItem} />

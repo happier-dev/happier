@@ -19,6 +19,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { HomeHub } from './HomeHub';
+import { HomeHero } from './HomeHero';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storage';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
@@ -133,7 +134,7 @@ vi.mock('react-native', async () => {
     const NativeView = native.View;
     return { ...native, View: ReactModule.forwardRef<React.ComponentRef<typeof NativeView>, React.ComponentProps<typeof NativeView>>((props, ref) => {
         ReactModule.useLayoutEffect(() => {
-            if (typeof props.testID === 'string' && props.testID.startsWith('home-hub.section.')) {
+            if (typeof props.testID === 'string' && (props.testID.startsWith('home-hub.section.') || props.testID.startsWith('home-hub.cards:'))) {
                 widgets.frameCommits[props.testID] = (widgets.frameCommits[props.testID] ?? 0) + 1;
             }
         });
@@ -568,6 +569,53 @@ describe('HomeHub', () => {
             await act(async () => { setHomeArrivalMotionPending(false); });
             await vi.waitFor(() => expect(screen!.findHostByTestId('home-hub.section.setup')).not.toBeNull());
             expect(screen.findHostByTestId('home-hub.section.attention')).not.toBeNull();
+        } finally {
+            await screen?.unmount();
+            setHomeArrivalMotionPending(false);
+        }
+    });
+
+    it('updates measured hero geometry without committing unchanged section rows after admission', async () => {
+        settings.measureAtmosphere = true;
+        settings.belowHeroTop = 750;
+        const machineWidget: WidgetInstanceV1 = { v: 1, id: 'my-machines', definition: { kind: 'builtin', id: 'machine_fleet' }, bindings: {} };
+        settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID, 'attention', 'setup', machineWidget.id], hidden: [], items: placed(machineWidget) };
+        setHomeArrivalMotionPending(true);
+        let screen: Awaited<ReturnType<typeof renderHome>> | undefined;
+        try {
+            const home = await renderHome(async (input, init) =>
+                createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init) ?? artifact.request(input, init),
+                'stored', undefined, true);
+            screen = home;
+            await vi.waitFor(() => expect(home.findHostByTestId('home-hub.below-hero')).not.toBeNull());
+            const measure = async (y: number) => {
+                settings.belowHeroTop = y;
+                await act(async () => home.findHostByTestId('home-hub.below-hero')!.props.onLayout(layoutEvent(y, 600)));
+                expect(home.findByType(HomeHero).props.frame.hero?.nextTop).toBe(y);
+            };
+            const setup = 'home-hub.section.setup';
+            const attention = 'home-hub.section.attention';
+            const sectionRowCommits = () => Object.entries(widgets.frameCommits)
+                .filter(([id]) => id.startsWith('home-hub.cards:')).reduce((total, [, count]) => total + count, 0);
+
+            await measure(750);
+            expect(home.findHostByTestId(setup)).toBeNull();
+            expect(home.findHostByTestId(attention)).toBeNull();
+            expect(sectionRowCommits()).toBeGreaterThan(0);
+
+            await measure(350);
+            expect(home.findHostByTestId(setup)).not.toBeNull();
+            expect(home.findHostByTestId(attention)).not.toBeNull();
+            expect(widgets.frameCommits[setup]).toBe(1);
+            expect(widgets.frameCommits[attention]).toBe(1);
+
+            const before = sectionRowCommits();
+            await measure(351);
+            await measure(360);
+            await measure(750);
+            expect(widgets.frameCommits[setup]).toBe(1);
+            expect(widgets.frameCommits[attention]).toBe(1);
+            expect(sectionRowCommits() - before).toBe(0);
         } finally {
             await screen?.unmount();
             setHomeArrivalMotionPending(false);
