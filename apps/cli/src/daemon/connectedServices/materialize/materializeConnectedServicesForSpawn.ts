@@ -469,6 +469,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     }
     const diagnostics: ConnectedServicesMaterializationDiagnostic[] = [];
     let materializedStateObservationBinding: ConnectedServiceMaterializedStateObservationBinding | undefined;
+    let modelContextWindows: Readonly<Record<string, number>> | undefined;
     const mergeSharedStateFile = await catalogEntry?.getConnectedServiceSharedStateFileMerge?.() ?? undefined;
     // The operation directory only becomes a native home when the Agent's
     // native-home projection uses it. Keep the exact v0.2.1 layout intact.
@@ -811,6 +812,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               })
             : Object.freeze({});
           const nativeHomeFiles: Record<string, Uint8Array> = Object.create(null);
+          let nativeModelContextWindows: Record<string, number> | undefined;
           const teamCredentialDeliveries: TeamCredentialNativeHomeDelivery[] = [];
           const preparedScopes = nativePurposes.map(scope => {
             if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
@@ -868,6 +870,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
               continue;
             }
             producedPurposeKeys.add(qualifiedPurposeKey(scope.purpose));
+            if (params.probePurpose === 'probe' && materialization.modelContextWindows) {
+              nativeModelContextWindows ??= Object.create(null);
+              Object.assign(nativeModelContextWindows, materialization.modelContextWindows);
+            }
             for (const [fileId, contents] of Object.entries(materialization.files)) {
               if (Object.prototype.hasOwnProperty.call(nativeHomeFiles, fileId)) {
                 throw new Error(
@@ -917,6 +923,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             // sign-in's empty set. Vendor refreshes keep this admission's ownership.
             await writeConnectedServiceStateSharingManifest(nativeRoot, { ...manifest, teamCredentialDeliveries }, undefined, manifest);
           }));
+          if (nativeModelContextWindows && Object.keys(nativeModelContextWindows).length > 0) {
+            modelContextWindows = Object.freeze(nativeModelContextWindows);
+          }
           const agentNativeHome = params.agentLaunchTarget
             && resolveAgentLaunchNativeHome(params.agentLaunchTarget.runtimeHome, stateSharingDescriptor);
           if (agentNativeHome) {
@@ -966,6 +975,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       && pluginSourceCustodyV1Equal(currentRuntime.sourceCustody, sourceCustody);
     return {
       env,
+      ...(modelContextWindows ? { modelContextWindows } : {}),
       producedConnectedAccountPurposes: [...new Set((snapshot?.bindings ?? [])
         .filter(binding => identity
           && resolveAgentContributionQualifiedId(binding.purpose.consumer) === resolveAgentContributionQualifiedId(identity)

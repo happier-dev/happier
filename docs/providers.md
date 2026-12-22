@@ -174,7 +174,9 @@ retain their provenance without declaring the grant invalid.
 and finite execution. Its private config references the selected current access
 token through `HAPPIER_KIMI_ACCESS_TOKEN`, omits OAuth references and preserves
 shared session state. The selected credential's model response supplies the
-native catalog; an unavailable selected default returns
+native catalog. The host retains its context-window sizes for matching models
+reported by the native probe, using the same response that configures the
+native home. An unavailable selected default returns
 `model_selection_required`. Resume checks use the declared session-file catalog.
 Static access expires normally, so a running child can need reconnect/relaunch.
 Actual installed-Node subscription routing remains a release-validation check;

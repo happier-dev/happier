@@ -44,6 +44,8 @@ export type ConnectedServiceResolvedSelection =
 export type ConnectedServicesMaterialization = Readonly<{
   env: Record<string, string>;
   producedConnectedAccountPurposes?: readonly string[];
+  /** Context limits from the same Connected Account native home used for this probe. */
+  modelContextWindows?: Readonly<Record<string, number>>;
   agentLaunchMaterials?: AgentLaunchMaterialization;
   sessionConnectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
   unsetEnvKeys?: readonly string[];

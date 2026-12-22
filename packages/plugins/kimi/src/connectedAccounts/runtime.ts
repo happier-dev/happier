@@ -150,10 +150,10 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
       }), { response: { status: response.status } });
     }
     const { materializeKimiConfig } = await import('./nativeConfig.js');
-    return { kind: 'files', files: { 'config.toml': await materializeKimiConfig({
+    return materializeKimiConfig({
       modelResponse: JSON.parse(new TextDecoder().decode(response.body)), apiBase, accessToken: token,
       selectedConfig: extraValue, existingConfig: options?.existingFiles?.['config.toml'],
-    }) } };
+    });
   }
   // The gateway declares the CN origin for both regions; selected facts retain the actual regional base.
   const declaredGlobalCode = apiKind === 'code' && apiBase === regions.global.apiBase

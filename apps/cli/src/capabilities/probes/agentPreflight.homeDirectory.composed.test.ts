@@ -192,7 +192,7 @@ describe('native Agent preflight home directory intent', () => {
             await rm(root, { recursive: true, force: true });
         }
     }, 60_000);
-    it.each(['files_ambient', 'files_explicit', 'environment', 'native', 'prepared', 'refused', 'passive'] as const)(
+    it.each(['files_ambient', 'files_explicit', 'files_models', 'environment', 'native', 'prepared', 'refused', 'passive'] as const)(
         'uses the selected materialization environment in native preflight (%s)', async (mode) => {
         const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-preflight-account-env-')));
         const observed = join(root, 'observed.json');
@@ -234,7 +234,8 @@ describe('native Agent preflight home directory intent', () => {
                     ? { kind: 'httpHeaders', headers: { authorization: 'Bearer fake-selected-token' } }
                     : request.kind === 'environment'
                     ? { kind: 'environment', env: mode === 'environment' || mode === 'passive' ? { ACME_TOKEN: 'fake-selected-token' } : {} }
-                    : { kind: 'files', files: mode.startsWith('files_') ? { 'auth.json': auth } : {} };
+                    : { kind: 'files', files: mode.startsWith('files_') ? { 'auth.json': auth } : {},
+                        ...(mode === 'files_models' ? { modelContextWindows: { 'selected-account-model': 128000, 'not-in-native-catalog': 64000 } } : {}) };
                 },
             });
             // A catalog probe selects only the Agent Account. An unrelated gh
@@ -283,14 +284,15 @@ describe('native Agent preflight home directory intent', () => {
                 systemTools: [{ id: 'native-env', title: 'Native environment', executableNames: [executable] }],
                 preflightSessionControls: { catalogs: { command: { toolId: 'native-env', args: [] },
                     parseOutput: () => ({ commands: [], skills: [] }) },
-                    ...(mode === 'environment' ? { models: { command: { toolId: 'native-env', args: [] },
-                        parseOutput: () => [{ id: 'selected-account-model', name: 'Selected Account model' }] } } : {}),
+                    ...(mode === 'environment' || mode === 'files_models' ? { models: { command: { toolId: 'native-env', args: [] },
+                        parseOutput: () => [{ id: 'selected-account-model', name: 'Selected Account model' },
+                            ...(mode === 'files_models' ? [{ id: 'native-only-model', name: 'Native-only model' }] : [])] } } : {}),
                     ...(mode === 'passive' ? { probePassiveRealtimeSetup: async () => { throw new TypeError('private native setup failure'); } } : {}),
                 },
                 retirementSignal: new AbortController().signal, isCurrent: () => true,
             });
             if (mode === 'prepared') expect.soft(AgentInventoryProbeInputSchema.safeParse({ modelId: 'chosen-native-model' }).success).toBe(true);
-            const method = mode === 'passive' ? 'probePassiveRealtimeSetup' : mode === 'environment' ? 'probeModels' : 'probeCatalogs';
+            const method = mode === 'passive' ? 'probePassiveRealtimeSetup' : mode === 'environment' || mode === 'files_models' ? 'probeModels' : 'probeCatalogs';
             const probe = (additionalBindings: ConnectedServiceBindingsV2['bindingsByServiceId'] = {}) => runWithServerHttpBaseUrl('https://preflight-account.example.test', () => invokeCliPreflightMethod(agentId, method, {
                 cwd: root, bypassCache: true,
                 ...(mode === 'prepared' ? { modelId: 'chosen-native-model' } : {}),
@@ -332,6 +334,21 @@ describe('native Agent preflight home directory intent', () => {
                 return;
             }
             expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+            if (mode === 'files_models') {
+                expect(response).toMatchObject({ ok: true, result: {
+                    source: 'dynamic',
+                    availableModels: expect.arrayContaining([
+                        expect.objectContaining({ id: 'selected-account-model', contextWindowTokens: 128000 }),
+                        expect.objectContaining({ id: 'native-only-model', name: 'Native-only model' }),
+                    ]),
+                } });
+                expect(response).not.toMatchObject({ result: { availableModels: expect.arrayContaining([
+                    expect.objectContaining({ id: 'native-only-model', contextWindowTokens: expect.anything() }),
+                ]) } });
+                expect(response).not.toMatchObject({ result: { availableModels: expect.arrayContaining([
+                    expect.objectContaining({ id: 'not-in-native-catalog' }),
+                ]) } });
+            }
             if (mode === 'environment') expect(response).toMatchObject({ ok: true, result: {
                 source: 'dynamic', availableModels: expect.arrayContaining([{ id: 'selected-account-model', name: 'Selected Account model' }]),
             } });

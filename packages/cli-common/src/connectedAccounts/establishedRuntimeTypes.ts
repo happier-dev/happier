@@ -26,7 +26,12 @@ export type ConnectedAccountMaterialization = Readonly<{
 }> & (
     | Readonly<{ kind: 'httpHeaders'; headers: Readonly<Record<string, string>>; facts?: RequestAuthFactsV1; expiresAt?: number }>
     | Readonly<{ kind: 'environment'; env: Readonly<Record<string, string>> }>
-    | Readonly<{ kind: 'files'; files: Readonly<Record<string, Uint8Array>> }>
+    | Readonly<{
+        kind: 'files';
+        files: Readonly<Record<string, Uint8Array>>;
+        /** Model limits established for this exact native configuration, keyed by its native model IDs. */
+        modelContextWindows?: Readonly<Record<string, number>>;
+    }>
 );
 export type ConnectedAccountHealthResult =
     | Readonly<{ status: 'connected' | 'expired' | 'reconnectRequired' | 'unavailable'; credentialKind?: ConnectedServiceCredentialKind; expiresAt?: number; providerIdentity?: ConnectedAccountProviderIdentity; displayName?: string; scopes?: readonly string[]; diagnostic?: PluginDiagnosticData }>
