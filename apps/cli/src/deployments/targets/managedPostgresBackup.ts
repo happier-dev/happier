@@ -47,7 +47,7 @@ import { bindManagedDatabaseLogin, databaseTlsVerification, matchesManagedDataba
     type DatabaseTls } from '@happier-dev/databases/connection';
 import type { WithManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
-import { executeOwnServerBackupOperationForHost } from './ownServer/backup';
+import { executeOwnServerBackupOperationForHost, type AdmittedBackupExecutionForHost } from './ownServer/backup';
 import {
     prepareOwnServerBackupRepositoryOperandsForHost,
     type DeploymentBackupDestinationRegistryForHost,
@@ -296,6 +296,7 @@ export async function executeManagedPostgresBackupForHost(input: Readonly<{
     request: OwnServerBackupRequestForHost;
     port: ManagedPostgresBackupPortForHost;
     signal: AbortSignal;
+    executeAdmittedBackup(admitted: AdmittedBackupExecutionForHost): Promise<DeploymentBackupActionResultV1>;
 }>): Promise<DeploymentBackupActionResultV1> {
     const { environment, request, port, signal } = input;
     const { input: actionInput, context } = request;
@@ -345,12 +346,15 @@ export async function executeManagedPostgresBackupForHost(input: Readonly<{
                     }],
                 }
                 : { configuration };
-            return await executeOwnServerBackupOperationForHost(
-                request,
-                { access: session.access, signal: session.signal, executeBackup },
-                operands as Parameters<typeof executeOwnServerBackupOperationForHost>[2],
-                operationId,
-            );
+            return await input.executeAdmittedBackup({
+                configuration, operationId, signal: session.signal,
+                execute: () => executeOwnServerBackupOperationForHost(
+                    request,
+                    { access: session.access, signal: session.signal, executeBackup },
+                    operands as Parameters<typeof executeOwnServerBackupOperationForHost>[2],
+                    operationId,
+                ),
+            });
         });
     } finally {
         await settleDeploymentCleanup('managed_postgres_ca_cleanup', () => pg?.dispose(), 'deployment.backup.cleanup');

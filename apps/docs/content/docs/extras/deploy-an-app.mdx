@@ -756,6 +756,9 @@ certificate identity unverified.
    the snapshot restore is incomplete. Check the database against the snapshot
    before resuming writes.
 
+A failed managed backup appears in **Inbox → Updates**. A later successful run
+for the same backup configuration recovers that item.
+
 If the Environment's controller changes, save the backup settings again before
 retrying. This gives the new controller access to the saved repository
 credential. Managed PostgreSQL backups run on demand and restore to the same
