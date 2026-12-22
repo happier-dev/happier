@@ -28,7 +28,7 @@ import type {
   ExternalSessionPersistedTakeoverImportRecord,
 } from './materializeAction';
 import {
-  ExternalSessionPersistedTakeoverSourceAdvancedError,
+  ExternalSessionPersistedTakeoverPreflightError,
   ExternalSessionTakeoverLaunchRefusal,
   TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
 } from './persistedTakeoverPreflightError';
@@ -1603,12 +1603,14 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
           throw new Error('persisted_takeover_admission_control_claim_ended');
         }
       } catch (error) {
+        const preflightRefusal = error instanceof ExternalSessionPersistedTakeoverPreflightError
+          ? error : undefined;
         dependencies.admissionWaiter.settle(correlation, {
           status: 'failed',
-          errorCode: error instanceof Error
+          errorCode: preflightRefusal?.actionCode ?? (error instanceof Error
             ? error.message
-            : 'persisted_takeover_admission_failed',
-          ...(error instanceof ExternalSessionPersistedTakeoverSourceAdvancedError ? { sourceAdvanced: true } : {}),
+            : 'persisted_takeover_admission_failed'),
+          ...(preflightRefusal ? { preflightRefusal } : {}),
         });
         throw error;
       } finally {

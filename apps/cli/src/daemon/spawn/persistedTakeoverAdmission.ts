@@ -2,6 +2,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import type { StoredCredentials } from '@/persistence';
 import type { LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import type { ExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
+import type { ExternalSessionPersistedTakeoverPreflightError } from '@/session/actions/externalSessions/persistedTakeoverPreflightError';
 
 import type { SessionTrackingKey } from '../sessions/sessionTrackingKey';
 
@@ -20,7 +21,11 @@ export type PersistedTakeoverAdmissionPhase = 'admit' | 'runtime_bound';
 
 export type PersistedTakeoverAdmissionOutcome =
   | Readonly<{ status: 'committed' }>
-  | Readonly<{ status: 'failed'; errorCode: string; sourceAdvanced?: true }>;
+  | Readonly<{
+      status: 'failed';
+      errorCode: string;
+      preflightRefusal?: ExternalSessionPersistedTakeoverPreflightError;
+    }>;
 
 type ProvisionalTargetMarkerReader = (sessionId: string) => SessionTrackingKey | undefined;
 

@@ -226,6 +226,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     // the waiter and releases the claim on the way out, so only its proof that
     // the exact attempt left `running`/`admitting` may be reported as an
     // outcome; anything else leaves the operation stranded.
+    preflightRefusal ??= outcome?.status === 'failed' ? outcome.preflightRefusal : undefined;
     const sourceRefusal = readTakeoverSourceRefusal(preflightRefusal);
     const admissionRefusal = sourceRefusal === undefined ? preflightRefusal : undefined;
     const recovery = await recoverExternalSessionTakeoverPrecommitAdmission({
@@ -241,8 +242,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
       ...(launchRefusal ? { failureCause: launchRefusal.failureCause } : {}),
       ...(sourceRefusal === undefined ? {} : { sourceRefusal }),
       ...(admissionRefusal === undefined ? {} : { resumeAfterRefusal: true }),
-      ...(preflightRefusal instanceof ExternalSessionPersistedTakeoverSourceAdvancedError
-        || (outcome?.status === 'failed' && outcome.sourceAdvanced) ? { sourceAdvanced: true } : {}),
+      ...(preflightRefusal instanceof ExternalSessionPersistedTakeoverSourceAdvancedError ? { sourceAdvanced: true } : {}),
       nowMs: nowMs(),
     });
     if (
@@ -464,11 +464,12 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           ? { provenance: 'user_request' as const, requestId, requestedAt }
           : undefined;
         admissionStage = 'register_wait';
-        admissionWait = dependencies.admissionWaiter.register({
+        const exactWait = dependencies.admissionWaiter.register({
           mode: 'persisted',
           operationId: activeRecord.operationId,
           attemptId,
         }, { context });
+        admissionWait = exactWait;
         admissionStage = 'spawn';
         const fencedSpawn = await dependencies.spawnResolvedTakeoverSession({
           resolved: preparedSpawn,
@@ -505,10 +506,10 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           return await recoverPrecommitAdmissionFailure(activeRecord, context);
         }
         const spawnResult = fencedSpawn.value;
-        let admissionOutcome: PersistedTakeoverAdmissionOutcome | undefined;
+        let admissionOutcome: PersistedTakeoverAdmissionOutcome | null;
         if (spawnResult.type === 'success') {
           admissionStage = 'await_admission';
-          admissionOutcome = await admissionWait!.outcome;
+          admissionOutcome = await exactWait.outcome;
           if (admissionOutcome.status === 'committed') {
             const committedRecord = await readExternalSessionOperationRecord(
               dependencies.activeServerDir,
@@ -529,6 +530,8 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
             new Error(),
           );
         } else {
+          // A refused admission can itself settle the spawn as a generic failure.
+          admissionOutcome = exactWait.readOutcome();
           logExternalSessionsInternalError(
             spawnResult.type === 'error'
               ? 'external_session.takeover_admission.spawn'
