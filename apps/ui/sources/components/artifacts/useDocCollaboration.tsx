@@ -82,22 +82,27 @@ export type DocCollaboration = Readonly<{
  * being read, the header's comment count and accepted-edit line, and the margin's thread cards.
  * `null` for anything that is not a prose Doc read at a known version.
  */
-export function useDocCollaboration(artifact: DecryptedArtifact | null, canRestore: boolean, addressedScope?: ServerAccountScope): DocCollaboration | null {
+export function useDocCollaboration(
+  artifact: DecryptedArtifact | null, canRestore: boolean, addressedScope?: ServerAccountScope, bodyLoading = false,
+): DocCollaboration | null {
   const commandBridge = useCurrentUiContextCommandBridge();
   const activeScope = useActiveServerAccountScope();
   const scope = addressedScope ?? activeScope;
   const openedProse = artifact !== null && typeof artifact.body === 'string';
   const knownDocIdentity = artifact !== null && artifact.body === undefined
     && (artifact.rawHeader ?? artifact.header)?.kind === 'markdown';
-  const candidate =
+  const eligible =
     artifact !== null &&
     artifact.isDecrypted !== false &&
-    (openedProse || knownDocIdentity) &&
     !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) &&
     !readArtifactCodeLanguage(artifact) &&
     isArtifactTextDocument(artifact)
       ? artifact
       : null;
+  const candidate = openedProse || knownDocIdentity ? eligible : null;
+  // Reserve the action for legacy text headers during the body read. Only known Markdown or
+  // opened prose starts membership, so an ambiguous header never triggers an extra read.
+  const provisional = bodyLoading && eligible !== null && eligible.body === undefined;
   const prose = candidate !== null && openedProse
     && candidate.bodyVersion !== undefined ? candidate : null;
   const revisionKey = prose
@@ -422,11 +427,11 @@ export function useDocCollaboration(artifact: DecryptedArtifact | null, canResto
     }),
     [attach, focusedId, open, paint, passages, renderCard, reportShown, startComment],
   );
-  if (!candidate || !scope) return null;
+  if ((!candidate && !provisional) || !scope) return null;
   return {
     openCommentCount: membership.count,
-    commentCountStatus: membership.status,
-    version: membership.status === 'ready' ? candidate.bodyVersion ?? null : null,
+    commentCountStatus: candidate ? membership.status : 'loading',
+    version: membership.status === 'ready' ? candidate?.bodyVersion ?? null : null,
     audience,
     threads: list,
     selectThread,

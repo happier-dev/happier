@@ -1333,6 +1333,26 @@ describe('Artifact composed view reads', () => {
         }
     });
 
+    it('reserves the conversations action for a legacy Doc while its text is opening', async () => {
+        const pending = createDeferred<Response>();
+        const { served, head, row } = await setup('document', undefined, false,
+            request => request.path === '/v1/artifacts/document' ? pending.promise.then(response => response.clone()) : undefined, true);
+        const legacyHeader = { ...row.header, kind: 'document' };
+        await act(async () => { getStorage().getState().addArtifact({ ...row, header: legacyHeader }); });
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(served.requests.some(request => request.path === '/v1/artifacts/document')).toBe(true));
+            expect(screen.findByTestId('artifact:comments')).not.toBeNull();
+            expect(served.requests.some(request => request.path.includes('anchorDocArtifactId=document'))).toBe(false);
+            await act(async () => { pending.resolve(Response.json({ ...head, header: encodePlainArtifactStoredContent(legacyHeader) })); });
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:body')).not.toBeNull());
+            expect(screen.findByTestId('artifact:comments')).not.toBeNull();
+        } finally {
+            pending.resolve(Response.json(head));
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('opens an unloaded own Doc with one exact read and no inventory read (edit=%s)', async edit => {
         const pending = createDeferred<Response>();
         const { served, head } = await setup('document', undefined, false,
@@ -1341,6 +1361,7 @@ describe('Artifact composed view reads', () => {
         try {
             expect(screen.findByTestId(edit ? 'artifact-editor:unavailable' : 'artifact:notFound') === null).toBe(true);
             expect(screen.findByTestId(edit ? 'artifact-editor:loading' : 'artifact:bodyLoading') !== null).toBe(true);
+            if (!edit) expect(screen.findByTestId('artifact:bodyLoading-loading-spinner')).not.toBeNull();
             await act(async () => { pending.resolve(Response.json(head)); });
             await vi.waitFor(() => expect(screen.findByTestId(edit ? 'artifact-editor:save' : 'artifact:body') !== null).toBe(true));
             if (edit) expect(screen.findByTestId('artifact-editor:body:source')?.props.value).toBe('The garden keeps one cedar tree.');

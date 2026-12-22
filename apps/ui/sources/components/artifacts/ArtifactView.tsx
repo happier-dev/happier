@@ -10,13 +10,14 @@ import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderCountAction, PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
@@ -137,7 +138,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const operations = useArtifactOperations(artifact, props.onDeleted, addressedScope);
     // Membership is an independent authenticated read: the known Artifact identity starts it
     // beside the body read, while prose-dependent thread placement waits for opened content.
-    const collaboration = useDocCollaboration(artifact, operations.canEdit, addressedScope);
+    const collaboration = useDocCollaboration(artifact, operations.canEdit, addressedScope, body.state === 'loading');
     const activeScope = useActiveServerAccountScope();
     const scope = addressedScope ?? activeScope;
     // The full page is the foreground reader. The collection owns context while its preview sits beside the list.
@@ -203,14 +204,14 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
 
     const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry} /> : null;
     // A state standing in for the page names the phone header itself (its route title is only the parent's "Artifacts"):
-    // nothing while the Artifact is unknown, then what the page is, an Artifact, once it settles, so the header never
+    // leave the header title empty while the Artifact is unknown, then name the Artifact once it settles, so the header never
     // repeats the state the body says (G3b). A pane leaves its host's title.
     // A settled state also names its desktop tab, which has no row or census to name a cold link (the tab's
     // missing-Artifact title, "Artifact not found", or its kind).
     const titled = (title: string | null, node: React.ReactElement, pageTitle?: string) => props.presentation === 'page'
         ? <><NavigationChromeTitle title={title} pageTitle={pageTitle} />{node}</> : node;
     if (artifact === null || body.state === 'missing') {
-        if (body.state === 'loading') return titled(null, <View style={styles.bodyPlaceholder} testID="artifact:bodyLoading" />);
+        if (body.state === 'loading') return titled(null, <PaneLoadingFallback testID="artifact:bodyLoading" />);
         if (failure) return titled(t('artifacts.kind'), failure, t('artifacts.kind'));
         return titled(t('artifacts.kind'),
             <SurfaceStateCard
@@ -239,7 +240,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     }
 
     const content = failure ?? (body.state === 'loading' ? (
-        <View style={styles.bodyPlaceholder} testID="artifact:bodyLoading" />
+        <PaneLoadingFallback testID="artifact:bodyLoading" />
     ) : (
         <ArtifactBodyActionsProvider value={publishBodyActions}>
             <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={margin} lifetime={props.lifetime} />
@@ -494,19 +495,12 @@ function ArtifactThreadsMenu(props: Readonly<{ collaboration: DocCollaboration; 
             showCategoryTitles={false}
             popoverPortalWebTarget="body"
             trigger={({ toggle }) => (
-                <RoundButton
-                    testID="artifact:comments"
-                    size="small"
-                    display="inverted"
-                    // Unknown stays unknown (an em dash with its cause), never a fabricated zero.
-                    title={count === null ? '—' : String(count)}
+                <PageHeaderCountAction testID="artifact:comments" count={count} icon="chat-circle"
                     accessibilityLabel={countStatus === 'loading'
                         ? t('artifacts.browser.passage.threadsTitle')
                         : countStatus === 'unavailable'
                             ? t('artifacts.browser.passage.countUnavailable')
                             : t('artifacts.browser.passage.count', { count: count ?? 0 })}
-                    leading={<Icon name="chat-circle" size={14} color={theme.colors.text.secondary} />}
-                    textStyle={{ color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] }}
                     disabled={countStatus !== 'ready' || (items.length === 0 && (count !== 0 || collaboration.marginShown))}
                     onPress={toggle}
                 />
@@ -620,8 +614,5 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     headerDetails: {
         marginTop: theme.space.s10,
-    },
-    bodyPlaceholder: {
-        minHeight: 160,
     },
 }));

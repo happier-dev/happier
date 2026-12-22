@@ -8,6 +8,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
@@ -172,6 +174,31 @@ function useAltHeldWhileOpen(active: boolean): boolean {
     return held;
 }
 
+/** A header action whose count may arrive after the rest of the page. */
+export const PageHeaderCountAction = React.memo(function PageHeaderCountAction(props: Readonly<{
+    count: number | null;
+    icon: IconName;
+    accessibilityLabel: string;
+    testID?: string;
+    disabled?: boolean;
+    onPress: () => void;
+}>) {
+    const { theme } = useUnistyles();
+    return (
+        <RoundButton
+            testID={props.testID}
+            size="small"
+            display="inverted"
+            title={props.count === null ? '—' : String(props.count)}
+            accessibilityLabel={props.accessibilityLabel}
+            leading={<Icon name={props.icon} size={14} color={theme.colors.text.secondary} />}
+            textStyle={stylesheet.countActionLabel}
+            disabled={props.disabled}
+            onPress={props.onPress}
+        />
+    );
+});
+
 /**
  * An entity page's one state control ("Enabled"), placed in `PageHeader` `actions` beside the `⋯` menu:
  * a quiet label and the switch it names.
@@ -212,6 +239,14 @@ export const PageHeaderStateSwitch = React.memo(function PageHeaderStateSwitch(p
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
+    countActionLabel: {
+        // Two ems accommodate an em dash and short tabular counts in the shared action sizes.
+        // Larger counts can still grow rather than clipping the exact value.
+        minWidth: HAPPIER_TYPE_SCALE.label.fontSize * 2,
+        textAlign: 'center',
+        color: theme.colors.text.secondary,
+        fontVariant: ['tabular-nums'],
+    },
     menuContent: {
         padding: theme.space.s12,
         gap: theme.space.s8,
