@@ -1,7 +1,7 @@
 import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, transferPrefix, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { growthGscWindowEndingAt, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { CRITICAL_NOTIFICATION } from './history.js';
@@ -237,7 +237,7 @@ async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, la
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];
     const latestFinalDate = daily.reduce((last, row) => row.keys[0] > last ? row.keys[0] : last, latest ?? '');
     const windowEnd = latestFinalDate || offset(endDate, -1);
-    const windowStart = offset(windowEnd, -27);
+    const { windowStart } = growthGscWindowEndingAt(windowEnd);
     const window = { startDate: windowStart, endDate: windowEnd };
     const [queries, pages, decay] = await Promise.all([
         search(['query'], window),
@@ -423,7 +423,7 @@ export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>,
     const property = site.gscProperty ?? '';
     const storageProperty = await gscStorageProperty(db, site.id, property, signal);
     const endDate = await getLatestFinalDate(db, site.id, storageProperty, signal) ?? californiaDate(Date.now());
-    const windowStart = offset(endDate, -27);
+    const { windowStart } = growthGscWindowEndingAt(endDate);
     const rows = await search(['query', 'page'], { startDate: windowStart, endDate });
     const tracked = site.keywordAttachments?.length ? await trackedKeywords(site.id, context) : new Set<string>();
     await writeSiteHistory(site.id, context, () => db.transaction(async tx => {

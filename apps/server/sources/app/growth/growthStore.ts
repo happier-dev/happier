@@ -37,6 +37,10 @@ import {
     type GrowthSiteRowsSelection,
 } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import {
+    growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    previousGrowthGscWindow, type GrowthGscRowV1, type GrowthGscWindow,
+} from '@happier-dev/protocol/growth/gscRowsV1';
 
 export { growthPlacementDestinationSchema, growthPlacementRecordSchema, growthPlacementResultSchema,
     growthPlacementTransferSchema, growthRowSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
@@ -53,6 +57,16 @@ type PlacementRefusal = Readonly<z.infer<typeof growthPlacementRefusalSchema>>;
 type PlacementResult = Readonly<z.infer<typeof growthPlacementResultSchema>>;
 type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
 type Page = Readonly<{ take: number; afterId?: string; idPrefix?: string }>;
+type GscDayValue = Extract<GrowthGscRowV1, { kind: 'gscDay' }>['value'];
+type GscDimensionValue = Extract<GrowthGscRowV1, { kind: 'gscDimension' }>['value'];
+type GscSnapshot = Readonly<{
+    property: string;
+    window: GrowthGscWindow;
+    latestFinalDate: string | null;
+    syncedAt: number;
+    daily: readonly Omit<GscDayValue, 'property' | 'syncedAt'>[];
+    dimensions: readonly Omit<GscDimensionValue, 'property' | 'syncedAt' | keyof GrowthGscWindow>[];
+}>;
 type MoveSitePlacementInput = Readonly<{
     siteId: string;
     revision: number;
@@ -84,7 +98,7 @@ export interface GrowthStore {
     compareAndSetSeoReceiptInTx(tx: Tx, siteId: string, revision: number,
         expected: GrowthRow | null, next: Extract<GrowthRow, { kind: 'seoHistory' }>): Promise<boolean>;
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
-    writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    writeGscSnapshot(siteId: string, revision: number, snapshot: GscSnapshot): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection): Promise<GrowthRow[]>;
     listPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection): Promise<GrowthRow[] | null>;
     countPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string): Promise<number | null>;
@@ -614,44 +628,80 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
-        writeGscSnapshot: (siteId, revision, property, rows) => inTx(async tx => {
+        writeGscSnapshot: (siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions }) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
-            const prepared = rows.map(row => prepareRow(siteId, row));
-            const dayKeys = prepared.flatMap(({ key, row }) => row.kind === 'gscDimension' ? [] : [key]);
-            const existing = new Map<string, Uint8Array>();
-            await runBatches(portableQueryChunks({ values: dayKeys, bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
+            const stateRowId = growthGscSyncStateRowId(property);
+            const state = prepareRow(siteId, { kind: 'site', id: stateRowId, value: { property, latestFinalDate, syncedAt, ...window } });
+            const observationPrefixes = {
+                query: growthGscDimensionRowPrefix(property, 'query', window),
+                page: growthGscDimensionRowPrefix(property, 'page', window),
+            };
+            const prepareDimension = (prefix: string, value: GscDimensionValue) => prepareRow(siteId, {
+                kind: 'gscDimension', id: growthGscDimensionRowId(prefix, value.key), value,
+            });
+            const prepared = [state, ...daily.map(value => prepareRow(siteId, {
+                kind: 'gscDay', id: `${property}:${value.date}`, value: { ...value, property, syncedAt },
+            }))];
+            const readStoredRow = (key: string, value: Uint8Array) =>
+                storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
+            const existing = new Map<string, GrowthRow>();
+            await runBatches(portableQueryChunks({ values: prepared.map(({ key }) => key), bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
                 const found = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } },
                     select: { key: true, value: true } });
-                for (const row of found) existing.set(row.key, row.value);
+                for (const { key, value } of found) existing.set(key, readStoredRow(key, value));
             });
-            const propertyPrefix = JSON.stringify([property]).slice(0, -1) + ',';
-            const dimensionPrefix = `${historyPrefix(siteId)}gscDimension/${encodeId(propertyPrefix)}`;
+            const previousState = existing.get(state.key)?.value;
+            const previousStart = previousState && typeof previousState === 'object' && 'windowStart' in previousState
+                && typeof previousState.windowStart === 'string' ? previousState.windowStart : null;
+            const dimensionKey = (prefix: string) => `${historyPrefix(siteId)}gscDimension/${encodeId(prefix)}`;
+            const queryPrefix = growthGscDimensionRowPrefix(property, 'query');
+            const prefixes = previousStart === null ? [growthGscLegacyDimensionRowPrefix(property)] : [
+                observationPrefixes.query, growthGscDimensionRowPrefix(property, 'page'),
+            ];
             const previousDimensions = await tx.userKVStore.findMany({ where: { accountId,
-                key: { startsWith: dimensionPrefix } }, select: { key: true, value: true } });
-            const removedDimensions = new Set(previousDimensions.map(({ key, value }) => {
-                existing.set(key, value);
-                return key;
-            }));
+                OR: prefixes.map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
+            }, select: { key: true, value: true } });
+            const retainedFrom = previousGrowthGscWindow(window).windowStart;
+            const removedDimensions = new Set<string>();
+            for (const { key, value } of previousDimensions) {
+                const row = readStoredRow(key, value);
+                existing.set(key, row);
+                removedDimensions.add(key);
+                if (previousStart !== null) continue;
+                // The old property snapshot stores one observation under undated keys.
+                const legacy = growthGscRowV1Schema.safeParse(row);
+                if (!legacy.success || legacy.data.kind !== 'gscDimension' || legacy.data.value.dimension !== 'query') continue;
+                const observation = legacy.data.value;
+                if (observation.windowStart >= retainedFrom && observation.windowEnd < window.windowEnd) {
+                    const priorPrefix = growthGscDimensionRowPrefix(property, 'query', observation);
+                    prepared.push(prepareDimension(priorPrefix, observation));
+                }
+            }
+            prepared.push(...dimensions.map(value => prepareDimension(
+                observationPrefixes[value.dimension], { ...value, property, syncedAt, ...window },
+            )));
             const withoutSyncTime = (row: GrowthRow) => {
-                if (row.kind !== 'gscDay' && row.kind !== 'gscDimension'
-                    && !(row.kind === 'site' && row.id.startsWith('gsc-sync-state:'))) return row;
                 const value = row.value;
-                if (!value || typeof value !== 'object' || Array.isArray(value)) return row;
+                if (!value || typeof value !== 'object' || Array.isArray(value) || !('syncedAt' in value)) return row;
                 const { syncedAt: _syncedAt, ...stableValue } = value;
                 return { ...row, value: stableValue };
             };
             const changed = prepared.filter(({ key, row }) => {
                 removedDimensions.delete(key);
                 const stored = existing.get(key);
-                if (!stored) return true;
-                const prior = storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), stored))).row;
-                return !isDeepStrictEqual(withoutSyncTime(prior), withoutSyncTime(row));
+                return !stored || !isDeepStrictEqual(withoutSyncTime(stored), withoutSyncTime(row));
             });
             if (!changed.length && !removedDimensions.size) return { ok: true };
-
+            if (!changed.includes(state)) changed.push(state);
             await runBatches(portableQueryChunks({ values: [...removedDimensions], bindingsPerValue: 1, fixedBindings: 1 }),
                 keys => tx.userKVStore.deleteMany({ where: { accountId, key: { in: [...keys] } } }));
+            // Only observations that can serve the current window or its immediate predecessor remain.
+            if (previousStart !== null && previousStart < window.windowStart) {
+                await tx.userKVStore.deleteMany({ where: { accountId, key: {
+                    startsWith: dimensionKey(queryPrefix), lt: dimensionKey(queryPrefix + JSON.stringify(retainedFrom)),
+                } } });
+            }
             await upsertRows(tx, changed.map(encryptRow));
             const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
             await markAccountChanged(tx, { accountId, kind: 'pluginDomain',

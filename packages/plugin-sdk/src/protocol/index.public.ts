@@ -329,7 +329,11 @@ export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTa
 
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
-export { GROWTH_INDEXNOW_KEY_PATTERN, growthGscRowV1Schema, growthPlacementHasCloudHistory, growthRowKindSchema, growthRowSchema } from './growth.js';
-export type { GrowthGscRowV1, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
+export {
+    GROWTH_INDEXNOW_KEY_PATTERN, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    growthGscWindowEndingAt, growthGscWindowV1Schema, growthPlacementHasCloudHistory,
+    growthRowKindSchema, growthRowSchema, previousGrowthGscWindow,
+} from './growth.js';
+export type { GrowthGscRowV1, GrowthGscWindow, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
 export type { GrowthIndexNowHostReceipt, GrowthIndexNowResult, GrowthSpeedInput, GrowthSpeedResult } from './growth.js';
 export { CloudSavedEnvironmentListV1Schema, CloudSavedEnvironmentV1Schema, type CloudSavedEnvironmentV1 } from './cloudSavedEnvironment.js';

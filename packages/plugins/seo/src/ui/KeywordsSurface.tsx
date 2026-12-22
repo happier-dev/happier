@@ -10,12 +10,15 @@ import {
   LoadingState,
   ModalCardFooterActions,
   Stack,
+  Text,
   TextField,
   useExecutePluginAction,
   usePluginHostApi,
   usePluginSurfaceActivity,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
+import type { KeywordTracking } from '../keywordSearchEvidence.js';
+import type { readPlacedSiteKeywordTracking } from '../searchPerformance.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -24,12 +27,12 @@ import { KeywordGapSheet } from './KeywordGapSheet.js';
 import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
 import {
   libraryRows,
-  normalizeKeyword,
   siteKeywordRows,
   type SeoKeywordList,
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { SOURCE_NAMES } from './sources.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
@@ -243,19 +246,40 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   );
 }
 
-/** Match the straight quotes emitted by the keyword cannibalization owner. */
-const CANNIBAL_KEYWORD = /"([^"]+)"/;
+type Tracking = Awaited<ReturnType<typeof readPlacedSiteKeywordTracking>>;
+const signedMetric = new Intl.NumberFormat(undefined, { signDisplay: 'exceptZero', maximumFractionDigits: 1 });
+const formatChange = (value: number | null | undefined) => value == null ? '' : ` (${signedMetric.format(value)})`;
 
-/**
- * A site's Keywords tab as mounted: the lists attached to this site (with this site's target pages) from
- * `seo/keywords/list`, Google positions from the Search Console report the page already read, Bing positions from
- * `seo/search/report` when a Bing property is set, and competing pages from the audit's cannibalization findings.
- */
+function keywordDetails(term: KeywordTracking['terms'][number]) {
+  const { current, delta } = term;
+  if (!current) return term.coverage === 'pending' ? 'Awaiting search data' : 'Not observed';
+  const position = current.position === null ? '' : `position ${current.position.toFixed(1)}${formatChange(delta?.position)}, `;
+  const metrics = `${position}${current.clicks} clicks${formatChange(delta?.clicks)}, ${current.impressions} impressions${formatChange(delta?.impressions)}`;
+  return term.coverage === 'omitted' ? `${metrics} · Prior period not observed` : metrics;
+}
+
+function KeywordTrackingPeriods({ source, result }: Readonly<{ source: keyof Tracking; result: Tracking[keyof Tracking] }>) {
+  if (!result) return null;
+  const name = SOURCE_NAMES[source];
+  if (result.status === 'unavailable') return <ErrorState title={`${name} keyword tracking unavailable`} details={result.code} />;
+  const { periods, cannibalization } = result.evidence;
+  return (
+    <>
+      {periods.current ? <Text tone="secondary" value={
+        `${name}: ${periods.current.startDate} to ${periods.current.endDate}${periods.prior
+          ? ` vs ${periods.prior.startDate} to ${periods.prior.endDate}`
+          : ' · Comparable 28-day periods unavailable'}`
+      } /> : <Text tone="secondary" value={`${name}: Awaiting search data`} />}
+      {source === 'gsc' && cannibalization.status === 'unavailable'
+        ? <Text tone="secondary" value="Competing pages unavailable until an Audit observes query and page data." /> : null}
+    </>
+  );
+}
+
 export function SeoSiteKeywordsSurface(
   props: Readonly<{
     site: Site;
-    report: Readonly<{ queries: readonly Readonly<{ key: string; position: number }>[] }> | null;
-    findings: readonly Readonly<{ code: string; message: string; urls: readonly string[] }>[];
+    searchSyncedAt: number | null;
     onInspect: (url: string) => void;
     onAgent: (intent: Readonly<{ skill: string; title: string; prompt: string }>) => void;
   }>,
@@ -265,23 +289,10 @@ export function SeoSiteKeywordsSurface(
   const [research, setResearch] = React.useState<'gap' | 'backlinks' | null>(null);
   const [read, retry] = useSeoRead(
     (signal) =>
-      host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id } as never, {
+      host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id, includeTracking: true } as never, {
         signal,
-      }) as Promise<Page<SeoKeywordList>>,
-    [host, site.id],
-  );
-  const [bingRead] = useSeoRead(
-    site.bingProperty
-      ? (signal) =>
-          host.executeAction(
-            action(SEO_ACTION_IDS.searchReport),
-            { siteId: site.id, source: 'bing' } as never,
-            { signal },
-          ) as Promise<{
-            dimensions: readonly { dimension: string; key: string; position: number | null; windowEnd: string | null }[];
-          }>
-      : null,
-    [host, site.id, site.bingProperty],
+      }) as Promise<Page<SeoKeywordList> & { tracking?: Tracking }>,
+    [host, site.id, site.gscProperty, site.bingProperty, props.searchSyncedAt],
   );
   if (read.kind === 'loading') return <LoadingState title="Reading keywords" rows={4} />;
   if (read.kind === 'failed') {
@@ -296,52 +307,18 @@ export function SeoSiteKeywordsSurface(
     );
   }
   const lists = read.value.items;
-  const google = new Map(
-    (props.report?.queries ?? []).map((row) => [normalizeKeyword(row.key), row.position]),
-  );
-  const bingRows =
-    bingRead.kind === 'ready'
-      ? bingRead.value.dimensions.filter((row) => row.dimension === 'query')
-      : [];
-  const latestBingWindow = bingRows.reduce<string>(
-    (latest, row) => (row.windowEnd && row.windowEnd > latest ? row.windowEnd : latest),
-    '',
-  );
-  const bing = new Map(
-    bingRows
-      .filter((row) => (row.windowEnd ?? '') === latestBingWindow)
-      .map((row) => [normalizeKeyword(row.key), row.position]),
-  );
-  const competing = new Map(
-    props.findings.flatMap((finding) => {
-      const keyword =
-        finding.code === 'gsc_keyword_cannibalization'
-          ? CANNIBAL_KEYWORD.exec(finding.message)?.[1]
-          : undefined;
-      return keyword ? [[normalizeKeyword(keyword), finding.urls.length] as const] : [];
-    }),
-  );
-  const terms = lists.flatMap((list) => list.terms);
-  const positions = Object.fromEntries(
-    terms.map((term) => {
-      const key = normalizeKeyword(term.keyword);
-      const googlePosition = google.get(key);
-      const bingPosition = bing.get(key);
-      return [
-        term.id,
-        {
-          google: typeof googlePosition === 'number' ? googlePosition.toFixed(1) : '—',
-          bing: typeof bingPosition === 'number' ? bingPosition.toFixed(1) : '—',
-        },
-      ];
-    }),
-  );
-  const cannibalized = new Map(
-    terms.flatMap((term) => {
-      const count = competing.get(normalizeKeyword(term.keyword));
-      return count ? [[term.id, count] as const] : [];
-    }),
-  );
+  const tracking = read.value.tracking;
+  const google = tracking?.gsc?.status === 'ready' ? tracking.gsc.evidence.terms : [];
+  const bing = tracking?.bing?.status === 'ready' ? tracking.bing.evidence.terms : [];
+  const positions = new Map<string, { google?: string; bing?: string }>();
+  const cannibalized = new Map<string, number>();
+  for (const term of google) {
+    positions.set(term.keyword, { google: keywordDetails(term) });
+    if (term.competingPages) cannibalized.set(term.keyword, term.competingPages);
+  }
+  for (const term of bing) {
+    positions.set(term.keyword, { ...positions.get(term.keyword), bing: keywordDetails(term) });
+  }
 
   return (
     <Stack gap="medium">
@@ -351,6 +328,10 @@ export function SeoSiteKeywordsSurface(
         onClose={() => setResearch(null)} onSaved={retry} /> : null}
       {research === 'backlinks' ? <BrokenBacklinksSheet key={site.id} site={site}
         onClose={() => setResearch(null)} /> : null}
+      {tracking ? <>
+        <KeywordTrackingPeriods source="gsc" result={tracking.gsc} />
+        <KeywordTrackingPeriods source="bing" result={tracking.bing} />
+      </> : null}
       <SeoSiteKeywords
         rows={siteKeywordRows(lists, site.baseUrl)}
         lists={lists.map((list) => list.name)}

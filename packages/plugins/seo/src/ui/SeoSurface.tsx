@@ -552,8 +552,7 @@ export function SeoSiteSurface(
       keywords={tab === 'keywords' ? (
         <SeoSiteKeywordsSurface
           site={site}
-          report={report}
-          findings={audit?.findings ?? []}
+          searchSyncedAt={syncedAt}
           onInspect={setInspectUrl}
           onAgent={openAgent}
         />

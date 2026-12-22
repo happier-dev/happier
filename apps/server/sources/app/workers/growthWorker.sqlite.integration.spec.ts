@@ -1038,7 +1038,12 @@ describe('Growth worker SQLite execution', () => {
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
-            .toMatchObject({ latestFinalDate: nextFinalDate, syncedAt: expect.any(Number) });
+            .toMatchObject({ latestFinalDate: nextFinalDate, windowStart: date(-26), windowEnd: nextFinalDate,
+                syncedAt: expect.any(Number) });
+        await expect(store.listPlacedSiteRows(siteId, 'gscDimension', { take: 10 })).resolves.toEqual(expect.arrayContaining([
+            expect.objectContaining({ value: expect.objectContaining({ dimension: 'query', key: 'happier', windowEnd: nextFinalDate }) }),
+            expect.objectContaining({ value: expect.objectContaining({ dimension: 'page', key: 'https://example.com/', windowEnd: nextFinalDate }) }),
+        ]));
         expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toMatchObject([{
             value: { syncedAt: expect.any(Number) },
         }]);

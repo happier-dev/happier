@@ -21,7 +21,8 @@ export const keywordLists = defineAccountCollection({
     schema: defineProtocolObject({ id: text, ...fields }, closed),
 });
 const mapping = defineProtocolObject({ termId: text, targetUrl: text }, closed);
-export const listKeywordsInput = defineProtocolObject({ siteId: text.optional(), cursor: text.optional() }, closed);
+export const listKeywordsInput = defineProtocolObject({ siteId: text.optional(), cursor: text.optional(),
+    includeTracking: defineProtocolLiteral(true).optional() }, closed);
 const keywordOperation = defineProtocolObject({
     kind: defineProtocolUnion([defineProtocolLiteral('append'), defineProtocolLiteral('undo')]),
     id: defineProtocolString({ pattern: '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' }),
@@ -133,7 +134,7 @@ export async function removeKeywords({ listId }: ReturnType<typeof removeKeyword
     return { removed: Boolean(row) };
 }
 
-const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ')
+export const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ')
     .replace(/[\u2018\u2019]/gu, "'").replace(/[\u201C\u201D]/gu, '"').toLowerCase();
 export async function auditKeywordTargets(site: Site, pages: readonly Page[], context: KeywordReadContext) {
     if (!site.keywordAttachments?.length) return [];
@@ -163,7 +164,7 @@ export async function auditKeywordTargets(site: Site, pages: readonly Page[], co
     return findings;
 }
 
-export function keywordCannibalization(rows: readonly { keyword: string; url: string; impressions: number }[], tracked: ReadonlySet<string>) {
+export function keywordCannibalizationEvidence(rows: readonly { keyword: string; url: string; impressions: number }[], tracked: ReadonlySet<string>) {
     const queries = new Map<string, Map<string, number>>();
     for (const { keyword, url, impressions } of rows) {
         if (impressions <= 0) continue;
@@ -176,9 +177,14 @@ export function keywordCannibalization(rows: readonly { keyword: string; url: st
         const sum = [...group.values()].reduce((total, impressions) => total + impressions, 0);
         const urls = [...group].filter(([, impressions]) => tracked.has(keyword) || impressions * 10 >= sum).map(([url]) => url);
         if (urls.length < 2 || !tracked.has(keyword) && [...group.values()].some(impressions => impressions * 5 > sum * 4)) return [];
-        return [seoFindingFor('gsc_keyword_cannibalization',
-            'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls)];
+        return [{ keyword, urls }];
     });
+}
+
+export function keywordCannibalization(rows: Parameters<typeof keywordCannibalizationEvidence>[0], tracked: ReadonlySet<string>) {
+    return keywordCannibalizationEvidence(rows, tracked).map(({ keyword, urls }) =>
+        seoFindingFor('gsc_keyword_cannibalization',
+            'Multiple pages share search impressions for "' + keyword.slice(0, 200) + '".', urls));
 }
 
 export async function trackedKeywords(siteId: string, context: KeywordReadContext) {

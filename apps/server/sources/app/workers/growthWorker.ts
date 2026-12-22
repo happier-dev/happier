@@ -3,6 +3,7 @@ import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
+import { growthGscSyncStateRowId } from '@happier-dev/protocol/growth/gscRowsV1';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
     readHostedDataViewDeliveryForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
@@ -553,7 +554,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     if (!reservation.ok) return reservation;
     try {
         signal.throwIfAborted();
-        const previous = await store.readSiteRow(siteId, 'site', `gsc-sync-state:${gscProperty}`);
+        const previous = await store.readSiteRow(siteId, 'site', growthGscSyncStateRowId(gscProperty));
         const previousValue = previous?.value;
         const latestFinalDate = previousValue && typeof previousValue === 'object' && !Array.isArray(previousValue)
             && 'latestFinalDate' in previousValue && typeof previousValue.latestFinalDate === 'string'
@@ -564,25 +565,16 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
         if (!result.ok) return result;
         const { value } = result;
         signal.throwIfAborted();
-        const syncedAt = Date.now();
-        const rows = [
-            { kind: 'site' as const, id: `gsc-sync-state:${gscProperty}`,
-                value: { property: gscProperty, latestFinalDate: value.latestFinalDate, syncedAt } },
-            ...value.daily.map(({ keys, ...metrics }) => {
-                const date = keys[0]!; // The hosted parser requires exactly one date key.
-                return { kind: 'gscDay' as const,
-                    id: `${gscProperty}:${date}`, value: { property: gscProperty, date, syncedAt, ...metrics } };
-            }),
-            ...(['query', 'page'] as const).flatMap(dimension => value[dimension === 'query' ? 'queries' : 'pages']
-                .map(({ keys, ...metrics }) => {
-                    const key = keys[0]!; // The hosted parser requires exactly one dimension key.
-                    return { kind: 'gscDimension' as const,
-                        id: JSON.stringify([gscProperty, dimension, key]),
-                        value: { property: gscProperty, dimension, key, windowStart: value.windowStart,
-                            windowEnd: value.windowEnd, syncedAt, ...metrics } };
-                })),
-        ];
-        const written = await store.writeGscSnapshot(siteId, placement.revision, gscProperty, rows);
+        const written = await store.writeGscSnapshot(siteId, placement.revision, {
+            property: gscProperty, window: { windowStart: value.windowStart, windowEnd: value.windowEnd },
+            latestFinalDate: value.latestFinalDate, syncedAt: Date.now(),
+            daily: value.daily.map(({ keys, ...metrics }) => ({ date: keys[0]!, ...metrics })),
+            // The hosted parser requires exactly one key per row for all three dimensions.
+            dimensions: [
+                ...value.queries.map(({ keys, ...metrics }) => ({ dimension: 'query' as const, key: keys[0]!, ...metrics })),
+                ...value.pages.map(({ keys, ...metrics }) => ({ dimension: 'page' as const, key: keys[0]!, ...metrics })),
+            ],
+        });
         if (!written.ok) return written;
         const { projectSearchDecayNotice } = await import('@happier-dev/plugins-seo/hosted');
         const notice = projectSearchDecayNotice(siteId, value.decay);

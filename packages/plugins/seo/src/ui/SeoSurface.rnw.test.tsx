@@ -23,6 +23,13 @@ import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSu
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { CWV, LAB_RUN } from './growthV2Fixtures.testSupport.js';
+import {
+  growthGscDimensionRowId,
+  growthGscDimensionRowPrefix,
+  growthGscSyncStateRowId,
+} from '@happier-dev/protocol/growth/gscRowsV1';
+import type { GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {
@@ -1767,6 +1774,69 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       && (action as { pluginId?: string }).pluginId === 'happier.seo.dataforseo')).toHaveLength(0);
   });
 
+  it('shows retained Search Console periods, term changes and unavailable competing-page evidence on the mounted Site', async () => {
+    const property = 'sc-domain:fathom.dev';
+    const current = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+    const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+    const list = { id: 'list-1', name: 'Site terms', terms: [
+      { id: 'term-1', keyword: 'growth', priority: 1, source: 'manual' as const },
+    ] };
+    const site = { ...SITES[0]!, gscProperty: property, keywordAttachments: [
+      { listId: list.id, targets: [{ termId: 'term-1', targetUrl: 'https://fathom.dev/pricing' }] },
+    ] };
+    const query = (window: typeof current, clicks: number, impressions: number, position: number): GrowthRow => ({
+      kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), 'growth'),
+      value: { ...window, property, dimension: 'query', key: 'growth', clicks, impressions, position, ctr: clicks / impressions },
+    });
+    const retained: GrowthRow[] = [
+      { kind: 'site', id: growthGscSyncStateRowId(property), value: { ...current, property, syncedAt: NOW } },
+      query(prior, 4, 32, 11),
+      query(current, 12, 96, 8),
+    ];
+    type Placement = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
+    const providerFetch = vi.fn(() => { throw new Error('Viewing retained evidence must not contact the provider'); });
+    const services = {
+      storage: { account: { collection: (definition: { id: string }) => ({
+        async get(id: string) {
+          if (definition.id === sites.id && id === site.id) return { rowId: id, revision: 1, value: site };
+          if (definition.id === keywordLists.id && id === list.id) return { rowId: id, revision: 1, value: list };
+          return null;
+        },
+      }) } },
+      growthPlacement: {
+        async read() { return { revision: 1, placement: { kind: 'cloud' } }; },
+        async listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Parameters<Placement['listSiteRows']>[2]) {
+          expect(siteId).toBe(site.id);
+          return retained.filter(row => row.kind === kind && ('ids' in page
+            ? page.ids.includes(row.id) : !page.idPrefix || row.id.startsWith(page.idPrefix)));
+        },
+      },
+      http: { request: providerFetch },
+    } as unknown as PluginTestServicesFixture;
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
+    const boundary = handlers(false, []);
+    try {
+      mounted = await mountSeoSurface(renderSeoSurface, {
+        ...boundary,
+        async executeAction(call) {
+          if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList) {
+            return owner.invokeAction(SEO_ACTION_IDS.keywordsList, call.input as JsonValue,
+              { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+          }
+          return boundary.executeAction(call);
+        },
+      }, { siteId: site.id });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+      await vi.waitFor(() => {
+        expect(mounted!.text()).toContain('2026-11-08 to 2026-12-05 vs 2026-10-11 to 2026-11-07');
+        expect(mounted!.text()).toContain('12 clicks (+8), 96 impressions (+64)');
+        expect(mounted!.text()).toContain('Competing pages unavailable');
+      });
+      expect(mounted.text()).not.toContain('pages compete');
+      expect(providerFetch).not.toHaveBeenCalled();
+    } finally { await owner.dispose(); }
+  });
+
   it('creates two manual keyword lists without a Machine or Session and reopens both', async () => {
     type StoredList = ReturnType<typeof keywordLists.schema.parse>;
     const stored: Array<{ rowId: string; revision: number; value: StoredList }> = [];
@@ -2118,12 +2188,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       if (localId === SEO_ACTION_IDS.keywordsList)
         return json({ nextCursor: null, items: [{ id: 'core', name: 'Core product', terms: [
           { id: 't1', keyword: 'growth', priority: 3, source: 'gsc', targetUrl: 'https://fathom.dev/pricing' },
-        ] }] });
-      if (localId === SEO_ACTION_IDS.audit) return json({ ...AUDIT, findings: [...AUDIT.findings, {
-        code: 'gsc_keyword_cannibalization', kind: 'review', severity: 'Info',
-        message: 'Multiple pages share search impressions for "growth".',
-        urls: ['https://fathom.dev/pricing', 'https://fathom.dev/compare/plans'],
-      }] });
+        ] }], tracking: { gsc: { status: 'ready', evidence: {
+          periods: { current: null, prior: null },
+          terms: [{ keyword: 'growth', coverage: 'pending', current: null, prior: null, delta: null, competingPages: 2 }],
+          cannibalization: { status: 'observed', findings: [{ keyword: 'growth',
+            urls: ['https://fathom.dev/pricing', 'https://fathom.dev/compare/plans'] }] },
+        } }, bing: null } });
       if (localId === SEO_ACTION_IDS.gscInspect) {
         inspectionRequests += 1;
         if (inspectionRequests === 1) throw new PluginError({ code: 'gsc_invalid_response' });

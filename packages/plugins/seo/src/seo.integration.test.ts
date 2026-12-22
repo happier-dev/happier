@@ -16,6 +16,7 @@ import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
     type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue,
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '../../../protocol/src/growth/gscRowsV1.js';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.js';
 import { WorkflowTriggerAddRequestV1Schema } from '../../../protocol/src/workflows/triggers/workflowTriggerActionsV1.js';
@@ -130,7 +131,7 @@ async function siteFixture({ interceptSitemap = false } = {}) {
 }
 
 function storageAndHttpFixture(baseUrl: string, request?: HttpService['request'], vendorRequest?: HttpService['request'],
-    cloudPlacement = false) {
+    cloudPlacement = false, beforeSearchMigration?: (db: DaemonDatabase) => Promise<void>) {
     const placementState = { cloud: cloudPlacement };
     useCrawlNetworkFixture(request);
     const sqlite = createCaptureSqliteFixture();
@@ -187,8 +188,13 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 },
                 async delete(id: string) { sites.delete(id); },
             }); } },
-            daemon: { async database(_name: string, options: { migrations: readonly { up(db: typeof sqlite.db): Promise<void> }[] }) {
-                migration ??= sqlite.db.transaction(async () => { for (const step of options.migrations) await step.up(sqlite.db); });
+            daemon: { async database(_name: string, options: { migrations: readonly { id: string; up(db: typeof sqlite.db): Promise<void> }[] }) {
+                migration ??= sqlite.db.transaction(async () => {
+                    for (const step of options.migrations) {
+                        if (step.id === 'seo-search-sources') await beforeSearchMigration?.(sqlite.db);
+                        await step.up(sqlite.db);
+                    }
+                });
                 await migration;
                 return db;
             } },
@@ -315,9 +321,9 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
     refuseCloudHistoryRead?: (kind: GrowthRow['kind'], idPrefix?: string) => boolean;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string;
-    mountedAccountMove?: boolean } = {}) {
+    mountedAccountMove?: boolean; beforeSearchMigration?: (db: DaemonDatabase) => Promise<void> } = {}) {
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
-        options.cloudPlacement);
+        options.cloudPlacement, options.beforeSearchMigration);
     let host: Awaited<ReturnType<typeof createPluginTestkit>>;
     const fixture = { ...services,
         actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
@@ -446,29 +452,14 @@ it('roundtrips a mounted Move without re-approving site settings when no workflo
     expect(siteWrites).toEqual([site.id]);
 });
 
-it('roundtrips retained SEO history through Cloud and reconciles the daily trigger through sites/save', async () => {
-    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
-    let startRoot!: () => void;
-    let finishRoot!: () => void;
-    const rootStarted = new Promise<void>(resolve => { startRoot = resolve; });
-    const rootMayFinish = new Promise<void>(resolve => { finishRoot = resolve; });
-    const request: HttpService['request'] = async ({ url }) => {
-        if (url.endsWith('/robots.txt')) return webResponse(url, 'User-agent: *\nAllow: /');
-        if (url.endsWith('/sitemap.xml')) return webResponse(url, '', 404);
-        if (url === 'https://move.example/') {
-            startRoot();
-            await rootMayFinish;
-            return webResponse(url, '<title>Admitted crawl</title><h1>Included in move</h1>');
-        }
-        return webResponse(url, '', 404);
-    };
+function movableHistoryFixture() {
     const machine = { kind: 'machine' as const, machineId: 'history' };
     const cloud = { kind: 'cloud' as const };
     let revision = 1;
     let current: typeof machine | typeof cloud | { kind: 'moving'; from: typeof machine | typeof cloud;
         to: typeof machine | typeof cloud; imported: boolean } = machine;
     const rows: GrowthRow[] = [];
-    let cloudHistoryPageReads = 0;
+    const reads = { transferredPages: 0 };
     const placementService: GrowthPlacementService = {
         async read() { return { revision, placement: current }; },
         async eraseSite() { throw new Error('Unrequested placement erasure'); },
@@ -500,14 +491,37 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
             current = { ...current, imported: true };
             return { ok: true };
         },
+        async countSiteRows(_siteId, kind, idPrefix) {
+            return rows.filter(row => row.kind === kind && row.id.startsWith(idPrefix)).length;
+        },
         async listSiteRows(_siteId, kind, page) {
-            if (kind === 'seoHistory') cloudHistoryPageReads += 1;
+            if (kind === 'seoHistory') reads.transferredPages += 1;
             if ('ids' in page) return rows.filter(row => row.kind === kind && page.ids.includes(row.id));
             return rows.filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                 .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
         },
     };
+    return { machine, cloud, rows, reads, placementService };
+}
+
+it('roundtrips retained SEO history through Cloud and reconciles the daily trigger through sites/save', async () => {
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    let startRoot!: () => void;
+    let finishRoot!: () => void;
+    const rootStarted = new Promise<void>(resolve => { startRoot = resolve; });
+    const rootMayFinish = new Promise<void>(resolve => { finishRoot = resolve; });
+    const request: HttpService['request'] = async ({ url }) => {
+        if (url.endsWith('/robots.txt')) return webResponse(url, 'User-agent: *\nAllow: /');
+        if (url.endsWith('/sitemap.xml')) return webResponse(url, '', 404);
+        if (url === 'https://move.example/') {
+            startRoot();
+            await rootMayFinish;
+            return webResponse(url, '<title>Admitted crawl</title><h1>Included in move</h1>');
+        }
+        return webResponse(url, '', 404);
+    };
+    const { machine, cloud, rows, reads, placementService } = movableHistoryFixture();
     const { site, host, action, sqlite, triggers, fail } = await hostFixture('https://move.example', {
         request, sitemapPageLimit: 1,
         growthPlacementService: placementService,
@@ -538,7 +552,7 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     await expect(crawl).resolves.toMatchObject({ state: 'succeeded' });
     await expect(moveResult)
         .resolves.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
-    expect(current).toEqual(cloud);
+    expect(await placementService.read(site.id)).toMatchObject({ placement: cloud });
     fail.dailyTrigger = false;
     const result = await action('sites/move', { siteId: site.id, destination: cloud });
     expect(result).toMatchObject({ placement: cloud });
@@ -561,10 +575,10 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
     });
     expect(triggers.size).toBe(1);
     await sqlite.db.execute('DELETE FROM search_daily WHERE site_id=?', [site.id]);
-    cloudHistoryPageReads = 0;
+    reads.transferredPages = 0;
     const returned = await action('sites/move', { siteId: site.id, destination: machine });
     expect(returned).toMatchObject({ placement: machine });
-    expect(cloudHistoryPageReads).toBeLessThanOrEqual(2);
+    expect(reads.transferredPages).toBeLessThanOrEqual(2);
     expect(await sqlite.db.query("SELECT clicks,synced_at FROM search_daily WHERE site_id=? AND date='2026-12-05'", [site.id]))
         .toEqual([{ clicks: 4, synced_at: 125 }]);
     expect(triggers.size).toBe(1);
@@ -1736,6 +1750,137 @@ describe('SEO backend with SQLite and HTTP', () => {
             extensions: [expect.objectContaining({ code: 'healthy_extension', source: contributor })],
         });
         expect(sqlite.statements.length).toBe(before);
+    });
+
+    it.each([true, false])('uses native Search Console over transferred Keywords and Search Report rows even when the observation is empty (current has rows: %s)', async (hasCurrent) => {
+        const { baseUrl } = await siteFixture();
+        const prior = { startDate: '2026-10-11', endDate: '2026-11-07' };
+        const current = { startDate: '2026-11-08', endDate: '2026-12-05' };
+        const query = (period: typeof current, key: string, clicks: number, impressions: number, position: number): GrowthRow => ({
+            kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(baseUrl, 'query', { windowStart: period.startDate, windowEnd: period.endDate }), key),
+            value: { property: baseUrl, dimension: 'query', windowStart: period.startDate, windowEnd: period.endDate,
+                key, clicks, impressions, position, ctr: clicks / impressions, syncedAt: 123 },
+        });
+        const cloudRows: GrowthRow[] = [
+            { kind: 'site', id: 'foreign-earlier-site-row',
+                value: { property: 'https://other.example', latestFinalDate: '2026-09-30',
+                    windowStart: '2026-09-03', windowEnd: '2026-09-30', syncedAt: 123 } },
+            { kind: 'site', id: growthGscSyncStateRowId(baseUrl),
+                value: { property: baseUrl, latestFinalDate: current.endDate,
+                    windowStart: current.startDate, windowEnd: current.endDate, syncedAt: 123 } },
+            query(prior, 'growth', 4, 32, 11),
+            query({ startDate: '2026-11-07', endDate: '2026-12-04' }, 'growth', 80, 90, 1),
+            ...(hasCurrent ? [query(current, 'growth', 12, 96, 8), query(current, 'untracked', 15, 20, 1)] : []),
+        ];
+        const cloudHistoryReads: Array<{ kind: GrowthRow['kind']; idPrefix?: string }> = [];
+        const { site, host, action, searchRequests, sqlite } = await hostFixture(baseUrl, {
+            cloudPlacement: true, cloudRows, cloudHistoryReads,
+        });
+        for (const migration of seoDatabase.migrations) await migration.up(sqlite.db);
+        const transferredPage = `${baseUrl}/stale-transferred-page`;
+        const joint = JSON.stringify(['growth', `${baseUrl}/retained-joint-page`]);
+        const transferredRows = [
+            ['query', 'growth', current],
+            ['query', 'stale-transferred-term', current],
+            ['page', transferredPage, current],
+            ['query', 'growth', prior],
+            ['query', 'retained-prior-term', prior],
+            ['query_page', joint, current],
+        ] as const;
+        for (const [dimension, key, period] of transferredRows) {
+            await sqlite.db.execute(`INSERT INTO search_dimensions
+                (site_id,source,property,dimension,key,window_start,window_end,clicks,impressions,ctr,position,incomplete,synced_at)
+                VALUES (?,'gsc',?,?,?,?,?,3,25,0.12,19,0,100)`,
+            [site.id, baseUrl, dimension, key, period.startDate, period.endDate]);
+        }
+        const transferred = await exportSiteHistoryPage(sqlite.db, site.id, 'search_dimensions', null, new AbortController().signal);
+        expect(transferred.rows).toHaveLength(transferredRows.length);
+        cloudRows.push(...transferred.rows);
+        await action(SEO_ACTION_IDS.keywordsSave, { name: 'Site terms', siteId: site.id,
+            terms: [{ id: 'term', keyword: ' Growth ', priority: 1, source: 'manual' }] });
+        const open = (surface: 'agent' | 'ui') => host.invokeAction(SEO_ACTION_IDS.keywordsList, {
+            siteId: site.id, includeTracking: true,
+        }, { surface, requesterAccount: { accountId: 'requester' } });
+
+        const app = await open('ui');
+        const session = await open('agent');
+        expect(app).toEqual(session);
+        expect.soft(session).toMatchObject({ tracking: { gsc: { status: 'ready', evidence: {
+            periods: { current, prior },
+            terms: [{ keyword: ' Growth ', coverage: hasCurrent ? 'comparable' : 'omitted',
+                current: hasCurrent ? { clicks: 12, impressions: 96, position: 8 } : null,
+                prior: { clicks: 4, impressions: 32, position: 11 },
+                delta: hasCurrent ? { clicks: 8, impressions: 64, position: -3 } : null }],
+            cannibalization: { status: 'observed' },
+        } } } });
+        const queryReads = cloudHistoryReads.filter(read => read.kind === 'gscDimension').map(read => read.idPrefix);
+        const prefix = ({ startDate, endDate }: typeof current) =>
+            growthGscDimensionRowPrefix(baseUrl, 'query', { windowStart: startDate, windowEnd: endDate });
+        expect(queryReads).toHaveLength(4);
+        expect(new Set(queryReads)).toEqual(new Set([prefix(current), prefix(prior)]));
+        const report = await host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc' },
+            { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+        expect(report).toMatchObject({ dimensions: expect.arrayContaining([
+            expect.objectContaining({ dimension: 'query', key: 'retained-prior-term', windowEnd: prior.endDate }),
+            expect.objectContaining({ dimension: 'query_page', key: joint, windowEnd: current.endDate }),
+        ]) });
+        expect(report).toHaveProperty('dimensions');
+        const { dimensions } = report as { dimensions: Array<{ key: string; windowEnd: string | null }> };
+        expect(dimensions.filter(row => row.windowEnd === current.endDate).map(row => row.key).sort())
+            .toEqual((hasCurrent ? [joint, 'growth', 'untracked'] : [joint]).sort());
+        const priorReport = await host.invokeAction(SEO_ACTION_IDS.searchReport, {
+            siteId: site.id, source: 'gsc', ...prior,
+        }, { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+        expect(priorReport).toMatchObject({ dimensions: [
+            { dimension: 'query', key: 'growth', windowStart: prior.startDate, windowEnd: prior.endDate,
+                clicks: 4, impressions: 32, position: 11 },
+            { dimension: 'query', key: 'retained-prior-term', windowEnd: prior.endDate, clicks: 3 },
+        ] });
+        expect(searchRequests).toHaveLength(0);
+    });
+
+    it('keeps the same migrated prior Search Console query in Keywords and Search Report after moving to Cloud', async () => {
+        const { baseUrl } = await siteFixture();
+        const prior = { startDate: '2026-10-11', endDate: '2026-11-07' };
+        const current = { startDate: '2026-11-08', endDate: '2026-12-05' };
+        const window = { windowStart: current.startDate, windowEnd: current.endDate };
+        const keyword = 'legacy carried keyword';
+        const { cloud, rows, placementService } = movableHistoryFixture();
+        let migratedSiteId: string;
+        const { site, action, host, searchRequests } = await hostFixture(baseUrl, {
+            growthPlacementService: placementService,
+            beforeSearchMigration: async db => {
+                await db.execute('INSERT INTO gsc_daily VALUES (?,?,?,?,?,?,?)',
+                    [migratedSiteId, prior.endDate, 7, 42, 1 / 6, 13, 100]);
+                await db.execute('INSERT INTO gsc_dimensions VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                    [migratedSiteId, 'query', keyword, 7, 42, 1 / 6, 13, prior.startDate, prior.endDate, 0, 100]);
+            },
+        });
+        migratedSiteId = site.id;
+        await action(SEO_ACTION_IDS.keywordsSave, { name: 'Site terms', siteId: site.id,
+            terms: [{ id: 'legacy', keyword, priority: 1, source: 'manual' }] });
+        await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+            .resolves.toMatchObject({ placement: cloud, revision: 3 });
+        expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'seoHistory',
+            value: { table: 'search_dimensions', row: expect.objectContaining({ property: '', key: keyword }) },
+        })]));
+        rows.push({ kind: 'site', id: growthGscSyncStateRowId(baseUrl),
+            value: { property: baseUrl, latestFinalDate: current.endDate, ...window, syncedAt: 123 } },
+        { kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(baseUrl, 'query', window), keyword),
+            value: { property: baseUrl, dimension: 'query', key: keyword, ...window,
+                clicks: 9, impressions: 60, ctr: 0.15, position: 11, syncedAt: 123 } });
+        const context = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+        await expect(host.invokeAction(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc', ...prior }, context))
+            .resolves.toMatchObject({ dimensions: [{ dimension: 'query', key: keyword, windowEnd: prior.endDate,
+                clicks: 7, impressions: 42, position: 13 }] });
+        await expect(host.invokeAction(SEO_ACTION_IDS.keywordsList, { siteId: site.id, includeTracking: true }, context))
+            .resolves.toMatchObject({ tracking: { gsc: { status: 'ready', evidence: {
+                periods: { current, prior },
+                terms: [{ keyword, coverage: 'comparable',
+                    current: { clicks: 9, impressions: 60, position: 11 },
+                    prior: { clicks: 7, impressions: 42, position: 13 } }],
+            } } } });
+        expect(searchRequests).toHaveLength(0);
     });
 
     it('reads a Cloud GSC report and compares the chosen deploy without unrelated header pages', async () => {

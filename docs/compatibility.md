@@ -692,6 +692,16 @@ removed in unreleased 0.3. Search Console history uses the shared paged
 both `gscDay` and `gscDimension`. Load matching Home, CLI and mounted clients
 with the bundled SEO plugin.
 
+New native Search Console dimension rows identify their exact property, dimension,
+and observation dates. Compact IDs preserve MySQL’s indexed storage boundary.
+The stored observation keeps the complete property and query or page text. The
+existing per-property sync state records the observed
+window even when it contains no dimension rows. The first new sync carries forward
+any eligible query rows from the older snapshot. Native page totals still reflect
+the latest observation. The Cloud sync does not synthesize joint query/page rows.
+Load matching 0.3 Growth workers and SEO readers together for the exact-window
+reads through the existing history route.
+
 ## Scheduled Cloud Social media keys (unreleased 0.3)
 
 Load matching clients, Home and Growth workers when activating X-Wing

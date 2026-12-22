@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { growthGscDimensionRowId, growthGscDimensionRowPrefix } from '@happier-dev/protocol/growth/gscRowsV1';
 import { expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -6,7 +7,7 @@ import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createHostedGrowthStore } from './growthStore';
 
-it('writes only changed Search Console dimensions while replacing the property snapshot', async () => {
+it('writes only changed Search Console dimensions while correcting one observation', async () => {
     const harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: 'growth-gsc-snapshot-cost-',
         initAuth: false,
@@ -20,16 +21,17 @@ it('writes only changed Search Console dimensions while replacing the property s
         const property = 'sc-domain:example.com';
         const otherProperty = 'sc-domain:example.org';
         await expect(store.createPlacement(site, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 1 });
-        const dimension = (property: string, key: number, clicks = 4, syncedAt = 1) => ({
-            kind: 'gscDimension' as const,
-            id: JSON.stringify([property, 'query', String(key)]),
-            value: { property, dimension: 'query', key: String(key), clicks, impressions: 100,
-                ctr: clicks / 100, position: 5, windowStart: '2026-11-01', windowEnd: '2026-11-30', syncedAt },
-        });
-        const snapshot = Array.from({ length: 1_200 }, (_, index) => dimension(property, index));
-        const otherRow = dimension(otherProperty, 0);
-        await expect(store.writeGscSnapshot(site, 1, property, snapshot)).resolves.toEqual({ ok: true });
-        await expect(store.writeGscSnapshot(site, 1, otherProperty, [otherRow])).resolves.toEqual({ ok: true });
+        const window = { windowStart: '2026-11-01', windowEnd: '2026-11-28' };
+        // The undated legacy identity fits MySQL for this term. Adding clear-text dates to it does not.
+        const longTerm = 'x'.repeat(190);
+        const dimension = (key: number, clicks = 4) => ({ dimension: 'query' as const, key: key === 0 ? longTerm : String(key), clicks,
+            impressions: 100, ctr: clicks / 100, position: 5 });
+        const snapshot = Array.from({ length: 1_200 }, (_, index) => dimension(index));
+        const otherRow = dimension(0);
+        const write = (property: string, dimensions: readonly ReturnType<typeof dimension>[], syncedAt = 1) =>
+            store.writeGscSnapshot(site, 1, { property, window, latestFinalDate: window.windowEnd, syncedAt, daily: [], dimensions });
+        await expect(write(property, snapshot)).resolves.toEqual({ ok: true });
+        await expect(write(otherProperty, [otherRow])).resolves.toEqual({ ok: true });
 
         const readStoredRows = () => db.userKVStore.findMany({
             where: { accountId: owner.id, key: { contains: '/gscDimension/' } },
@@ -38,20 +40,20 @@ it('writes only changed Search Console dimensions while replacing the property s
         const before = new Map((await readStoredRows()).map(row => [row.key, row]));
         expect(before.size).toBe(snapshot.length + 1);
 
-        const amended = dimension(property, 0, 5, 2);
+        const amended = dimension(0, 5);
         const dropped = snapshot[1]!;
-        const inserted = dimension(property, snapshot.length, 2, 2);
-        const refreshed = [amended, inserted, ...snapshot.slice(2).map(row => ({
-            ...row, value: { ...row.value, syncedAt: 2 },
-        }))];
+        const inserted = dimension(snapshot.length, 2);
+        const refreshed = [amended, inserted, ...snapshot.slice(2)];
         const startedAt = performance.now();
-        const correction = await captureSqlTelemetry(() => store.writeGscSnapshot(site, 1, property, refreshed));
+        const correction = await captureSqlTelemetry(() => write(property, refreshed, 2));
         const elapsedMs = performance.now() - startedAt;
         expect(correction.result).toEqual({ ok: true });
-        await expect(store.readSiteRow(site, amended.kind, amended.id)).resolves.toEqual(amended);
-        await expect(store.readSiteRow(site, inserted.kind, inserted.id)).resolves.toEqual(inserted);
-        await expect(store.readSiteRow(site, dropped.kind, dropped.id)).resolves.toBeNull();
-        await expect(store.readSiteRow(site, otherRow.kind, otherRow.id)).resolves.toEqual(otherRow);
+        const read = (scope: string, row: ReturnType<typeof dimension>) =>
+            store.readSiteRow(site, 'gscDimension', growthGscDimensionRowId(growthGscDimensionRowPrefix(scope, row.dimension, window), row.key));
+        await expect(read(property, amended)).resolves.toMatchObject({ value: { ...amended, key: longTerm, syncedAt: 2 } });
+        await expect(read(property, inserted)).resolves.toMatchObject({ value: { ...inserted, syncedAt: 2 } });
+        await expect(read(property, dropped)).resolves.toBeNull();
+        await expect(read(otherProperty, otherRow)).resolves.toMatchObject({ value: { ...otherRow, syncedAt: 1 } });
 
         const after = await readStoredRows();
         expect(after).toHaveLength(before.size);
@@ -71,9 +73,7 @@ it('writes only changed Search Console dimensions while replacing the property s
             where: { accountId: owner.id }, orderBy: { cursor: 'desc' }, select: { cursor: true },
         });
         const afterChange = await cursor();
-        await expect(store.writeGscSnapshot(site, 1, property, refreshed.map(row => ({
-            ...row, value: { ...row.value, syncedAt: 3 },
-        })))).resolves.toEqual({ ok: true });
+        await expect(write(property, refreshed, 3)).resolves.toEqual({ ok: true });
         expect(await cursor()).toEqual(afterChange);
     } finally {
         await harness.close();

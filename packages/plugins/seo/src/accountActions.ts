@@ -8,11 +8,11 @@ import { readCloudAuditSnapshot } from './crawlRepository.js';
 import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
-import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
-import { reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
+import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, readAttachedKeywordLists, saveKeywords, saveKeywordsInput } from './keywords.js';
+import { readPlacedSiteKeywordTracking, reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
-import { listSites, listSitesInput, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
+import { listSites, listSitesInput, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, type Site } from './sites.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 export const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -105,7 +105,15 @@ const actions = {
         } },
     [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
         execution: invokingUiExecution,
-        tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
+        tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] },
+        async run(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginAccountActionContext) {
+            if (!input.siteId || !input.includeTracking) return listKeywords(input, context);
+            const { value: site } = await readSite(input.siteId, context);
+            const items = await readAttachedKeywordLists(site, context);
+            return { items, nextCursor: null, tracking: await readPlacedSiteKeywordTracking(
+                site, items.flatMap(list => list.terms.map(term => term.keyword)), context,
+            ) };
+        } },
     [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
