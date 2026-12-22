@@ -35,9 +35,8 @@ export async function revokeCurrentHomeSignIn(params: Readonly<{
         // The old bearer still authorizes push unregistration only before revocation.
         await params.unregisterPushTokens();
         const request = createServerFetchAtEndpoint({
+            ...transport,
             endpointUrl: transport.canonicalServerUrl,
-            runtimeOrigin: transport.runtimeOrigin,
-            homeCarrier: transport.homeCarrier,
             serverId: params.serverId,
             credentials: params.credentials,
         });

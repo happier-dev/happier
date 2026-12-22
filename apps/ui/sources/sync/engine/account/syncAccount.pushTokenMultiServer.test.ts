@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionStatus } from 'expo-modules-core';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -9,6 +10,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { resolveLocalNotificationPreferenceDelta } from '@/components/settings/notifications/localNotificationPreferences';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 const SECURE_STORE_DEV_FALLBACK_ENV = 'EXPO_PUBLIC_HAPPIER_NATIVE_SECURE_STORE_DEV_FALLBACK';
@@ -63,10 +65,25 @@ vi.mock('expo-secure-store', () => {
     };
 });
 
+const nativeCertificate = vi.hoisted(() => ({ protectedOrigin: '' }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(address: string): Promise<HomeCertificateBindingResolution> {
+            return address === nativeCertificate.protectedOrigin
+                ? { status: 'ready', bindingId: 'push-certificate' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'push-listener', port: 49175, capability: 'push-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+        addListener() { return { remove() {} }; },
+    },
+}));
+
 const Notifications = await import('expo-notifications');
 const serverProfiles = await import('@/sync/domains/server/serverProfiles');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { registerPushTokenIfAvailable, startPushTokenReconciliation, stopPushTokenReconciliation } = await import('./syncAccount');
+const { revokeCurrentHomeSignIn } = await import('@/sync/api/account/revokeCurrentHomeSignIn');
+const { registerPushTokenIfAvailable, unregisterPushTokenForHomeBestEffort, startPushTokenReconciliation, stopPushTokenReconciliation } = await import('./syncAccount');
 // Resolve the shared state graph during module collection, not the first
 // cleanup hook (which otherwise pays the whole cold-import cost).
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -190,6 +207,53 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
             await disposeIrohHomeTunnelRuntime();
             await resetServerReachabilitySupervisors();
             resetRuntimeFetch();
+        }
+    });
+
+    it.each([true, false])('withdraws this phone and ends its sign-in on a Home with certificate protection %s', async (isProtected) => {
+        const token = 'ExponentPushToken[protected]';
+        vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({ status: PermissionStatus.GRANTED, expires: 'never', granted: true, canAskAgain: false });
+        vi.mocked(Notifications.getExpoPushTokenAsync).mockResolvedValue({ type: 'expo', data: token });
+        const serverUrl = `https://${isProtected ? 'protected' : 'ordinary'}-push.example.test`;
+        const home = await serverProfiles.upsertServerProfile({ serverUrl, name: 'Protected' });
+        await serverProfiles.setActiveServerId(home.id, { scope: 'device' });
+        const credentials = { token: tokenForAccount('account-protected') };
+        await TokenStorage.setCredentials(credentials);
+        const registered = new Set<string>();
+        let signedOutWith: string | null = null;
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            const headers = new Headers(init?.headers);
+            const admitted = isProtected
+                ? url.origin === 'http://127.0.0.1:49175' && headers.get('x-happier-home-client-certificate-admission') === 'push-admission'
+                : url.origin === serverUrl;
+            if (!admitted) return new Response(null, { status: 400 });
+            const ready = createServerAccountConnectionProbeHttpResponse(url.pathname);
+            if (ready) return ready;
+            if (url.pathname === '/v1/push-tokens' && init?.method === 'POST') {
+                registered.add(JSON.parse(String(init.body)).token);
+            }
+            if (url.pathname.startsWith('/v1/push-tokens/') && init?.method === 'DELETE') {
+                registered.delete(decodeURIComponent(url.pathname.slice('/v1/push-tokens/'.length)));
+            }
+            if (url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 && init?.method === 'POST') {
+                signedOutWith = headers.get('authorization');
+                return Response.json({ status: 'signed_out' });
+            }
+            return Response.json({ success: true });
+        });
+        nativeCertificate.protectedOrigin = isProtected ? serverUrl : '';
+        try {
+            await registerPushTokenIfAvailable({ credentials, log: { log: () => undefined }, getAccountSettings: () => ({}) });
+            expect([...registered]).toEqual([token]);
+            await expect(revokeCurrentHomeSignIn({
+                serverId: home.id, profile: { serverUrl }, credentials,
+                unregisterPushTokens: () => unregisterPushTokenForHomeBestEffort({ credentials, token, serverUrl }),
+            })).resolves.toBe(true);
+            expect(signedOutWith).toBe(`Bearer ${credentials.token}`);
+            expect([...registered]).toEqual([]);
+        } finally {
+            nativeCertificate.protectedOrigin = '';
         }
     });
 

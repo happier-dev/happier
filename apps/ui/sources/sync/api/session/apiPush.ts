@@ -13,11 +13,31 @@ import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
 import { createServerFetchForActiveServer, serverFetch } from '@/sync/http/client';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
+import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { z } from 'zod/mini';
 import { PushTokenSchema, PushTokenRegisterResponseSchema, PushTokensResponseSchema, PushTokensRemoteAlertProjectionV2Schema, type PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import type { DeviceRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
 const PUSH_TOKENS_CACHE_NAMESPACE = 'push-tokens-v1';
+
+/** How an explicitly addressed Home is reached; the canonical address stays its identity. */
+type PushHomeTransport = Readonly<{
+    runtimeOrigin?: string;
+    homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+}>;
+
+function requestPushHome(serverUrl: string, token: string, transport: PushHomeTransport) {
+    const runtimeOrigin = (transport.runtimeOrigin ?? '').trim().replace(/\/+$/, '');
+    return createServerRequestForExplicitServerScope({
+        serverUrl, token,
+        ...(runtimeOrigin ? { runtimeOrigin } : {}),
+        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+        ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
+    });
+}
 
 function resolvePushTokensConditionalScope(params: Readonly<{
     credentials: AuthCredentials;
@@ -40,11 +60,10 @@ function resolvePushTokensConditionalScope(params: Readonly<{
 export async function registerPushToken(
     credentials: AuthCredentials,
     token: string,
-    opts: Readonly<{ serverId?: string; apiEndpoint?: string; clientServerUrl?: string; retry?: 'default' | 'none'; runtimeOrigin?: string; remoteAlerts?: { registrationId: string; policy: DeviceRemoteAlertPolicyV1 | null } }> = {},
+    opts: PushHomeTransport & Readonly<{ serverId?: string; apiEndpoint?: string; clientServerUrl?: string; retry?: 'default' | 'none'; remoteAlerts?: { registrationId: string; policy: DeviceRemoteAlertPolicyV1 | null } }> = {},
 ): Promise<void> {
     const API_ENDPOINT = (opts.apiEndpoint ?? '').trim().replace(/\/+$/, '');
     const CLIENT_SERVER_URL = (opts.clientServerUrl ?? '').trim().replace(/\/+$/, '');
-    const RUNTIME_ORIGIN = (opts.runtimeOrigin ?? '').trim().replace(/\/+$/, '');
     const path = '/v1/push-tokens';
     // Explicit endpoint registrations retain their target-scoped credential recovery.
     const focusedRequest = API_ENDPOINT ? null : createServerFetchForActiveServer();
@@ -61,13 +80,7 @@ export async function registerPushToken(
         const effectiveCredentials = resolvedCredentials ?? credentials;
 
         const doFetch = API_ENDPOINT
-            ? (p: string, init: RequestInit) => runtimeFetchWithServerReachability({
-                serverUrl: API_ENDPOINT,
-                token: effectiveCredentials.token,
-                url: `${RUNTIME_ORIGIN || API_ENDPOINT}${p}`,
-                ...(RUNTIME_ORIGIN ? { runtimeOrigin: RUNTIME_ORIGIN } : {}),
-                init,
-            })
+            ? requestPushHome(API_ENDPOINT, effectiveCredentials.token, opts)
             : (p: string, init: RequestInit) => focusedRequest!(p, init, { includeAuth: false });
 
         const cacheScope = resolvePushTokensConditionalScope({
@@ -287,10 +300,9 @@ export async function fetchPushTokens(
 export async function deletePushToken(
     credentials: AuthCredentials,
     token: string,
-    opts: Readonly<{ apiEndpoint?: string; runtimeOrigin?: string; request?: (path: string, init?: RequestInit) => Promise<Response> }> = {},
+    opts: PushHomeTransport & Readonly<{ apiEndpoint?: string; request?: (path: string, init?: RequestInit) => Promise<Response> }> = {},
 ): Promise<void> {
     const API_ENDPOINT = (opts.apiEndpoint ?? '').trim().replace(/\/+$/, '');
-    const RUNTIME_ORIGIN = (opts.runtimeOrigin ?? '').trim().replace(/\/+$/, '');
     const encodedToken = encodeURIComponent(String(token ?? '').trim());
     if (!encodedToken) {
         throw new Error('Missing push token');
@@ -298,13 +310,7 @@ export async function deletePushToken(
 
     const path = `/v1/push-tokens/${encodedToken}`;
     const doFetch = opts.request ?? (API_ENDPOINT
-        ? (p: string, init: RequestInit) => runtimeFetchWithServerReachability({
-            serverUrl: API_ENDPOINT,
-            token: credentials.token,
-            url: `${RUNTIME_ORIGIN || API_ENDPOINT}${p}`,
-            ...(RUNTIME_ORIGIN ? { runtimeOrigin: RUNTIME_ORIGIN } : {}),
-            init,
-        })
+        ? requestPushHome(API_ENDPOINT, credentials.token, opts)
         : (p: string, init: RequestInit) => serverFetch(p, init, { includeAuth: false }));
 
     const cacheScope = resolvePushTokensConditionalScope({

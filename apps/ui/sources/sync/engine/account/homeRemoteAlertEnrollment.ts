@@ -1,3 +1,5 @@
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { readAccountRemoteAlertSettings } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
@@ -57,6 +59,8 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     token: string;
     apiEndpoint: string;
     runtimeOrigin?: string;
+    homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId?: string;
     accountId: string;
     homeServerIdentityId?: string;
@@ -97,9 +101,14 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         } catch { return false; }
     })();
 
+    const transport = {
+        ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
+        ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
+    };
     const request = createServerRequestForExplicitServerScope({
         serverUrl: params.apiEndpoint,
-        ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
+        ...transport,
         token: params.credentials.token,
     });
     const projection = params.registrationProjection === undefined
@@ -115,7 +124,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         await registerPushToken(params.credentials, params.token, {
             serverId,
             apiEndpoint: params.apiEndpoint,
-            ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
+            ...transport,
             retry: 'none',
             remoteAlerts: { registrationId: row.id, policy },
         });

@@ -52,7 +52,7 @@ import { fetchAccountEncryptionMode, getCachedAccountEncryptionMode } from '@/sy
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { resolveServerScopedTransport, type ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import {
     reconcileHomeRemoteAlertEnrollment,
 } from '@/sync/engine/account/homeRemoteAlertEnrollment';
@@ -80,13 +80,23 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export { invalidateAccountProfileHttpCache };
 
+type HomeTransportFields = Readonly<Partial<Pick<ResolvedServerScopedTransport, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>>>;
+
+/** Every request of one push cycle reaches its Home the way the transport owner resolved it. */
+function homeTransportFields(transport: HomeTransportFields): HomeTransportFields {
+    return {
+        ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+        ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
+    };
+}
+
 type HomeNotificationSettingsTarget = Readonly<{
     id: string;
     serverUrl: string;
     serverIdentityId?: string | null;
     legacyServerIds?: readonly string[];
-    runtimeOrigin?: string;
-}>;
+}> & HomeTransportFields;
 
 function areCredentialsCurrent(
     expected: AuthCredentials,
@@ -180,7 +190,7 @@ export async function fetchHomeNotificationSettings(
     try {
         const request = createServerRequestForExplicitServerScope({
             serverUrl: home.serverUrl,
-            ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
+            ...homeTransportFields(home),
             token: credentials.token,
             // A read: borrow this Home's admitted socket observation when one is held.
             accountEncryptionObservation: captureAccountEncryptionObservationForHome({
@@ -596,7 +606,7 @@ async function deletePushTokenThroughHomeTransport(params: Readonly<{
     try {
         await deletePushTokenApi(params.credentials, params.token, {
             apiEndpoint: params.transport.canonicalServerUrl,
-            runtimeOrigin: params.transport.runtimeOrigin,
+            ...homeTransportFields(params.transport),
         });
         return true;
     } catch {
@@ -788,7 +798,7 @@ export async function registerPushTokenIfAvailable(params: {
                             serverUrl: transport.canonicalServerUrl,
                             serverIdentityId: profile.serverIdentityId,
                             legacyServerIds: profile.legacyServerIds,
-                            runtimeOrigin: transport.runtimeOrigin,
+                            ...homeTransportFields(transport),
                         }, serverCredentials);
                     } catch {
                         homeSettings = undefined;
@@ -850,7 +860,7 @@ export async function registerPushTokenIfAvailable(params: {
                                 serverUrl: transport.canonicalServerUrl,
                                 serverIdentityId: profile.serverIdentityId,
                                 legacyServerIds: profile.legacyServerIds,
-                                runtimeOrigin: transport.runtimeOrigin,
+                                ...homeTransportFields(transport),
                             }, serverCredentials)) ?? null;
                         } catch {
                             return null;
@@ -874,7 +884,7 @@ export async function registerPushTokenIfAvailable(params: {
                         serverCredentials,
                         createServerRequestForExplicitServerScope({
                             serverUrl: transport.canonicalServerUrl,
-                            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+                            ...homeTransportFields(transport),
                             token: serverCredentials.token,
                         }),
                     ) : null;
@@ -897,7 +907,7 @@ export async function registerPushTokenIfAvailable(params: {
                         await registerPushTokenApi(serverCredentials, token, {
                             serverId: profileScopeId,
                             apiEndpoint: transport.canonicalServerUrl,
-                            runtimeOrigin: transport.runtimeOrigin,
+                            ...homeTransportFields(transport),
                             clientServerUrl: transport.canonicalServerUrl,
                             retry: 'none',
                         });
@@ -958,7 +968,7 @@ export async function registerPushTokenIfAvailable(params: {
                         credentials: serverCredentials,
                         token,
                         apiEndpoint: transport.canonicalServerUrl,
-                        ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
+                        ...homeTransportFields(transport),
                         serverId: profileScopeId,
                         remoteAlertsEnabled,
                         ...(pushHomeIdentity ? { homeServerIdentityId: pushHomeIdentity } : {}),
