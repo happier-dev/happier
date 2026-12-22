@@ -724,12 +724,27 @@ export function useInstalledPluginBrandPresentation(
         };
     }, [effectiveInput.accountLifetime, effectiveInput.signal, effectiveInput.packageAssets?.reader, effectiveInput.packageAssets?.source, key]);
 
-    return state.key === key
+    if (state.key === key
         && state.accountLifetime === effectiveInput.accountLifetime
         && state.signal === effectiveInput.signal
         && state.packageAssets?.reader === effectiveInput.packageAssets?.reader
         && state.packageAssets?.source === effectiveInput.packageAssets?.source
-        && isCurrent(effectiveInput)
-        ? state.presentation
-        : fallback;
+        && isCurrent(effectiveInput)) return state.presentation;
+    // The icon this view already shows stays while its surface is away (a Machine gone offline leaves it not
+    // current, possibly under another occurrence): same Account, same package, same declared artwork. Another
+    // package, another icon, a live replacement source or Account retirement (which clears the state) draws what
+    // is current.
+    const shown = state.presentation;
+    const shownIdentity = shownMarkIdentity(state.key);
+    if (shown && !shown.resolving && (shown.bytes || shown.light || shown.dark) && !isCurrent(effectiveInput)
+        && state.accountLifetime === effectiveInput.accountLifetime
+        && shownIdentity !== null && shownIdentity === shownMarkIdentity(key)) return shown;
+    return fallback;
+}
+
+/** The package and declared artwork a presentation key names, or null when it declares none. */
+function shownMarkIdentity(key: string): string | null {
+    const [pluginId, , , brandState, , , digest] = JSON.parse(key) as readonly unknown[];
+    return brandState === 'available' && typeof pluginId === 'string' && typeof digest === 'string'
+        ? `${pluginId}\u0000${digest}` : null;
 }

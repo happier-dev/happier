@@ -515,6 +515,37 @@ describe('installed package brand presentation', () => {
         expect(rpc.read).toHaveBeenCalledTimes(2);
     });
 
+    it('keeps the last shown mark for the same package while its Machine is away, and drops it for another icon', async () => {
+        // J39 p339 (owner 12-22): a page whose Machine goes offline keeps the icons it already showed; the
+        // retired surface is not current and its next occurrence may differ, but the package and its icon are the same.
+        const lifetime = createLifetime();
+        rpc.read.mockResolvedValue(brandReadResult());
+        let input = readInput({ accountLifetime: lifetime.lifetime });
+        const hook = await renderHook(() => useInstalledPluginBrandPresentation(input));
+        await vi.waitFor(() => expect(hook.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture()));
+        expect(rpc.read).toHaveBeenCalledTimes(1);
+
+        input = readInput({
+            accountLifetime: lifetime.lifetime,
+            isCurrent: () => false,
+            installedPackage: installedPackage({ brand: availableBrand(), occurrenceId: 'offline-occurrence' }),
+        });
+        expect((await hook.rerender())?.bytes).toEqual(createValidPluginBrandPngFixture());
+        expect(rpc.read).toHaveBeenCalledTimes(1);
+
+        // A new version whose icon differs is another mark: the text identity until it is read.
+        input = readInput({
+            accountLifetime: lifetime.lifetime,
+            isCurrent: () => false,
+            installedPackage: installedPackage({ brand: availableBrand({ digest: PluginUiArtifactDigestV1Schema.parse(`sha256:${'c'.repeat(64)}`) }) }),
+        });
+        expect((await hook.rerender())?.bytes).toBeUndefined();
+        // The package removed: nothing.
+        input = readInput({ accountLifetime: lifetime.lifetime, isCurrent: () => false, installedPackage: null });
+        expect(await hook.rerender()).toBeNull();
+        await hook.unmount();
+    });
+
     it('retains only the current external mark per plugin and Machine after repeated occurrence replacement', async () => {
         const lifetime = createLifetime();
         type Request = { result: Promise<Awaited<ReturnType<typeof readInstalledPluginBrandPresentation>>> };
