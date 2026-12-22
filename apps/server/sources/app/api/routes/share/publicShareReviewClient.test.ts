@@ -166,6 +166,47 @@ describe('public share guest review client', () => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
+    it('starts both admitted reaction decrypts before the first settles and preserves reactor order', async () => {
+        const review = encryptedReview();
+        const reaction = { kind: 'unicode' as const, emoji: '👍' };
+        const roles = ['owner', 'account'] as const;
+        const facts = await Promise.all(roles.map(async author => ({
+            targetKind: 'discussion_message', targetId: 'c1', actorId: author, mine: false, author,
+            encryptedPayload: { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(reaction, reviewKey)) },
+        })));
+        const offTarget = { ...facts[0], targetId: 'c2' };
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({ facts: [facts[0], offTarget, facts[1]] }));
+        const subtle = globalThis.crypto.subtle;
+        const importedKey = await subtle.importKey('raw', new Uint8Array(reviewKey), 'AES-GCM', false, ['decrypt']);
+        const importKey = vi.spyOn(subtle, 'importKey').mockResolvedValue(importedKey);
+        const decryptPayload = subtle.decrypt.bind(subtle);
+        const firstStarted = Promise.withResolvers<void>();
+        const releaseFirst = Promise.withResolvers<void>();
+        const decrypt = vi.spyOn(subtle, 'decrypt').mockImplementation(async (...args) => {
+            if (decrypt.mock.calls.length === 1) {
+                firstStarted.resolve();
+                await releaseFirst.promise;
+            }
+            return decryptPayload(...args);
+        });
+        const pending = client(review, fetch).react('c1', { operation: 'remove', equalityToken: 'A'.repeat(43) });
+        try {
+            const started = await Promise.race([firstStarted.promise.then(() => true), pending.then(() => false)]);
+            expect(started).toBe(true);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(decrypt).toHaveBeenCalledTimes(2);
+        } finally {
+            releaseFirst.resolve();
+            await pending;
+            decrypt.mockRestore();
+            importKey.mockRestore();
+        }
+        expect(await pending).toEqual({ ok: true, value: [{
+            key: 'u:👍', reaction, count: 2, mine: false, viewerToken: null,
+            people: [{ actorId: 'owner', author: 'owner', mine: false }, { actorId: 'account', author: 'account', mine: false }],
+        }] });
+    });
+
     it('opens reaction facts from list and mutates guest reactions via PUT /comments/:messageId/reactions', async () => {
         const review = encryptedReview();
         const commentCipher = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts: [{ t: 'text', text: 'Ship it' }],

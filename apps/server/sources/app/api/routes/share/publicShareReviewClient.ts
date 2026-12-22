@@ -132,13 +132,12 @@ export function createPublicShareReviewClient(input: Readonly<{
 
     async function openReactions(messageId: string, rows: GuestReviewCommentWire['reactions']): Promise<readonly PublicShareGuestCommentReaction[]> {
         if (!rows || rows.length === 0) return [];
-        const groups = new Map<string, { reaction: MessageReactionV1; count: number; mine: boolean; viewerToken: string | null; people: PublicShareGuestReactor[] }>();
-        for (const row of rows) {
-            if (row.targetKind !== 'discussion_message' || row.targetId !== messageId) continue;
+        const openedRows = await Promise.all(rows.map(async row => {
+            if (row.targetKind !== 'discussion_message' || row.targetId !== messageId) return null;
             let raw: unknown = null;
             try {
                 if (row.encryptedPayload.t === 'plain') {
-                    if (input.encrypted) continue;
+                    if (input.encrypted) return null;
                     raw = row.encryptedPayload.v;
                 } else if (key) {
                     const opened = await openSessionDataKeyBundleV0(decodeBase64(row.encryptedPayload.c), key);
@@ -146,17 +145,24 @@ export function createPublicShareReviewClient(input: Readonly<{
                 }
             } catch { raw = null; }
             const parsed = MessageReactionV1Schema.safeParse(raw);
-            if (!parsed.success) continue;
+            if (!parsed.success) return null;
             // The server removes Account identity/equality evidence at the anonymous boundary.
             // Encrypted payloads have already passed authentication above; guest facts retain full equality checks.
             if (row.author === 'guest') {
                 const expected = deriveMessageReactionEqualityTokenV1(
                     { targetKind: 'discussion_message', targetId: messageId, actorId: row.actorId }, parsed.data, key,
                 );
-                if (expected !== row.equalityToken) continue;
+                if (expected !== row.equalityToken) return null;
             }
+            return { row, reaction: parsed.data };
+        }));
+
+        const groups = new Map<string, { reaction: MessageReactionV1; count: number; mine: boolean; viewerToken: string | null; people: PublicShareGuestReactor[] }>();
+        for (const opened of openedRows) {
+            if (!opened) continue;
+            const { row, reaction } = opened;
             const viewerToken = row.author === 'guest' && row.mine ? row.equalityToken : null;
-            const k = reactionKey(parsed.data);
+            const k = reactionKey(reaction);
             const person = { actorId: row.actorId, author: row.author, mine: row.mine };
             const existing = groups.get(k);
             if (existing) {
@@ -165,7 +171,7 @@ export function createPublicShareReviewClient(input: Readonly<{
                 if (viewerToken) { existing.mine = true; existing.viewerToken = viewerToken; }
             } else {
                 groups.set(k, {
-                    reaction: parsed.data,
+                    reaction,
                     count: 1,
                     mine: row.mine,
                     viewerToken,
