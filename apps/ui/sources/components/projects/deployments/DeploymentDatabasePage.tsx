@@ -227,9 +227,6 @@ export function DeploymentDatabasePage(
   // Unlink or delete a managed project through the same removal review and action owner as a runtime target.
   const disposition = useDeploymentEnvironmentDeletion({ environmentId: props.environmentId, lifetime,
     snapshot: { ...dataRead, value: detail }, actions, controller: props.controller, demand: props.demand });
-  const catalog = useSavedSecretCatalogEntries({
-    scope: activeSelfHosted ? lifetime?.scope ?? null : null,
-  });
   const backControl = usePageBackControl(
     'project-deployments.database.back',
     props.onBack,
@@ -668,8 +665,7 @@ export function DeploymentDatabasePage(
               testID={`${id}.connection`}
               detail={detail}
               data={database.data}
-              catalog={catalog}
-              scope={lifetime?.scope ?? null}
+              scope={activeSelfHosted ? lifetime?.scope ?? null : null}
               {...(openSharing ? { onShare: openSharing } : {})}
               {...(sharingBlocked ? { sharingBlocked } : {})}
             />
@@ -939,7 +935,6 @@ function ConnectionSection(
     testID: string;
     detail: Detail;
     data: TemplateData;
-    catalog: ReturnType<typeof useSavedSecretCatalogEntries>;
     scope: ServerAccountScopeLifetime['scope'] | null;
     /** Opens Private sharing, where this Environment shares a service; absent where this viewer cannot manage it. */
     onShare?: () => void;
@@ -965,6 +960,10 @@ function ConnectionSection(
       ? [{ name: binding.name, ref: binding.source.ref }]
       : [],
   );
+  const catalog = useSavedSecretCatalogEntries({
+    scope: secrets.length > 0 ? props.scope : null,
+    refs: secrets.map((secret) => secret.ref),
+  });
   return (
     <ItemGroup
       testID={props.testID}
@@ -1019,7 +1018,7 @@ function ConnectionSection(
       />
       {props.scope
         ? secrets.map((secret) => {
-            const entry = props.catalog.find(
+            const entry = catalog.find(
               (candidate) => candidate.ref === secret.ref,
             );
             return entry ? (

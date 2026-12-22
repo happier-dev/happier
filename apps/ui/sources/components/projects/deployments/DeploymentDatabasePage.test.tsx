@@ -110,7 +110,7 @@ const { actionOperationStore } =
 const { ModalProvider } = await import('@/modal');
 const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
 const { resetSavedSecretCatalogEngineForTests } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
-const { applySavedSecretCatalogPage, resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+const { resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 
 afterEach(async () => {
   const { Modal } = await import('@/modal');
@@ -239,6 +239,10 @@ async function renderDatabase(
     currentAccount: true,
   });
   const account = await captureLazyActionAccountContext(serverId);
+  if (input.connectWorkflow) {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    await loadSyncSingletonForTests();
+  }
   const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
     ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } },
     capabilities: { serverIdentity: { serverIdentityId } } });
@@ -694,10 +698,9 @@ async function renderDatabase(
   const navigation = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app',
     accountLifetime: account.accountLifetime, placements: [] });
   let setBindings = input.setBindings ?? null;
-  if (input.databaseCredentials) {
-    applySavedSecretCatalogPage({
-      scope: account.accountLifetime.scope,
-      entries: [
+  if (input.connectWorkflow) {
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources', {
+      body: { resources: input.databaseCredentials ? [
         SavedSecretCatalogEntryV1Schema.parse({
           ref: formatSharedSavedSecretRefV1('db-pass'),
           source: 'shared_resource',
@@ -708,9 +711,7 @@ async function renderDatabase(
           materialStatus: 'ready',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
         }),
-      ],
-      includesMaterial: false,
-      observedAt: Date.now(),
+      ] : [] },
     });
   }
   if (input.moveDestination || input.connectWorkflow) {
@@ -2608,6 +2609,8 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(view.screen.findByTestId('project-deployments.connect.review.technical')).not.toBeNull();
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      expect(view.requests().filter(request => request.serverId === view.clientServerId && request.method === 'GET'
+        && request.path === '/v1/account/saved-secrets/resources')).toHaveLength(0);
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: Record<string, unknown> } };
       expect(started.inputs?.connect).toMatchObject({
         bindings: {
@@ -2978,6 +2981,8 @@ describe('Environment → Data → Database page (P9)', () => {
         expect(credReviewText).not.toContain('DB_PASSWORD = QA Connect PostgreSQL password');
         expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
       });
+      expect(view.requests().filter(request => request.serverId === view.clientServerId && request.method === 'GET'
+        && request.path === '/v1/account/saved-secrets/resources')).toHaveLength(1);
       // r3 N2: Technical details shows only mechanism lines (service, export key, reference bindings) without repeating credentials.
       const beforeExpandText = view.screen.getTextContent();
       const dbUserBefore = beforeExpandText.split('DB_USER').length;
