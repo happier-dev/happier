@@ -604,7 +604,10 @@ async function main() {
       ownerPid: process.pid,
       ports: { server: requestedStartServer ? serverPort : null },
       serverConnection: requestedStartServer ? null : { internalServerUrl, publicServerUrl },
-      placement: { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' },
+      placement: {
+        expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled',
+        daemon: startDaemon ? 'local' : servicePlans.targets.find(plan => plan.services.daemon)?.target.name ?? 'disabled',
+      },
       ...((remoteExpoPlan || pinnedExpoSelection) ? { expo: initialRemoteExpoProjection } : {}),
       expoControlSocket: null,
       runtimeSnapshotId: null,
@@ -1245,7 +1248,6 @@ async function main() {
         placement: {
           server: startServer ? 'local' : servicePlans.targets.find((plan) => plan.services.server)?.target.name ?? 'external',
           ...(!pinnedExpoSelection && !localExpoRetired ? { expo: startExpo ? 'local' : remoteExpoPlan?.target.name ?? 'disabled' } : {}),
-          daemon: startDaemon ? 'local' : servicePlans.targets.find((plan) => plan.services.daemon)?.target.name ?? 'disabled',
         },
         remoteTargets: Object.fromEntries(servicePlans.targets.map((plan) => [
           plan.target.name,

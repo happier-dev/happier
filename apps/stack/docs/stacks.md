@@ -142,6 +142,12 @@ hands off ownership or the command returns a pending runner. Losing the starter
 during that interval interrupts its runner. A background runner keeps running
 after handoff.
 
+When a background launch requests a daemon against an external Home, it
+waits for the runner to publish the daemon placement. A placed daemon that
+needs credentials reports `readiness=sign-in-required` and remains available
+for sign-in. `stack dev --background` exits nonzero when the runner fails or
+readiness stays pending. A pending runner continues in the background.
+
 Build UI for a stack (server-light serving):
 
 ```bash

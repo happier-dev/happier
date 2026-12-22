@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -136,7 +137,7 @@ test('background readiness uses supervised remote server publication and bypasse
   const expectedRuntimeState = await recordStackRuntimeStart(runtimeStatePath, {
     stackName: 'remote-server-publication', script: 'dev.mjs', ownerPid: process.pid,
     placement: { server: 'target' },
-  });
+  }, { env: { HAPPIER_STACK_REPO_DIR: fixture.root } });
   const readiness = {
     stackName: 'remote-server-publication', scriptPath: 'dev.mjs', args: ['--no-daemon'],
     env: {}, runtimeStatePath, expectedRuntimeState, isRunnerAlive: () => true,
@@ -190,6 +191,50 @@ test('a repeated background start attaches to a live canonical owner even before
   );
 });
 
+test('external Home health cannot settle a background dev before its daemon placement is published', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-external-daemon-publication-' });
+  const home = await withListeningServer();
+  t.after(() => home.close());
+  const internalServerUrl = `http://127.0.0.1:${home.port}`;
+  const runtimeStatePath = fixture.path('stack.runtime.json');
+  const stackName = 'external-daemon';
+  const env = {
+    HAPPIER_STACK_REPO_DIR: fixture.root,
+    HAPPIER_STACK_STORAGE_DIR: fixture.root,
+    HAPPIER_STACK_AUTH_FLOW: '1',
+  };
+  await recordStackRuntimeStart(runtimeStatePath, {
+    stackName, script: 'dev.mjs', ownerPid: process.pid,
+    serverConnection: { internalServerUrl, publicServerUrl: internalServerUrl },
+  }, { env });
+  const expectedRuntimeState = await recordStackRuntimeStart(
+    runtimeStatePath,
+    createOuterStackRuntimeStartPublication({ stackName, scriptPath: 'dev.mjs', ownerPid: process.pid, env }),
+    { env },
+  );
+  const input = {
+    stackName, scriptPath: 'dev.mjs',
+    args: ['--no-server', '--no-ui', `--server-url=${internalServerUrl}`],
+    env,
+    runtimeStatePath, expectedRuntimeState, internalServerUrl,
+    checkDaemonStateImpl: async () => ({ status: 'stopped' }),
+  };
+  await assert.rejects(waitForBackgroundStackReadiness({ ...input, isRunnerAlive: () => false }),
+    /runner exited before/, 'an exiting runner cannot borrow an external Home as its readiness');
+  await assert.rejects(waitForBackgroundStackReadiness({ ...input, timeoutMs: 30 }),
+    { code: 'ESTACKREADINESSPENDING' }, 'a previous owner publication cannot satisfy the new runner');
+
+  await recordStackRuntimeUpdate(runtimeStatePath, {
+    serverConnection: { internalServerUrl, publicServerUrl: internalServerUrl },
+    placement: { server: 'external', daemon: 'worker' },
+    remoteTargets: { worker: {
+      status: 'starting', phase: 'credentials', services: { daemon: true },
+      serviceStatus: { daemon: 'sign-in-required' },
+    } },
+  });
+  assert.deepEqual(await waitForBackgroundStackReadiness(input), { status: 'sign-in-required' });
+});
+
 test('background readiness leaves deferred-auth daemon startup to the inner runner', async () => {
   for (const env of [
     { HAPPIER_STACK_AUTH_FLOW: '1' },
@@ -212,18 +257,20 @@ test('background readiness leaves deferred-auth daemon startup to the inner runn
   }
 });
 
-test('background readiness still awaits an ordinarily requested daemon', async () => {
-  const server = await withListeningServer();
-  try {
-    await assert.rejects(waitForBackgroundStackReadiness({
-      stackName: 'ordinary-start', scriptPath: 'run.mjs', env: {},
-      runtimeStatePath: '/missing/stack.runtime.json',
-      internalServerUrl: `http://127.0.0.1:${server.port}`, timeoutMs: 1_000,
-      checkDaemonStateImpl: async () => null, isRunnerAlive: () => false,
-    }), /runner exited before requested daemon readiness was published/);
-  } finally {
-    await server.close();
-  }
+test('background readiness still awaits an ordinarily requested daemon', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ordinary-daemon-start-' });
+  const cliHomeDir = fixture.path('cli');
+  const internalServerUrl = 'http://127.0.0.1:1';
+  const env = { HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir };
+  const credentialPath = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl, env }).serverScopedPath;
+  await mkdir(dirname(credentialPath), { recursive: true });
+  await writeFile(credentialPath, 'fixture-credential', 'utf8');
+  await assert.rejects(waitForBackgroundStackReadiness({
+    stackName: 'ordinary-start', scriptPath: 'run.mjs', env,
+    runtimeStatePath: fixture.path('stack.runtime.json'), internalServerUrl, timeoutMs: 1_000,
+    waitForServerReadyImpl: async () => ({ status: 'ready' }),
+    checkDaemonStateImpl: async () => null, isRunnerAlive: () => false,
+  }), /runner exited before requested daemon readiness was published/);
 });
 
 for (const [scriptPath, runtimeMode] of [['run.mjs', 'source-snapshot'], ['dev.mjs', 'source']]) {
@@ -245,7 +292,7 @@ for (const [scriptPath, runtimeMode] of [['run.mjs', 'source-snapshot'], ['dev.m
       const initialStatus = ${JSON.stringify(runtimeMode === 'source-snapshot' ? 'running' : 'starting')};
       await recordStackRuntimeUpdate(statePath, {
         sourceRuntimeIdentities: { daemon: { selected: 'replacement', loaded: null } },
-        remoteTargets: { target: { services: { daemon: true }, status: initialStatus,
+        remoteTargets: { target: { services: { daemon: true }, status: initialStatus, phase: 'daemon-readiness',
           serviceStatus: { daemon: initialStatus }, runtimeMode: ${JSON.stringify(runtimeMode)},
           sourceRuntimeIdentities: { daemon: { selected: 'replacement', loaded: null } } } },
       });

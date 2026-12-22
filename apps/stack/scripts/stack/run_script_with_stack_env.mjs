@@ -145,15 +145,13 @@ export function shouldAttachToLiveBackgroundRuntime({
 
 function shouldAwaitRequestedDaemonForBackgroundStart({
   stackName,
-  scriptPath,
-  args = [],
+  daemonRequested,
   env = {},
   internalServerUrl = '',
   runtimeState = null,
   serverReadiness = null,
 } = {}) {
-  if (scriptPath !== 'run.mjs' && scriptPath !== 'dev.mjs') return false;
-  if (!resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') })) return false;
+  if (!daemonRequested) return false;
   // A separate native host must publish its connection before login can use
   // it. Its sign-in requirement settles readiness without a running daemon.
   if (resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon').target) return true;
@@ -221,18 +219,22 @@ export async function waitForBackgroundStackReadiness({
       defaultPublicUrl: readinessServerUrl,
     } })
     : { startServer: true };
-  let serverPublished = !expectedRuntimeState || !serverConnection.startServer;
+  const daemonRequested = (scriptPath === 'dev.mjs' || scriptPath === 'run.mjs')
+    && resolveStackDaemonStartRequested({ env, noDaemon: args.includes('--no-daemon') });
+  const externalServer = !serverConnection.startServer;
+  // An external Home can already answer before the runner has admitted the
+  // launch and published the daemon's placement with its server connection.
+  let serverPublished = !expectedRuntimeState || (externalServer && !daemonRequested);
   let serverReadiness;
-  let awaitDaemon = false;
   if (serverPublished) {
     serverReadiness = await waitForServerReadyImpl(readinessServerUrl, {
       timeoutMs: readyTimeoutMs, intervalMs: 300, env, cliHomeDir,
     });
-    awaitDaemon = shouldAwaitRequestedDaemonForBackgroundStart({
-      stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl,
+    if (!shouldAwaitRequestedDaemonForBackgroundStart({
+      stackName, daemonRequested, env, internalServerUrl: readinessServerUrl,
+      runtimeState: daemonRequested ? await readStackRuntimeStateFile(runtimeStatePath) : null,
       serverReadiness,
-    });
-    if (!awaitDaemon) return withoutDaemon(serverReadiness);
+    })) return withoutDaemon(serverReadiness);
   }
 
   // Build admission owns preparation's lifetime. Only begin the daemon
@@ -267,7 +269,8 @@ export async function waitForBackgroundStackReadiness({
   let lastObservation = null;
   while (true) {
     if (typeof isRunnerAlive === 'function' && !isRunnerAlive()) {
-      throw new Error(`[stack] ${stackName}: runner exited before ${serverPublished ? 'requested daemon readiness' : 'server ownership'} was published.`);
+      const awaiting = serverPublished ? 'requested daemon readiness' : externalServer ? 'runtime placement' : 'server ownership';
+      throw new Error(`[stack] ${stackName}: runner exited before ${awaiting} was published.`);
     }
 
     const now = Date.now();
@@ -280,14 +283,14 @@ export async function waitForBackgroundStackReadiness({
     if (!serverPublished) {
       // The native supervisor owns remote authentication and loaded identity.
       // Consume that publication instead of probing with the controller's home.
-      const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState);
+      const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState, 'server', { externalServer });
       if (publication.status === 'failed') throw publication.error;
       if (publication.status === 'pending') {
         const remainingMs = observesSourcePreparation
           && resolveRuntimeRemoteServiceObservation(runtimeState, 'server').status === 'starting'
           ? readyTimeoutMs : serverReadyDeadline - Date.now();
         if (remainingMs <= 0) throw createStackReadinessPendingError(
-          `[stack] ${stackName}: owned-server readiness publication is still pending.`,
+          `[stack] ${stackName}: ${externalServer ? 'runtime placement' : 'owned-server readiness'} publication is still pending.`,
         );
         await delay(Math.min(250, remainingMs));
         continue;
@@ -296,11 +299,10 @@ export async function waitForBackgroundStackReadiness({
       if (!publication.remote) serverReadiness = await waitForServerReadyImpl(readinessServerUrl, {
         timeoutMs: Math.max(1, serverReadyDeadline - Date.now()), intervalMs: 300, env, cliHomeDir,
       });
-      awaitDaemon = shouldAwaitRequestedDaemonForBackgroundStart({
-        stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl, runtimeState,
+      if (!shouldAwaitRequestedDaemonForBackgroundStart({
+        stackName, daemonRequested, env, internalServerUrl: readinessServerUrl, runtimeState,
         serverReadiness,
-      });
-      if (!awaitDaemon) return withoutDaemon(serverReadiness);
+      })) return withoutDaemon(serverReadiness);
       daemonReadyStartedAt = Date.now();
     }
     const remoteDaemon = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
@@ -508,6 +510,7 @@ export function createOuterStackRuntimeStartPublication({
     ephemeral: Boolean(ephemeral),
     ownerPid,
     ports,
+    serverConnection: null,
     ...(portAllocations ? { portAllocations } : {}),
     runtimeSnapshotId,
     serveUi: resolveRequestedStackServeUi({ args, env }),
@@ -1594,7 +1597,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 timeoutMs,
                 isRunnerAlive: () => isPidAlive(child.pid),
               });
-              return { kind: 'ready', daemonRestart: readiness?.daemonRestart };
+              return { kind: 'ready', readiness };
             })();
 
             const first = await Promise.race([exitPromise, readyPromise]);
@@ -1613,7 +1616,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                   `[stack] log: ${logPath}`
               );
             }
-            stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+            stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+            if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
             await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
             if (e?.code === STACK_START_RETIRED) throw e;
@@ -1786,7 +1790,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               timeoutMs,
               isRunnerAlive: () => isPidAlive(child.pid),
             });
-            return { kind: 'ready', daemonRestart: readiness?.daemonRestart };
+            return { kind: 'ready', readiness };
           })();
 
           const first = await Promise.race([exitPromise, readyPromise]);
@@ -1803,7 +1807,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 `[stack] log: ${logPath}`
             );
           }
-          stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+          stoppedDaemonForRestart = first.readiness?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
+          if (first.readiness?.status === 'sign-in-required') startOutcome.readinessDetail = first.readiness.status;
           await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env });
         } catch (e) {
           if (e?.code === STACK_START_RETIRED) throw e;

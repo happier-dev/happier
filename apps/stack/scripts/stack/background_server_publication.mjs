@@ -2,12 +2,17 @@ import { normalizeStackRuntimeOwnerStartedAt } from '../utils/stack/runtime_owne
 import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 
 /** @returns {{status: 'pending'} | {status: 'published', remote: boolean, readiness?: 'sign-in-required'} | {status: 'failed', error: Error}} */
-export function readBackgroundServicePublication(runtimeState, expectedRuntimeState, service = 'server') {
+export function readBackgroundServicePublication(runtimeState, expectedRuntimeState, service = 'server', { externalServer = false } = {}) {
   const ownerStartedAt = Date.parse(String(normalizeStackRuntimeOwnerStartedAt(runtimeState?.startedAt) ?? ''));
   const expectedStartedAt = Date.parse(String(normalizeStackRuntimeOwnerStartedAt(expectedRuntimeState?.startedAt) ?? ''));
   if (Number(runtimeState?.ownerPid) !== Number(expectedRuntimeState?.ownerPid)
     || !Number.isFinite(ownerStartedAt) || !Number.isFinite(expectedStartedAt)
     || ownerStartedAt < expectedStartedAt || runtimeState?.stopRequest) return { status: 'pending' };
+
+  if (externalServer) {
+    return runtimeState.serverConnection?.internalServerUrl
+      ? { status: 'published', remote: false } : { status: 'pending' };
+  }
 
   const remoteService = resolveRuntimeRemoteServiceObservation(runtimeState, service);
   if (remoteService.target) {

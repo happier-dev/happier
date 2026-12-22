@@ -667,7 +667,9 @@ async function cmdEdit({ rootDir, argv }) {
 
 async function cmdRunScript({ rootDir, stackName, scriptPath, args, extraEnv = {}, background = false }) {
   const { runStackScriptWithStackEnv } = await import('./stack/run_script_with_stack_env.mjs');
-  await runStackScriptWithStackEnv({ rootDir, stackName, scriptPath, args, extraEnv, background });
+  const outcome = await runStackScriptWithStackEnv({ rootDir, stackName, scriptPath, args, extraEnv, background });
+  if (outcome?.readinessDetail) console.log(`[stack] ${stackName}: readiness=${outcome.readinessDetail}`);
+  if (scriptPath === 'dev.mjs' && outcome?.readiness === 'pending') process.exitCode = 1;
 }
 
 async function cmdAudit({ rootDir, argv }) {

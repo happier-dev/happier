@@ -749,9 +749,11 @@ async function main() {
       ] : [],
       sourceUi,
       sourceUiLaunch: sourceUiLaunch ? { uiDir: sourceUiLaunch.uiDir, exportDir: sourceUiLaunch.exportDir } : null,
-      ...(sourceSnapshot ? { placement: { server: serverRequested ? 'local' : 'external',
+      placement: {
+        ...(sourceSnapshot ? { server: serverRequested ? 'local' : 'external',
+          expo: borrowedExpo ? 'borrowed' : 'disabled' } : {}),
         daemon: remoteSourceDaemonRequested ? remoteSourceDaemonPlan.target.name : localDaemonRequested ? 'local' : 'disabled',
-        expo: borrowedExpo ? 'borrowed' : 'disabled' } } : {}),
+      },
       serveUi,
     }, { continueOwner: true });
     const startedRuntime = pendingSourceStart
