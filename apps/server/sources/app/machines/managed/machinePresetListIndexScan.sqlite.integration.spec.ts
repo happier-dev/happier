@@ -3,6 +3,10 @@ import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/registerMachinePresetRoutes';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import { SqliteDriverAdapterFactory } from '@/storage/sqliteDriverAdapter';
@@ -76,6 +80,41 @@ describe('ManagedMachinePreset list index plans and scope parity (SQLite)', () =
         } finally {
             restoreConnectSpy?.();
         }
+    });
+
+    it.each([20, 200])('reads only attached headers among %i visible presets', async count => {
+        const actor = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const ids = Array.from({ length: count }, () => randomUUID()).sort();
+        const foreignId = randomUUID();
+        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Attached', setup: { scripts: [{ body: 'echo ready' }] } } } });
+        await db.managedMachinePreset.createMany({ data: [...ids.map(id => ({ id, homeId: HOME_ID,
+            custodianAccountId: actor.id, name: '', launch })),
+            { id: foreignId, homeId: HOME_ID, custodianAccountId: outsider.id, name: '', launch }] });
+        let headerRows = 0;
+        const stop = observePrismaRequests(db, { after: (request, result) => {
+            if (request.model === 'ManagedMachinePreset' && request.action === 'findMany' && Array.isArray(result)) headerRows += result.length;
+        } });
+        try {
+            const attached = ids.slice(0, 2);
+            const result = ManagedMachinePresetListResultV1Schema.parse(await listMachinePresets({ accountId: actor.id,
+                input: { homeId: HOME_ID, projection: 'revisions', ids: [...attached, foreignId, 'missing'] } }));
+            expect.soft(result).toMatchObject({ kind: 'revisions', presets: attached.map(id => ({ id })) });
+            expect.soft(headerRows).toBeLessThanOrEqual(attached.length);
+            headerRows = 0;
+            expect(await listMachinePresets({ accountId: actor.id, input: { homeId: HOME_ID,
+                projection: 'revisions', ids: [] } })).toEqual({ kind: 'revisions', presets: [] });
+            expect.soft(headerRows).toBe(0);
+            await withAuthenticatedTestApp(registerMachinePresetRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v1/machines/presets/list',
+                    headers: { 'x-test-user-id': actor.id }, payload: { homeId: HOME_ID,
+                        projection: 'revisions', ids: attached } });
+                expect(response.statusCode).toBe(200);
+                expect(ManagedMachinePresetListResultV1Schema.parse(response.json()))
+                    .toMatchObject({ kind: 'revisions', presets: attached.map(id => ({ id })) });
+            });
+        } finally { stop(); }
     });
 
     it('uses exact composite index seeks on SQLite (zero table or homeId-only scans) and preserves list/count/revisions/pagination parity', async () => {

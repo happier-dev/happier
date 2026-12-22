@@ -1157,8 +1157,19 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
         // Revision demand never reads the private content or recipient envelopes.
         const revisionSelect = { id: true, homeId: true, revision: true, setupRevision: true,
             archivedAt: true, teamId: true } as const;
-        const readRows = (scope: Prisma.ManagedMachinePresetWhereInput) => {
+        const readRows = async (scope: Prisma.ManagedMachinePresetWhereInput) => {
             const where = input.cursor ? { AND: [scope, { id: { gt: input.cursor } }] } : scope;
+            if (input.projection === 'revisions' && input.ids !== undefined) {
+                const teamBindings = scope.teamId && typeof scope.teamId === 'object' && Array.isArray(scope.teamId.in)
+                    ? scope.teamId.in.length : 1;
+                const rows: Array<Prisma.ManagedMachinePresetGetPayload<{ select: typeof revisionSelect }>> = [];
+                for (const ids of portableQueryChunks({ values: [...new Set(input.ids)], bindingsPerValue: 1,
+                    fixedBindings: 6 + teamBindings })) {
+                    rows.push(...await tx.managedMachinePreset.findMany({ where: { AND: [where, { id: { in: [...ids] } }] },
+                        select: revisionSelect, orderBy: { id: 'asc' } }));
+                }
+                return rows.sort((a, b) => a.id.localeCompare(b.id));
+            }
             return input.projection === 'revisions'
                 ? tx.managedMachinePreset.findMany({ where, select: revisionSelect, orderBy: { id: 'asc' } })
                 : tx.managedMachinePreset.findMany({ where, orderBy: { id: 'asc' },
@@ -1222,7 +1233,7 @@ export async function listMachinePresets(params: PresetContext & Readonly<{ inpu
         }
         if (teamIds.length > 0) {
             // Home, archive/cursor and Prisma pagination are fixed; Team membership contributes one bind per selected id.
-            const teamChunks = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 6 });
+            const teamChunks = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 6 + (input.ids === undefined ? 0 : 1) });
             for (const ids of teamChunks) {
                 scopes.push({ ...baseWhere, teamId: ids.length === 1 ? ids[0]! : { in: [...ids] } });
             }

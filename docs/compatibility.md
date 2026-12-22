@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## Attached Machine preset revision reads (unreleased 0.3)
+
+The `machines.presets.list` revision projection accepts optional `ids`. Home
+intersects that selection with the existing Account or Team access scope before
+reading revision headers. Omitted IDs retain the full revision inventory; an
+empty selection returns no headers. Content and count requests reject `ids`.
+The Setup update subscription keys revision demand by its attached preset IDs.
+Use matching 0.3 App and Home builds: earlier strict development readers reject
+this optional field. This changes no stored preset format or access authority.
+
 ## Automatic paid work (unreleased 0.3)
 
 Account Settings stores the automatic-work preference in the existing Account

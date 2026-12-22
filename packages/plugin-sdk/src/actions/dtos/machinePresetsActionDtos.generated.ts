@@ -9,6 +9,7 @@ export type MachinePresetsActionInputById = {
         owner?: ActionDtoShape_7329bd0273040256;
         sharedWithTeamId?: string | undefined;
         projection?: 'count' | 'revisions' | undefined;
+        ids?: string[] | undefined;
         limit?: number | undefined;
         includeArchived?: boolean | undefined;
         cursor?: string | undefined;

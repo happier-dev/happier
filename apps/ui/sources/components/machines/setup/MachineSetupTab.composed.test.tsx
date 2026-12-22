@@ -449,16 +449,16 @@ it('reads bodyless setup notices and preserves the attached copy until candidate
   const { readMachinePresetRevisionsSnapshot } = await import('@/sync/engine/machines/machinePresetsResource');
   const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
   expect(getServerProfileById(serverId)?.serverIdentityId).toBe('srv_preset_headers');
-  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers'))
+  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', undefined, { presetIds: ['archived', 'changed', 'missing', 'renamed'] }))
     .toMatchObject({ loading: false, error: null }));
-  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner'))
+  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner', { presetIds: ['archived', 'changed', 'missing', 'renamed'] }))
     .toMatchObject({ loading: false, error: null }));
   await waitForHomeGovernance(() => expect(hook.getCurrent().presetUpdates).toEqual([
     { kind: 'changed', presetId: 'changed', presetRevision: 5, setupRevision: 2 },
     { kind: 'unavailable', presetId: 'archived', reason: 'preset_archived' },
     { kind: 'unavailable', presetId: 'missing', reason: 'preset_not_found' },
   ]));
-  expect(reads).toEqual([{ homeId: 'srv_preset_headers', projection: 'revisions', includeArchived: true }]);
+  expect(reads).toEqual([{ homeId: 'srv_preset_headers', projection: 'revisions', includeArchived: true, ids: ['archived', 'changed', 'missing', 'renamed'] }]);
   const notices = hook.getCurrent().presetUpdates;
   const { invalidateMachinePresets } = await import('@/sync/engine/machines/machinePresetsResource');
   await act(async () => { invalidateMachinePresets(serverId); });
@@ -498,7 +498,7 @@ it('reads bodyless setup notices and preserves the attached copy until candidate
   const headerReadsBeforeInvalidation = reads.length;
   await act(async () => { invalidateMachinePresets(serverId); });
   await waitForHomeGovernance(() => expect(reads).toHaveLength(headerReadsBeforeInvalidation + 1));
-  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner'))
+  await waitForHomeGovernance(() => expect(readMachinePresetRevisionsSnapshot(serverId, 'srv_preset_headers', 'owner', { presetIds: ['archived', 'changed', 'missing', 'renamed'] }))
     .toMatchObject({ loading: false, error: null }));
   expect(reads.every(input => input && typeof input === 'object' && 'projection' in input && input.projection === 'revisions')).toBe(true);
   const mountedPlansBeforeReview = harness.requests.filter(request => request.path === '/v1/actions/machines.setup.plan').length;
