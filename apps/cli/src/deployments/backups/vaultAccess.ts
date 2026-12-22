@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isAccountIdForStorageKey, isBackupVaultStoragePrefixForAccount } from '@happier-dev/protocol/auth/accountIdForStorageKey';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
@@ -25,8 +26,8 @@ export async function readBackupVaultAccessForHost(input: Readonly<{
   signal?: AbortSignal; fetchImpl?: typeof fetch;
 }>) {
   if (!isAccountIdForStorageKey(input.accountId)) throw new Error('backup_vault_scope_invalid');
-  const url = new URL('/v1/account/backup-vault/credentials', input.serverHttpBaseUrl);
-  const response = await (input.fetchImpl ?? fetchWithConfiguredHomeTransport)(url.href, { method: 'POST', redirect: 'error',
+  const url = `${normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)}/v1/account/backup-vault/credentials`;
+  const response = await (input.fetchImpl ?? fetchWithConfiguredHomeTransport)(url, { method: 'POST', redirect: 'error',
     headers: { authorization: `Bearer ${input.token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ requestedBytes: input.requestedBytes, operation: input.operation, termsAcceptance: input.termsAcceptance }), signal: input.signal });
   if (!response.ok) {

@@ -2,6 +2,7 @@ import { executeSocialScheduledPostActionV1 } from '@happier-dev/protocol/growth
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 
 import credentialAxios from '@/api/client/credentialAxios';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 
 type HttpRequest = Readonly<{ method: string; path: string; body?: unknown }>;
@@ -21,7 +22,7 @@ export function createCliCloudSocialPostAction(deps: Readonly<{
         const headers = await deps.resolveHeaders(args.context, args.actionId, request);
         if (headers === null) throw createExternalActionHeaderRefusalError();
         const response = await credentialAxios.request<unknown>({
-          url: new URL(request.path, deps.home).toString(), method: request.method, headers,
+          url: `${normalizeServerHttpBaseUrl(deps.home)}${request.path}`, method: request.method, headers,
           ...(request.body ? { data: request.body } : {}),
           ...(args.signal ? { signal: args.signal } : {}),
           validateStatus: () => true,

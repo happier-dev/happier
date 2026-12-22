@@ -1692,7 +1692,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       if ('hostedCredential' in input) {
         const path = DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1;
         const body = { ...input, serverId: homeId };
-        const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
+        const response = await axios.request({ method: 'POST', url: `${normalizeServerHttpBaseUrl(todoHomeBaseUrl)}${path}`,
           data: body, signal: context.signal, validateStatus: () => true,
           headers: await requireAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
         await assertDeploymentCredentialCurrent(context);
@@ -1723,7 +1723,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         async list(scope, selection, cursor) {
           const path = '/v1/deployments/targets/list';
           const body = { serverId: homeId, scope, selection, ...(cursor ? { cursor } : {}) };
-          const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
+          const response = await axios.request({ method: 'POST', url: `${normalizeServerHttpBaseUrl(todoHomeBaseUrl)}${path}`,
             data: body, signal: context.signal, validateStatus: () => true,
             headers: await requireAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
           return DeploymentTargetLinksListResultV1Schema.parse(response.data);

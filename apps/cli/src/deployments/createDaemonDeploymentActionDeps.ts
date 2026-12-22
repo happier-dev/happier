@@ -107,7 +107,7 @@ import { readRequesterAccountActionContext, readRequesterAccountActionTransportC
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { isDeploymentTelemetryCompareAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -1281,7 +1281,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         const path = '/v1/deployments/targets/list';
                         const body = { serverId: host.serverId, scope: defaults.projectOwner, selection, ...(cursor ? { cursor } : {}) };
                         const requestHeaders = await artifactAuthorization(context)({ method: 'POST', path, body });
-                        const response = await axios.request({ method: 'POST', url: new URL(path, host.serverHttpBaseUrl).href,
+                        const response = await axios.request({ method: 'POST', url: `${normalizeServerHttpBaseUrl(host.serverHttpBaseUrl)}${path}`,
                             data: body, signal: context.signal, validateStatus: () => true, headers: requestHeaders });
                         // A Home refusal is not a list result; keep its typed authorization reason.
                         if (response.status === 401 || response.status === 403) {

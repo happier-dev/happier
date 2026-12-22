@@ -22,7 +22,7 @@ afterEach(async () => {
   reloadConfiguration();
 });
 
-async function listen(identity: string, secrets: readonly string[], port = 0, refusesSockets = false) {
+async function listen(identity: string, secrets: readonly string[], port = 0, refusesSockets = false, mount = '') {
   const paths: string[] = [];
   let credentials = 0;
   const record = (value: unknown) => {
@@ -31,16 +31,16 @@ async function listen(identity: string, secrets: readonly string[], port = 0, re
   };
   const http = createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
-    if (request.url?.startsWith('/v1/features')) response.end(JSON.stringify({ features: {},
+    if (request.url?.startsWith(`${mount}/v1/features`)) response.end(JSON.stringify({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: identity } } }));
     else response.writeHead(404).end('{}');
   });
-  const io = new SocketServer(http, { path: '/v1/updates' });
+  const io = new SocketServer(http, { path: `${mount}/v1/updates` });
   io.use((socket, next) => { record([socket.handshake.auth, socket.handshake.query, socket.handshake.headers]); next(refusesSockets ? new Error('restarting') : undefined); });
   const observe = (request: IncomingMessage) => {
     paths.push(request.url?.split('?')[0] ?? '');
     record([request.url, request.headers]);
-    if (request.url?.startsWith('/v1/updates')) return;
+    if (request.url?.startsWith(`${mount}/v1/updates`)) return;
     let body = '';
     request.on('data', chunk => { body += String(chunk); }).on('end', () => record(body));
   };
@@ -57,7 +57,7 @@ async function listen(identity: string, secrets: readonly string[], port = 0, re
     await new Promise<void>(resolve => { http.close(() => resolve()); for (const socket of connections) socket.destroy(); });
   };
   stops.push(stop);
-  return { serverUrl: `http://127.0.0.1:${address}`, port: address, paths, stop, credentials: () => credentials };
+  return { serverUrl: `http://127.0.0.1:${address}${mount}`, port: address, paths, stop, credentials: () => credentials };
 }
 
 async function saveHome(homeDir: string, serverUrl: string, options: Readonly<{ active?: false; localServerUrl?: string }> = {}) {
@@ -106,6 +106,8 @@ const senders: ReadonlyArray<readonly [string, Sender]> = [
   }],
   ['the backup vault', async ({ serverUrl, token }) => (await import('@/deployments/backups/vaultAccess')).readBackupVaultAccessForHost({
     accountId: 'cmxyys3ne0000nvmbhewwbxpi', token, serverHttpBaseUrl: serverUrl, requestedBytes: 1 })],
+  ['the Artifact list', async ({ token }) => (await import('@/api/artifacts/accountArtifactStore'))
+    .createCredentialedAccountArtifactStore({ token, encryption: null }).list({ limit: 1 })],
   ['pet import', async ({ serverUrl }) => (await import('@/pets/storage/createAccountPetClient')).createAccountPetViaActiveServer({} as never, { serverUrl })],
   ['the pending-input check', async ({ serverUrl, token }) => (await import('@/api/clientCompatibility/sessionSyncPendingInputServerContract'))
     .createSessionSyncPendingInputServerContractController({ serverUrl, token })
@@ -263,6 +265,37 @@ it('compares with the Home a connection descriptor names, except through the Iro
     const release = (await import('./serverHttpBaseUrl')).publishServerHttpRuntimeOrigin(tunnel.serverUrl, 'iroh');
     try { expect(await sendSigned(tunnel.serverUrl, token)).toBe(true); } finally { release(); }
     expect(tunnel.paths).toEqual(['/v1/anything']);
+  });
+});
+
+it.each(senders)('sends %s only to the path a Home is mounted under', async (_name, send) => {
+  await withTempDir('happier-saved-http-home-gate-mounted-', async homeDir => {
+    const secrets: string[] = [];
+    const right = await listen(SAVED, secrets, 0, false, '/home');
+    const { token, refreshCredential } = await saveHome(homeDir, right.serverUrl);
+    secrets.push(token, refreshCredential);
+    await send({ serverUrl: right.serverUrl, token }).catch(() => undefined);
+    expect(right.credentials()).toBeGreaterThan(0);
+    // Something else can answer at the root of the host.
+    expect(right.paths.filter(path => !path.startsWith('/home/'))).toEqual([]);
+  });
+}, 120_000);
+
+it('compares a Home mounted under a path at its own address, not at the address of the host', async () => {
+  await withTempDir('happier-saved-http-home-gate-path-', async homeDir => {
+    const secrets: string[] = [];
+    const right = await listen(SAVED, [], 0, false, '/home');
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    secrets.push(token);
+    expect(await sendSigned(right.serverUrl, token)).toBe(true);
+    expect(right.paths).toEqual(['/home/v1/features', '/home/v1/anything']);
+
+    await right.stop();
+    const wrong = await listen('srv_wrong', secrets, right.port, false, '/home');
+    (await import('./savedHttpHomeAnswer')).forgetSavedHttpHomeAnswer(right.serverUrl);
+    await vi.waitFor(async () => { expect(await sendSigned(wrong.serverUrl, token)).toBe(false); expect(wrong.paths.length).toBeGreaterThan(0); });
+    expect(wrong.credentials()).toBe(0);
+    expect(new Set(wrong.paths)).toEqual(new Set(['/home/v1/features']));
   });
 });
 
