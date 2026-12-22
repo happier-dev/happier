@@ -2,13 +2,56 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
 it('registers the source runtime through Vitest SSR without import.meta.resolve', async () => {
   expect(import.meta.resolve).toBeUndefined();
   await expect(import('../registerSourceRuntime.mjs')).resolves.toBeDefined();
+});
+
+it('loads source after a capture registers again with the same installed tsx', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-source-capture-'));
+  try {
+    const source = join(directory, 'source.cts');
+    await writeFile(source, 'enum Value { Answer = 42 }; module.exports = Value.Answer;');
+    const loader = new URL('../registerSourceRuntime.mjs', import.meta.url);
+    const capturedLoader = new URL(loader);
+    capturedLoader.search = 'capture=1';
+    const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--conditions=happier-source', '--import', loader.href, '--input-type=module', '-e',
+      `await import(${JSON.stringify(capturedLoader.href)});
+const { default: answer } = await import(${JSON.stringify(pathToFileURL(source).href)});
+console.log(answer);`,
+    ], { env });
+    expect(stdout.trim()).toBe('42');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('loads the Home source migration entry with the inherited registrar', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-home-source-'));
+  try {
+    const entry = join(directory, 'entry.ts');
+    await writeFile(entry, 'enum Value { Answer = 42 }; console.log(Value.Answer);');
+    const loader = new URL('../registerSourceRuntime.mjs', import.meta.url);
+    const server = new URL('../../../apps/server/', import.meta.url);
+    const env = {
+      ...process.env,
+      HAPPIER_STACK_TOOLING_PACKAGES: 'live',
+      NODE_OPTIONS: `--import=${loader.href}`,
+    };
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL('scripts/runTsx.mjs', server)),
+      '--tsconfig', fileURLToPath(new URL('tsconfig.exec.json', server)), entry,
+    ], { env });
+    expect(stdout.trim()).toBe('42');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it('keeps application preloads out of the synchronous transform worker', async () => {

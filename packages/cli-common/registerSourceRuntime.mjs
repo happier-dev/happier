@@ -10,8 +10,12 @@ function registerTsxWorkerTransforms(overrides) {
   // Repository source runtimes select synchronous Node hooks. Keep the
   // existing registration path on Node versions without those hooks.
   if (!nodeModule.registerHooks || !workers.postMessageToThread) return;
-  const tsxEntry = pathToFileURL(nodeModule.createRequire(import.meta.url).resolve('tsx/esm/api')).href;
-  const tsxRequire = nodeModule.createRequire(tsxEntry);
+  const sourceRequire = nodeModule.createRequire(import.meta.url);
+  const tsxEntry = pathToFileURL(sourceRequire.resolve('tsx/esm/api'));
+  const tsxDist = new URL('../../', tsxEntry).href;
+  // A capture can register again using the same installed tsx. Resolve its
+  // native dependency from outside dist, where the existing hook redirects.
+  const tsxRequire = nodeModule.createRequire(new URL('../package.json', tsxDist));
   const esbuildPath = tsxRequire.resolve('esbuild');
   const service = `happier.source-runtime.transform:${esbuildPath}`;
   const transformKey = Symbol.for(service);
@@ -68,7 +72,7 @@ function registerTsxWorkerTransforms(overrides) {
   }
 
   // Only tsx consumes this process's source transform adapter.
-  const tsxDist = new URL('../../', tsxEntry).href;
+  sourceRequire('./tsx-esbuild-proxy.cjs')(globalThis[transformKey]);
   const shim = new URL('./tsx-esbuild-proxy.cjs', import.meta.url).href;
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -76,15 +80,6 @@ function registerTsxWorkerTransforms(overrides) {
         return { url: shim, format: 'commonjs', shortCircuit: true };
       }
       return nextResolve(specifier, context);
-    },
-    load(url, context, nextLoad) {
-      if (url !== shim) return nextLoad(url, context);
-      return { format: 'commonjs', shortCircuit: true, source: `
-const transforms = globalThis[Symbol.for(${JSON.stringify(service)})];
-exports.version = transforms.version;
-exports.transform = transforms.transform;
-exports.transformSync = transforms.transformSync;
-` };
     },
   });
 }
