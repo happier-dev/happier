@@ -17815,6 +17815,208 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('keeps the encrypted Artifact update preparation read after a Connect rules refresh', async () => {
+        const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+        const { createRemoteAssistantConsentProofV1 } = await import('@happier-dev/protocol/crypto/remoteAssistantConsentProof');
+        const { executeApprovalProfileArtifactChangeV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
+        const { materializeApiTokenApprovalProfileGrantV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        const { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+            AccountApiTokensListActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } = await import('@happier-dev/protocol/auth/accountApiTokens');
+        const { createCredentialedAccountArtifactStore } = await import('../../../../../../cli/src/api/artifacts/accountArtifactStore');
+        const { createSignedRootActionApprovalAcknowledgement } = await import('../../../../../../cli/src/daemon/externalActions/signedRootActionApproval');
+        const { projectInstalledAccountEncryption } = await import('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { accountId, retiredContent, rotatedRoot } = await createRotatedE2eeAccount({ existingAccountId: fixture.account.id, seed: 61 });
+        const { id: machineId, installationId } = fixture.machine;
+        if (!installationId) throw new Error('Missing fixture installation');
+        await db.machine.update({ where: { id: machineId }, data: {
+            active: true, lastActiveAt: new Date(), metadata: 'opaque', dataEncryptionKey: null,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        const homeId = await getOrCreateServerIdentityId();
+        const bearer = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const installed = { token: bearer, encryption: { type: 'dataKey' as const, machineKey: retiredContent.secretKey,
+            publicKey: retiredContent.publicKey, contentRoot: rotatedRoot } };
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,
+            publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+            privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'), createdAt: 1 });
+        const target = { kind: 'machine' as const, machineId };
+        const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
+        const work = new AbortController();
+        const resolveEncryption = async () => {
+            const own = projectInstalledAccountEncryption(installed);
+            return own && { ...own, serverIdentityId: homeId, resolveAuthenticatedOwnAccountId: async () => accountId };
+        };
+        let receive: (request: ExternalActionDaemonDispatchRequest,
+            machineAdmission: Parameters<typeof executeExternalAction>[0]['machineAdmission']) => ReturnType<typeof executeExternalAction>;
+        let root: ExternalActionExecutionAuthorizationV1 | undefined;
+        // Only the socket hop is substituted. Home still issues and verifies the root and every signed HTTP request.
+        const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+            forwardRpc: async ({ callParams, machineAdmission }) => {
+                const request = callParams as ExternalActionDaemonDispatchRequest;
+                root = request.executionAuthorization;
+                const result = await receive(request, machineAdmission);
+                return { ok: true, result: result.kind === 'response'
+                    ? createExternalActionDaemonDispatchResponse(result.prepared) : result };
+            } });
+        const clientId = 'https://claude.ai/oauth/mcp/client-metadata.json';
+        const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
+        const publicUrl = 'https://connect-refresh.example';
+        const resource = publicUrl + '/mcp';
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_PUBLIC_SERVER_URL: publicUrl });
+        const { app } = await createApp(fixture.team.id, false, undefined, dispatch, false, routes => {
+            registerRemoteMcpRoutes(routes, { dispatch, oauth: { fetchClientMetadata: async () => ({
+                client_id: clientId, client_name: 'Claude.ai', redirect_uris: [redirectUri],
+                grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none',
+            }) } });
+            artifactsRoutes(routes);
+            registerAccountApiTokenManagementRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+        }, true);
+        let restoreHttp: (() => void) | undefined;
+        try {
+            const address = await app.listen({ host: '127.0.0.1', port: 0 });
+            restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
+            // Home always advertises both facts: the profile's stored kind and the identity its approvals name.
+            const features = FeaturesResponseSchema.parse({
+                features: { artifacts: { queryHints: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            const resolveServerFeaturesSnapshot = () => ({ status: 'ready' as const, provenance: 'authenticated' as const, features });
+            const store = createCredentialedAccountArtifactStore(installed, { serverIdentityId: homeId, resolveServerFeaturesSnapshot });
+            const person = { authorization: `Bearer ${bearer}` };
+            const own = <T>(run: () => T) => runWithServerHttpBaseUrl(address, run);
+            const actionId = 'artifact.update';
+            const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } });
+            const verifyRoot = (args: Pick<Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0],
+                'authorization' | 'effectActionId' | 'target' | 'signal'>) => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+                privateKey: fixture.keyPair.secretKey, installationId, serverHttpBaseUrl: address });
+            const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId, serverIdentityId: homeId });
+            const isApprovalExecutionOriginCurrent = createDaemonApprovalExecutionOriginCurrentness({ accountId, machineId, serverId: homeId,
+                resolveCurrentMachineExecutionOriginContext,
+                resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed, serverApiUrl: address, resolveServerFeaturesSnapshot }),
+                isAccountCurrent: async () => (await fetchAccountProfile({ token: bearer })).id === accountId,
+                listAccountApiTokens: async () => AccountApiTokensListActionOutputV1Schema.parse((await app.inject({ method: 'POST',
+                    url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: person, payload: {} })).json()),
+                externalActionMachinePublicKey: fixture.keyPair.publicKey, verifyExternalExecutionAuthorization: verifyRoot });
+            const executor = createCliActionExecutorFromCredentials({ credentials: installed, readCredentials: async () => installed,
+                serverId: homeId, serverIdentityId: homeId, serverApiUrl: address, machineId, resolveServerFeaturesSnapshot,
+                externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey, externalActionMachineInstallationId: installationId,
+                pluginActionExecutionOwner: 'current_process', isApprovalExecutionOriginCurrent,
+                actionsSettingsProvider: { getActionsSettings: () => settings, getAccountSettings: () => null },
+                prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId,
+                    serverId: homeId, serverBaseUrl: address, daemonWorkSignal: work.signal, resolveEncryption,
+                    resolveCurrentMachineExecutionOriginContext }) });
+            receive = (request, machineAdmission) => own(() => executeExternalAction({ ...request, approvalAcknowledgement, machineAdmission,
+                currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
+                currentServerId: homeId, currentServerHttpBaseUrl: address, isInstallationCurrent: () => true,
+                externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey, resolveEncryption,
+                verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+                    privateKey: fixture.keyPair.secretKey, installationId, serverHttpBaseUrl: address }),
+                resolveTarget: async args => args.target?.kind === 'machine' && args.target.machineId === machineId ? target : null,
+                executor, resolvePatExecutor: () => executor,
+            }));
+            const profileFor = (ask: boolean) => ({ name: 'Artifact writer', unlistedDefault: 'off' as const, actions: {
+                [actionId]: { enabled: true, approvalRequiredSurfaces: ask ? ['mcp' as const] : [] },
+            } });
+            const saved = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'create', profile: profileFor(true) }));
+            if (!saved.ok || !saved.profile) throw new Error(`Could not save profile: ${JSON.stringify(saved)}`);
+            const linkedProfile = saved.profile;
+            const tokenId = crypto.randomUUID();
+            const consentProof = createRemoteAssistantConsentProofV1({ accountContentRoot: rotatedRoot,
+                serverIdentityId: homeId, accountId, tokenId });
+            const verifier = `connect-refresh-${crypto.randomUUID()}-${crypto.randomUUID()}`;
+            const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: person,
+                payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
+                    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+                    scope: 'mcp:tools', resource, grant: materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, linkedProfile),
+                    encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: consentProof } });
+            expect(approved.statusCode, approved.body).toBe(200);
+            const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
+                    client_id: clientId, code_verifier: verifier, resource }).toString() });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const header = { title: 'Private draft' };
+            const { artifactId } = await own(() => store.create({ header, body: 'original' }));
+            const path = `/v1/artifacts/${artifactId}`;
+            const read = async () => {
+                const artifact = await own(() => store.read(artifactId));
+                if (!artifact) throw new Error('The original Artifact is unavailable');
+                return artifact;
+            };
+            const write = async (body: string) => {
+                const revision = (await read()).revision;
+                const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+                    headers: { authorization: `Bearer ${issued.json().access_token}` },
+                    payload: { jsonrpc: '2.0', id: 1, method: 'tools/call',
+                        params: { name: 'action_execute', arguments: { actionId, machineId,
+                            input: { artifactId, header, body, expectedRevision: revision } } } } }));
+                expect(response.statusCode, response.body).toBe(200);
+                const result = response.json().result;
+                return { isError: result.isError === true, payload: JSON.parse(result.content[0].text) };
+            };
+            const first = await write('after Inbox');
+            expect(first, JSON.stringify(first)).toMatchObject({ isError: true, payload: { errorCode: 'approval_required', details: { artifactId: expect.any(String) } } });
+            expect(await read()).toMatchObject({ body: 'original' });
+            const decision = await own(() => executor.execute('approval.request.decide',
+                { artifactId: first.payload.details.artifactId, decision: 'approve' },
+                { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId: homeId, serverIdentityId: homeId, runtimeAccountId: accountId }));
+            expect.soft(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+            expect.soft(await read()).toMatchObject({ body: 'after Inbox' });
+            const edited = await own(() => executeApprovalProfileArtifactChangeV1(store, { kind: 'update',
+                id: linkedProfile.id, expectedRevision: linkedProfile.revision, profile: profileFor(false) }));
+            if (!edited.ok || !edited.profile) throw new Error(`Could not edit profile: ${JSON.stringify(edited)}`);
+            const stopped = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+                headers: person, payload: { updatingApprovalProfileId: edited.profile.id } });
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            const connection = AccountApiTokensListActionOutputV1Schema.parse(stopped.json()).tokens.find(token => token.tokenId === tokenId);
+            if (!connection) throw new Error('The saved profile did not stop the original connection for refresh');
+            const updateToken = (payload: object) => app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+                headers: person, payload: { tokenId, ...payload } });
+            const refreshed = await updateToken({ grant: materializeApiTokenApprovalProfileGrantV1(connection.grant, edited.profile) });
+            expect(refreshed.statusCode, refreshed.body).toBe(200);
+            const storedGrant = AccountApiTokensUpdateActionOutputV1Schema.parse(refreshed.json()).apiToken.grant;
+            expect(storedGrant).toMatchObject({ approvalProfile: { profileId: edited.profile.id, profileRevision: edited.profile.revision },
+                actions: { families: [], ids: [actionId] } });
+            expect(storedGrant.actionPolicy?.[actionId]?.approvalRequiredSurfaces ?? []).not.toContain('mcp');
+            const result = await write('after rules refresh');
+            expect.soft(result, JSON.stringify(result)).toMatchObject({ isError: false });
+            expect.soft(await read()).toMatchObject({ body: 'after rules refresh' });
+            if (!root) throw new Error('The receiver did not get a signed update root');
+            const authorization = root;
+            expect(authorization.binding).toMatchObject({ actionId, accountId, custodianAccountId: accountId,
+                target, grant: { oauth: { encryptedContent: 'via_home', encryptedContentProof: consentProof } } });
+            const signedRead = (effectActionId: string, options?: { privateKey?: Uint8Array; target?: typeof target; path?: string }) => {
+                const url = options?.path ?? path;
+                return app.inject({ method: 'GET', url, headers: createExternalActionAuthorizedRequestHeaders({
+                    authorization, effectActionId, target: options?.target ?? target, method: 'GET', path: url,
+                    installationId, privateKey: options?.privateKey ?? fixture.keyPair.secretKey,
+                }) });
+            };
+            const preparation = await signedRead('artifact.get');
+            expect.soft(preparation.statusCode, preparation.body).toBe(200);
+            expect((await signedRead('session.status.get')).json()).toMatchObject({ authorizationRefusal: 'effect_family' });
+            expect((await signedRead('artifact.get', { path: `${path}/revisions/1` })).json())
+                .toMatchObject({ authorizationRefusal: 'effect_family' });
+            const foreign = await createFixture({ qualifiedPat: false });
+            expect((await signedRead('artifact.get', { privateKey: foreign.keyPair.secretKey })).statusCode).toBe(401);
+            expect((await signedRead('artifact.get', { target: { kind: 'machine', machineId: foreign.machine.id } })).statusCode).toBe(401);
+            const withdrawn = await updateToken({ oauthEncryptedContent: null });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            const beforeWithdrawalWrite = await read();
+            expect.soft(await write('must not land')).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required' } });
+            expect(await read()).toEqual(beforeWithdrawalWrite);
+        } finally {
+            work.abort();
+            await approvalAcknowledgement.close();
+            restoreHttp?.();
+            await app.close();
+            restoreEnv(envBefore);
+        }
+    });
+
     it('admits the encrypted artifact.update wire mutation and recipient-envelope commit under its captured Session root', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),

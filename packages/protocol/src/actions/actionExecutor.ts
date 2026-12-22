@@ -6616,8 +6616,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && 'artifactId' in artifactInput) {
           // The keyholding host opens the actual current document and admits its access.
           // The existing expected-revision writer still decides stale/current mutations.
-          const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId }, context: ctx,
-            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          // It needs no recipient key repair, so it stays one exact detail read.
+          const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
+            readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const refusal = readActionFailureEnvelope(opened);
           if (refusal) return refusal;
           const admitted = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);
