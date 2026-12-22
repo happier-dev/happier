@@ -443,7 +443,7 @@ export function createCliMachineResourceActionDeps(
             return { kind: 'source-changed' as const, sourceRevision: result.page.sourceRevision };
           if (observation && result.kind === 'page') {
             if (!handle.watchLogs) return { kind: 'unavailable' as const, reason: 'unsupported' as const };
-            const retired = () => observation.retire();
+            const retired = () => observation.retire(new PluginError({ code: 'service_transport_unavailable' }));
             handle.retirementSignal.addEventListener('abort', retired, { once: true });
             const cursor = result.page.nextCursor ?? input.cursor;
             let subscription: Awaited<ReturnType<NonNullable<typeof handle.watchLogs>>>;
@@ -461,7 +461,7 @@ export function createCliMachineResourceActionDeps(
               try { await subscription.dispose(); } finally { await retainedAccess?.dispose(); }
             } });
             access = undefined;
-            if (handle.retirementSignal.aborted || !handle.isCurrent()) observation.retire();
+            if (handle.retirementSignal.aborted || !handle.isCurrent()) retired();
           }
           return result;
         } finally {

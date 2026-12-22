@@ -215,7 +215,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
             const retire = (error?: import('@happier-dev/protocol/plugins/errors').PluginErrorContract) => error ? unavailable(error) : end();
             let subscription: Disposable | undefined;
             const release = requester?.retain();
-            const cancelled = () => retire();
+            const cancelled = () => unavailable(new PluginError({ code: 'service_transport_unavailable' }));
             context?.signal.addEventListener('abort', cancelled, { once: true });
             try {
                 const initial = await readAdmitted(reference, machineId, context, { signal, retire,
