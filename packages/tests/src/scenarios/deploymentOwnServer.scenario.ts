@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -6,14 +6,11 @@ import { expect } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { prepareAutomationsEverywhereDeployment } from '../testkit/automationsEverywhereDeployment';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 import { runDeploymentOwnServerBackup } from '../testkit/deploymentOwnServerBackup';
-import { fetchAccountId } from '../testkit/socialFriends';
+import { waitFor } from '../testkit/timing';
 import { runFreshDeploymentSourceSmoke } from './deployments.scenario';
 
 /** Real Account, Source and enrolled daemon setup belongs to the journey's fixture lifetime. */
@@ -31,8 +28,9 @@ export type PreparedOwnServerDeploymentJourney = Awaited<ReturnType<typeof prepa
 /** Fake Docker executable is the OS boundary; the daemon, preparation and receipts remain real. */
 export async function runOwnServerDeploymentJourney(fixture: TeamSetupFFixture, prepared: PreparedOwnServerDeploymentJourney) {
   const { tools, docker, account, machine, sourceId } = prepared;
+  const actions = await account.actionsFromEnrolledCli(machine);
   async function invoke(actionId: ActionId, input: unknown) {
-    const result = await account.executeReviewed(actionId, input, {
+    const result = await actions.executeReviewed(actionId, input, {
       externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
       presentUserConfirmation: { actionId },
     });
@@ -40,7 +38,18 @@ export async function runOwnServerDeploymentJourney(fixture: TeamSetupFFixture, 
     return result.result;
   }
   const input = await prepareAutomationsEverywhereDeployment({ serverId: fixture.serverId,
-    projectSourceId: sourceId, machine, docker, invoke, volumeBackup: true });
+    projectSourceId: sourceId, machine, docker, invoke, volumeBackup: true,
+    async createEnvironment(draft) {
+      const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
+        addressAnchorUrl: fixture.server.baseUrl, accountSecret: account.auth.accountSigningSeed });
+      try {
+        await waitFor(() => ui.isMachineControlReady(machine.target.machineId), {
+          context: 'Environment controller advertises control after pairing',
+        });
+        return await ui.createReviewedDeploymentEnvironment(draft, machine.target.machineId);
+      } finally { await ui.close(); }
+    },
+  });
   const deployStartedAt = Date.now();
   const deployed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', input));
   expect(deployed).toMatchObject({ ok: true, state: 'succeeded' });
@@ -76,28 +85,18 @@ export async function runOwnServerDeploymentJourney(fixture: TeamSetupFFixture, 
   };
   const current = DeploymentActionOutputSchemasV1['deployments.environments.get'].parse(await invoke('deployments.environments.get', address));
   if (!current.ok) throw new Error(`Environment unavailable (${current.error})`);
-  const resourceId = randomUUID();
   const runtimeValue = randomUUID();
-  const accountId = await fetchAccountId(fixture.server.baseUrl, account.credentials.token);
-  const encryption = account.credentials.encryption;
-  if (encryption?.type !== 'dataKey') throw new Error('Own-server fixture requires an enrolled Account content key');
-  const resourceDataKey = Uint8Array.from(randomBytes(32));
-  const secretName = 'Journey app credential';
+  const person = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
+    addressAnchorUrl: fixture.server.baseUrl, accountSecret: account.auth.accountSigningSeed });
   const secret = await (async () => {
     try {
-      return SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create', {
-        resourceId, displayName: secretName, kind: 'token', encryptionMode: 'e2ee',
-        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-          content: { v: 1, name: secretName, kind: 'token', value: runtimeValue }, randomBytes }),
-        keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-          resourceDataKey, recipientContentPublicKey: encryption.publicKey, randomBytes }) }],
-      }));
-    } finally { resourceDataKey.fill(0); }
+      return await person.createPrivateSavedSecret({ name: 'Journey app credential', kind: 'token', value: runtimeValue });
+    } finally { await person.close(); }
   })();
   const bound = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invokeFromSettings('deployments.bindings.set', {
     ...address, expectedRevision: current.environment.revision,
     set: [{ purpose: 'variable', name: 'APP_CREDENTIAL', phase: 'runtime',
-      source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(secret.resourceId), resourceRevision: secret.revision } }],
+      source: secret }],
     remove: [],
   }));
   if (!bound.ok) throw new Error(`Environment binding refused (${bound.error})`);
@@ -171,8 +170,9 @@ async function readHolderArchives(homeDir: string, deploymentId: string): Promis
  * history read, through the daemon's receipt-list storage, decides what this Delete retires. */
 export async function runOwnServerEnvironmentDeleteArchiveJourney(fixture: TeamSetupFFixture, prepared: PreparedOwnServerDeploymentJourney) {
   const { docker, account, machine, sourceId } = prepared;
+  const actions = await account.actionsFromEnrolledCli(machine);
   async function invoke(actionId: ActionId, input: unknown) {
-    const result = await account.executeReviewed(actionId, input, {
+    const result = await actions.executeReviewed(actionId, input, {
       externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
       presentUserConfirmation: { actionId },
     });

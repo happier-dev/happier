@@ -3,6 +3,7 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import type { AuthCredentials } from '../../auth/storage/authCredentials.js';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServiceLauncherStartRequestV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -294,6 +295,8 @@ export function connectUiActionClient(params: Readonly<{
         usesDefaultExecutor?: true;
     }>;
     submitSessionMessage(sessionId: string, text: string): Promise<Readonly<{ type: string; errorCode?: string; errorMessage?: string }>>;
+    createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>): Promise<
+        Readonly<{ kind: 'secret'; ref: string; resourceRevision: number }>>;
     readDeploymentReceipt(environmentId: string, deploymentId: string): Promise<
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
     executeVoiceSpawn(input: unknown, effectId: string): Promise<string>;
@@ -324,6 +327,7 @@ export function connectUiPersonActionClient(params: UiPersonSignIn & Readonly<{
     presentedMachineAction?: Readonly<{ action: PluginContributionIdentityV1; target: MachineAdministrationTargetV1 }>;
 }>): Promise<Awaited<ReturnType<typeof connectUiActionClient>> & Readonly<{
     isPresentedMachineActionReady(): boolean;
+    createReviewedDeploymentEnvironment(input: DeploymentEnvironmentCreateIntentInputV1, machineId: string): Promise<unknown>;
     hasRegisteredClientActionMethod(machineId: string, method: string): boolean;
     hasActivatedClientAction(identity: PluginContributionIdentityV1): Promise<boolean>;
 }>>;
