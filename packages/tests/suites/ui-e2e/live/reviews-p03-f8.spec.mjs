@@ -42,10 +42,11 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
     const createTask = visible(page, 'review-detail:bulk:create-task');
     if (!await createTask.isVisible()) await bar.getByRole('button', { name: /more actions/i }).click();
     await createTask.click();
-    const draftTitle = visible(page, 'triage-task-draft-title');
-    await expect(draftTitle).toBeVisible();
-    await expect(page.getByRole('button', { name: 'From Review', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'From Review', exact: true }),
+      'Tasks must receive the Review draft before selecting a creation place').toBeVisible();
     await expect(page.getByText(findingCount, { exact: true })).toBeVisible();
+    const draftTitle = visible(page, 'triage-task-draft-title');
+    await expect(draftTitle, 'The built-in Account Task place must open the received draft for editing').toBeVisible();
     await draftTitle.fill(title);
     await page.getByRole('button', { name: 'Create task', exact: true }).click();
     await expect(draftTitle).toBeHidden();
