@@ -856,18 +856,31 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 }
             });
 
-            const left = await test.step('widen the profile while the second update fails', async () => {
+            await test.step('explicitly confirm widening on both keys before the interrupted narrowing', async () => {
                 updates.length = 0;
-                await interceptSecondUpdate(async (_send, drop) => { await drop(); });
+                await openEditor();
                 await setAllowed(true);
                 const confirm = page.getByTestId('web-modal-confirm');
                 await expect(confirm).toBeVisible();
                 expect(updates).toEqual([]);
                 await confirm.click();
+                await expect.poll(() => new Set(updates).size, { timeout: 60_000 }).toBe(connections.length);
+                expect(new Set(updates)).toEqual(new Set(connections.map(({ tokenId }) => tokenId)));
+                for (const { tokenId } of connections) {
+                    await expect.poll(() => outcome(tokenId, allowAction), { timeout: 60_000 }).toBe('ok');
+                }
+            });
+
+            const left = await test.step('narrow the profile while the second update fails', async () => {
+                updates.length = 0;
+                await openEditor();
+                await interceptSecondUpdate(async (_send, drop) => { await drop(); });
+                await setAllowed(false);
                 await expect.poll(() => updates.length, { timeout: 60_000 }).toBe(2);
                 const [reached, lagging] = updates as [string, string];
-                await expect.poll(() => outcome(reached, allowAction)).toBe('ok');
-                expect(await outcome(lagging, allowAction)).toBe('credential_grant_updating');
+                await expect.poll(() => outcome(reached, stillAllowedAction)).toBe('ok');
+                expect(await outcome(reached, allowAction)).toBe('credential_scope_denied');
+                expect(await outcome(lagging, stillAllowedAction)).toBe('credential_grant_updating');
                 await page.unroute(isUpdate);
                 return { reached, lagging };
             });
@@ -899,22 +912,11 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 await expect(retry).toBeHidden();
                 expect(updates).toEqual([left.lagging]);
                 // The same bearer, on the same open client, now follows the saved rules.
-                expect(await outcome(left.lagging, allowAction)).toBe('ok');
                 expect(await outcome(left.lagging, stillAllowedAction)).toBe('ok');
+                expect(await outcome(left.lagging, allowAction)).toBe('credential_scope_denied');
+                expect((await storedGrant(left.lagging)).approvalProfile).toEqual(reachedBefore.approvalProfile);
                 expect(await storedGrant(left.reached)).toEqual(reachedBefore);
-                expect(await outcome(left.reached, allowAction)).toBe('ok');
-            });
-
-            await test.step('a later save reaches every key bound to the profile', async () => {
-                updates.length = 0;
-                await openEditor();
-                await setAllowed(false);
-                await expect.poll(() => new Set(updates).size, { timeout: 60_000 }).toBe(connections.length);
-                expect(new Set(updates)).toEqual(new Set(connections.map(({ tokenId }) => tokenId)));
-                for (const { tokenId } of connections) {
-                    await expect.poll(() => outcome(tokenId, stillAllowedAction), { timeout: 60_000 }).toBe('ok');
-                    expect(await outcome(tokenId, allowAction)).toBe('credential_scope_denied');
-                }
+                expect(await outcome(left.reached, allowAction)).toBe('credential_scope_denied');
             });
             expect(consentDecisions, 'Retry kept the original connections without a new approval').toBe(2);
         } finally {
