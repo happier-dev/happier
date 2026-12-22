@@ -68,9 +68,8 @@ import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { readPluginInstallApprovalPendingReview, resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
@@ -1625,7 +1624,7 @@ describe('daemon Session Account authority', () => {
       await mcp.mcp.connect(serverTransport);
       await mcpClient.connect(clientTransport);
       await mcpClient.listTools();
-      const result = await mcpClient.callTool({ name: 'action_execute', arguments: { actionId, input } }, CallToolResultSchema);
+      const result = await mcpClient.callTool({ name: 'action_execute', arguments: { actionId, input } });
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
       const block = result.content.find(item => item.type === 'text');
       if (!block || block.type !== 'text') throw new Error('Missing action_execute text result');

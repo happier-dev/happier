@@ -1,8 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, getActionSpec, ProjectWorkerActionInputSchemasV1, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
   ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol';

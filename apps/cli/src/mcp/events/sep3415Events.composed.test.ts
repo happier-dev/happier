@@ -1,8 +1,7 @@
 import axios, { AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Server, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -110,19 +109,19 @@ async function createStubSep3415McpPair(handlers: Readonly<{
     },
   );
 
-  server.setRequestHandler(McpEventsListRequestSchema, async () => ({
+  server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({
     events: handlers.listEvents(),
   }));
 
-  server.setRequestHandler(McpEventsPollRequestSchema, async (request) => {
+  server.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async (request) => {
     if (!handlers.pollEvents) {
-      return { events: [], cursor: request.params.cursor ?? null, hasMore: false };
+      return { events: [], cursor: request.cursor ?? null, hasMore: false };
     }
-    return handlers.pollEvents(request.params);
+    return handlers.pollEvents(request);
   });
 
-  server.setRequestHandler(McpEventsStreamRequestSchema, async (request, extra) => {
-    handlers.onStreamRequest?.(request.params, extra.requestId);
+  server.setRequestHandler('events/stream', { params: McpEventsStreamRequestSchema.shape.params }, async (request, ctx) => {
+    handlers.onStreamRequest?.(request, ctx.mcpReq.id);
     return { status: 'streaming' };
   });
 
@@ -1337,21 +1336,22 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const streamRequestIdsByRepo = new Map<string, string | number>();
     let abortedStreams = 0;
 
-    server.setRequestHandler(McpEventsListRequestSchema, async () => ({
+    server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({
       events: [{ name: 'issues.opened', delivery: ['push'] }],
     }));
 
     // Conforming long-lived push stream: stays open until cancelled via abort signal!
-    server.setRequestHandler(McpEventsStreamRequestSchema, async (request, extra) => {
-      const repo = typeof request.params.arguments?.repo === 'string' ? request.params.arguments.repo : 'unknown';
-      streamRequestIdsByRepo.set(repo, extra.requestId);
+
+    server.setRequestHandler('events/stream', { params: McpEventsStreamRequestSchema.shape.params }, async (request, ctx) => {
+      const repo = typeof request.arguments?.repo === 'string' ? request.arguments.repo : 'unknown';
+      streamRequestIdsByRepo.set(repo, ctx.mcpReq.id);
       return await new Promise<never>((_resolve, reject) => {
-        if (extra.signal.aborted) {
+        if (ctx.mcpReq.signal.aborted) {
           abortedStreams += 1;
           reject(new Error('stream_aborted'));
           return;
         }
-        extra.signal.addEventListener('abort', () => {
+        ctx.mcpReq.signal.addEventListener('abort', () => {
           abortedStreams += 1;
           reject(new Error('stream_aborted'));
         }, { once: true });
@@ -1551,20 +1551,23 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       { name: 'beta-events-server', version: '1.0.0' },
       { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: { listChanged: true } } } },
     );
-    server.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [] }));
-    server.setRequestHandler(McpEventsStreamRequestSchema, async (_req, extra) => {
-      streamRequestIds.push(extra.requestId);
+
+    server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [] }));
+
+    server.setRequestHandler('events/stream', { params: McpEventsStreamRequestSchema.shape.params }, async (_req, ctx) => {
+      streamRequestIds.push(ctx.mcpReq.id);
       if (streamRequestIds.length === 1) {
         return await stream0Done;
       }
       // Keep stream 1 open until aborted
       return await new Promise<Record<string, unknown>>((_resolve, reject) => {
-        extra.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        ctx.mcpReq.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
     });
 
     let pollCount = 0;
-    server.setRequestHandler(McpEventsPollRequestSchema, async () => {
+
+    server.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async () => {
       pollCount += 1;
       return {
         events: [],
@@ -1684,10 +1687,12 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       { name: 'prod-wire-events-server', version: '1.0.0' },
       { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: { listChanged: true } } } },
     );
-    server.setRequestHandler(McpEventsListRequestSchema, async () => ({
+
+    server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({
       events: [{ name: 'deploy.ready', description: 'Deployment ready', delivery: ['poll', 'webhook'] }],
     }));
-    server.setRequestHandler(McpEventsPollRequestSchema, async () => ({
+
+    server.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async () => ({
       events: [{
         eventId: 'prod-evt-1',
         name: 'deploy.ready',
@@ -1699,10 +1704,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       hasMore: false,
       nextPollMs: 10_000,
     }));
+
     server.setRequestHandler(
-      (await import('@happier-dev/protocol/mcp/protocol2026V1')).McpEventsSubscribeRequestSchema,
+      'events/subscribe', { params: (await import('@happier-dev/protocol/mcp/protocol2026V1')).McpEventsSubscribeRequestSchema.shape.params },
       async (req) => {
-        subscribeRequests.push(req.params);
+        subscribeRequests.push(req);
         return { id: 'sub-beta-1', refreshBefore: '2026-12-09T12:00:00.000Z' };
       },
     );
@@ -1811,11 +1817,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const streamCursors: Array<string | null | undefined> = [];
     const streamRequestIds: Array<string | number> = [];
 
-    server.setRequestHandler(McpEventsStreamRequestSchema, async (request, extra) => {
-      streamCursors.push(request.params.cursor ?? null);
-      streamRequestIds.push(extra.requestId);
+    server.setRequestHandler('events/stream', { params: McpEventsStreamRequestSchema.shape.params }, async (request, ctx) => {
+      streamCursors.push(request.cursor ?? null);
+      streamRequestIds.push(ctx.mcpReq.id);
       return await new Promise<Record<string, unknown>>((_resolve, reject) => {
-        extra.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        ctx.mcpReq.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       });
     });
 
@@ -2102,6 +2108,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           .toEqual({ opens: 1, admissions: 1, checkpoints: ['cur-release'] });
         if (delivery === 'poll') expect(pollCursors.slice(0, 3)).toEqual([null, 'cur-release', 'cur-release']);
         expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+        expect(statuses.filter(status => status.observedDelta === 1)).toEqual([
+          expect.objectContaining({ state: 'attention', code: 'historyGap', admittedDelta: 1, skippedDelta: 0 }),
+        ]);
       });
       const firstGapReportedAt = statuses.at(-1)?.lastObservedAt;
       expect(admitted[0]).toMatchObject({ definitions: [selector], payload: { eventId: 'release-1' } });
@@ -2338,9 +2347,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         }
         return { resultType: 'complete' };
       },
-      setNotificationHandler(schema: { shape?: { method?: { value?: string } } }, handler: (n: { method: string; params?: unknown }) => void) {
-        const method = schema.shape?.method?.value;
-        if (method) notificationHandlers.set(method, handler);
+      setNotificationHandler(method: string, _schemas: unknown, handler: (params: unknown, notification: { method: string; params?: unknown }) => void) {
+        notificationHandlers.set(method, notification => handler(notification.params, notification));
       },
       _requestMessageId: 101,
     } as unknown as Client;

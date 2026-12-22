@@ -1,7 +1,6 @@
 import { fixture, ref, sentinel } from './pluginSecretUseHttp.testkit';
 import { createServer } from 'node:http';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { describe, expect, it, vi } from 'vitest';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';

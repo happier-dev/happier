@@ -5,8 +5,8 @@ import { observeProcessLaunch } from '@/processes/launchNotification';
 import { readFile } from 'node:fs/promises';
 
 import { z } from 'zod/mini';
-import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
-import { ErrorCode, type RequestId } from '@modelcontextprotocol/sdk/types.js';
+import { ReadBuffer, serializeMessage, ProtocolErrorCode } from "@/mcp/sdk/server";
+import type { RequestId } from "@/mcp/sdk/server";
 import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { classifySpawnFailure } from '@/processes/spawnFailure/classifySpawnFailure';
 import type { StdioMcpServerStartupFailure } from './stdioMcpServerStartupFailure';
@@ -75,7 +75,7 @@ export async function runStdioMcpServerLauncher(): Promise<void> {
     if (!startupFailure || initializeId === undefined || failureReported) return;
     failureReported = true;
     process.stdout.write(serializeMessage({ jsonrpc: '2.0', id: initializeId,
-      error: { code: ErrorCode.InternalError, message: 'MCP child process could not be started', data: startupFailure } }),
+      error: { code: ProtocolErrorCode.InternalError, message: 'MCP child process could not be started', data: startupFailure } }),
     () => process.exit(1));
   };
   const observeInitialization = (chunk: Buffer) => {

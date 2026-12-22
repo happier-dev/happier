@@ -21,9 +21,7 @@ import {
 import type {
     ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
     createPluginStateStore,
     writeCommittedLocalPathPluginFixture,

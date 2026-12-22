@@ -21,6 +21,8 @@ import { configuration } from '@/configuration';
 import { createDaemonPluginToolCatalogReader } from './daemonPluginToolCatalogReader';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { logger } from '@/ui/logger';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 
 const MAX_SHARED_BUILT_IN_INVENTORIES = 32;
 // Share only immutable, context-independent first-party built-in presentation
@@ -126,6 +128,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
     lifetimeSignal?: AbortSignal;
 }>) {
     const env = resolveCliFeatureDecisionEnvironment();
+    const listeners = new Set<() => Promise<void>>();
     // Compute env-derived policies once at construction; only re-evaluate if their
     // underlying env keys (e.g. test `vi.stubEnv`) or organizationPolicy actually change.
     let cachedBuildPolicyEnv = BUILD_POLICY_ENV_KEYS.map((key) => env[key]);
@@ -310,6 +313,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
         // the same snapshot. Short-circuit on reference equality first, then
         // compare their actual facts (including occurrence fences) before rebuilding.
         if (!inventory || !areInputsEqual(inputs)) {
+            const previousInventory = inventory;
             const snapshot = structuredClone(inputs);
             const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
                 actionSettingsProvider: { getActionsSettings: () => inputs.actionsSettings },
@@ -418,8 +422,26 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 localPolicy: inputs.localPolicy,
                 pluginToolCatalog: inputs.pluginToolCatalog,
             };
+            const presentation = (value: NonNullable<typeof inventory>) => value.registrations.map(({ tool, meta }) => ({
+                ...meta,
+                name: tool.name,
+                inputSchema: zodSchemaToJsonSchemaObject(meta.inputSchema, { target: 'draft-7', reused: 'ref' }),
+                ...(meta.outputSchema ? { outputSchema: zodSchemaToJsonSchemaObject(meta.outputSchema, { target: 'draft-7', reused: 'ref' }) } : {}),
+            }));
+            if (previousInventory && listeners.size > 0 && !isDeepStrictEqual(presentation(previousInventory), presentation(inventory))) {
+                void Promise.all([...listeners].map(notify => notify()))
+                    .catch(error => logger.warnLocalFile('[happierMCP] Tool catalog notification failed', error));
+            }
         }
         return inventory;
     };
-    return Object.assign(readInventory, { readPluginToolCatalog, dispose: () => daemonCatalog.dispose?.() });
+    const unsubscribeCatalogChanges = daemonCatalog.read.subscribeChanges?.(() => {
+        void readPluginToolCatalog(params.lifetimeSignal).then(readInventory)
+            .catch(error => logger.warnLocalFile('[happierMCP] Tool catalog refresh failed', error));
+    });
+    return Object.assign(readInventory, {
+        readPluginToolCatalog,
+        subscribeChanges(listener: () => Promise<void>) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        dispose: () => { listeners.clear(); unsubscribeCatalogChanges?.(); daemonCatalog.dispose?.(); },
+    });
 }

@@ -1,5 +1,4 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-
+import type { Client } from "@/mcp/sdk/client";
 import {
   createMcpClientSep3415Transport,
   type Sep3415ClientTransport,

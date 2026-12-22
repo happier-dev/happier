@@ -19,9 +19,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createRunnerConnectedAccountsAuthorityV1 } from './runnerConnectedAccountsOwner';
 import { acquireReviewedRunnerPluginRuntimeLease } from './runnerPluginRuntimeLease';
 import { createProductionEphemeralRunnerApplication } from './runtimeIntegrations';

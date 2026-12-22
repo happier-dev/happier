@@ -1,16 +1,15 @@
 import type { IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import type { Readable, Writable } from 'node:stream';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { MCP_SUBSCRIPTION_ID_META_KEY } from '@happier-dev/protocol/mcp/protocol2026V1';
+import type { McpServer } from "@/mcp/sdk/server";
+import type { Client } from "@/mcp/sdk/client";
 
 import { bindToHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { logger } from '@/ui/logger';
 import { createMcpWatchSession, type McpWatchSession } from '@/mcp/resources/watchSubscriptions';
 import type { ForwardingMcpUpstreamKind } from '@/mcp/bridges/forwardingMcpServer';
 import type { OutboundMcpListen } from '@/mcp/bridges/outboundMcpTransport';
-import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
 
 /**
  * Agent relays (`happier-session-holder mcp-relay`, the stdio MCP server every Agent launches)
@@ -94,14 +93,13 @@ export async function serveSessionMcpRelayConnection(
     if (host.lifetimeSignal.aborted) { connection.close(); return; }
     const sessionId = host.sessionId;
     const acceptedAt = sessionId === undefined ? undefined : performance.now();
-    const [{ Client }, { InMemoryTransport }, { StdioServerTransport }, { createForwardingMcpServer },
-        { createLazyMcpJsonSchemaValidator }, { InitializeResultSchema, isJSONRPCResultResponse }] = await Promise.all([
-        import('@modelcontextprotocol/sdk/client/index.js'),
-        import('@modelcontextprotocol/sdk/inMemory.js'),
-        import('@modelcontextprotocol/sdk/server/stdio.js'),
+    const [{ Client }, { InMemoryTransport, isJSONRPCResultResponse }, { StdioServerTransport }, { createForwardingMcpServer },
+        { InitializeResultSchema }] = await Promise.all([
+        import('@/mcp/sdk/client'),
+        import('@/mcp/sdk/server'),
+        import('@/mcp/sdk/serverStdio'),
         import('@/mcp/bridges/forwardingMcpServer'),
-        import('@/mcp/sdk/lazyJsonSchemaValidator'),
-        import('@modelcontextprotocol/sdk/types.js'),
+        import('@/mcp/sdk/core'),
     ]);
     // Either lifetime can end while the SDK modules load, before handlers are attached.
     if (connection.isClosed()) return;
@@ -113,72 +111,59 @@ export async function serveSessionMcpRelayConnection(
     // path, environment) are this Session's, never the host process's.
     const upstream = bindToHostedSessionScope(async <T>(operation: (client: Client) => Promise<T>,
         kind: ForwardingMcpUpstreamKind): Promise<T> => {
-        const mcp = await host.createRequestServer({ kind, watchSession });
         const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-        const client = new Client(
-            { name: 'happier-session-relay', version: '1' },
-            { jsonSchemaValidator: createLazyMcpJsonSchemaValidator() },
-        );
+        const client = new Client({ name: 'happier-session-relay', version: '1' });
+        let serving: ReturnType<typeof serveMcpStdio> | undefined;
         try {
-            await mcp.connect(serverSide);
+            serving = serveMcpStdio(() => host.createRequestServer({ kind, watchSession }), { transport: serverSide });
             await client.connect(clientSide);
             return await operation(client);
         } finally {
             await client.close().catch(() => undefined);
-            await Promise.resolve(mcp.close()).catch(() => undefined);
+            await serving?.close().catch(() => undefined);
         }
     });
     const listen: OutboundMcpListen = bindToHostedSessionScope(async (params, listenOptions) => {
-        const [{ createOutboundMcpStdioTransport }, mcp] = await Promise.all([
-            import('@/mcp/bridges/outboundMcpTransport'),
-            host.createRequestServer({ kind: 'read', watchSession }),
-        ]);
+        const { createOutboundMcpStdioTransport } = await import('@/mcp/bridges/outboundMcpTransport');
         const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
         const transport = createOutboundMcpStdioTransport(clientSide, {
             clientInfo: { name: 'happier-session-relay', version: '1' },
             capabilities: {},
             signal: listenOptions.signal,
         });
-        attachDualMcpProtocolBoundary(mcp);
+        let serving: ReturnType<typeof serveMcpStdio> | undefined;
         try {
-            await mcp.connect(serverSide);
+            serving = serveMcpStdio(() => host.createRequestServer({ kind: 'read', watchSession }), { transport: serverSide });
             await transport.start();
             return await transport.listen(params, listenOptions);
         } finally {
             await transport.close().catch(() => undefined);
-            await Promise.resolve(mcp.close()).catch(() => undefined);
+            await serving?.close().catch(() => undefined);
         }
     });
-    const server = createForwardingMcpServer({
-        upstream,
-        listen,
-        ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
-        forwardResources: host.forwardResources ?? true,
-    });
-    watchSession.attachNotificationStream(async (uri, watchOptions) => {
-        if (host.lifetimeSignal.aborted || connection.isClosed()) return;
-        const subscriptionId = watchOptions?.subscriptionId;
-        if (subscriptionId === undefined) {
-            await server.server.sendResourceUpdated({ uri });
-            return;
-        }
-        await server.server.notification({ method: 'notifications/resources/updated',
-            params: { uri, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId } } }, { relatedRequestId: subscriptionId });
-    });
-    watchSession.attachListChangedStream?.(async (method, watchOptions) => {
-        if (host.lifetimeSignal.aborted || connection.isClosed()) return;
-        const subscriptionId = watchOptions?.subscriptionId;
-        if (subscriptionId === undefined) return;
-        await server.server.notification({ method,
-            params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId } } }, { relatedRequestId: subscriptionId });
-    });
+    const createServer = () => {
+        const server = createForwardingMcpServer({
+            upstream,
+            listen,
+            ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
+            forwardResources: host.forwardResources ?? true,
+        });
+        watchSession.attachNotificationStream(async uri => {
+            if (!host.lifetimeSignal.aborted && !connection.isClosed()) await server.server.sendResourceUpdated({ uri });
+        });
+        watchSession.attachListChangedStream(async method => {
+            if (!host.lifetimeSignal.aborted && !connection.isClosed()) await server.server.notification({ method });
+        });
+        return server;
+    };
+    let serving: ReturnType<typeof serveMcpStdio> | undefined;
     let closed = false;
     const close = () => {
         if (closed) return;
         closed = true;
         host.lifetimeSignal.removeEventListener('abort', close);
         connection.close();
-        void server.close().catch(() => undefined);
+        void serving?.close().catch(() => undefined);
         void watchSession.close().catch(() => undefined);
     };
     connection.onClose(close);
@@ -199,5 +184,5 @@ export async function serveSessionMcpRelayConnection(
             }
         };
     }
-    await server.connect(transport);
+    serving = serveMcpStdio(createServer, { transport });
 }

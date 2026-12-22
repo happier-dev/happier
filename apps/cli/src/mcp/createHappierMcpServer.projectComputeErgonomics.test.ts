@@ -4,9 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -348,6 +346,7 @@ describe('MCP project compute ergonomics (lazy workspace hydration & conditional
           return {
             ok: true,
             result: {
+              ok: true,
               terminalId: 'term-portable-1',
               frames: [{
                 t: 'bytes',
@@ -624,7 +623,7 @@ describe('MCP project compute ergonomics (lazy workspace hydration & conditional
 
     const listChangedNotifications: unknown[] = [];
     const client = new Client({ name: 'test-h2', version: '1' });
-    client.setNotificationHandler(ToolListChangedNotificationSchema, (notification) => {
+    client.setNotificationHandler('notifications/tools/list_changed', (notification) => {
       listChangedNotifications.push(notification);
     });
     const [ct, st] = InMemoryTransport.createLinkedPair();

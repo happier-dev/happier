@@ -294,6 +294,19 @@ module.
 
 ## In-Session MCP tool discovery (unreleased 0.3)
 
+The CLI serves both protocol eras through the public MCP SDK 2 entries behind
+`apps/cli/src/mcp/sdk/protocolBoundary.ts`. A stdio connection selects one era:
+2025 clients initialize, while 2026 clients discover without initializing.
+Modern HTTP requests also discover and call tools without an MCP session ID.
+The SDK owns negotiation, subscription acknowledgements, filtering and
+cancellation; both eras use the existing `McpWatchSession` domain observations.
+If a native subscription's domain source fails, the adapter reports its typed
+cause and closes that HTTP stream or stdio connection. Other MCP connections
+remain available; the affected client can reconnect.
+New serving paths use these adapters rather than rewriting protocol headers or
+SDK instance state. The SDK 1 dependency is retained only for development
+interoperability fixtures.
+
 When a client selects MCP `2026-07-28`, the daemon's MCP bridge includes
 `ttlMs: 0` and `cacheScope: "private"` in discovery, tool, prompt, and resource
 list responses and in resource reads. Those responses can depend on the caller's

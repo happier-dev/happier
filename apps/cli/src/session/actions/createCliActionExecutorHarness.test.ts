@@ -47,9 +47,8 @@ import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/fe
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -1184,7 +1183,7 @@ describe('createCliActionExecutorHarness', () => {
       await client.connect(clientTransport);
       pending = client.callTool({ name: 'action_execute', arguments: {
         actionId: 'artifact.publish_from_file', input: { path: 'QA84.pdf', mime: 'application/pdf' },
-      } }, undefined, { signal: lifetime.signal });
+      } }, { signal: lifetime.signal });
       await vi.waitFor(() => expect(request).toMatchObject({ status: 'open', createdBy: { surface: 'agent', sessionId: 'pdf-agent' } }));
       await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
       expect(wire.io).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({

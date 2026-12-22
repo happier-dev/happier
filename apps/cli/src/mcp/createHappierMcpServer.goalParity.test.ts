@@ -2,9 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport, SdkErrorCode } from "@modelcontextprotocol/client";
 import { PromptLibraryRecordV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import axios from 'axios';
 
@@ -109,7 +107,7 @@ describe('createHappierMcpServer goal parity', () => {
       execution = client.callTool({ name: toolName, arguments: toolName === 'action_execute'
         ? { actionId: 'session.goal.set', input: { objective: 'Delayed goal' } }
         : { objective: 'Delayed goal' },
-      }, CallToolResultSchema, { signal: request.signal }).then(result => {
+      }, { signal: request.signal }).then(result => {
         toolResult = result;
         staleSuccess = result.isError !== true;
         return result;
@@ -124,7 +122,7 @@ describe('createHappierMcpServer goal parity', () => {
       const result = await execution.catch((error: unknown) => error);
       // The MCP SDK wraps client-side signal cancellation in its request error;
       // the real local handler's independent settlement is asserted above.
-      if (cancellation === 'request') expect(result).toMatchObject({ code: ErrorCode.RequestTimeout });
+      if (cancellation === 'request') expect(result).toMatchObject({ code: SdkErrorCode.RequestTimeout });
       else expect(result).toMatchObject({ isError: true });
       releaseAcknowledgement();
       await acknowledgement;

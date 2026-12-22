@@ -77,7 +77,7 @@ async function probeMcpRemoteServerTools(params: Readonly<{
   await params.assertCurrent?.();
   params.signal?.throwIfAborted();
   const [{ getDisplayName }, { connectRemoteMcpClient, createRemoteMcpOutputRedaction }] = await Promise.all([
-    import('@modelcontextprotocol/sdk/shared/metadataUtils.js'),
+    import('@/mcp/sdk/client'),
     import('@/mcp/bridges/connectRemoteMcpClient'),
   ]);
   const outputRedaction = createRemoteMcpOutputRedaction(params.config);

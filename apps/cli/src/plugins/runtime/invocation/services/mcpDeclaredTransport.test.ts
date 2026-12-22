@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({
     capabilities: null as unknown,
-    handler: null as null | ((request: unknown, extra?: Readonly<{ signal: AbortSignal }>) => Promise<unknown>),
+    handler: null as null | ((request: unknown, extra?: Readonly<{ mcpReq: Readonly<{ signal: AbortSignal }> }>) => Promise<unknown>),
     close: vi.fn(async () => {}),
     connect: vi.fn(async (_options?: Readonly<{ signal?: AbortSignal }>) => {}),
     transportUrl: null as URL | null,
@@ -12,16 +12,24 @@ const sdk = vi.hoisted(() => ({
     onclose: null as null | (() => void),
 }));
 
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
+vi.mock('@modelcontextprotocol/client', () => ({
     Client: class {
         constructor(_identity: unknown, options: Readonly<{ capabilities: unknown }>) {
             sdk.capabilities = options.capabilities;
         }
         setRequestHandler(
             _schema: unknown,
-            handler: (request: unknown, extra?: Readonly<{ signal: AbortSignal }>) => Promise<unknown>,
+            handler: (request: unknown, extra?: Readonly<{ mcpReq: Readonly<{ signal: AbortSignal }> }>) => Promise<unknown>,
         ) { sdk.handler = handler; }
-        setNotificationHandler(_schema: unknown, handler: typeof sdk.notificationHandler) { sdk.notificationHandler = handler; }
+        setNotificationHandler(
+            _method: unknown,
+            handlerOrOptions: typeof sdk.notificationHandler | object,
+            customHandler?: (params: Readonly<{ uri: string }>) => void | Promise<void>,
+        ) {
+            sdk.notificationHandler = customHandler
+                ? notification => customHandler(notification.params)
+                : handlerOrOptions as typeof sdk.notificationHandler;
+        }
         set onclose(handler: (() => void) | undefined) { sdk.onclose = handler ?? null; }
         async connect(_transport: unknown, options?: Readonly<{ signal?: AbortSignal }>) { await sdk.connect(options); }
         async listTools() {
@@ -71,13 +79,10 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
         }
         async close() { await sdk.close(); }
     },
-}));
-vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
     StreamableHTTPClientTransport: class {
         constructor(url: URL) { sdk.transportUrl = url; }
     },
 }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({ ElicitRequestSchema: {}, ResourceUpdatedNotificationSchema: {} }));
 
 import type { ResolvedMcpServerContribution } from '@/plugins/projection/registry/types';
 import type { HostCurrentSessionInteractionsService } from '@/agent/runtime/state/currentSessionUiTypes';
@@ -328,7 +333,7 @@ describe('stable declared MCP transport connector', () => {
                     properties: { approved: { type: 'boolean', title: 'Approved' } },
                 },
             },
-        }, { signal: requestAbort.signal });
+        }, { mcpReq: { signal: requestAbort.signal } });
         await Promise.resolve();
         const requestSignal = observedRequestSignal;
         expect(requestSignal).toBeDefined();
@@ -345,7 +350,7 @@ describe('stable declared MCP transport connector', () => {
                     properties: { approved: { type: 'boolean', title: 'Approved' } },
                 },
             },
-        }, { signal: new AbortController().signal });
+        }, { mcpReq: { signal: new AbortController().signal } });
         await Promise.resolve();
         generationCurrent = false;
         pendingInteractions.shift()?.();

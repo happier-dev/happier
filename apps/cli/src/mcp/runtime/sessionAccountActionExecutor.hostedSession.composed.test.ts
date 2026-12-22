@@ -2,8 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { EventEmitter } from 'node:events';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client } from "@modelcontextprotocol/client";
 import { accountSettingsParse } from '@happier-dev/protocol';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';

@@ -26,7 +26,7 @@ let openToolConnections = 0;
 
 // Genuine process/SDK boundaries only: the command, row selector, materializer,
 // custom resolver, and custom-list orchestration remain their actual owners.
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
+vi.mock('@modelcontextprotocol/client', () => ({
   Client: class {
     private connected = false;
     async connect(transport: { command: string }) { await connectAtBoundary(transport); this.connected = true; openToolConnections++; }
@@ -38,7 +38,7 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
     async close() { if (this.connected) { this.connected = false; openToolConnections--; } }
   },
 }));
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
+vi.mock('@modelcontextprotocol/client/stdio', () => ({
   StdioClientTransport: class {
     stderr = null;
     command: string;

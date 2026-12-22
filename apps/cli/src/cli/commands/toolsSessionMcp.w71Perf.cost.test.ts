@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 describe("W71 CLI/daemon cold-import cost contracts", () => {
   afterEach(() => {
     vi.doUnmock("@happier-dev/protocol/actions/actionSpecs");
-    vi.doUnmock("@modelcontextprotocol/sdk/types.js");
+    vi.doUnmock("@modelcontextprotocol/client");
+    vi.doUnmock("@modelcontextprotocol/core");
     vi.doUnmock("@happier-dev/deployments");
     vi.doUnmock("@happier-dev/cli-common/machines/managed");
     vi.doUnmock("@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap");
@@ -18,13 +19,16 @@ describe("W71 CLI/daemon cold-import cost contracts", () => {
     vi.resetModules();
   }, 60_000);
 
-  it("loads toolsSessionMcp without eager actionSpecs or @modelcontextprotocol/sdk", async () => {
+  it("loads toolsSessionMcp without eager actionSpecs or MCP SDK modules", async () => {
     vi.resetModules();
     vi.doMock("@happier-dev/protocol/actions/actionSpecs", () => {
       throw new Error("toolsSessionMcp must not eagerly import @happier-dev/protocol/actions/actionSpecs");
     });
-    vi.doMock("@modelcontextprotocol/sdk/types.js", () => {
-      throw new Error("toolsSessionMcp must not eagerly import @modelcontextprotocol/sdk/types.js");
+    vi.doMock("@modelcontextprotocol/client", () => {
+      throw new Error("toolsSessionMcp must not eagerly import @modelcontextprotocol/client");
+    });
+    vi.doMock("@modelcontextprotocol/core", () => {
+      throw new Error("toolsSessionMcp must not eagerly import @modelcontextprotocol/core");
     });
 
     const mod = await import("./toolsSessionMcp");

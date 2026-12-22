@@ -10,10 +10,10 @@ const sdkLoad = vi.hoisted(() => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     return { started, release, observed, gate };
 });
-vi.mock('@modelcontextprotocol/sdk/types.js', async importOriginal => {
+vi.mock('@modelcontextprotocol/core', async importOriginal => {
     sdkLoad.started();
     await sdkLoad.gate;
-    return await importOriginal<typeof import('@modelcontextprotocol/sdk/types.js')>();
+    return await importOriginal<typeof import('@modelcontextprotocol/core')>();
 });
 
 function deferred() {

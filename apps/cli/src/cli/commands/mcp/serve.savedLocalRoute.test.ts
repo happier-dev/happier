@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 import { handleMcpCliCommand, handleMcpCommand } from '../mcp';
@@ -97,7 +96,8 @@ describe('mcp serve saved same-Home local route', () => {
           const serve = handleMcpCommand(resolution.rest.slice(1), {
             // MCP stdio is a transport boundary; the server, credentials,
             // machine identity, Settings bootstrap and feature parser stay real.
-            connectMcpStdio: async (server) => {
+            connectMcpStdio: async (factory) => {
+          const server = await factory({ era: 'legacy' });
               await server.connect(serverTransport);
               connected = true;
             },

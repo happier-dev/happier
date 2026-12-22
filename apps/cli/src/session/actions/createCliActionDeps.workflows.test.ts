@@ -79,9 +79,8 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { manifest as accountWorkflowStartManifest } from './accountWorkflowStart.testkit';

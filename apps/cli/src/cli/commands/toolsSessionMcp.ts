@@ -1,4 +1,4 @@
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from "@/mcp/sdk/server";
 import { z } from 'zod/mini';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -49,16 +49,16 @@ export function executeSessionMcpAction(
   });
 }
 
-type McpSdkTypesModule = typeof import('@modelcontextprotocol/sdk/types.js');
+type McpSdkTypesModule = typeof import('@/mcp/sdk/client');
 
 let mcpSdkTypesPromise: Promise<McpSdkTypesModule> | undefined;
 function loadMcpSdkTypes(): Promise<McpSdkTypesModule> {
-  mcpSdkTypesPromise ??= import('@modelcontextprotocol/sdk/types.js');
+  mcpSdkTypesPromise ??= import('@/mcp/sdk/client');
   return mcpSdkTypesPromise;
 }
 
-function transportFailure(error: unknown, McpErrorClass?: McpSdkTypesModule['McpError']): ToolFailure {
-  if (McpErrorClass && error instanceof McpErrorClass && error.data && typeof error.data === 'object'
+function transportFailure(error: unknown, ProtocolErrorClass?: McpSdkTypesModule['ProtocolError']): ToolFailure {
+  if (ProtocolErrorClass && error instanceof ProtocolErrorClass && error.data && typeof error.data === 'object'
     && 'errorCode' in error.data && error.data.errorCode === 'mcp_catalog_unavailable') {
     return { ok: false, errorCode: 'mcp_catalog_unavailable', error: 'MCP server catalog is unavailable.' };
   }
@@ -90,7 +90,7 @@ async function withSessionMcp<Result>(operation: (connection: Awaited<ReturnType
   try {
     connection = await connectSessionMcpClient(context, signal);
     return await operation(connection);
-  } catch (error) { return transportFailure(error, mcpTypes.McpError); }
+  } catch (error) { return transportFailure(error, mcpTypes.ProtocolError); }
   finally {
     try { await connection?.close(); }
     catch { logger.debug('[tools] Session connection cleanup failed'); }
@@ -98,7 +98,7 @@ async function withSessionMcp<Result>(operation: (connection: Awaited<ReturnType
 }
 
 async function readToolPayload(value: unknown): Promise<unknown> {
-  const { CallToolResultSchema } = await loadMcpSdkTypes();
+  const { CallToolResultSchema } = await import('@/mcp/sdk/core');
   const result = CallToolResultSchema.parse(value);
   if (result.structuredContent !== undefined) return result.structuredContent;
   const text = result.content.find(entry => entry.type === 'text');
@@ -167,7 +167,7 @@ export async function connectSessionToolScript(signal: AbortSignal) {
   try { connection = await connectSessionMcpClient(context, signal); }
   catch (error) {
     signal.throwIfAborted();
-    return transportFailure(error, mcpTypes.McpError);
+    return transportFailure(error, mcpTypes.ProtocolError);
   }
   const supported = connection.client.getServerCapabilities()?.experimental?.[SESSION_MCP_CODE_MODE_CAPABILITY]?.scriptRunner === true;
   return { ok: true as const, supported, close: connection.close,
@@ -177,7 +177,7 @@ export async function connectSessionToolScript(signal: AbortSignal) {
         return operation === 'call' ? unwrapSessionToolCall(outcome) : outcome;
       } catch (error) {
         signal.throwIfAborted();
-        return transportFailure(error, mcpTypes.McpError);
+        return transportFailure(error, mcpTypes.ProtocolError);
       }
     },
   };

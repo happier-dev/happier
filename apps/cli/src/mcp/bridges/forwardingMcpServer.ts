@@ -1,17 +1,10 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import {
-  CallToolRequestSchema, ListToolsRequestSchema, ListToolsResultSchema,
-  ListResourcesRequestSchema, ReadResourceRequestSchema, ListResourceTemplatesRequestSchema,
-  SubscribeRequestSchema, UnsubscribeRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
-import { MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionsListenRequestSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import type { Client } from "@/mcp/sdk/client";
+import { McpServer } from "@/mcp/sdk/server";
 import { forwardHappierBridgeTool } from './registerHappierBridgeTools';
 import type { OutboundMcpListen } from './outboundMcpTransport';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { isMcpToolNameAlias, projectMcpToolNames } from '@/mcp/runtime/projectMcpToolNames';
-import { createLazyMcpJsonSchemaValidator } from '@/mcp/sdk/lazyJsonSchemaValidator';
-import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
+import { registerMcpSubscriptionSource } from '@/mcp/sdk/protocolBoundary';
 
 /** `call` executes a tool (it inherits turn cancellation); `list_tools` is pure tool discovery; `read` is resources. */
 export type ForwardingMcpUpstreamKind = 'call' | 'read' | 'list_tools';
@@ -33,10 +26,7 @@ export function createForwardingMcpServer(input: Readonly<{
 }>): McpServer {
   const { upstream, toolNameMaxLength } = input;
   if (toolNameMaxLength !== undefined) projectMcpToolNames([], toolNameMaxLength);
-  const server = new McpServer(
-    { name: 'Happier MCP Bridge', version: '1.0.0' },
-    { jsonSchemaValidator: createLazyMcpJsonSchemaValidator() },
-  );
+  const server = new McpServer({ name: 'Happier MCP Bridge', version: '1.0.0' });
   let aliasToOriginalName: Map<string, string> | null = null;
   const originalSendToolListChanged = server.sendToolListChanged.bind(server);
   server.sendToolListChanged = () => {
@@ -44,15 +34,15 @@ export function createForwardingMcpServer(input: Readonly<{
     originalSendToolListChanged();
   };
   // Initialize without an upstream round trip; discovery and execution still go upstream.
-  server.server.registerCapabilities({ tools: { listChanged: false } });
-  server.server.setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
+  server.server.registerCapabilities({ tools: { listChanged: input.listen !== undefined } });
+  server.server.setRequestHandler('tools/list', async (request, ctx) => {
     // Discovery is forwarded unchanged; compiling every upstream output schema
     // here repeats the tool owner's validation and can block the entire catalog.
-    const result = await upstream(client => client.request({ method: 'tools/list', params: request.params },
-      ListToolsResultSchema, { signal: extra.signal }), 'list_tools');
-    const names = projectMcpToolNames(result.tools.map(tool => tool.name), toolNameMaxLength);
+    const result = await upstream(client => client.request({ method: 'tools/list', params: request.params }, { signal: ctx.mcpReq.signal }), 'list_tools');
+    const publishedAliases = request.params?.cursor === undefined ? undefined : aliasToOriginalName ?? undefined;
+    const names = projectMcpToolNames(result.tools.map(tool => tool.name), toolNameMaxLength, publishedAliases);
     if (toolNameMaxLength !== undefined) {
-      const targetMap = request.params?.cursor === undefined ? new Map<string, string>() : (aliasToOriginalName ?? new Map<string, string>());
+      const targetMap = publishedAliases ?? new Map<string, string>();
       for (const entry of names) {
         if (entry.projectedName !== entry.originalName) {
           targetMap.set(entry.projectedName, entry.originalName);
@@ -62,7 +52,7 @@ export function createForwardingMcpServer(input: Readonly<{
     }
     return { ...result, tools: result.tools.map((tool, index) => ({ ...tool, name: names[index]!.projectedName })) };
   });
-  server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  server.server.setRequestHandler('tools/call', async (request, ctx) => {
     let originalName = request.params.name;
     if (toolNameMaxLength !== undefined && isMcpToolNameAlias(originalName)) {
       const cachedOriginal = aliasToOriginalName?.get(originalName);
@@ -73,8 +63,7 @@ export function createForwardingMcpServer(input: Readonly<{
           const names: string[] = [];
           let cursor: string | undefined;
           do {
-            const page = await client.request({ method: 'tools/list', params: cursor === undefined ? {} : { cursor } },
-              ListToolsResultSchema, { signal: extra.signal });
+            const page = await client.request({ method: 'tools/list', params: cursor === undefined ? {} : { cursor } }, { signal: ctx.mcpReq.signal });
             names.push(...page.tools.map(tool => tool.name));
             cursor = page.nextCursor;
           } while (cursor !== undefined);
@@ -93,7 +82,7 @@ export function createForwardingMcpServer(input: Readonly<{
         originalName = match.originalName;
       }
     }
-    return await forwardHappierBridgeTool(originalName, request.params.arguments, extra,
+    return await forwardHappierBridgeTool(originalName, request.params.arguments, ctx.mcpReq,
       async (name, args, options) => await upstream(client => callMcpToolWithResolvedTimeout({
         client,
         toolName: name,
@@ -105,32 +94,29 @@ export function createForwardingMcpServer(input: Readonly<{
   });
   if (input.forwardResources) {
     server.server.registerCapabilities({ resources: input.forwardResources === 'read' ? {} : { subscribe: true, listChanged: true } });
-    server.server.setRequestHandler(ListResourcesRequestSchema, async (request, extra) =>
-      await upstream(client => client.listResources(request.params, { signal: extra.signal }), 'read'));
-    server.server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) =>
-      await upstream(client => client.readResource(request.params, { signal: extra.signal }), 'read'));
-    server.server.setRequestHandler(ListResourceTemplatesRequestSchema, async (request, extra) =>
-      await upstream(client => client.listResourceTemplates(request.params, { signal: extra.signal }), 'read'));
+    server.server.setRequestHandler('resources/list', async (request, ctx) =>
+      await upstream(client => client.request({ method: 'resources/list', params: request.params }, { signal: ctx.mcpReq.signal }), 'read'));
+    server.server.setRequestHandler('resources/read', async (request, ctx) =>
+      await upstream(client => client.readResource(request.params, { signal: ctx.mcpReq.signal }), 'read'));
+    server.server.setRequestHandler('resources/templates/list', async (request, ctx) =>
+      await upstream(client => client.request({ method: 'resources/templates/list', params: request.params }, { signal: ctx.mcpReq.signal }), 'read'));
     if (input.forwardResources === true) {
-      server.server.setRequestHandler(SubscribeRequestSchema, async (request, extra) =>
-        await upstream(client => client.subscribeResource(request.params, { signal: extra.signal }), 'read'));
-      server.server.setRequestHandler(UnsubscribeRequestSchema, async (request, extra) =>
-        await upstream(client => client.unsubscribeResource(request.params, { signal: extra.signal }), 'read'));
-      const listen = input.listen;
-      if (listen) server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
-        const correlate = <T extends { _meta?: Record<string, unknown> }>(params: T) => ({
-          ...params,
-          _meta: { ...params._meta, [MCP_SUBSCRIPTION_ID_META_KEY]: extra.requestId },
-        });
-        const result = await listen(request.params, {
-          requestId: extra.requestId,
-          signal: extra.signal,
-          onNotification: async ({ method, params }) => await extra.sendNotification({ method, params: correlate(params ?? {}) }),
-        });
-        return correlate(result);
-      });
+      server.server.setRequestHandler('resources/subscribe', async (request, ctx) =>
+        await upstream(client => client.subscribeResource(request.params, { signal: ctx.mcpReq.signal }), 'read'));
+      server.server.setRequestHandler('resources/unsubscribe', async (request, ctx) =>
+        await upstream(client => client.unsubscribeResource(request.params, { signal: ctx.mcpReq.signal }), 'read'));
+
     }
   }
-  attachDualMcpProtocolBoundary(server);
+  if (input.listen) registerMcpSubscriptionSource(server, async (filter, signal, notify) => {
+    await input.listen!({ notifications: filter }, {
+      signal,
+      onNotification: async notification => {
+        if (notification.method === 'notifications/subscriptions/acknowledged') return;
+        if (notification.method === 'notifications/tools/list_changed') aliasToOriginalName = null;
+        await notify(notification);
+      },
+    });
+  });
   return server;
 }

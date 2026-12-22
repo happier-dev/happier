@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -20,7 +19,7 @@ async function listTools(actions: Record<string, unknown>) {
     await mcp.connect(serverTransport);
     await client.connect(clientTransport);
     return {
-      listed: (await client.request({ method: 'tools/list' }, ListToolsResultSchema)).tools.map(tool => tool.name).sort(),
+      listed: (await client.request({ method: 'tools/list' })).tools.map(tool => tool.name).sort(),
       registered: [...toolNames].sort(),
     };
   } finally {

@@ -1,7 +1,5 @@
-import {
-    ElicitRequestFormParamsSchema,
-    type ElicitRequestFormParams,
-} from '@modelcontextprotocol/sdk/types.js';
+import type { ElicitRequestFormParams } from "@/mcp/sdk/server";
+import { ElicitRequestFormParamsSchema } from "@/mcp/sdk/core";
 import type { ElicitationSchema } from '@agentclientprotocol/sdk/unstable';
 
 import { PluginError } from '@happier-dev/plugin-sdk';

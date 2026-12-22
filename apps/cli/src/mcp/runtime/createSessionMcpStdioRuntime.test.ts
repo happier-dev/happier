@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from "@modelcontextprotocol/client";
 import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
 import { withTempDir } from '@/testkit/fs/tempDir';

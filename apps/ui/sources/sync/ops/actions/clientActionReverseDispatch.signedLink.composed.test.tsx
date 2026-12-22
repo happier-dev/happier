@@ -227,8 +227,8 @@ describe('approved Agent document sharing delivery', () => {
         }
         if (reviewer === 'waived') {
             const [{ McpServer }, { Client }, { InMemoryTransport }, tools, inventoryOwner, bridgeOwner] = await Promise.all([
-                import('@modelcontextprotocol/sdk/server/mcp.js'), import('@modelcontextprotocol/sdk/client/index.js'),
-                import('@modelcontextprotocol/sdk/inMemory.js'),
+                import('@modelcontextprotocol/server'), import('@modelcontextprotocol/client'),
+                import('@modelcontextprotocol/server'),
                 import('../../../../../cli/src/mcp/server/registerHappierMcpBuiltInTools'),
                 import('../../../../../cli/src/agent/tools/happierTools/listBuiltInHappierTools'),
                 import('../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge'),

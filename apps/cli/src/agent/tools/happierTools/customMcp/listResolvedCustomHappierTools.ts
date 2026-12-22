@@ -43,11 +43,11 @@ export function projectDiscoveredCustomMcpTools(
 
 async function listServerTools(serverName: string, config: McpServerConfig, baseEnv: NodeJS.ProcessEnv, signal?: AbortSignal,
   prepareTransport?: PrepareMcpStdioTransport): Promise<ResolvedCustomHappierTool[]> {
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { Client } = await import('@/mcp/sdk/client');
   const clientInfo = { name: 'happier-tools-list', version: '1.0.0' };
   const capabilities = {};
   const transport = await createCustomMcpClientTransport(config, baseEnv, { clientInfo, capabilities, signal, prepareTransport });
-  const client = new Client(clientInfo, { capabilities });
+  const client = new Client(clientInfo, { capabilities, listMaxPages: 0 });
 
   try {
     await client.connect(transport, signal ? { signal } : undefined);

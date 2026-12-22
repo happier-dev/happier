@@ -402,6 +402,9 @@
     "@happier-dev/plugins-klipy": "0.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
     "@babel/core": "^7.29.7",
     "@expo/config-plugins": "~58.0.14",
     "@expo/ngrok": "^4.1.0",

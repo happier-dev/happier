@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, ComputerCaptureResponseV1Schema } from '@happier-dev/protocol';
-import { z } from 'zod/mini';
+import { z } from 'zod';
 import Ajv from 'ajv';
 import * as mini from 'zod/mini';
 import { createHash } from 'node:crypto';
@@ -18,10 +18,10 @@ import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalo
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ProgressNotificationParamsSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ProgressNotificationParamsSchema } from "@modelcontextprotocol/core";
+import { Client } from "@modelcontextprotocol/client";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { workflowInputErrorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -34,6 +34,44 @@ import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/prot
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
 describe('registerHappierMcpBuiltInTools', () => {
+  it('updates the advertised workspace requirement after the Session workspace is bound', async () => {
+    const actionId = 'projects.worker.preferences.get';
+    const toolName = getActionSpec(actionId).bindings?.mcpToolName;
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { toolExposureModes: { agent: 'direct' } },
+    } });
+    const server = new McpServer({ name: 'workspace-binding', version: '1' });
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', actionsSettings: settings,
+      executor: createActionExecutor(createUnavailableActionTransportDeps()) });
+    let workspace: WorkspaceAddressV1 | null = null;
+    const registration = registerHappierMcpBuiltInTools(server, {
+      sessionId: 'caller', surface: 'agent', actionsSettings: settings, getSessionWorkspace: () => workspace,
+      deps: { ...bridge, changeTitle: async () => ({ success: true }),
+        resolveActionOptions: args => bridge.resolveActionOptions(args, 'caller') },
+    });
+    const client = new Client({ name: 'workspace-binding-client', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const readTool = async () => {
+      const tool = (await client.listTools()).tools.find(candidate => candidate.name === toolName);
+      if (!tool) throw new Error('Missing worker preferences tool');
+      return tool.inputSchema;
+    };
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      expect((await readTool()).required).toContain('workspace');
+
+      workspace = { serverId: 'home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/workspace' };
+      registration.syncDynamicTools();
+      const boundSchema = await readTool();
+      expect(boundSchema.properties).toHaveProperty('workspace');
+      expect(boundSchema.required ?? []).not.toContain('workspace');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('advertises workspace glob through the existing bounded file-list Action', async () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
       'daemon.filesystem.listFiles': { toolExposureModes: { agent: 'direct' } },
@@ -138,7 +176,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     try {
       await server.connect(serverTransport);
       await client.connect(clientTransport);
-      const result = client.callTool({ name: 'action_execute', arguments: { actionId, input } }, undefined, {
+      const result = client.callTool({ name: 'action_execute', arguments: { actionId, input } }, {
         onprogress: notice => {
           const approval = progressMetadata.parse(notice)._meta?.['happier.dev/approval'];
           if (approval) approvalProgress.push(approval);
@@ -237,7 +275,7 @@ describe('registerHappierMcpBuiltInTools', () => {
       later.remove();
       expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(baseline);
       const toRename = server.registerTool('rename_source', { inputSchema: z.object({}) }, async () => ({ content: [] }));
-      toRename.update({ name: 'renamed_tool', paramsSchema: { label: z.string() } });
+      toRename.update({ name: 'renamed_tool', paramsSchema: z.object({ label: z.string() }) });
       const renamed = (await client.listTools()).tools.find(tool => tool.name === 'renamed_tool');
       expect(renamed?.inputSchema).toMatchObject({ required: ['label'] });
       expect((await client.listTools()).tools.some(tool => tool.name === 'rename_source')).toBe(false);
@@ -379,14 +417,14 @@ describe('registerHappierMcpBuiltInTools', () => {
       actionToolNameToId: new Map([['usage_query', spec.id]]),
     } });
     const server = new McpServer({ name: 'parity-schema-test', version: '1.0.0' });
-    const meta = inventory.registrations[0]!.meta as { inputSchema: z.ZodMiniType; outputSchema: z.ZodMiniType };
+    const meta = inventory.registrations[0]!.meta;
     server.registerTool('usage_query', meta, async () => ({ content: [] }));
     const client = new Client({ name: 'parity-schema-client', version: '1.0.0' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     try {
       await server.connect(serverTransport);
       await client.connect(clientTransport);
-      // The real SDK client compiles advertised output schemas during discovery.
+      // The real SDK client reads the compact discovery document.
       const result = await client.listTools();
       expect(result.tools).toEqual([expect.objectContaining({ name: 'usage_query' })]);
       expect(result.tools[0]).not.toHaveProperty('outputSchema');
@@ -400,12 +438,13 @@ describe('registerHappierMcpBuiltInTools', () => {
       actionToolNameToId: new Map<string, string>(),
     };
     const prepared = prepareHappierMcpToolInventory({ inventory, sessionId: 'sess-1' });
-    const meta = prepared.registrations[0]!.meta as { inputSchema: z.ZodMiniType; outputSchema: z.ZodMiniType };
+    const meta = prepared.registrations[0]!.meta as { inputSchema: z.ZodType; outputSchema: z.ZodType };
     expect(z.toJSONSchema(meta.inputSchema, { target: 'draft-7', io: 'input' })).toMatchObject({
       type: 'object', properties: { label: { type: 'string', minLength: 1 } }, required: ['label'],
     });
     // Input admission and output validation belong to Action dispatch.
     expect(meta.inputSchema.safeParse({ label: 'Garden' }).success).toBe(true);
+    expect(meta).not.toHaveProperty('outputSchema');
   });
 
   it('keeps tools available when optional output metadata is unrepresentable while refusing unrepresentable inputs', () => {
@@ -420,7 +459,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     const invalidInput = prepareHappierMcpToolInventory({
       inventory: { ...inventory, tools: [{ ...tool, inputSchema: outputSchema }] }, sessionId: 'sess-1',
     });
-    const invalidMeta = invalidInput.registrations[0]!.meta as { inputSchema: z.ZodMiniType };
+    const invalidMeta = invalidInput.registrations[0]!.meta as { inputSchema: z.ZodType };
     expect(() => z.toJSONSchema(invalidMeta.inputSchema, { target: 'draft-7', io: 'input' }))
       .toThrow(ActionJsonSchemaProjectionError);
   });
@@ -564,13 +603,13 @@ describe('registerHappierMcpBuiltInTools', () => {
       const toolInventory = prepareHappierMcpToolInventory({ inventory, sessionId: '' });
       const registrations: Array<Readonly<{
         name: string;
-        meta: { inputSchema?: z.ZodMiniType; outputSchema?: z.ZodMiniType };
+        meta: { inputSchema?: z.ZodType; outputSchema?: z.ZodType };
       }>> = [];
 
       registerHappierMcpBuiltInTools({
         registerTool: (name, meta) => registrations.push({
           name,
-          meta: meta as { inputSchema?: z.ZodMiniType; outputSchema?: z.ZodMiniType },
+          meta: meta as { inputSchema?: z.ZodType; outputSchema?: z.ZodType },
         }),
       }, {
         sessionId: '',
@@ -615,14 +654,14 @@ describe('registerHappierMcpBuiltInTools', () => {
 
   it('keeps Action normalization at canonical dispatch instead of applying it in MCP presentation', async () => {
     const registered = new Map<string, {
-      meta: { inputSchema?: z.ZodMiniType };
+      meta: { inputSchema?: z.ZodType };
       handler: (args: unknown) => Promise<unknown>;
     }>();
     const executeActionByToolName = vi.fn(async () => ({ ok: true as const, result: { status: 'updated' } }));
 
     registerHappierMcpBuiltInTools({
       registerTool: (name, meta, handler) => registered.set(name, {
-        meta: meta as { inputSchema?: z.ZodMiniType },
+        meta: meta as { inputSchema?: z.ZodType },
         handler,
       }),
     }, {
@@ -774,8 +813,8 @@ describe('registerHappierMcpBuiltInTools', () => {
 
     const registration = registered.get('acme_review_start');
     const meta = registration?.meta as {
-      inputSchema?: z.ZodMiniType;
-      outputSchema?: z.ZodMiniType;
+      inputSchema?: z.ZodType;
+      outputSchema?: z.ZodType;
       annotations?: unknown;
       _meta?: unknown;
     } | undefined;
@@ -838,7 +877,7 @@ describe('registerHappierMcpBuiltInTools', () => {
       },
     });
 
-    const meta = registered.get('session_terminal_composer_clear') as { inputSchema?: z.ZodMiniType } | undefined;
+    const meta = registered.get('session_terminal_composer_clear') as { inputSchema?: z.ZodType } | undefined;
     if (!meta?.inputSchema) throw new Error('Expected session_terminal_composer_clear to be registered');
     // Control: the canonical Action contract requires sessionId; only the bound MCP context makes it optional.
     expect(zodSchemaToJsonSchemaObject(getActionSpec('session.terminalComposer.clear').inputSchema, { target: 'draft-7' }).required)
@@ -923,7 +962,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     const handler = handlers.get('session_list');
     if (!handler) throw new Error('Expected session_list to be registered');
 
-    await handler({ limit: 20, ignoredSecret: 'must-not-be-persisted-in-origin' }, { requestId: 'jsonrpc-request-1', _meta: meta });
+    await handler({ limit: 20, ignoredSecret: 'must-not-be-persisted-in-origin' }, { mcpReq: { id: 'jsonrpc-request-1', _meta: meta } });
 
     expect(executeActionByToolName).toHaveBeenCalledWith(
       'session_list',
@@ -989,8 +1028,10 @@ describe('registerHappierMcpBuiltInTools', () => {
     if (!handler) throw new Error('Expected session_list to be registered');
     const sendNotification = vi.fn(async () => undefined);
     const call = handler({}, {
-      _meta: { progressToken: 'progress-1' },
-      sendNotification,
+      mcpReq: {
+        _meta: { progressToken: 'progress-1' },
+        notify: sendNotification,
+      },
     });
 
     await vi.advanceTimersByTimeAsync(15_000);

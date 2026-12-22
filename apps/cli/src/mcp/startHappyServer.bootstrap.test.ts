@@ -2,19 +2,20 @@ import { Session } from 'node:inspector/promises';
 import { EventEmitter } from 'node:events';
 import type { Socket } from 'socket.io-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterEach, expect, it, vi } from 'vitest';
+import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { AccountSettingsSchema, FeaturesResponseSchema, type AccountSettings } from '@happier-dev/protocol';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createDeferred } from '@/testkit/async/deferred';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { createDaemonPluginToolCatalogReader } from '@/mcp/server/daemonPluginToolCatalogReader';
 
 const daemonCatalogBoundary = vi.hoisted(() => ({
     read: vi.fn(),
@@ -34,8 +35,9 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 
 import { resolveRunnerMcpServers } from './runtime/resolveRunnerMcpServers';
 import { supportsSessionMcpLocalTransport } from './runtime/sessionMcpLocalContext';
+import type { HappyMcpSessionClient } from './startHappyServer';
 import { registerHappierSessionAgentToolRpc } from './sessionAgentToolRpc';
-import { sessionMcpAgentTransport, sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
+import { observeSessionMcpTestTransport, sessionMcpAgentTransport, sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 
 afterEach(() => {
     vi.unstubAllEnvs();
@@ -43,14 +45,26 @@ afterEach(() => {
     daemonCatalogBoundary.execute.mockReset().mockResolvedValue({ matched: false });
 });
 
+function admittedBootstrapTurn(sessionId: string) {
+    const turnId = 'offline-bootstrap-turn';
+    const causalPermissionAuthority = {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const,
+    };
+    return {
+        getWorkDepth: () => 0,
+        getActiveTurnPermissionWitness: () => ({ turnId, workDepth: 0, causalPermissionAuthority }),
+        getActiveTurnAdmissionWitness: () => ({
+            turnId, inputId: `${sessionId}-input`, userMessageSeq: 1, userMessageSeqs: [1],
+            callerPermissionMode: 'default', causalPermissionAuthority,
+            agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        }),
+    } satisfies Pick<HappyMcpSessionClient, 'getWorkDepth' | 'getActiveTurnPermissionWitness' | 'getActiveTurnAdmissionWitness'>;
+}
+
 function bootstrap(accountSettings: AccountSettings | null = null, session: Parameters<typeof resolveRunnerMcpServers>[0]['session'] = Object.assign(createMutableApiSessionClientFixture({
     sessionId: 'offline-child-bootstrap', metadataPermissionMode: 'default',
     overrides: { getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }) },
-}), {
-    getWorkDepth: () => 0,
-    getActiveTurnPermissionWitness: () => ({ turnId: 'offline-bootstrap-turn', workDepth: 0,
-        causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } }),
-}), scriptRunnerEnabled = false) {
+}), admittedBootstrapTurn('offline-child-bootstrap')), scriptRunnerEnabled = false) {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     return resolveRunnerMcpServers({
@@ -114,15 +128,27 @@ it('discovers and dispatches refreshed long plugin names through the actual Agen
     const tool = {
         toolId: 'acme.example/echo', actionId: 'acme.example/actions/echo', name: originalName,
         title: 'Plugin echo', description: 'Echo', inputSchema: { type: 'object', properties: {} },
-        surfaces: ['mcp', 'agent'] as const, expectedContributorOccurrenceId: 'occurrence-one',
+        surfaces: ['mcp', 'agent'] as const,
+        toolExposure: { mcp: 'direct' as const, agent: 'direct' as const },
+        expectedContributorOccurrenceId: 'occurrence-one',
     };
     let tools = [tool];
     daemonCatalogBoundary.read.mockImplementation(async () => ({ kind: 'available', plugins: [], tools: structuredClone(tools) }));
     daemonCatalogBoundary.execute.mockImplementation(async request => request.actionId === 'acme.example/echo'
         ? { matched: true, result: { ok: true, result: { completed: true } } }
         : { matched: false });
+    let phase = 'bootstrap';
+    let nativeStderr = '';
+    let readWireDiagnostics: ReturnType<typeof observeSessionMcpTestTransport> | undefined;
+    const sdkErrors: string[] = [];
+    let sdkClosePhase: string | undefined;
+    onTestFailed(() => { console.info(`Agent plugin naming phase: ${phase}`, {
+        sdkErrors, sdkClosePhase, wire: readWireDiagnostics?.(), stderr: redactTranscriptSecrets(nativeStderr),
+    }); });
     const runtime = await bootstrap();
     const client = new Client({ name: 'session-agent-bridge', version: '1.0.0' });
+    client.onerror = error => { sdkErrors.push(`${phase}: ${redactTranscriptSecrets(error.name)}`); };
+    client.onclose = () => { sdkClosePhase = phase; };
     try {
         const naming = await runtime.resolveMcpToolNaming!({ serverName: 'happier', toolNameMaxLength: 40 });
         expect(naming).not.toBeNull();
@@ -134,8 +160,14 @@ it('discovers and dispatches refreshed long plugin names through the actual Agen
             stderr: 'pipe',
         });
         let stderr = '';
-        transport.stderr?.on('data', chunk => { stderr += String(chunk); });
+        transport.stderr?.on('data', chunk => {
+            stderr += String(chunk);
+            nativeStderr = redactTranscriptSecrets(stderr);
+        });
+        phase = 'initialize native relay';
+        readWireDiagnostics = observeSessionMcpTestTransport(transport);
         await client.connect(transport);
+        phase = 'list native plugin tools';
         const advertised = await client.listTools();
         expect(advertised.tools.map(entry => entry.name), stderr).toEqual(expect.arrayContaining([
             'action_execute', 'action_spec_get',
@@ -144,6 +176,7 @@ it('discovers and dispatches refreshed long plugin names through the actual Agen
         const projectedName = naming!.tools.find(entry => entry.originalName === originalName)!.projectedName;
         expect(advertised.tools.map(entry => entry.name)).toContain(projectedName);
         expect(projectedName).not.toBe(originalName);
+        phase = 'call projected plugin tool';
         const result = await client.callTool({ name: projectedName, arguments: {} });
         expect(result, stderr).toMatchObject({ isError: false, content: [{ type: 'text', text: JSON.stringify({ completed: true }) }] });
         expect(daemonCatalogBoundary.execute.mock.calls.some(([request]) => request.actionId === 'acme.example/echo'
@@ -151,62 +184,128 @@ it('discovers and dispatches refreshed long plugin names through the actual Agen
 
         // A new daemon occurrence uses the same transport alias and a fresh
         // host admission fence; no cached naming table owns tool visibility.
+        phase = 'call refreshed plugin occurrence';
         tools = [{ ...tool, expectedContributorOccurrenceId: 'occurrence-two' }];
         await client.callTool({ name: projectedName, arguments: {} });
         expect(daemonCatalogBoundary.execute.mock.calls.at(-1)?.[0]).toMatchObject({
             actionId: 'acme.example/echo', expectedContributorOccurrenceId: 'occurrence-two',
         });
+        phase = 'relist removed plugin';
         tools = [];
         expect((await client.listTools()).tools.map(entry => entry.name)).not.toContain(projectedName);
+        phase = 'call removed plugin and receive refusal';
         const callsBeforeRemoved = daemonCatalogBoundary.execute.mock.calls.length;
         await expect(client.callTool({ name: projectedName, arguments: {} })).rejects.toThrow();
         expect(daemonCatalogBoundary.execute.mock.calls.length).toBe(callsBeforeRemoved);
     } finally {
+        phase = `cleanup after ${phase}`;
         await client.close();
-        runtime.happierMcpServer.stop();
+        await runtime.happierMcpServer.stop();
     }
 });
 
-it('reads the daemon catalog only on projection changes or a missed-signal reconnect', async () => {
+it.each(['local-http', 'agent-relay'] as const)('publishes added and removed tools through %s catalog signals and recovers a missed-signal reconnect', async transportKind => {
+    let phase = 'bootstrap';
+    let agentTransport: ReturnType<typeof sessionMcpAgentTransport> | undefined;
+    let readWireDiagnostics: ReturnType<typeof observeSessionMcpTestTransport> | undefined;
+    const sdkErrors: string[] = [];
+    let sdkClosePhase: string | undefined;
+    onTestFailed(() => { console.info(`Plugin catalog ${transportKind} phase: ${phase}`, {
+        sdkErrors, sdkClosePhase, wire: readWireDiagnostics?.(), native: agentTransport?.readDiagnostics(),
+    }); });
     let epoch = 1;
-    const session = createMutableApiSessionClientFixture({
+    const session = Object.assign(createMutableApiSessionClientFixture({
         sessionId: 'offline-catalog-signal', metadataPermissionMode: 'default',
         overrides: {
             getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }),
             getEphemeralStreamConnectionEpoch: () => epoch,
         },
+    }), admittedBootstrapTurn('offline-catalog-signal'));
+    const lifetime = new AbortController();
+    const subscribeRawCatalog = vi.spyOn(session, 'subscribeDaemonPluginCatalogChanges');
+    const reader = createDaemonPluginToolCatalogReader({
+        subscribeChanges: listener => session.subscribeDaemonPluginCatalogChanges(listener),
+        getConnectionEpoch: () => session.getEphemeralStreamConnectionEpoch(),
+        isSignalReady: () => session.isDaemonPluginCatalogSignalReady(),
+        getLifetimeSignal: () => lifetime.signal,
     });
+    // ApiSessionClient and child Sessions provide this canonical reader function;
+    // the inventory must consume its publisher without another raw subscription.
+    Object.assign(session, { readDaemonPluginToolCatalog: reader.read });
     const projection = { runtimeId: 'offline-daemon', contributionRegistryProjectionRevision: 1 };
     const tool = { toolId: 'acme.example/echo', actionId: 'acme.example/actions/echo', name: 'acme_echo',
         title: 'Echo', description: 'Echo', inputSchema: { type: 'object', properties: {} },
-        surfaces: ['mcp', 'agent'] as const, expectedContributorOccurrenceId: 'occurrence-one' };
+        surfaces: ['mcp', 'agent'] as const,
+        toolExposure: { mcp: 'direct' as const, agent: 'direct' as const },
+        expectedContributorOccurrenceId: 'occurrence-one' };
     let tools = [tool];
     daemonCatalogBoundary.read.mockImplementation(async () => ({ kind: 'available', plugins: [],
         tools: structuredClone(tools), projection: { ...projection } }));
     const runtime = await bootstrap(null, session);
     const client = new Client({ name: 'offline-catalog-signal', version: '1.0.0' });
+    client.onerror = error => { sdkErrors.push(`${phase}: ${redactTranscriptSecrets(error.name)}`); };
+    client.onclose = () => { sdkClosePhase = phase; };
+    const notifications: string[] = [];
+    client.setNotificationHandler('notifications/tools/list_changed', notification => { notifications.push(notification.method); });
     try {
         expect(daemonCatalogBoundary.read).toHaveBeenCalledTimes(1);
-        await client.connect(sessionMcpTestTransport(runtime.happierMcpServer));
+        expect(subscribeRawCatalog).toHaveBeenCalledTimes(1);
+        phase = 'initialize downstream';
+        if (transportKind === 'local-http') {
+            const transport = sessionMcpTestTransport(runtime.happierMcpServer);
+            readWireDiagnostics = observeSessionMcpTestTransport(transport);
+            await client.connect(transport);
+        } else {
+            const naming = await runtime.resolveMcpToolNaming!({ serverName: 'happier', toolNameMaxLength: 40 });
+            if (!naming) throw new Error('Expected the Agent MCP launch configuration');
+            agentTransport = sessionMcpAgentTransport(naming.launchConfig);
+            readWireDiagnostics = observeSessionMcpTestTransport(agentTransport);
+            await client.connect(agentTransport);
+        }
+        phase = 'initial plugin catalog';
         const observed = await client.listTools();
         expect(observed.tools.some(entry => entry.name === 'acme_echo')).toBe(true);
+        expect(client.getServerCapabilities()?.tools?.listChanged).toBe(true);
         const naming = await runtime.resolveMcpToolNaming!({ serverName: 'happier', toolNameMaxLength: 40 });
         expect(new Set(naming!.tools.map(entry => entry.originalName))).toEqual(new Set(observed.tools.map(entry => entry.name)));
         expect(new Set(await runtime.happierMcpServer.readToolNames())).toEqual(new Set(observed.tools.map(entry => entry.name)));
+        phase = 'unchanged catalog and built-in call';
         const before = daemonCatalogBoundary.read.mock.calls.length;
         await client.listTools();
         await client.callTool({ name: 'change_title', arguments: { title: 'Unchanged catalog' } });
         expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(0);
+        phase = 'remove plugin and receive hint';
         tools = [];
         projection.contributionRegistryProjectionRevision += 1;
         await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
+        await vi.waitFor(() => expect(notifications).toEqual(['notifications/tools/list_changed']));
+        phase = 'removal hint received; relist removed plugin';
         expect((await client.listTools()).tools.some(entry => entry.name === 'acme_echo')).toBe(false);
+        phase = 'removed plugin relisted; refresh naming';
         const removed = await runtime.resolveMcpToolNaming!({ serverName: 'happier', toolNameMaxLength: 40 });
         expect(removed!.tools.some(entry => entry.originalName === 'acme_echo')).toBe(false);
         expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(1);
         await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
         await client.listTools();
         expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(1);
+        expect(notifications).toEqual(['notifications/tools/list_changed']);
+        phase = 'restore plugin and receive hint';
+        tools = [tool];
+        projection.contributionRegistryProjectionRevision += 1;
+        await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
+        await vi.waitFor(() => expect(notifications).toEqual([
+            'notifications/tools/list_changed', 'notifications/tools/list_changed',
+        ]));
+        phase = 'restoration hint received; relist restored plugin';
+        expect((await client.listTools()).tools.some(entry => entry.name === 'acme_echo')).toBe(true);
+        expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(2);
+        // A new projection with equal advertised tools does not change the catalog.
+        projection.contributionRegistryProjectionRevision += 1;
+        await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
+        await client.listTools();
+        expect(notifications).toEqual(['notifications/tools/list_changed', 'notifications/tools/list_changed']);
+        expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(3);
+        phase = 'recover missed catalog hint on reconnect';
         // No hint delivered: the existing transport epoch is the recovery fact.
         tools = [{ ...tool, expectedContributorOccurrenceId: 'occurrence-two' }];
         projection.contributionRegistryProjectionRevision += 1;
@@ -216,9 +315,14 @@ it('reads the daemon catalog only on projection changes or a missed-signal recon
         const restored = await runtime.resolveMcpToolNaming!({ serverName: 'happier', toolNameMaxLength: 40 });
         expect(restored!.tools.some(entry => entry.originalName === 'acme_echo')).toBe(true);
         await client.listTools();
-        expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(2);
+        expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(4);
+        expect(subscribeRawCatalog).toHaveBeenCalledTimes(1);
     } finally {
-        await client.close(); runtime.happierMcpServer.stop();
+        phase = `cleanup after ${phase}`;
+        await client.close();
+        lifetime.abort();
+        reader.dispose();
+        await runtime.happierMcpServer.stop();
     }
 }, 180_000);
 
@@ -242,10 +346,10 @@ it('does not retain a catalog read superseded by a signal while bootstrap is pen
 }, 180_000);
 
 it('applies catalog signals to native tools and refuses an unavailable refresh without reusing stale tools', async () => {
-    const session = createMutableApiSessionClientFixture({
+    const session = Object.assign(createMutableApiSessionClientFixture({
         sessionId: 'offline-native-catalog', metadataPermissionMode: 'default',
         overrides: { getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }) },
-    });
+    }), admittedBootstrapTurn('offline-native-catalog'));
     let projection = { runtimeId: 'offline-daemon', contributionRegistryProjectionRevision: 1 };
     daemonCatalogBoundary.read.mockImplementation(async () => ({ kind: 'available', plugins: [], tools: [], projection }));
     registerHappierSessionAgentToolRpc(session);
@@ -261,12 +365,16 @@ it('applies catalog signals to native tools and refuses an unavailable refresh w
     await call();
     expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(0);
     projection = { ...projection, contributionRegistryProjectionRevision: 2 };
+    // The daemon is unavailable before publishing its invalidation. The real
+    // background refresh and the requesting consumer observe the same boundary.
+    daemonCatalogBoundary.read.mockResolvedValue({ kind: 'unavailable', code: 'daemon_unavailable' });
     await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
-    daemonCatalogBoundary.read.mockResolvedValueOnce({ kind: 'unavailable', code: 'daemon_unavailable' });
     expect(await call()).toMatchObject({ ok: false, errorCode: 'daemon_plugin_catalog_unavailable' });
+    daemonCatalogBoundary.read.mockImplementation(async () => ({ kind: 'available', plugins: [], tools: [], projection }));
+    const beforeRecovery = daemonCatalogBoundary.read.mock.calls.length;
     await call();
     await call();
-    expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(2);
+    expect(daemonCatalogBoundary.read.mock.calls.length - beforeRecovery).toBe(1);
 }, 180_000);
 
 it('keeps per-request reads until the existing relay acknowledges the signal handler', async () => {

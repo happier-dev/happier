@@ -1,13 +1,13 @@
 import { createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
-
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { McpServer } from "@modelcontextprotocol/server";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import { clearTimeout, setTimeout } from 'node:timers';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod/mini';
+import { MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -27,7 +27,7 @@ describe('Happier MCP stdio bridge', () => {
       const mcp = new McpServer({ name: 'test-title-upstream', version: '1.0.0' });
       mcp.server.registerCapabilities({ tools: {} });
       registerHappierMcpResources(mcp, { surface: 'mcp', isActionEnabled });
-      mcp.server.setRequestHandler(ListToolsRequestSchema, async (request) => {
+      mcp.server.setRequestHandler('tools/list', async (request) => {
         if (!discoveryAvailable) throw new Error('discovery unavailable');
         const selected = request.params?.cursor === 'later-page' ? names.slice(1) : names;
         return {
@@ -39,11 +39,11 @@ describe('Happier MCP stdio bridge', () => {
         })),
       };
       });
-      mcp.server.setRequestHandler(CallToolRequestSchema, async (call) => {
+      mcp.server.setRequestHandler('tools/call', async (call) => {
         forwarded.push(call.params.name);
         return { content: [{ type: 'text', text: String(call.params.arguments?.title) }] };
       });
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       response.once('close', () => {
         void transport.close();
         void mcp.close();
@@ -102,6 +102,72 @@ describe('Happier MCP stdio bridge', () => {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   }, 30_000);
+
+  it('retains the legacy tools notification producer while an unrelated native resource listener joins and leaves', async () => {
+    // A real legacy SDK HTTP notification channel is the upstream boundary.
+    const mcp = new McpServer({ name: 'legacy-catalog-upstream', version: '1' }, {
+      capabilities: { tools: { listChanged: true }, resources: { subscribe: true } },
+    });
+    const tool = mcp.registerTool('catalog_member', {}, async () => ({ content: [{ type: 'text', text: 'ready' }] }));
+    mcp.server.setRequestHandler('resources/subscribe', async () => ({}));
+    mcp.server.setRequestHandler('resources/unsubscribe', async () => ({}));
+    const httpTransport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: () => crypto.randomUUID() });
+    await mcp.connect(httpTransport);
+    const upstream = createServer((request, response) => {
+      void httpTransport.handleRequest(request, response).catch(() => {
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+    });
+    const port = await new Promise<number>(resolve => upstream.listen(0, '127.0.0.1', () => resolve((upstream.address() as AddressInfo).port)));
+    const config = await resolveNodeBackedMcpServerCommand({
+      distEntrypointSegments: ['mcp', 'bridges', 'happierMcpStdioBridge.mjs'],
+      sourceEntrypointSegments: ['mcp', 'bridges', 'happierMcpStdioBridge.ts'],
+      args: ['--url', `http://127.0.0.1:${port}/`], preferSourceEntrypoint: true,
+    });
+    const client = new Client({ name: 'native-listener-over-legacy-upstream', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const catalogController = new AbortController();
+    const resourceController = new AbortController();
+    const acknowledgements: Array<{ notifications: { toolsListChanged?: boolean; resourceSubscriptions?: string[] }; id: unknown }> = [];
+    const changes: unknown[] = [];
+    client.setNotificationHandler('notifications/subscriptions/acknowledged', {
+      params: McpSubscriptionAcknowledgedNotificationSchema.shape.params,
+    }, params => { acknowledgements.push({ notifications: params.notifications ?? {}, id: params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY] }); });
+    client.setNotificationHandler('notifications/tools/list_changed', notification => {
+      changes.push(notification.params?._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
+    });
+    try {
+      await client.connect(new StdioClientTransport(config));
+      expect((await client.listTools()).tools.map(entry => entry.name)).toContain('catalog_member');
+      const catalogListen = client.request({ method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true } } },
+        z.looseObject({}), { signal: catalogController.signal }).catch(() => undefined);
+      await expect.poll(() => acknowledgements.some(entry => entry.notifications.toolsListChanged)).toBe(true);
+      const catalogId = acknowledgements.find(entry => entry.notifications.toolsListChanged)!.id;
+      expect(['string', 'number']).toContain(typeof catalogId);
+      const resourceListen = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: ['test://independent-resource'] } } },
+        z.looseObject({}), { signal: resourceController.signal }).catch(() => undefined);
+      await expect.poll(() => acknowledgements.some(entry => entry.notifications.resourceSubscriptions?.length)).toBeTruthy();
+      await client.listTools();
+      tool.disable();
+      await expect.poll(() => changes).toEqual([catalogId]);
+      expect((await client.listTools()).tools.map(entry => entry.name)).not.toContain('catalog_member');
+      resourceController.abort();
+      await resourceListen;
+      await client.listTools();
+      tool.enable();
+      await expect.poll(() => changes).toEqual([catalogId, catalogId]);
+      expect((await client.listTools()).tools.map(entry => entry.name)).toContain('catalog_member');
+      catalogController.abort();
+      await catalogListen;
+    } finally {
+      resourceController.abort();
+      catalogController.abort();
+      await client.close();
+      await httpTransport.close();
+      await mcp.close();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
 
   it('answers stdio initialize while the HTTP upstream is unready', async () => {
     // An unready upstream is a real transport boundary. Claude's MCP connection

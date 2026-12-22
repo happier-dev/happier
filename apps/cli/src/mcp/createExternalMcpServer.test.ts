@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { PLANS_RESET_REDEEM_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import fastify from 'fastify';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI } from '@/mcp/resources/registerHappierMcpResources';
 import { createExternalMcpServer as createExternalMcpServerStatic } from '@/mcp/createExternalMcpServer';
 

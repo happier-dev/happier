@@ -2,8 +2,8 @@ import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessio
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { json } from 'node:stream/consumers';
 import { randomUUID } from 'node:crypto';
-import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "@/mcp/sdk/node";
+import { isInitializeRequest } from "@/mcp/sdk/server";
 import { logger } from "@/ui/logger";
 import { createHappierMcpServer, createHappierMcpToolExecutor } from "@/mcp/createHappierMcpServer";
 import { listHappierMcpToolNames } from "@/mcp/resources/registerHappierMcpResources";
@@ -43,9 +43,9 @@ import type { SessionMcpLocalTransportOptions } from './runtime/sessionMcpLocalT
 import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './runtime/sessionMcpHostEndpoint';
 import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge,
     type SessionMcpCustomToolsBridge } from './runtime/sessionMcpToolsBridge';
-import { MCP_SUBSCRIPTION_ID_META_KEY } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { createMcpWatchSession, type McpWatchSession } from './resources/watchSubscriptions';
-import { attachDualMcpProtocolBoundary, prepareDualProtocolHttpRequest } from './sdk/protocolBoundary';
+import { createMcpHttpHandler } from './sdk/protocolBoundary';
+import { isLegacyRequest } from '@/mcp/sdk/server';
 import { serveSessionMcpRelayConnection, serveSessionMcpRelayUpgrade } from './runtime/sessionMcpRelayEndpoint';
 import type { ForwardingMcpUpstreamKind } from './bridges/forwardingMcpServer';
 import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, type SessionMcpRelayAcceptor } from '@/subprocess/supervision/sessionHolder';
@@ -277,6 +277,7 @@ export async function startHappyServer(
         listToolsOnly?: boolean;
         toolCallOnly?: boolean;
     }>) => createHappierMcpServer(client, {
+        subscribeToolsChanged: readToolInventory.subscribeChanges,
         ...(request.watchSession ? { watchSession: request.watchSession } : {}),
         ...(request.supportsWatchSubscriptions !== undefined
             ? { supportsWatchSubscriptions: request.supportsWatchSubscriptions }
@@ -315,6 +316,7 @@ export async function startHappyServer(
             .catch(() => { throw new DaemonPluginToolCatalogUnavailableError(); });
         return createRequestServer({
             watchSession: request.watchSession,
+            supportsWatchSubscriptions: true,
             pluginToolCatalog,
             ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
             toolInventory: readToolInventory(pluginToolCatalog),
@@ -415,7 +417,26 @@ export async function startHappyServer(
             return;
         }
 
-        // Build a fresh MCP server + transport per request.
+        if (!(await isLegacyRequest(await toWebRequest(req, parsedBody), parsedBody))) {
+            const watch = createMcpWatchSession();
+            const handler = createMcpHttpHandler(() => createRequestServer({
+                watchSession: watch,
+                supportsWatchSubscriptions: true,
+                pluginToolCatalog,
+                ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
+                toolInventory: readToolInventory(pluginToolCatalog),
+                ...(isListToolsOnly ? { listToolsOnly: true } : {}),
+                ...(isToolCallOnly ? { toolCallOnly: true } : {}),
+            }));
+            res.once('close', () => {
+                void handler.close().catch(error => logger.debug('[happierMCP] Error closing native handler', error));
+                void watch.close().catch(error => logger.debug('[happierMCP] Error closing watch feed', error));
+            });
+            await toNodeHandler(handler)(req, res, parsedBody);
+            return;
+        }
+
+        // Build a fresh MCP server + transport per legacy request.
         //
         // Request servers remain disposable because some clients re-send
         // initialize and do not keep MCP session headers. Only local clients'
@@ -431,9 +452,8 @@ export async function startHappyServer(
             ...(isListToolsOnly ? { listToolsOnly: true } : {}),
             ...(isToolCallOnly ? { toolCallOnly: true } : {}),
         });
-        attachDualMcpProtocolBoundary(mcp);
 
-        const transport = new StreamableHTTPServerTransport({
+        const transport = new NodeStreamableHTTPServerTransport({
             // Local SDK clients retain this standard header for notifications.
             // Reinitialize still gets a fresh request server; the loopback
             // (Windows) transport and headerless clients retain the stateless path.
@@ -442,31 +462,16 @@ export async function startHappyServer(
         });
 
         if (notificationSession && req.method === 'GET') {
+            const notifyToolsChanged = () => notificationSession.watch.notifyListChanged('tools');
+            const unsubscribeInventory = readToolInventory.subscribeChanges(notifyToolsChanged);
+            const unsubscribeSelected = opts?.sessionToolsBridge?.subscribeToolsChanged?.(notifyToolsChanged);
+            res.once('close', () => { unsubscribeInventory(); unsubscribeSelected?.(); });
             notificationSession.stream = res;
-            notificationSession.watch.attachNotificationStream(async (uri, notifyOptions) => {
-                if (!bridgeSignal.aborted) {
-                    if (notifyOptions?.subscriptionId) {
-                        await mcp.server.notification({
-                            method: 'notifications/resources/updated',
-                            params: {
-                                uri,
-                                _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId },
-                            },
-                        });
-                    } else {
-                        await mcp.server.sendResourceUpdated({ uri });
-                    }
-                }
+            notificationSession.watch.attachNotificationStream(async uri => {
+                if (!bridgeSignal.aborted) await mcp.server.sendResourceUpdated({ uri });
             });
-            notificationSession.watch.attachListChangedStream?.(async (method, notifyOptions) => {
-                if (!bridgeSignal.aborted) {
-                    await mcp.server.notification({
-                        method,
-                        ...(notifyOptions?.subscriptionId
-                            ? { params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId } } }
-                            : {}),
-                    });
-                }
+            notificationSession.watch.attachListChangedStream(async method => {
+                if (!bridgeSignal.aborted) await mcp.server.notification({ method });
             });
         }
 
@@ -502,8 +507,6 @@ export async function startHappyServer(
             });
         });
 
-        const protocolGuard = prepareDualProtocolHttpRequest(req, res, parsedBody);
-        attachDualMcpProtocolBoundary(mcp, { protocolVersion: protocolGuard.requestedProtocolVersion });
         try {
             await mcp.connect(transport);
             await transport.handleRequest(req, res, parsedBody);
@@ -513,8 +516,6 @@ export async function startHappyServer(
                 res.writeHead(500).end();
             }
             await cleanup();
-        } finally {
-            protocolGuard.restore();
         }
     };
 

@@ -1,15 +1,12 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-
+import type { Transport, RequestOptions, RequestMeta } from "@/mcp/sdk/server";
 import type { McpServerConfig } from '@/agent';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { createCustomMcpClientTransport } from './createCustomMcpClientTransport';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServerToolPolicyV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { isExposedCustomMcpTool } from './listResolvedCustomHappierTools';
 
@@ -34,7 +31,7 @@ export async function callResolvedCustomHappierTool(params: Readonly<{
     return { ok: false, errorCode: 'permission_denied', error: 'Tool execution was not approved.' };
   }
 
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { Client } = await import('@/mcp/sdk/client');
   params.signal?.throwIfAborted();
   const clientInfo = { name: 'happier-tools-call', version: '1.0.0' };
   const capabilities = {};

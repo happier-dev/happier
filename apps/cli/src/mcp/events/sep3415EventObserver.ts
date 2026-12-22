@@ -1,4 +1,4 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Client } from '@/mcp/sdk/client';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
@@ -184,7 +184,7 @@ export function mcpServerAdvertisesEventsExtension(client: Pick<Client, 'getServ
 }
 
 /**
- * Adapts a connected `@modelcontextprotocol/sdk` `Client` into a typed
+ * Adapts a connected `@modelcontextprotocol/client` `Client` into a typed
  * SEP-3415 `Sep3415ClientTransport` supporting `events/list`, `events/poll`,
  * `events/stream`, and Beta event lifecycle notifications.
  */
@@ -232,10 +232,9 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
   function ensureNotificationHandlers(): void {
     if (notificationHandlersRegistered) return;
     notificationHandlersRegistered = true;
-
-    client.setNotificationHandler(McpEventsEventNotificationSchema, async (notification) => {
-      const event = projectEvent(McpEventEnvelopeV1Schema.parse(notification.params));
-      const { correlated, stream } = findCorrelatedStream(notification.params);
+    client.setNotificationHandler(McpEventsEventNotificationSchema.shape.method.value, { params: McpEventsEventNotificationSchema.shape.params }, async (params) => {
+      const event = projectEvent(McpEventEnvelopeV1Schema.parse(params));
+      const { correlated, stream } = findCorrelatedStream(params);
       if (correlated) {
         if (stream) {
           await stream.onEvent(event);
@@ -248,37 +247,34 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         await listener.onEvent(event);
       }
     });
-
-    client.setNotificationHandler(McpEventsActiveNotificationSchema, async (notification) => {
-      const { stream } = findCorrelatedStream(notification.params);
+    client.setNotificationHandler(McpEventsActiveNotificationSchema.shape.method.value, { params: McpEventsActiveNotificationSchema.shape.params }, async (params) => {
+      const { stream } = findCorrelatedStream(params);
       if (stream) {
         await stream.onActive?.({
-          cursor: projectCursor(notification.params?.cursor),
-          truncated: notification.params?.truncated,
-          heartbeatMs: notification.params?.heartbeatMs,
+          cursor: projectCursor(params?.cursor),
+          truncated: params?.truncated,
+          heartbeatMs: params?.heartbeatMs,
         });
-        if (notification.params?.truncated) {
-          stream.onTruncated?.(projectCursor(notification.params.cursor) ?? null);
+        if (params?.truncated) {
+          stream.onTruncated?.(projectCursor(params.cursor) ?? null);
         }
       }
     });
-
-    client.setNotificationHandler(McpEventsHeartbeatNotificationSchema, async (notification) => {
-      const { stream } = findCorrelatedStream(notification.params);
+    client.setNotificationHandler(McpEventsHeartbeatNotificationSchema.shape.method.value, { params: McpEventsHeartbeatNotificationSchema.shape.params }, async (params) => {
+      const { stream } = findCorrelatedStream(params);
       if (stream) {
-        await stream.onHeartbeat?.({ cursor: projectCursor(notification.params?.cursor) });
+        await stream.onHeartbeat?.({ cursor: projectCursor(params?.cursor) });
       }
     });
-
-    client.setNotificationHandler(McpEventsErrorNotificationSchema, (notification) => {
-      const { stream } = findCorrelatedStream(notification.params);
+    client.setNotificationHandler(McpEventsErrorNotificationSchema.shape.method.value, { params: McpEventsErrorNotificationSchema.shape.params }, (params) => {
+      const { stream } = findCorrelatedStream(params);
       if (stream) {
         // Per published MCP Events Beta `events.mdx`, `notifications/events/error`
         // reports a recoverable per-event/stream error and is NOT subscription termination.
-        const nested = notification.params?.error;
-        const code = nested?.code ?? notification.params?.code;
-        const message = nested?.message ?? notification.params?.message;
-        const data = nested?.data !== undefined ? nested.data : notification.params?.data;
+        const nested = params?.error;
+        const code = nested?.code ?? params?.code;
+        const message = nested?.message ?? params?.message;
+        const data = nested?.data !== undefined ? nested.data : params?.data;
         stream.onRecoverableError?.({
           code: outputRedaction && typeof code === 'string' ? outputRedaction.redact(code) : code,
           message: outputRedaction && message !== undefined ? outputRedaction.redact(message) : message,
@@ -286,13 +282,12 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         });
       }
     });
-
-    client.setNotificationHandler(McpEventsTerminatedNotificationSchema, (notification) => {
-      const { stream } = findCorrelatedStream(notification.params);
+    client.setNotificationHandler(McpEventsTerminatedNotificationSchema.shape.method.value, { params: McpEventsTerminatedNotificationSchema.shape.params }, (params) => {
+      const { stream } = findCorrelatedStream(params);
       if (stream) {
         stream.cleanup();
-        const nested = notification.params?.error;
-        const reason = notification.params?.reason
+        const nested = params?.error;
+        const reason = params?.reason
           ?? nested?.message
           ?? (nested?.code !== undefined ? String(nested.code) : undefined);
         const safeReason = outputRedaction && reason !== undefined ? outputRedaction.redact(reason) : reason;
@@ -303,8 +298,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         }
       }
     });
-
-    client.setNotificationHandler(McpEventsListChangedNotificationSchema, () => {
+    client.setNotificationHandler(McpEventsListChangedNotificationSchema.shape.method.value, { params: McpEventsListChangedNotificationSchema.shape.params }, () => {
       for (const listener of [...listChangedListeners]) {
         listener();
       }

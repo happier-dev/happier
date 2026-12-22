@@ -203,6 +203,9 @@ describe('MCP server sign-in runtime', () => {
     ])('refuses unsafe or unregistrable discovery before any registration or token exchange: %j', async options => {
         const { result, fixture } = await begin(options);
         expect(result.status).toBe('rejected');
+        if ('issuer' in options.metadata) {
+            expect(result).toMatchObject({ diagnostic: { code: 'mcp_oauth_issuer_mismatch' } });
+        }
         expect(fixture.requests.filter(request => request.path === '/token' || request.path === '/register')).toEqual([]);
     });
 

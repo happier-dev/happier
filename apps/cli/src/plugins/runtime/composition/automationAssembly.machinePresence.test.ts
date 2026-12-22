@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from '@/mcp/sdk/client';
 import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { declareMachineMcpEvents } from '@/mcp/events/declaredMachineMcpEvents';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';

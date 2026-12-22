@@ -1,8 +1,7 @@
 import fastify from 'fastify';
 import { Server, type Socket } from 'socket.io';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -79,7 +78,7 @@ it('resumes private clipboard input in its original MCP process with unchanged M
   const lifetime = new AbortController();
   const pending = client.callTool({ name: 'action_execute', arguments: { actionId: 'computer.clipboard.write',
     input: { machineId, text: 'COMPUTER-FIX-1107-canary' } },
-    _meta: { 'happier/action-request-id': 'COMPUTER-FIX-1107-mcp-private-input' } }, undefined, { signal: lifetime.signal });
+    _meta: { 'happier/action-request-id': 'COMPUTER-FIX-1107-mcp-private-input' } }, { signal: lifetime.signal });
   void pending.catch(() => undefined);
   const readRequest = () => {
     const stored = decodePlainArtifactStoredContent(artifacts.read(createdArtifactId)!.body);

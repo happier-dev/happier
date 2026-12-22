@@ -1,7 +1,4 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
-
+import type { Client, RequestOptions, RequestMeta } from "@/mcp/sdk/client";
 import {
   MAX_SAFE_NODE_TIMEOUT_MS,
   resolveExecutionRunWaitMcpTimeoutGraceMsFromEnv,
@@ -94,7 +91,6 @@ export async function callMcpToolWithResolvedTimeout(params: Readonly<{
       arguments: normalizeMcpToolArguments(params.args),
       ...(params.requestMetadata === undefined ? {} : { _meta: params.requestMetadata }),
     },
-    undefined,
     {
       timeout: resolveMcpToolCallRequestTimeoutMs({ toolName: params.toolName, args: params.args }),
       ...(params.signal === undefined ? {} : { signal: params.signal }),

@@ -1,9 +1,7 @@
-import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { fetchWithinOrigin, type FetchLike, type Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import {
-  ErrorCode, JSONRPCMessageSchema, McpError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse,
-  type JSONRPCMessage, type JSONRPCRequest, type RequestId,
-} from '@modelcontextprotocol/sdk/types.js';
+import { JSONRPCMessageSchema } from "@/mcp/sdk/core";
+import { StreamableHTTPClientTransport, ProtocolError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse, ProtocolErrorCode, SdkErrorCode, SdkError, SdkHttpError } from "@/mcp/sdk/client";
+import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import type { FetchLike, Transport, JSONRPCMessage, JSONRPCRequest, RequestId } from "@/mcp/sdk/client";
 import {
   createMcp2026HttpRequestHeadersV1,
   McpServerDiscoverRequestSchema,
@@ -89,7 +87,9 @@ function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | un
 }
 
 function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
-  const fetchRequest = fetchWithinOrigin(options.fetch ?? fetch);
+  const fetchRequest: FetchLike = options.fetch ?? ((target, init) => fetchWithCredentialRedirectRefusal(
+    target, init, undefined, new Set(new Headers(init?.headers).keys()),
+  ));
   const inFlight = new Map<RequestId, AbortController>();
   const toolParameters = new Map<string, readonly ToolHeader[]>();
   const onResponse = (request: JSONRPCRequest, response: JSONRPCMessage) => {
@@ -98,7 +98,7 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
       return false;
     }
     if (!('id' in response) || response.id !== request.id || isJSONRPCRequest(response)) {
-      throw new McpError(ErrorCode.InvalidRequest, 'Invalid MCP response correlation');
+      throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'Invalid MCP response correlation');
     }
     if (request.method === 'tools/list' && isJSONRPCResultResponse(response) && Array.isArray(response.result.tools)) {
       if (request.params?.cursor === undefined) toolParameters.clear();
@@ -144,7 +144,7 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
           const failure = `MCP endpoint responded with HTTP ${response.status}`;
           if (response.status === 401 || response.status === 403) {
             await response.body?.cancel().catch(() => undefined);
-            throw new StreamableHTTPError(response.status, failure);
+            throw new SdkHttpError(response.status === 401 ? SdkErrorCode.ClientHttpAuthentication : SdkErrorCode.ClientHttpForbidden, failure, { status: response.status, statusText: response.statusText });
           }
           const isDiscovery = message.method === McpServerDiscoverRequestSchema.shape.method.value;
           const parsed = mediaType === 'application/json' ? await response.json().catch((): unknown => undefined) : undefined;
@@ -153,7 +153,7 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
             : parsed;
           if (isJSONRPCErrorResponse(error)) {
             if (isDiscovery && response.status !== 400) {
-              throw McpError.fromError(error.error.code, error.error.message, error.error.data);
+              throw ProtocolError.fromError(error.error.code, error.error.message, error.error.data);
             }
             onResponse(message, error.id === undefined ? { ...error, id: message.id } : error);
             return;
@@ -161,12 +161,12 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
           if (isDiscovery && response.status === 400) {
             if (mediaType !== 'application/json') await response.body?.cancel().catch(() => undefined);
             onResponse(message, { jsonrpc: '2.0', id: message.id, error: {
-              code: ErrorCode.InvalidRequest, message: 'Server rejected MCP discovery',
+              code: ProtocolErrorCode.InvalidRequest, message: 'Server rejected MCP discovery',
             } });
             return;
           }
           const diagnostic = mediaType === 'application/json' ? undefined : await response.text().catch(() => undefined);
-          throw new StreamableHTTPError(response.status, diagnostic ? `${failure}: ${diagnostic}` : failure);
+          throw new SdkHttpError(SdkErrorCode.ClientHttpUnexpectedContent, diagnostic ? `${failure}: ${diagnostic}` : failure, { status: response.status, statusText: response.statusText });
         }
         if (mediaType === 'application/json') {
           onResponse(message, JSONRPCMessageSchema.parse(await response.json()));
@@ -176,10 +176,10 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
           for await (const notificationOrReply of readMcpHttpEventStream(response.body)) {
             if (onResponse(message, JSONRPCMessageSchema.parse(notificationOrReply))) return;
           }
-          throw new McpError(ErrorCode.ConnectionClosed, 'MCP response stream closed');
+          throw new SdkError(SdkErrorCode.ConnectionClosed, 'MCP response stream closed');
         }
         await response.body?.cancel().catch(() => undefined);
-        throw new StreamableHTTPError(response.status, 'MCP endpoint did not return JSON or an event stream');
+        throw new SdkHttpError(SdkErrorCode.ClientHttpUnexpectedContent, 'MCP endpoint did not return JSON or an event stream', { status: response.status, statusText: response.statusText });
       } catch (error) {
         if (!controller.signal.aborted) throw error;
       } finally {

@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, ResourceUpdatedNotificationSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { McpServer, InMemoryTransport, ProtocolError } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import {
   createActionExecutor, projectSessionAwarenessV1, waitForSessionAwarenessV1,
   SessionAwarenessProjectionV1Schema, WaitActionResultV1Schema, type ActionExecutorDeps,
@@ -10,17 +9,24 @@ import {
 } from '@happier-dev/protocol';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpResources } from './registerHappierMcpResources';
+import { serveMcpStdio, createMcpHttpHandler } from '@/mcp/sdk/protocolBoundary';
+import { createMcp2026HttpRequestHeadersV1, createMcp2026RequestMetadataV1, MCP_RESULT_TYPE_COMPLETE, MCP_SERVER_INFO_META_KEY, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, readMcpHttpEventStream } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { createMcpWatchSession, registerMcpWatchSubscriptions } from './watchSubscriptions';
+import type { JSONRPCMessage } from '@modelcontextprotocol/server';
+import { z } from 'zod/mini';
 import { waitForExecutionRun } from '@/session/services/executionRuns';
 import { ExecutionRunWaitConditionSchema, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 const input = { target: { kind: 'session', serverId: 'home', sessionId: 'session' }, condition: { kind: 'terminal' } };
 
-async function fixture(isEnabled = true, additionalOwners: Partial<ActionExecutorDeps> = {}, defaultSessionId = 'session') {
+function awarenessStorageFixture(additionalOwners: Partial<ActionExecutorDeps> = {}) {
   let active = true;
   let revision = 0;
   let reads = 0;
   let pauseReads = false;
+  let storageFailure: Error | undefined;
+  let opens = 0;
   const readingSignals = new Set<AbortSignal>();
   const listeners = new Set<() => void>();
   // Session reads and invalidation are the storage/socket boundary. Real
@@ -29,6 +35,7 @@ async function fixture(isEnabled = true, additionalOwners: Partial<ActionExecuto
     ...additionalOwners,
     sessionActivityGet: async ({ signal }) => {
       reads++;
+      if (storageFailure) throw storageFailure;
       if (pauseReads && signal) {
         readingSignals.add(signal);
         await new Promise<void>((resolve) => {
@@ -44,8 +51,15 @@ async function fixture(isEnabled = true, additionalOwners: Partial<ActionExecuto
     },
     sessionAwarenessWait: async ({ input: request, options, readAwareness }) => waitForSessionAwarenessV1({
       condition: request.condition, deadlineMs: options.deadlineMs, signal: options.signal, onSnapshot: options.onSnapshot,
-      read: async () => ({ awareness: SessionAwarenessProjectionV1Schema.parse(await readAwareness()) }),
-      open: () => ({ currentRevision: () => revision, close: async () => {},
+      read: async () => {
+        const raw = await readAwareness();
+        const parsed = SessionAwarenessProjectionV1Schema.safeParse(raw);
+        if (!parsed.success) throw raw;
+        return { awareness: parsed.data };
+      },
+      open: () => {
+        opens++;
+        return { currentRevision: () => revision, close: async () => {},
         waitForChange: async (previous, { signal }) => {
           if (previous !== revision) return true;
           if (signal?.aborted) return false;
@@ -57,9 +71,20 @@ async function fixture(isEnabled = true, additionalOwners: Partial<ActionExecuto
             signal?.addEventListener('abort', abort, { once: true });
           });
         },
-      }),
+        };
+      },
     }),
   } satisfies Pick<ActionExecutorDeps, 'sessionActivityGet' | 'sessionAwarenessWait'> as unknown as ActionExecutorDeps);
+  const change = () => { active = false; revision++; for (const wake of [...listeners]) wake(); };
+  return { owner, listeners, readingSignals, get reads() { return reads; }, get opens() { return opens; },
+    pauseReads: () => { pauseReads = true; }, change,
+    failStorage: (failure: Error) => { storageFailure = failure; change(); },
+  };
+}
+
+async function fixture(isEnabled = true, additionalOwners: Partial<ActionExecutorDeps> = {}, defaultSessionId = 'session') {
+  const storage = awarenessStorageFixture(additionalOwners);
+  const { owner } = storage;
   const bridge = createActionToolExecutorBridge({ surface: 'mcp', executor: {
     execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }),
   } });
@@ -67,12 +92,12 @@ async function fixture(isEnabled = true, additionalOwners: Partial<ActionExecuto
   registerHappierMcpResources(server, {
     surface: 'mcp', watch: { server, execute: bridge.executeActionByToolName, defaultSessionId, isEnabled: () => isEnabled },
   });
-  const client = new Client({ name: 'watch-client', version: '1' });
+  const client = new Client({ name: 'watch-client', version: '1' }, { supportedProtocolVersions: ['2025-11-25'] });
   const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(a);
+  const serving = serveMcpStdio(() => server, { transport: a });
   await client.connect(b);
-  return { client, server, listeners, readingSignals, get reads() { return reads; }, pauseReads: () => { pauseReads = true; },
-    change: () => { active = false; revision++; for (const wake of [...listeners]) wake(); },
+  return { client, server: serving, listeners: storage.listeners, readingSignals: storage.readingSignals,
+    get reads() { return storage.reads; }, pauseReads: storage.pauseReads, change: storage.change,
   };
 }
 
@@ -120,7 +145,7 @@ describe('MCP passive watch over the real observation owner', () => {
       expect(watched).toMatchObject({ resourceUri: expect.any(String), snapshot: { run: { status: 'running' } } });
       const uri = watched.resourceUri as string;
       const notifications: string[] = [];
-      f.client.setNotificationHandler(ResourceUpdatedNotificationSchema, n => { notifications.push(n.params.uri); });
+      f.client.setNotificationHandler('notifications/resources/updated', n => { notifications.push(n.params.uri); });
       await f.client.subscribeResource({ uri });
       await expect.poll(() => listeners.size).toBe(1);
       snapshot = { ...snapshot, run: { ...snapshot.run, attention: { kind: 'permission_required', requestIds: ['permission'] } } };
@@ -162,7 +187,7 @@ describe('MCP passive watch over the real observation owner', () => {
       const baseline = await f.client.readResource({ uri });
       expect(JSON.parse(String(baseline.contents[0] && 'text' in baseline.contents[0] ? baseline.contents[0].text : '')).snapshot.run.revision).toBe(0);
       const notifications: string[] = [];
-      f.client.setNotificationHandler(ResourceUpdatedNotificationSchema, n => { notifications.push(n.params.uri); });
+      f.client.setNotificationHandler('notifications/resources/updated', n => { notifications.push(n.params.uri); });
       await f.client.subscribeResource({ uri });
       await expect.poll(() => listeners.size).toBe(1);
       run = { ...run, revision: 1, attentionRequired: true, invocationAttentionRequired: true };
@@ -198,7 +223,7 @@ describe('MCP passive watch over the real observation owner', () => {
       expect(JSON.parse(String(baseline.contents[0]!.text)).snapshot.awareness.runtime).toBe('working');
       expect(f.listeners.size).toBe(0);
       const notifications: string[] = [];
-      f.client.setNotificationHandler(ResourceUpdatedNotificationSchema, (n) => { notifications.push(n.params.uri); });
+      f.client.setNotificationHandler('notifications/resources/updated', (n) => { notifications.push(n.params.uri); });
       await f.client.subscribeResource({ uri });
       await f.client.subscribeResource({ uri }); // idempotent, no duplicate owner observation
       await expect.poll(() => f.listeners.size).toBe(1);
@@ -232,8 +257,8 @@ describe('MCP passive watch over the real observation owner', () => {
         await f.client.subscribeResource({ uri });
         throw new Error('Expected typed refusal');
       } catch (error) {
-        expect(error).toBeInstanceOf(McpError);
-        expect((error as McpError).data).toMatchObject({ target: request.target, disposition: 'unsupported_condition' });
+        expect(error).toBeInstanceOf(ProtocolError);
+        expect((error as ProtocolError).data).toMatchObject({ target: request.target, disposition: 'unsupported_condition' });
       }
       expect(f.listeners.size).toBe(0);
     } finally { await f.client.close(); await f.server.close(); }
@@ -276,4 +301,210 @@ describe('MCP passive watch over the real observation owner', () => {
       expect(f.listeners.size).toBe(0);
     } finally { await f.client.close(); await f.server.close(); }
   });
+});
+
+function refusingWatchSource() {
+  const storage = awarenessStorageFixture();
+  const results: Array<Awaited<ReturnType<typeof storage.owner.execute>>> = [];
+  const bridge = createActionToolExecutorBridge({ surface: 'mcp', executor: {
+    execute: async (id, value, context) => {
+      const result = await storage.owner.execute(id, value, { ...context, serverId: 'home' });
+      results.push(result);
+      return result;
+    },
+  } });
+  // The persisted Session read fails after a real baseline and change wakeup.
+  // Action executor's thrown-error owner classifies this as action_failed.
+  const failure = new Error('Session awareness storage read failed');
+  const createServer = () => {
+    const server = new McpServer({ name: 'refusing-source', version: '1' }, { capabilities: { resources: { subscribe: true } } });
+    server.registerTool('healthy', {}, async () => ({ content: [{ type: 'text', text: 'ready' }] }));
+    registerMcpWatchSubscriptions({ server, defaultSessionId: 'session', execute: bridge.executeActionByToolName });
+    return server;
+  };
+  return { storage, results, createServer, fail: () => storage.failStorage(failure) };
+}
+
+it('closes only the failed stdio connection and reports a post-baseline watch refusal unchanged', async () => {
+  const source = refusingWatchSource();
+  const errors: Error[] = [];
+  const [wire, peer] = InMemoryTransport.createLinkedPair();
+  const serving = serveMcpStdio(source.createServer, { transport: wire, onerror: error => errors.push(error) });
+  const client = new Client({ name: 'failed-watch', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+  let closed = false;
+  client.onclose = () => { closed = true; };
+  const [healthyWire, healthyPeer] = InMemoryTransport.createLinkedPair();
+  const healthyServing = serveMcpStdio(source.createServer, { transport: healthyWire });
+  const healthy = new Client({ name: 'unrelated-watch', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+  const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
+  let acknowledged = false;
+  client.setNotificationHandler('notifications/subscriptions/acknowledged', {
+    params: McpSubscriptionAcknowledgedNotificationSchema.shape.params,
+  }, () => { acknowledged = true; });
+  try {
+    await client.connect(peer);
+    await healthy.connect(healthyPeer);
+    const terminal = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } }, z.looseObject({}))
+      .then(result => ({ result }), (error: unknown) => ({ error }));
+    await expect.poll(() => acknowledged).toBe(true);
+    await expect.poll(() => source.storage.listeners.size).toBe(1);
+    source.fail();
+    await expect.poll(() => errors.length).toBe(1);
+    const refused = source.results.find(result => !result.ok);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'Session awareness storage read failed' });
+    expect(errors[0]).toMatchObject({ code: -32602 });
+    expect((errors[0] as ProtocolError).data).toEqual(refused);
+    // Native graceful close settles each listen before closing the connection.
+    expect(await terminal).toMatchObject({ result: { _meta: {
+      [MCP_SUBSCRIPTION_ID_META_KEY]: expect.any(Number),
+      [MCP_SERVER_INFO_META_KEY]: { name: 'refusing-source', version: '1' },
+    } } });
+    await expect.poll(() => closed).toBe(true);
+    expect(await healthy.callTool({ name: 'healthy' })).toMatchObject({ content: [{ type: 'text', text: 'ready' }] });
+  } finally {
+    source.fail();
+    await client.close();
+    await healthy.close();
+    await serving.close();
+    await healthyServing.close();
+  }
+});
+
+it('ends only the failed HTTP watch stream and reports a post-baseline refusal unchanged', async () => {
+  const source = refusingWatchSource();
+  const errors: Error[] = [];
+  const handler = createMcpHttpHandler(source.createServer, { onerror: error => errors.push(error) });
+  const metadata = createMcp2026RequestMetadataV1({ name: 'http-refusal', version: '1' }, {});
+  const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
+  const controller = new AbortController();
+  const request = (id: number, method: string, params: Record<string, unknown> = {}) => {
+    const headers = createMcp2026HttpRequestHeadersV1(method);
+    // The healthy tool's ASCII name also belongs in the native routing header.
+    if (typeof params.name === 'string') headers.set('mcp-name', params.name);
+    return new Request('http://127.0.0.1/mcp', {
+      method: 'POST', headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta: metadata } }), signal: controller.signal,
+    });
+  };
+  try {
+    const response = await handler.fetch(request(1, 'subscriptions/listen', { notifications: { resourceSubscriptions: [uri] } }));
+    expect(response.status).toBe(200);
+    if (!response.body) throw new Error('Missing native watch stream');
+    const events = readMcpHttpEventStream(response.body);
+    expect((await events.next()).value).toMatchObject({ method: 'notifications/subscriptions/acknowledged' });
+    await expect.poll(() => source.storage.listeners.size).toBe(1);
+    source.fail();
+    await expect.poll(() => errors.length).toBe(1);
+    const refused = source.results.find(result => !result.ok);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'action_failed', error: 'Session awareness storage read failed' });
+    expect(errors[0]).toMatchObject({ code: -32602 });
+    expect((errors[0] as ProtocolError).data).toEqual(refused);
+    expect((await events.next()).value).toMatchObject({ id: 1, result: {
+      resultType: MCP_RESULT_TYPE_COMPLETE,
+      _meta: {
+        [MCP_SUBSCRIPTION_ID_META_KEY]: 1,
+        [MCP_SERVER_INFO_META_KEY]: { name: 'refusing-source', version: '1' },
+      },
+    } });
+    expect((await events.next()).done).toBe(true);
+    const healthy = await handler.fetch(request(2, 'tools/call', { name: 'healthy' }));
+    expect(healthy.status).toBe(200);
+    expect(await healthy.json()).toMatchObject({ result: { content: [{ type: 'text', text: 'ready' }] } });
+  } finally {
+    source.fail();
+    controller.abort();
+    await handler.close();
+  }
+});
+
+
+it('preserves passive observations as overlapping native listeners join and leave the same and different URIs', async () => {
+  const storage = awarenessStorageFixture();
+  const bridge = createActionToolExecutorBridge({ surface: 'mcp', executor: {
+    execute: (id, value, context) => storage.owner.execute(id, value, { ...context, serverId: 'home' }),
+  } });
+  const session = createMcpWatchSession();
+  const server = new McpServer({ name: 'overlapping-watch', version: '1' }, { capabilities: { resources: { subscribe: true }, tools: { listChanged: true } } });
+  registerMcpWatchSubscriptions({ server, session, defaultSessionId: 'session', execute: bridge.executeActionByToolName });
+  const [wire, peer] = InMemoryTransport.createLinkedPair();
+  const serving = serveMcpStdio(() => server, { transport: wire });
+  const messages: JSONRPCMessage[] = [];
+  peer.onmessage = message => { messages.push(message); };
+  const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
+  const otherInput = { ...input, condition: { kind: 'needs_attention' } };
+  const otherUri = 'happier://watch/' + Buffer.from(JSON.stringify(otherInput)).toString('base64url');
+  const count = (id: string, method: string) => messages.filter(message => 'method' in message && message.method === method
+    && message.params?._meta?.[MCP_SUBSCRIPTION_ID_META_KEY] === id).length;
+  const listen = (id: string, watchedUri = uri) => peer.send({ jsonrpc: '2.0', id, method: 'subscriptions/listen', params: {
+    _meta: createMcp2026RequestMetadataV1({ name: 'overlapping-watch-client', version: '1' }, {}),
+    notifications: { resourceSubscriptions: [watchedUri] },
+  } });
+  const listenCatalog = (id: string) => peer.send({ jsonrpc: '2.0', id, method: 'subscriptions/listen', params: {
+    _meta: createMcp2026RequestMetadataV1({ name: 'overlapping-watch-client', version: '1' }, {}),
+    notifications: { toolsListChanged: true },
+  } });
+  const cancel = (requestId: string) => peer.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } });
+  try {
+    await peer.start();
+    await listen('first');
+    await expect.poll(() => count('first', 'notifications/subscriptions/acknowledged')).toBe(1);
+    await expect.poll(() => storage.listeners.size).toBe(1);
+    expect(storage.opens).toBe(1);
+    const observation = session.subscriptions.get(uri);
+    const baselineReads = storage.reads;
+    await listen('second');
+    await expect.poll(() => count('second', 'notifications/subscriptions/acknowledged')).toBe(1);
+    expect(session.subscriptions.get(uri)).toBe(observation);
+    expect(storage.opens).toBe(1);
+    expect(storage.reads).toBe(baselineReads);
+    expect(count('first', 'notifications/resources/updated')).toBe(0);
+    expect(count('second', 'notifications/resources/updated')).toBe(0);
+    await cancel('first');
+    await listen('other', otherUri);
+    await expect.poll(() => count('other', 'notifications/subscriptions/acknowledged')).toBe(1);
+    await expect.poll(() => storage.listeners.size).toBe(2);
+    expect(session.subscriptions.get(uri)).toBe(observation);
+    expect(session.subscriptions.get(otherUri)).toBeDefined();
+    expect(session.subscriptions.get(otherUri)).not.toBe(observation);
+    expect(storage.opens).toBe(2); // Only B opens a new domain feed.
+    const readsWithBothUris = storage.reads;
+    await listenCatalog('catalog-a');
+    await listenCatalog('catalog-b');
+    await expect.poll(() => count('catalog-a', 'notifications/subscriptions/acknowledged')).toBe(1);
+    await expect.poll(() => count('catalog-b', 'notifications/subscriptions/acknowledged')).toBe(1);
+    await session.notifyListChanged('tools');
+    await expect.poll(() => count('catalog-a', 'notifications/tools/list_changed')).toBe(1);
+    await expect.poll(() => count('catalog-b', 'notifications/tools/list_changed')).toBe(1);
+    for (const id of ['first', 'second', 'other']) expect(count(id, 'notifications/tools/list_changed')).toBe(0);
+
+    await cancel('other');
+    await expect.poll(() => session.subscriptions.has(otherUri)).toBe(false);
+    await expect.poll(() => storage.listeners.size).toBe(1);
+    expect(session.subscriptions.get(uri)).toBe(observation);
+    expect(storage.opens).toBe(2);
+    expect(storage.reads).toBe(readsWithBothUris);
+    await session.notifyListChanged('tools');
+    await expect.poll(() => count('catalog-a', 'notifications/tools/list_changed')).toBe(2);
+    await expect.poll(() => count('catalog-b', 'notifications/tools/list_changed')).toBe(2);
+    for (const id of ['first', 'second', 'other']) expect(count(id, 'notifications/tools/list_changed')).toBe(0);
+
+    // B leaving cannot turn A's next real change into a replacement baseline.
+    storage.change();
+    await expect.poll(() => count('second', 'notifications/resources/updated')).toBe(1);
+    expect(count('first', 'notifications/resources/updated')).toBe(0);
+    expect(session.subscriptions.get(uri)).toBe(observation);
+    expect(count('other', 'notifications/resources/updated')).toBe(0);
+    expect(storage.opens).toBe(2);
+    expect(storage.reads - readsWithBothUris).toBe(1);
+    await cancel('catalog-a');
+    await cancel('catalog-b');
+    await cancel('second');
+    await expect.poll(() => storage.listeners.size).toBe(0);
+    await expect.poll(() => session.subscriptions.size).toBe(0);
+    await expect.poll(() => session.listChangedSubscribers.size).toBe(0);
+  } finally {
+    await peer.close();
+    await serving.close();
+    await session.close();
+  }
 });

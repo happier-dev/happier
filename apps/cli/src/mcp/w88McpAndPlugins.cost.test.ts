@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as jsonSchemaValidation from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from "@modelcontextprotocol/server";
 import { prepareHostedMcpToolHandlers, registerPreparedHostedMcpHandlers } from './hosted/handlers';
 import { resolveSessionCapabilitiesForDirectory } from './servers/resolveSessionCapabilitiesForDirectory';
 
@@ -47,12 +47,12 @@ describe('W88 P6 MCP hosted schemas, capability selection & plugin authoring/run
       expect(compileSpy).toHaveBeenCalledTimes(0);
 
       // First call to tool 0 compiles only tool 0's input + output schemas (2 compiles)
-      const okRes = await registeredHandlers.get('ext.w88-plugin.tool_0')!({ value: 'hi' }, {});
+      const okRes = await registeredHandlers.get('ext.w88-plugin.tool_0')!({ value: 'hi' }, { mcpReq: { signal: new AbortController().signal } });
       expect(okRes.isError).toBeUndefined();
       expect(compileSpy).toHaveBeenCalledTimes(2);
 
       // Second call to tool 0 hits memoized validators (0 additional compiles)
-      const badRes = await registeredHandlers.get('ext.w88-plugin.tool_0')!({ value: 123 }, {});
+      const badRes = await registeredHandlers.get('ext.w88-plugin.tool_0')!({ value: 123 }, { mcpReq: { signal: new AbortController().signal } });
       expect(badRes.isError).toBe(true);
       expect(compileSpy).toHaveBeenCalledTimes(2);
     } finally {

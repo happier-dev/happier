@@ -4,6 +4,10 @@ import { DaemonPluginCatalogProjectionSchema, type DaemonPluginCatalogProjection
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { DaemonPluginToolCatalogUnavailableError } from '../pluginToolCatalogError';
 
+export type DaemonPluginToolCatalogRead = ((signal?: AbortSignal) => Promise<readonly ProjectedPluginToolCatalogEntry[]>) & Readonly<{
+    subscribeChanges?: (listener: () => void) => () => void;
+}>;
+
 /** Read the daemon's raw projection before applying any MCP surface or turn policy. */
 export function createDaemonPluginToolCatalogReader(params: Readonly<{
     subscribeChanges?: (listener: (projection: DaemonPluginCatalogProjection) => void) => (() => void) | undefined;
@@ -18,8 +22,10 @@ export function createDaemonPluginToolCatalogReader(params: Readonly<{
     let unsubscribe: (() => void) | undefined;
     let lifetime: AbortSignal | null | undefined;
     let disposed = false;
+    const listeners = new Set<() => void>();
     const dispose = () => {
         disposed = true;
+        listeners.clear();
         unsubscribe?.();
         lifetime?.removeEventListener('abort', dispose);
     };
@@ -29,6 +35,7 @@ export function createDaemonPluginToolCatalogReader(params: Readonly<{
             if (latestProjection?.runtimeId === projection.runtimeId
                 && latestProjection.contributionRegistryProjectionRevision >= projection.contributionRegistryProjectionRevision) return;
             latestProjection = projection;
+            for (const listener of listeners) listener();
         });
         // Native handlers are registered before their runtime exists. Bind its
         // existing lifetime at first use, not during that earlier registration.
@@ -93,5 +100,14 @@ export function createDaemonPluginToolCatalogReader(params: Readonly<{
         if (!catalog) throw new DaemonPluginToolCatalogUnavailableError();
         return catalog.tools;
     };
-    return { read, dispose };
+    // The function is forwarded by Session and child-context projections; its
+    // publisher must travel with that existing canonical read owner.
+    const publishedRead: DaemonPluginToolCatalogRead = Object.assign(read, {
+        subscribeChanges(listener: () => void) {
+            subscribe();
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+    });
+    return { read: publishedRead, dispose };
 }

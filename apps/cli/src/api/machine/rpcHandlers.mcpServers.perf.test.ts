@@ -1,9 +1,8 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { McpServer } from "@modelcontextprotocol/server";
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { DaemonMcpServersTestRequestSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -28,14 +27,14 @@ async function startFixtureHttpMcpServer(mode: 'ok' | 'bearer-401'): Promise<{ u
         const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
         const mcp = new McpServer({ name: 'remote-fixture', version: '1.2.3' });
         mcp.server.registerCapabilities({ tools: {} });
-        mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({
+        mcp.server.setRequestHandler('tools/list', () => ({
             tools: [{
                 name: 'remote_ping',
                 description: 'Ping remote server',
                 inputSchema: { type: 'object' as const, properties: {} },
             }],
         }));
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await mcp.connect(transport);
         await transport.handleRequest(req, res, body);
         await transport.close();

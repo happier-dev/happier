@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { cmdSessionActionsList } from '@/cli/commands/session/actions/list';
 import { cmdSessionActionsDescribe } from '@/cli/commands/session/actions/describe';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';

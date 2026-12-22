@@ -29,11 +29,9 @@ export async function startPluginHostedMcpLoopbackServer(params: Readonly<{
     spec: PluginHostedMcpServerSpec;
     toolNameSource?: 'mcpServer';
 }>): Promise<PluginHostedMcpLoopbackServer> {
-    const [{ McpServer }, { prepareHostedMcpToolHandlers, registerPreparedHostedMcpHandlers },
-        { createLazyMcpJsonSchemaValidator }] = await Promise.all([
-        import('@modelcontextprotocol/sdk/server/mcp.js'),
+    const [{ McpServer }, { prepareHostedMcpToolHandlers, registerPreparedHostedMcpHandlers }] = await Promise.all([
+        import('@/mcp/sdk/server'),
         import('./handlers'),
-        import('../sdk/lazyJsonSchemaValidator'),
     ]);
     const preparedHandlers = prepareHostedMcpToolHandlers(params);
     // Any local process or OS user can reach 127.0.0.1; only the Agent's private bridge config
@@ -44,10 +42,7 @@ export async function startPluginHostedMcpLoopbackServer(params: Readonly<{
     const authorization = bearer.authorization;
     const requests = createStatelessMcpRequestHandler({
         createServer(signal) {
-            const mcp = new McpServer(
-                { name: `${params.pluginId}:${params.spec.name}`, version: '1.0.0' },
-                { jsonSchemaValidator: createLazyMcpJsonSchemaValidator() },
-            );
+            const mcp = new McpServer({ name: `${params.pluginId}:${params.spec.name}`, version: '1.0.0' });
             registerPreparedHostedMcpHandlers({ server: mcp, prepared: preparedHandlers, signal });
             return mcp;
         },

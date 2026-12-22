@@ -209,9 +209,8 @@ import { removeMachineAccessGrantInTx, resolveMachineAdmission, setMachineAccess
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { TrackedSession } from '@/daemon/types';

@@ -4,15 +4,9 @@ import { PassThrough } from 'node:stream';
 import Ajv from 'ajv';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { McpServer, type McpServerOptions } from '@modelcontextprotocol/sdk/server/mcp.js';
-import {
-    CallToolRequestSchema,
-    ErrorCode,
-    ListResourcesRequestSchema,
-    ListToolsRequestSchema,
-    McpError,
-    ReadResourceRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { McpServer, type ListToolsResult, type McpServerOptions } from '@/mcp/sdk/server';
+import { ProtocolError, ProtocolErrorCode } from '@/mcp/sdk/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import { serveSessionMcpRelayConnection, type SessionMcpRelayHost } from './sessionMcpRelayEndpoint';
@@ -85,7 +79,7 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
         const close = () => { input.destroy(); output.destroy(); };
 
         const longToolName = 'very_long_plugin_namespace_relay_tool_name_exceeding_budget';
-        let createServerCalls = 0;
+        const upstreamCreations = { call: 0, list_tools: 0, read: 0 } satisfies Record<Parameters<SessionMcpRelayHost['createRequestServer']>[0]['kind'], number>;
         const toolCallCounts = new Map<string, number>();
         const deferredByKey = new Map<string, Deferred<string>>();
         const arrivedKeys: string[] = [];
@@ -98,8 +92,8 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
             deferredByKey.set(key, createDeferred<string>());
         }
 
-        const createRequestServer: SessionMcpRelayHost['createRequestServer'] = async () => {
-            createServerCalls += 1;
+        const createRequestServer: SessionMcpRelayHost['createRequestServer'] = async ({ kind }) => {
+            upstreamCreations[kind] += 1;
             const upstream = new McpServer(
                 { name: 'relay-upstream', version: '1' },
                 {
@@ -107,7 +101,7 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
                     jsonSchemaValidator: testFixtureJsonSchemaValidator,
                 },
             );
-            upstream.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+            upstream.server.setRequestHandler('tools/list', async (): Promise<ListToolsResult> => ({
                 tools: [
                     {
                         name: 'deferred_echo',
@@ -126,7 +120,7 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
                     },
                     {
                         name: 'fail_mcp',
-                        description: 'Fail with McpError',
+                        description: 'Fail with invalid params',
                         inputSchema: { type: 'object' as const, properties: {} },
                     },
                     {
@@ -136,7 +130,8 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
                     },
                 ],
             }));
-            upstream.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+            upstream.server.setRequestHandler('tools/call', async (request, ctx) => {
+                const { signal } = ctx.mcpReq;
                 const name = request.params.name;
                 toolCallCounts.set(name, (toolCallCounts.get(name) ?? 0) + 1);
                 if (name === 'deferred_echo') {
@@ -158,26 +153,26 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
                     return { content: [{ type: 'text' as const, text: 'aliased-ok' }] };
                 }
                 if (name === 'fail_mcp') {
-                    throw new McpError(ErrorCode.InvalidParams, 'upstream invalid input');
+                    throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'upstream invalid input');
                 }
                 if (name === 'wait_cancel') {
                     cancelStarted.resolve();
                     await new Promise<void>((resolve) => {
-                        if (extra.signal.aborted) {
+                        if (signal.aborted) {
                             resolve();
                             return;
                         }
-                        extra.signal.addEventListener('abort', () => resolve(), { once: true });
+                        signal.addEventListener('abort', () => resolve(), { once: true });
                     });
                     abortedCalls += 1;
                     return { content: [{ type: 'text' as const, text: 'aborted' }] };
                 }
                 return { content: [{ type: 'text' as const, text: 'unknown' }], isError: true };
             });
-            upstream.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+            upstream.server.setRequestHandler('resources/list', async () => ({
                 resources: [{ uri: 'happier://doc/1', name: 'Doc 1' }],
             }));
-            upstream.server.setRequestHandler(ReadResourceRequestSchema, async (request) => ({
+            upstream.server.setRequestHandler('resources/read', async (request) => ({
                 contents: [{ uri: request.params.uri, text: 'doc-body' }],
             }));
             return upstream;
@@ -228,6 +223,9 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
             });
             expect(init).toMatchObject({ id: 1, result: { capabilities: { tools: {} } } });
             send({ method: 'notifications/initialized', params: {} });
+            // The legacy Session peer gets one shared tool-discovery feed before any calls.
+            await expect.poll(() => upstreamCreations.read).toBe(1);
+            expect(upstreamCreations).toEqual({ call: 0, list_tools: 0, read: 1 });
 
             // 1) tools/list with alias projection.
             const listed = await request(2, 'tools/list');
@@ -302,8 +300,8 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
                 result: { contents: [{ uri: 'happier://doc/1', text: 'doc-body' }] },
             });
 
-            // Matched 1:1 work counts (0 duplicate executions) and 0 Ajv format registrations across all 11 upstream operations.
-            expect(createServerCalls).toBe(11);
+            // One catalog request, eight executions, and two resource reads plus the shared feed.
+            expect(upstreamCreations).toEqual({ call: 8, list_tools: 1, read: 3 });
             expect(toolCallCounts.get('deferred_echo')).toBe(3);
             expect(toolCallCounts.get('fail_mcp')).toBe(1);
             expect(toolCallCounts.get('echo')).toBe(2);
@@ -473,15 +471,16 @@ describe('Session MCP relay & plugin-hosted loopback lazy validator cost contrac
                 expect(hostedDeferredCount).toBe(3);
 
                 // 3) Partial failure determinism alongside valid call.
-                const [invalidIn, invalidOut, missingTool, validSibling] = await Promise.all([
+                const [invalidIn, invalidOut, validSibling] = await Promise.all([
                     client.callTool({ name: 'acme.hosted.deferred_double', arguments: { key: 'warm', n: 'bad' } }),
                     client.callTool({ name: 'acme.hosted.bad_out', arguments: {} }),
-                    client.callTool({ name: 'acme.hosted.missing', arguments: {} }),
                     client.callTool({ name: 'acme.hosted.deferred_double', arguments: { key: 'warm', n: 21 } }),
+                    expect(client.callTool({ name: 'acme.hosted.missing', arguments: {} })).rejects.toMatchObject({
+                        code: ErrorCode.InvalidParams,
+                    }),
                 ]);
                 expect(invalidIn).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Invalid MCP tool input' }] });
                 expect(invalidOut).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Invalid MCP tool output' }] });
-                expect(missingTool).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('not found') }] });
                 expect(validSibling).toMatchObject({ structuredContent: { doubled: 42 } });
                 expect(hostedDeferredCount).toBe(4);
 

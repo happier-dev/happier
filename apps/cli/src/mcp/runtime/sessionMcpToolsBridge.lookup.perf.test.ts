@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { z } from 'zod/mini';
+import { InMemoryTransport, McpServer } from '@/mcp/sdk/server';
+import { z } from 'zod';
 
+import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
 import { createSessionMcpCustomToolsBridge, type SessionCustomMcpServer } from './sessionMcpToolsBridge';
 
 describe('sessionMcpToolsBridge O(1) tool lookup cost contract', () => {
@@ -18,31 +18,21 @@ describe('sessionMcpToolsBridge O(1) tool lookup cost contract', () => {
       );
     }
 
-    const client = new Client({ name: 'perf-client', version: '1.0.0' });
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    await mcpServer.connect(st);
-    await client.connect(ct);
-
-    const controller = new AbortController();
-    const entry = {
-      client,
-      redactOutput: (value: unknown) => value,
-      redactError: (error: unknown) => error,
-    };
-
-    const connectionPromise = Promise.resolve(entry);
-    const pool = {
-      signal: controller.signal,
-      admit: async (signal?: AbortSignal) => signal ?? controller.signal,
-      get: () => connectionPromise,
-      readOpen: () => connectionPromise,
-      dispose: async () => undefined,
-    } as unknown as Parameters<typeof createSessionMcpCustomToolsBridge>[0]['pool'];
-
+    let serving: ReturnType<typeof serveMcpStdio> | undefined;
+    const pool = createSessionCustomMcpClientPool({
+      processEnv: {},
+      // Substitute only the process transport; the pool, negotiation and SDK
+      // list/call owners operate over a real native in-memory connection.
+      prepareTransport: async () => {
+        const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+        serving = serveMcpStdio(() => mcpServer, { transport: serverSide });
+        return { transport: clientSide };
+      },
+    });
     const server: SessionCustomMcpServer = {
       id: 'many',
       source: 'many',
-      connection: { kind: 'stdio', config: { command: 'unused', args: [] } } as unknown as SessionCustomMcpServer['connection'],
+      connection: { kind: 'stdio', config: { command: 'in-memory-fixture', args: [] } },
     };
 
     const bridge = createSessionMcpCustomToolsBridge({
@@ -84,7 +74,8 @@ describe('sessionMcpToolsBridge O(1) tool lookup cost contract', () => {
         findSpy.mockRestore();
       }
     } finally {
-      await client.close();
+      await pool.dispose();
+      await serving?.close();
       await mcpServer.close();
     }
   });

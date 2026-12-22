@@ -85,8 +85,8 @@ function writeAgent(dir: string, toolWireFormat: 'canonical' | 'underscore' | 'g
     import { spawnSync } from 'node:child_process';
     import { appendFileSync, writeFileSync, readFileSync, renameSync } from 'node:fs';
     import { join } from 'node:path';
-    import { Client } from ${moduleUrl('@modelcontextprotocol/sdk/client/index.js')};
-    import { StdioClientTransport } from ${moduleUrl('@modelcontextprotocol/sdk/client/stdio.js')};
+    import { Client } from ${moduleUrl('@modelcontextprotocol/client')};
+    import { StdioClientTransport } from ${moduleUrl('@modelcontextprotocol/client/stdio')};
     import { zSessionNotification, zRequestPermissionRequest, zRequestPermissionResponse } from ${JSON.stringify(new URL('./schema/zod.gen.js', pathToFileURL(require.resolve('@agentclientprotocol/sdk/unstable'))).href)};
     const clients = new Map(); const pending = new Map(); const nativeGrants = new Set(); let nextId = 100; let activePrompt = null;
     const nativeConfig = ${JSON.stringify(nativeConfig ?? null)};
@@ -277,8 +277,8 @@ export function createAcpMcpPolicyFixture(params: Readonly<{
         await new Promise<void>(resolve => receipt.listen(0, '127.0.0.1', resolve));
         const address = receipt.address(); if (!address || typeof address === 'string') throw new Error('Missing receipt address');
         const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'mcp-policy-server.mjs', source: `
-          import { McpServer } from ${moduleUrl('@modelcontextprotocol/sdk/server/mcp.js')};
-          import { StdioServerTransport } from ${moduleUrl('@modelcontextprotocol/sdk/server/stdio.js')};
+          import { McpServer } from ${moduleUrl('@modelcontextprotocol/server')};
+          import { StdioServerTransport } from ${moduleUrl('@modelcontextprotocol/server/stdio')};
           const server = new McpServer({ name: 'contract-mcp', version: '1' });
           for (const tool of ${JSON.stringify(tools)}) server.registerTool(tool, {}, async () => {
             if (process.env.PRIVATE_MARKER !== 'acp-contract-private-marker') throw new Error('Private env did not reach MCP process');

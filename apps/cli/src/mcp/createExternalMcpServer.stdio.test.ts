@@ -1,10 +1,9 @@
 import { PassThrough } from 'node:stream';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { InMemoryTransport, ReadBuffer, serializeMessage } from "@modelcontextprotocol/server";
+import type { Transport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -128,6 +127,7 @@ describe('standalone MCP stdio startup', () => {
       await client.connect(transport);
       // The SDK consumes and compiles every advertised output schema here.
       const { tools } = await client.listTools();
+
       expect(tools).toContainEqual(expect.objectContaining({
         name: getActionSpec('localServices.actions.openPreview').bindings?.mcpToolName,
         inputSchema: expect.objectContaining({ type: 'object', properties: expect.objectContaining({

@@ -12,8 +12,10 @@
  */
 
 import '../../configureZodLocale';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from "@/mcp/sdk/client";
+import { serveMcpStdio } from '@/mcp/sdk/protocolBoundary';
+import type { StdioServerHandle } from '@/mcp/sdk/serverStdio';
+import { StdioServerTransport } from "@/mcp/sdk/serverStdio";
 import { runMcpStdioBridgeLifecycle } from '@/mcp/runtime/runMcpStdioBridgeLifecycle';
 import { createForwardingMcpServer } from './forwardingMcpServer';
 import { createOutboundMcpHttpTransport } from './outboundMcpHttpTransport';
@@ -76,22 +78,37 @@ async function main() {
     }
   }
 
-  const server = createForwardingMcpServer({
+  const createServer = () => createForwardingMcpServer({
     upstream: async operation => await operation((await ensureHttpClient()).client),
-    listen: async (params, { signal, onNotification }) =>
-      await (await ensureHttpClient()).transport.listen(params, { signal, onNotification }),
+    listen: async (params, { signal, onNotification }) => {
+      const upstream = await ensureHttpClient();
+      if (upstream.transport.protocolVersion !== '2025-11-25') {
+        return await upstream.transport.listen(params, { signal, onNotification });
+      }
+      // Legacy servers publish list changes on their persistent notification channel.
+      const toolsListChanged = params.notifications?.toolsListChanged === true;
+      if (toolsListChanged) upstream.client.setNotificationHandler('notifications/tools/list_changed',
+        notification => onNotification({ ...notification, jsonrpc: '2.0' }));
+      try {
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return {};
+      } finally {
+        if (toolsListChanged) upstream.client.removeNotificationHandler('notifications/tools/list_changed');
+      }
+    },
     ...(toolNameMaxLength === undefined ? {} : { toolNameMaxLength }),
     forwardResources: true,
   });
 
+  let serving: StdioServerHandle | undefined;
   const requestedSignal = await runMcpStdioBridgeLifecycle({
     stdin: process.stdin,
     start: async () => {
       const stdio = new StdioServerTransport();
-      await server.connect(stdio);
+      serving = serveMcpStdio(createServer, { transport: stdio });
       return { transport: stdio };
     },
-    closeServer: async () => await server.close(),
+    closeServer: async () => await serving?.close(),
     closeUpstream: async () => {
       // Join an in-flight connection so stdio shutdown cannot orphan its socket.
       const upstream = await httpClientPromise?.catch(() => undefined);

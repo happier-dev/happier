@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
-import { deserializeMessage, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
+import { deserializeMessage, serializeMessage } from "@modelcontextprotocol/server";
 import { StdioMcpServerStartupFailureSchema } from './stdioMcpServerStartupFailure';
 
 import { projectPath } from '@/projectPath';

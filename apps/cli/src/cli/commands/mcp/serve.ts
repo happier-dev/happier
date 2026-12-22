@@ -83,14 +83,14 @@ export async function runMcpServeCommand(
         ? Promise.resolve(deps.createExternalMcpServer)
         : import('@/mcp/createExternalPatMcpServer').then((m) => m.createExternalPatMcpServer),
     ]);
-    const { mcp } = createExternalMcpServer({
+    const createServer = () => createExternalMcpServer({
       credentials,
       defaultSessionId,
       pluginToolCatalog: Object.freeze([]),
       ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-    });
+    }).mcp;
 
-    await deps.connectMcpStdio(mcp);
+    await deps.connectMcpStdio(createServer);
     return;
   }
   const [
@@ -133,7 +133,7 @@ export async function runMcpServeCommand(
       ? Promise.resolve(deps.createExternalMcpServer)
       : import('@/mcp/createExternalMcpServer').then((m) => m.createExternalMcpServer),
   ]);
-  const { mcp } = createExternalMcpServer({
+  const createServer = () => createExternalMcpServer({
     credentials,
     defaultSessionId,
     machineId,
@@ -142,7 +142,7 @@ export async function runMcpServeCommand(
       : Object.freeze([]),
     ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
     ...(serverSelection ? { daemonControlTarget } : {}),
-  });
+  }).mcp;
 
-  await deps.connectMcpStdio(mcp);
+  await deps.connectMcpStdio(createServer);
 }

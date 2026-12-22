@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import {
   MCP_EVENTS_EXTENSION_ID,
   McpEventsPollRequestSchema,
@@ -19,7 +18,7 @@ describe('createDaemonMcpEventActivationOwner', () => {
       { name: 'w8b-events-server', version: '1.0.0' },
       { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } },
     );
-    server.server.setRequestHandler(McpEventsPollRequestSchema, async () => {
+    server.server.setRequestHandler(McpEventsPollRequestSchema.shape.method.value, { params: McpEventsPollRequestSchema.shape.params }, async () => {
       pollCalls += 1;
       return {
         events: pollCalls === 1

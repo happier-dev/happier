@@ -1,7 +1,6 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport, Server } from '@modelcontextprotocol/server';
 import {
     buildAutomationPluginEventOccurrenceEvidenceV1,
     deriveAutomationOccurrenceKeyV1,
@@ -49,8 +48,8 @@ export async function createSourceProducedMcpEventFixture(input: Readonly<{
     });
     const client = new Client({ name: 'workflow-event-presentation-fixture', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    server.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [descriptor] }));
-    server.setRequestHandler(McpEventsPollRequestSchema, async ({ params }) => ({
+    server.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [descriptor] }));
+    server.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async (params) => ({
         events: params.cursor ? [] : [{
             eventId: 'incident-42-opened', name: sourceConfig.eventName,
             timestamp: input.occurredAt ?? '2026-12-13T15:00:00.000Z', data: { incidentId: 'incident-42' }, cursor: 'after-incident-42',

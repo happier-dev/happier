@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import fastify from 'fastify';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -21,7 +20,6 @@ import { connectSessionMcpClient } from './runtime/sessionMcpLocalClient';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 const boundary = vi.hoisted(() => ({
@@ -222,7 +220,7 @@ describe('createHappierMcpServer plugin tools', () => {
       const listed = await client.listTools();
       const advertised = listed.tools.find(tool => tool.name === entry.name);
       expect(advertised).toMatchObject({ inputSchema: entry.inputSchema });
-      // Action dispatch owns output validation; MCP discovery presents inputs.
+      // Action describe owns output contracts; compact discovery omits them.
       expect(advertised).not.toHaveProperty('outputSchema');
       const result = CallToolResultSchema.parse(await client.callTool({ name: entry.name, arguments: { scope: 'diff' } }));
       expect(result).toEqual({ content: [{ type: 'text', text: '{"completed":true}' }],

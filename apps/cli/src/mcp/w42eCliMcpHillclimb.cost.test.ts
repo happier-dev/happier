@@ -143,7 +143,8 @@ describe('W42-E CLI & MCP hill-climb cost contracts', () => {
         },
       },
     });
-    const schema = prepared.tools[0]!.meta.inputSchema as z.ZodMiniType;
+    const schema = prepared.tools[0]!.meta.inputSchema;
+    if (!(schema instanceof z.core.$ZodType)) throw new Error('Expected a projected Zod schema');
     const first = z.toJSONSchema(schema);
     for (let i = 0; i < 5; i += 1) {
       expect(z.toJSONSchema(schema)).toEqual(first);

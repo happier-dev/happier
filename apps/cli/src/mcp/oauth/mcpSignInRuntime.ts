@@ -1,7 +1,6 @@
 import { z } from 'zod/mini';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import type { AuthorizationServerMetadata, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
-import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { AuthorizationServerMetadata, OAuthTokens, FetchLike } from "@/mcp/sdk/server";
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedAccountRequestAuthMaterializationV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
@@ -95,6 +94,18 @@ function isInvalidClientError(cause: unknown): boolean {
     return isMcpOAuthInvalidClientError(cause);
 }
 class McpOAuthEndpointRequiresHttpsError extends Error {}
+
+async function mapSdkTokenEndpointRefusal<T>(
+    tokens: Promise<T>,
+    InsecureTokenEndpointError: typeof import('@/mcp/sdk/client').InsecureTokenEndpointError,
+): Promise<T> {
+    try {
+        return await tokens;
+    } catch (cause) {
+        if (cause instanceof InsecureTokenEndpointError) throw new McpOAuthEndpointRequiresHttpsError('MCP OAuth endpoints require HTTPS');
+        throw cause;
+    }
+}
 function requireHttpsEndpoint(input: Parameters<FetchLike>[0]): URL {
     const endpoint = input instanceof URL ? input : new URL(input);
     // MCP 2025-11-25 requires HTTPS for every AS endpoint. Its localhost
@@ -170,7 +181,7 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
             async begin(input, context) {
                 const network = transport(context.signal);
                 try {
-                    const { discoverAuthorizationServerMetadata, discoverOAuthProtectedResourceMetadata, extractWWWAuthenticateParams, registerClient, selectClientAuthMethod } = await import('@modelcontextprotocol/sdk/client/auth.js');
+                    const { discoverAuthorizationServerMetadata, discoverOAuthProtectedResourceMetadata, extractWWWAuthenticateParams, IssuerMismatchError, registerClient, selectClientAuthMethod } = await import('@/mcp/sdk/client');
                     const configuration = ConfigurationSchema.parse(context.configuration.values);
                     const resource = resourceUrl(configuration.resource);
                     // A successful grant must be usable through the incumbent
@@ -191,7 +202,10 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
                     if (prm.resource !== resource.href) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_resource_mismatch') };
                     const issuer = prm.authorization_servers?.[0];
                     if (!issuer) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_issuer_missing') };
-                    const discovered = await discoverAuthorizationServerMetadata(issuer, { fetchFn: network.send });
+                    const discovered = await discoverAuthorizationServerMetadata(issuer, { fetchFn: network.send }).catch(cause => {
+                        if (cause instanceof IssuerMismatchError) return undefined;
+                        throw cause;
+                    });
                     // RFC 8414 §3.3: metadata from a different issuer MUST NOT be used.
                     if (!discovered || discovered.issuer !== issuer) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_issuer_mismatch') };
                     if (!discovered.code_challenge_methods_supported?.includes('S256')) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_pkce_required') };
@@ -272,15 +286,17 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
             async complete(input, context) {
                 const network = transport(context.signal);
                 try {
-                    const { exchangeAuthorization } = await import('@modelcontextprotocol/sdk/client/auth.js');
+                    const { exchangeAuthorization, InsecureTokenEndpointError } = await import('@/mcp/sdk/client');
                     const configuredResource = resourceUrl(ConfigurationSchema.parse(context.configuration.values).resource);
                     if (!resourceCanBeMaterialized(configuredResource)) return resourceRefused();
                     const raw = await context.attemptCredentials.get(completionKey);
                     if (!raw) return { status: 'rejected', diagnostic: diagnostic('mcp_oauth_attempt_missing') };
                     const sealed = CompletionSchema.parse(JSON.parse(raw));
-                    const tokens = await exchangeAuthorization(sealed.issuer, { metadata: metadata(sealed.issuer, sealed.registration),
+                    const tokens = await mapSdkTokenEndpointRefusal(exchangeAuthorization(sealed.issuer, {
+                        metadata: metadata(sealed.issuer, sealed.registration),
                         clientInformation: client(sealed.registration, sealed.clientSecret), authorizationCode: input.code,
-                        codeVerifier: input.pkceVerifier, redirectUri: input.callbackUrl, resource: resourceUrl(sealed.resource), fetchFn: network.send });
+                        codeVerifier: input.pkceVerifier, redirectUri: input.callbackUrl, resource: resourceUrl(sealed.resource), fetchFn: network.send,
+                    }), InsecureTokenEndpointError);
                     const scopes = await saveTokens(context.attemptCredentials, tokens, Date.now(), sealed.scopes);
                     await context.attemptCredentials.delete(completionKey);
                     return { status: 'connected', accountId: sealed.serverId, displayName: sealed.serverId, scopes };
@@ -299,15 +315,17 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
         async refresh(context) {
             const network = transport(context.signal);
             try {
-                const [{ refreshAuthorization }, { configuration, issuer, registration, clientSecret }, refreshToken, previousScopes] = await Promise.all([
-                    import('@modelcontextprotocol/sdk/client/auth.js'),
+                const [{ refreshAuthorization, InsecureTokenEndpointError }, { configuration, issuer, registration, clientSecret }, refreshToken, previousScopes] = await Promise.all([
+                    import('@/mcp/sdk/client'),
                     established(context),
                     context.credentials.get('refreshToken'),
                     context.credentials.get('scopes'),
                 ]);
                 if (!refreshToken) return { status: 'reconnectRequired', diagnostic: diagnostic('mcp_oauth_refresh_missing') };
-                const tokens = await refreshAuthorization(issuer, { metadata: metadata(issuer, registration),
-                    clientInformation: client(registration, clientSecret), refreshToken, resource: resourceUrl(configuration.resource), fetchFn: network.send });
+                const tokens = await mapSdkTokenEndpointRefusal(refreshAuthorization(issuer, {
+                    metadata: metadata(issuer, registration), clientInformation: client(registration, clientSecret),
+                    refreshToken, resource: resourceUrl(configuration.resource), fetchFn: network.send,
+                }), InsecureTokenEndpointError);
                 const scopes = await saveTokens(context.stagedCredentials, tokens, Date.now(), previousScopes ? z.array(z.string()).parse(JSON.parse(previousScopes)) : []);
                 return { status: 'connected', scopes };
             } catch (cause) {
@@ -322,7 +340,7 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
             const network = transport(context.signal);
             try {
                 const [{ selectClientAuthMethod }, { registration, clientSecret }] = await Promise.all([
-                    import('@modelcontextprotocol/sdk/client/auth.js'),
+                    import('@/mcp/sdk/client'),
                     established(context),
                 ]);
                 if (!registration.revocationEndpoint) return { status: 'remoteUnsupported' };

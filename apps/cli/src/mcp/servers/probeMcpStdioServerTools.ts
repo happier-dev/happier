@@ -1,5 +1,4 @@
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Tool, Transport } from "@/mcp/sdk/server";
 import type { Readable, Stream } from 'node:stream';
 import type { McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
@@ -7,7 +6,7 @@ import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/
 import type { McpServerConfig } from '@/agent';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { RemoteMcpAuthenticationFailureSchema } from '../bridges/remoteMcpAuthenticationFailure';
-import { createOutboundMcpStdioTransport, type OutboundMcpTransport } from '../bridges/outboundMcpTransport';
+import type { OutboundMcpTransport } from '../bridges/outboundMcpTransport';
 import { withMcpTimeout } from '@/mcp/runtime/withMcpTimeout';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
 import { appendBoundedStderrTail, sanitizeChildStderrTail } from '@/daemon/spawn/childStderrDiagnostic';
@@ -15,7 +14,6 @@ import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import { StdioMcpServerStartupFailureSchema, type StdioMcpServerStartupFailure } from '@/mcp/launchers/stdioMcpServerStartupFailure';
 import { prepareHostMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
 import { buildScopedProcessEnv, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
-import { getMcpToolDisplayName } from '@/mcp/sdk/protocolBoundary';
 
 export type McpServerProbeTool = Readonly<{
   name: string; title?: string; description?: string; annotations?: McpToolAnnotationsV1;
@@ -56,9 +54,10 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   prepareTransport?: () => Promise<Readonly<{ transport: Transport; stderr?: Readable }>>;
 }>): Promise<McpServerProbeResult> {
   params.signal?.throwIfAborted();
-  const [{ Client }, { McpError }] = await Promise.all([
-    import('@modelcontextprotocol/sdk/client/index.js'),
-    import('@modelcontextprotocol/sdk/types.js'),
+  const [{ Client, getDisplayName }, { ProtocolError }, { createOutboundMcpStdioTransport }] = await Promise.all([
+    import('@/mcp/sdk/client'),
+    import('@/mcp/sdk/server'),
+    import('../bridges/outboundMcpTransport'),
   ]);
   params.signal?.throwIfAborted();
   const baseEnv = params.baseEnv ?? sessionProcessEnvironment();
@@ -76,7 +75,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
 
   const clientInfo = { name: 'happier-mcp-test', version: '1.0.0' };
   const capabilities = MCP_APP_CLIENT_CAPABILITIES;
-  const client = new Client(clientInfo, { capabilities });
+  const client = new Client(clientInfo, { capabilities, listMaxPages: 0 });
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
     if (!prepared) return await client.close().catch(() => {});
@@ -108,33 +107,25 @@ export async function probeMcpStdioServerTools(params: Readonly<{
       label: 'mcp_connect_timeout',
     });
     phase = 'list_tools';
-    const tools: McpServerProbeTool[] = [];
-    let cursor: string | undefined;
-    do {
-      params.signal?.throwIfAborted();
-      await params.assertCurrent?.();
-      params.signal?.throwIfAborted();
-      const page = await withMcpTimeout(client.listTools(
-        cursor === undefined ? undefined : { cursor },
-        { signal: params.signal },
-      ), {
-        timeoutMs: params.listToolsTimeoutMs ?? 0,
-        label: 'mcp_list_tools_timeout',
-      });
-      params.signal?.throwIfAborted();
-      tools.push(...page.tools.map(tool => ({ name: tool.name, inputSchema: tool.inputSchema,
-        visibility: readMcpToolVisibilityV1(tool._meta),
-        ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getMcpToolDisplayName(tool) }),
-        ...(tool.description === undefined ? {} : { description: tool.description }),
-        ...(tool.annotations === undefined ? {} : { annotations: {
-          ...(tool.annotations.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),
-          ...(tool.annotations.destructiveHint === undefined ? {} : { destructiveHint: tool.annotations.destructiveHint }),
-          ...(tool.annotations.idempotentHint === undefined ? {} : { idempotentHint: tool.annotations.idempotentHint }),
-          ...(tool.annotations.openWorldHint === undefined ? {} : { openWorldHint: tool.annotations.openWorldHint }),
-        } }),
-      })));
-      cursor = page.nextCursor;
-    } while (cursor !== undefined);
+    params.signal?.throwIfAborted();
+    await params.assertCurrent?.();
+    params.signal?.throwIfAborted();
+    const page = await withMcpTimeout(client.listTools(undefined, { signal: params.signal }), {
+      timeoutMs: params.listToolsTimeoutMs ?? 0,
+      label: 'mcp_list_tools_timeout',
+    });
+    params.signal?.throwIfAborted();
+    const tools: McpServerProbeTool[] = page.tools.map(tool => ({ name: tool.name, inputSchema: tool.inputSchema,
+      visibility: readMcpToolVisibilityV1(tool._meta),
+          ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getDisplayName(tool) }),
+      ...(tool.description === undefined ? {} : { description: tool.description }),
+      ...(tool.annotations === undefined ? {} : { annotations: {
+        ...(tool.annotations.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),
+        ...(tool.annotations.destructiveHint === undefined ? {} : { destructiveHint: tool.annotations.destructiveHint }),
+        ...(tool.annotations.idempotentHint === undefined ? {} : { idempotentHint: tool.annotations.idempotentHint }),
+        ...(tool.annotations.openWorldHint === undefined ? {} : { openWorldHint: tool.annotations.openWorldHint }),
+      } }),
+    }));
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const protocolVersion = transport.protocolVersion;
@@ -151,9 +142,9 @@ export async function probeMcpStdioServerTools(params: Readonly<{
     // protocol adapter. It must not replace the original admission/probe error.
     await close().catch(() => {});
     finishStderr();
-    const failure = error instanceof McpError ? StdioMcpServerStartupFailureSchema.safeParse(error.data) : null;
+    const failure = error instanceof ProtocolError ? StdioMcpServerStartupFailureSchema.safeParse(error.data) : null;
     throw new McpServerProbeError(error, phase, stderrTail(), failure?.success ? failure.data : undefined,
-      error instanceof McpError && RemoteMcpAuthenticationFailureSchema.safeParse(error.data).success);
+      error instanceof ProtocolError && RemoteMcpAuthenticationFailureSchema.safeParse(error.data).success);
   } finally {
     params.signal?.removeEventListener('abort', onAbort);
     await close().catch(() => {});

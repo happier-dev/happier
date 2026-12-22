@@ -3,8 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-
+import { Client } from "@modelcontextprotocol/client";
 import type { RpcHandlerManagerLike } from '@/api/rpc/types';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { startHappyServer, type HappyMcpSessionClient } from '@/mcp/startHappyServer';

@@ -1,21 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type Server as HttpServer } from 'node:http';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import {
-  CallToolResultSchema,
-  ResourceUpdatedNotificationSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { InMemoryTransport, McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from 'zod/mini';
 import { PassThrough } from 'node:stream';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   MCP_EVENTS_EXTENSION_ID,
+  createMcp2026RequestMetadataV1,
+  createMcp2026HttpRequestHeadersV1,
   MCP_PROTOCOL_VERSION_2025_11_25,
   MCP_PROTOCOL_VERSION_2026_07_28,
-  MCP_PROTOCOL_VERSION_META_KEY,
   MCP_RESULT_TYPE_COMPLETE,
   MCP_SERVER_INFO_META_KEY,
   MCP_SUBSCRIPTION_ID_META_KEY,
@@ -41,12 +37,20 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
 import { registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createStatelessMcpRequestHandler } from '@/mcp/runtime/statelessMcpRequestHandler';
-import { attachDualMcpProtocolBoundary, getMcpToolDisplayName, isMcpOAuthInvalidClientError } from './protocolBoundary';
+import { serveMcpStdio, isMcpOAuthInvalidClientError } from './protocolBoundary';
+import { createMcpWatchSession } from '@/mcp/resources/watchSubscriptions';
 
 describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
   const httpServers: HttpServer[] = [];
+  const stdioHandles: Array<ReturnType<typeof serveMcpStdio>> = [];
+  const serve = (server: McpServer, transport: Parameters<McpServer['connect']>[0]) => {
+    const handle = serveMcpStdio(() => server, { transport });
+    stdioHandles.push(handle);
+    return handle;
+  };
 
   afterEach(async () => {
+    for (const handle of stdioHandles.splice(0)) await handle.close();
     for (const server of httpServers.splice(0)) {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
@@ -112,7 +116,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
         mcp.registerTool('echo', {
           title: 'Echo',
           description: 'Echoes text',
-          inputSchema: { text: z.string() },
+          inputSchema: z.object({ text: z.string() }),
         }, async (args) => ({
           content: [{ type: 'text' as const, text: `echo:${String((args as { text?: unknown }).text ?? '')}` }],
         }));
@@ -130,46 +134,40 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       // 1) Stateless 2026-07-28 client: server/discover without initialize or Mcp-Session-Id.
       const discoverRes = await fetch(url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'accept': 'application/json, text/event-stream',
-          'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28,
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
+        headers: createMcp2026HttpRequestHeadersV1('server/discover'),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: createMcp2026RequestMetadataV1({ name: 'http-discovery-fixture', version: '1' }, {}) } }),
       });
       expect(discoverRes.status).toBe(200);
-      expect(discoverRes.headers.get('mcp-protocol-version')).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
       const discoverText = await discoverRes.text();
       const discoverJson = discoverText.includes('data: ')
         ? JSON.parse(discoverText.split('data: ').findLast(Boolean)!.trim())
         : JSON.parse(discoverText);
       const discovered = McpServerDiscoverResultSchema.parse(discoverJson.result);
-      expect(discovered.protocolVersion).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
-      expect(discovered.serverInfo.name).toBe('happier-dual-test');
+      expect(discovered.supportedVersions).toContain(MCP_PROTOCOL_VERSION_2026_07_28);
+      expect(discovered._meta?.[MCP_SERVER_INFO_META_KEY]).toEqual({ name: 'happier-dual-test', version: '1.0.0' });
 
       // 2) Stateless 2026-07-28 client: direct tools/call without initialize.
+      const callHeaders = createMcp2026HttpRequestHeadersV1('tools/call');
+      callHeaders.set('mcp-name', 'echo');
       const callRes = await fetch(url, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'accept': 'application/json, text/event-stream',
-          'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28,
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { text: 'hello-2026' } } }),
+        headers: callHeaders,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { text: 'hello-2026' }, _meta: createMcp2026RequestMetadataV1({ name: 'http-tool-fixture', version: '1' }, {}) } }),
       });
       expect(callRes.status).toBe(200);
-      expect(callRes.headers.get('mcp-protocol-version')).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
       const callText = await callRes.text();
       const callJson = callText.includes('data: ')
         ? JSON.parse(callText.split('data: ').findLast(Boolean)!.trim())
         : JSON.parse(callText);
       expect(callJson.result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+      expect(callJson.result._meta?.[MCP_SERVER_INFO_META_KEY]).toEqual({ name: 'happier-dual-test', version: '1.0.0' });
       expect(CallToolResultSchema.parse(callJson.result).content).toEqual([{ type: 'text', text: 'echo:hello-2026' }]);
 
       // 3) Standard 2025-11-25 SDK Client: initialize + tools/list + tools/call.
-      const legacyClient = new Client({ name: 'legacy-2025-client', version: '1.0.0' });
+      const legacyClient = new Client({ name: 'legacy-2025-client', version: '1.0.0' }, { supportedProtocolVersions: [MCP_PROTOCOL_VERSION_2025_11_25] });
       const transport = new StreamableHTTPClientTransport(new URL(url));
       await legacyClient.connect(transport);
+      expect(legacyClient.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
       try {
         const listed = await legacyClient.listTools();
         expect(listed.tools.map(t => t.name)).toContain('echo');
@@ -224,15 +222,27 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       surface: 'mcp',
       executor: { execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }) },
     });
-    const server = new McpServer({ name: 'dual-watch', version: '1' }, { capabilities: { resources: { subscribe: true } } });
-    registerHappierMcpResources(server, {
-      surface: 'mcp',
-      watch: { server, execute: bridge.executeActionByToolName, defaultSessionId: 'session', isEnabled: () => true },
-    });
-    const client = new Client({ name: 'dual-watch-client', version: '1' });
+    const session = createMcpWatchSession();
+    const createServer = () => {
+      const server = new McpServer({ name: 'dual-watch', version: '1' }, { capabilities: { resources: { subscribe: true } } });
+      registerHappierMcpResources(server, {
+        surface: 'mcp',
+        watch: { server, session, execute: bridge.executeActionByToolName, defaultSessionId: 'session', isEnabled: () => true },
+      });
+      return server;
+    };
+    const server = createServer();
+    const legacyServer = createServer();
+    const client = new Client({ name: 'dual-watch-modern', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const legacyClient = new Client({ name: 'dual-watch-legacy', version: '1' }, { supportedProtocolVersions: [MCP_PROTOCOL_VERSION_2025_11_25] });
     const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
+    const [legacyA, legacyB] = InMemoryTransport.createLinkedPair();
+    serve(server, a);
+    serve(legacyServer, legacyA);
     await client.connect(b);
+    await legacyClient.connect(legacyB);
+    expect(client.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+    expect(legacyClient.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
 
     try {
       const watchResult = await client.callTool({
@@ -247,16 +257,16 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       // -> notifications/subscriptions/acknowledged -> notifications/resources/updated -> notifications/cancelled
       const acknowledged: Array<{ uris?: string[]; subId?: unknown }> = [];
       const sub2026Updates: Array<{ uri: string; subId?: unknown }> = [];
-      client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
+      client.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params }, (n) => {
         acknowledged.push({
-          uris: n.params.resourceSubscriptions,
-          subId: n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
+          uris: n.notifications?.resourceSubscriptions,
+          subId: n._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
         });
       });
-      client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema, (n) => {
+      client.setNotificationHandler('notifications/resources/updated', { params: McpSubscriptionUpdatedNotificationSchema.shape.params }, (n) => {
         sub2026Updates.push({
-          uri: n.params.uri,
-          subId: n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
+          uri: n.uri,
+          subId: n._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
         });
       });
       const listenAbort = new AbortController();
@@ -271,25 +281,32 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       expect(typeof subscriptionId === 'number' || typeof subscriptionId === 'string').toBe(true);
       expect(acknowledged).toEqual([{ uris: [uri], subId: subscriptionId }]);
       await expect.poll(() => listeners.size).toBe(1);
+
+      // The separate legacy connection joins the same passive owner feed.
+      const sub2025Updates: string[] = [];
+      legacyClient.setNotificationHandler('notifications/resources/updated', n => { sub2025Updates.push(n.params.uri); });
+      await legacyClient.subscribeResource({ uri });
+      expect(listeners.size).toBe(1);
       active = false;
       revision++;
       for (const wake of [...listeners]) wake();
       await expect.poll(() => sub2026Updates).toEqual([{ uri, subId: subscriptionId }]);
+      await expect.poll(() => sub2025Updates).toEqual([uri]);
       listenAbort.abort();
-      await expect.poll(() => listeners.size).toBe(0);
+      await expect.poll(() => session.subscribers.get(uri)?.size).toBe(1);
+      expect(listeners.size).toBe(1);
 
-      // 2025-11-25 resources/subscribe -> notifications/resources/updated -> resources/unsubscribe
-      const sub2025Updates: string[] = [];
-      client.setNotificationHandler(ResourceUpdatedNotificationSchema, n => { sub2025Updates.push(n.params.uri); });
-      await client.subscribeResource({ uri });
-      await expect.poll(() => listeners.size).toBe(1);
+      // Cancelling the modern stream leaves the admitted legacy observer active.
       active = true;
       revision++;
       for (const wake of [...listeners]) wake();
-      await expect.poll(() => sub2025Updates).toEqual([uri]);
-      await client.unsubscribeResource({ uri });
+      await expect.poll(() => sub2025Updates).toEqual([uri, uri]);
+      expect(sub2026Updates).toEqual([{ uri, subId: subscriptionId }]);
+      await legacyClient.unsubscribeResource({ uri });
       await expect.poll(() => listeners.size).toBe(0);
     } finally {
+      await legacyClient.close();
+      await legacyServer.close();
       await client.close();
       await server.close();
     }
@@ -321,14 +338,12 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     expect(projected.result._meta).toEqual({ '[REDACTED]': 'private [REDACTED]' });
   });
 
-  it('replaces internal SDK auth-error and metadataUtils helpers cleanly', () => {
+  it('classifies invalid_client refusals from both supported SDK generations', () => {
     const err = Object.assign(new Error('bad client'), { errorCode: 'invalid_client' });
     expect(isMcpOAuthInvalidClientError(err)).toBe(true);
+    const v2Error = Object.assign(new Error('bad client'), { code: 'invalid_client' });
+    expect(isMcpOAuthInvalidClientError(v2Error)).toBe(true);
     expect(isMcpOAuthInvalidClientError(new Error('other'))).toBe(false);
-
-    expect(getMcpToolDisplayName({ name: 'raw', title: 'Top Title', annotations: { title: 'Anno Title' } })).toBe('Top Title');
-    expect(getMcpToolDisplayName({ name: 'raw', title: '', annotations: { title: 'Anno Title' } })).toBe('Anno Title');
-    expect(getMcpToolDisplayName({ name: 'raw' })).toBe('raw');
   });
 
   it('MCP-R1: aligns server/discover with 2026 supportedVersions and resultType and rejects arbitrary unsupported future versions', async () => {
@@ -347,12 +362,8 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
 
     const discoverRes = await fetch(url, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'accept': 'application/json, text/event-stream',
-        'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28,
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'server/discover', params: {} }),
+      headers: createMcp2026HttpRequestHeadersV1('server/discover'),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'server/discover', params: { _meta: createMcp2026RequestMetadataV1({ name: 'http-discovery-fixture', version: '1' }, {}) } }),
     });
     expect(discoverRes.status).toBe(200);
     const discoverText = await discoverRes.text();
@@ -360,7 +371,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       ? JSON.parse(discoverText.split('data: ').findLast(Boolean)!.trim())
       : JSON.parse(discoverText);
     const result = discoverJson.result as Record<string, unknown>;
-    expect(result.supportedVersions).toEqual([MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_2025_11_25]);
+    expect(result.supportedVersions).toEqual([MCP_PROTOCOL_VERSION_2026_07_28]);
     expect(result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
     expect((result._meta as Record<string, unknown> | undefined)?.[MCP_SERVER_INFO_META_KEY]).toMatchObject({
       name: 'happier-2026-wire-test',
@@ -374,7 +385,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const server = new McpServer({ name: 'happier-stdio-2026', version: '1.2.3' }, { capabilities: { tools: {} } });
-    await connectMcpStdioTransport(server, new StdioServerTransport(stdin, stdout));
+    await connectMcpStdioTransport(() => server, new StdioServerTransport(stdin, stdout));
 
     let received = '';
     stdout.on('data', (chunk: Buffer) => { received += chunk.toString('utf8'); });
@@ -383,7 +394,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       jsonrpc: '2.0',
       id: 'stdio-discover-1',
       method: 'server/discover',
-      params: { _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28 } },
+      params: { _meta: createMcp2026RequestMetadataV1({ name: 'stdio-discovery-fixture', version: '1' }, {}) },
     })}\n`);
 
     await expect.poll(() => received.includes('\n')).toBe(true);
@@ -402,22 +413,26 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
   it('serves cache metadata for 2026 MCP inventory and reads over the agent stdio transport', async () => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
-    const server = new McpServer({ name: 'happier-stdio-2026', version: '1' });
-    server.registerTool('echo', {}, async () => ({ content: [{ type: 'text', text: 'ready' }] }));
-    server.registerPrompt('review', {}, () => ({ messages: [{ role: 'user', content: { type: 'text', text: 'Review' } }] }));
     const uri = 'test://session/greeting';
-    const read = () => ({ contents: [{ uri, text: 'hello' }] });
-    server.registerResource('greeting', uri, {}, read);
-    server.registerResource('entry', new ResourceTemplate('test://entry/{id}', { list: undefined }), {}, read);
-    await connectMcpStdioTransport(server, new StdioServerTransport(stdin, stdout));
+    const createServer = () => {
+      const server = new McpServer({ name: 'happier-stdio-2026', version: '1' });
+      server.registerTool('echo', {}, async () => ({ content: [{ type: 'text', text: 'ready' }] }));
+      server.registerPrompt('review', {}, () => ({ messages: [{ role: 'user', content: { type: 'text', text: 'Review' } }] }));
+      const read = () => ({ contents: [{ uri, text: 'hello' }] });
+      server.registerResource('greeting', uri, {}, read);
+      server.registerResource('entry', new ResourceTemplate('test://entry/{id}', { list: undefined }), {}, read);
+      return server;
+    };
+    const server = createServer();
+    await connectMcpStdioTransport(() => server, new StdioServerTransport(stdin, stdout));
 
     let received = '';
     stdout.on('data', (chunk: Buffer) => { received += chunk.toString('utf8'); });
     let nextId = 0;
-    const request = async (version: string, method: string, params: Record<string, unknown> = {}) => {
+    const request = async (method: string, params: Record<string, unknown> = {}) => {
       const id = ++nextId;
       stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method,
-        params: { ...params, _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: version } },
+        params: { ...params, _meta: createMcp2026RequestMetadataV1({ name: 'stdio-inventory-fixture', version: '1' }, {}) },
       })}\n`);
       const responseForId = () => received.trim().split('\n').filter(Boolean)
         .map(line => JSON.parse(line) as { id: number; result?: Record<string, unknown>; error?: unknown })
@@ -430,27 +445,40 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
 
     try {
       const metadata = { resultType: MCP_RESULT_TYPE_COMPLETE, ttlMs: 0, cacheScope: 'private' };
-      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'tools/list')).toMatchObject({
+      expect(await request('tools/list')).toMatchObject({
         ...metadata, tools: [{ name: 'echo' }],
       });
-      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'prompts/list')).toMatchObject({
+      expect(await request('prompts/list')).toMatchObject({
         ...metadata, prompts: [{ name: 'review' }],
       });
-      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'resources/list')).toMatchObject({
+      expect(await request('resources/list')).toMatchObject({
         ...metadata, resources: [{ uri }],
       });
-      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'resources/templates/list')).toMatchObject({
+      expect(await request('resources/templates/list')).toMatchObject({
         ...metadata, resourceTemplates: [{ uriTemplate: 'test://entry/{id}' }],
       });
-      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'resources/read', { uri })).toMatchObject({
+      expect(await request('resources/read', { uri })).toMatchObject({
         ...metadata, contents: [{ uri, text: 'hello' }],
       });
-      expect(await request(MCP_PROTOCOL_VERSION_2026_07_28, 'tools/call', { name: 'echo' })).toEqual({
+      expect(await request('tools/call', { name: 'echo' })).toEqual({
+        _meta: { [MCP_SERVER_INFO_META_KEY]: { name: 'happier-stdio-2026', version: '1' } },
         resultType: MCP_RESULT_TYPE_COMPLETE, content: [{ type: 'text', text: 'ready' }],
       });
-      const legacy = await request(MCP_PROTOCOL_VERSION_2025_11_25, 'tools/list');
-      expect(legacy?.tools).toMatchObject([{ name: 'echo' }]);
-      expect(Object.keys(legacy ?? {})).toEqual(['tools']);
+      const legacyClient = new Client({ name: 'legacy-inventory-fixture', version: '1' }, {
+        supportedProtocolVersions: [MCP_PROTOCOL_VERSION_2025_11_25],
+      });
+      const [legacyWire, legacyPeer] = InMemoryTransport.createLinkedPair();
+      const legacyServing = serve(createServer(), legacyWire);
+      try {
+        await legacyClient.connect(legacyPeer);
+        expect(legacyClient.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
+        const legacy = await legacyClient.listTools();
+        expect(legacy.tools).toMatchObject([{ name: 'echo' }]);
+        expect(Object.keys(legacy)).toEqual(['tools']);
+      } finally {
+        await legacyClient.close();
+        await legacyServing.close();
+      }
     } finally {
       await server.close();
     }
@@ -487,20 +515,20 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       surface: 'mcp',
       executor: { execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }) },
     });
-    const server = new McpServer({ name: 'list-change-watch', version: '1' }, { capabilities: { resources: { subscribe: true } } });
+    const server = new McpServer({ name: 'list-change-watch', version: '1' }, { capabilities: { tools: { listChanged: true }, prompts: { listChanged: true }, resources: { subscribe: true, listChanged: true } } });
     registerHappierMcpResources(server, {
       surface: 'mcp',
       watch: { server, execute: bridge.executeActionByToolName, defaultSessionId: 'session', isEnabled: () => true },
     });
-    const client = new Client({ name: 'list-change-client', version: '1' });
+    const client = new Client({ name: 'list-change-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     const [a, b] = InMemoryTransport.createLinkedPair();
-    await server.connect(a);
+    serve(server, a);
     await client.connect(b);
 
     try {
       const acks: Array<Record<string, unknown>> = [];
-      client.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
-        acks.push(n.params as Record<string, unknown>);
+      client.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params }, (n) => {
+        acks.push(n as Record<string, unknown>);
       });
 
       // 1) List-change-only subscription (no resourceSubscriptions URIs).
@@ -516,8 +544,6 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       expect(typeof listOnlySubId === 'number' || typeof listOnlySubId === 'string').toBe(true);
       expect(acks[0]).toMatchObject({
         notifications: { toolsListChanged: true, resourcesListChanged: true },
-        toolsListChanged: true,
-        resourcesListChanged: true,
         _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: listOnlySubId },
       });
 
@@ -545,9 +571,6 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       expect(typeof combinedSubId === 'number' || typeof combinedSubId === 'string').toBe(true);
       expect(acks[1]).toMatchObject({
         notifications: { resourceSubscriptions: [uri], promptsListChanged: true, toolsListChanged: true },
-        resourceSubscriptions: [uri],
-        promptsListChanged: true,
-        toolsListChanged: true,
         _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: combinedSubId },
       });
 
@@ -560,7 +583,6 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
   });
 
   it('AUDIT-W7A-MCP: correlates list-changed notifications with subscribed sessions via _meta subscriptionId and does not emit to unsubscribed sessions', async () => {
-    const { createMcpWatchSession } = await import('@/mcp/resources/watchSubscriptions');
     const owner = createActionExecutor({
       sessionActivityGet: async () => projectSessionAwarenessV1({
         nowMs: 1_800_000_000_000,
@@ -606,33 +628,30 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       watch: { server: serverB, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: unsubscribedSession, isEnabled: () => true },
     });
 
-    const clientA = new Client({ name: 'sub-client', version: '1' });
-    const clientB = new Client({ name: 'unsub-client', version: '1' });
+    const clientA = new Client({ name: 'sub-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const clientB = new Client({ name: 'unsub-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
     const [a1, a2] = InMemoryTransport.createLinkedPair();
     const [b1, b2] = InMemoryTransport.createLinkedPair();
-    await serverA.connect(a1);
+    serve(serverA, a1);
     await clientA.connect(a2);
-    await serverB.connect(b1);
+    serve(serverB, b1);
     await clientB.connect(b2);
 
     const receivedA: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const receivedB: Array<{ method: string; params?: Record<string, unknown> }> = [];
-    const toolsChangedSchema = z.object({ method: z.literal('notifications/tools/list_changed'), params: z.optional(z.looseObject({})) });
-    const promptsChangedSchema = z.object({ method: z.literal('notifications/prompts/list_changed'), params: z.optional(z.looseObject({})) });
-    const resourcesChangedSchema = z.object({ method: z.literal('notifications/resources/list_changed'), params: z.optional(z.looseObject({})) });
 
-    for (const schema of [toolsChangedSchema, promptsChangedSchema, resourcesChangedSchema]) {
-      clientA.setNotificationHandler(schema, (n) => {
+    for (const method of ['notifications/tools/list_changed', 'notifications/prompts/list_changed', 'notifications/resources/list_changed'] as const) {
+      clientA.setNotificationHandler(method, (n) => {
         receivedA.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
       });
-      clientB.setNotificationHandler(schema, (n) => {
+      clientB.setNotificationHandler(method, (n) => {
         receivedB.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
       });
     }
 
     const acksA: Array<unknown> = [];
-    clientA.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
-      acksA.push(n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
+    clientA.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params }, (n) => {
+      acksA.push(n._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
     });
 
     try {
@@ -684,7 +703,6 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
   });
 
   it('AUDIT-W7B-MCP: suppresses uncorrelated list_changed fallback through server.server.notification for 2026-07-28 sessions (including after last unlisten) while preserving it for legacy 2025-11-25 clients', async () => {
-    const { createMcpWatchSession } = await import('@/mcp/resources/watchSubscriptions');
     const owner = createActionExecutor({
       sessionActivityGet: async () => projectSessionAwarenessV1({
         nowMs: 1_800_000_000_000,
@@ -725,9 +743,6 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     const server2026NeverSub = new McpServer({ name: 'mcp-2026-never-sub', version: '1' }, caps);
     const serverLegacy = new McpServer({ name: 'mcp-legacy-2025', version: '1' }, caps);
 
-    attachDualMcpProtocolBoundary(server2026, { protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28 });
-    attachDualMcpProtocolBoundary(server2026NeverSub, { protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28 });
-    attachDualMcpProtocolBoundary(serverLegacy, { protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25 });
 
     registerHappierMcpResources(server2026, {
       surface: 'mcp',
@@ -742,37 +757,41 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       watch: { server: serverLegacy, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: sessionLegacy, isEnabled: () => true },
     });
 
-    const client2026 = new Client({ name: 'client-2026', version: '1' });
-    const client2026NeverSub = new Client({ name: 'client-2026-never-sub', version: '1' });
-    const clientLegacy = new Client({ name: 'client-legacy', version: '1' });
+    const client2026 = new Client({ name: 'client-2026', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const client2026NeverSub = new Client({ name: 'client-2026-never-sub', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const clientLegacy = new Client({ name: 'client-legacy', version: '1' }, { supportedProtocolVersions: [MCP_PROTOCOL_VERSION_2025_11_25] });
     const [a1, a2] = InMemoryTransport.createLinkedPair();
     const [b1, b2] = InMemoryTransport.createLinkedPair();
     const [c1, c2] = InMemoryTransport.createLinkedPair();
-    await server2026.connect(a1);
+    serve(server2026, a1);
     await client2026.connect(a2);
-    await server2026NeverSub.connect(b1);
+    serve(server2026NeverSub, b1);
     await client2026NeverSub.connect(b2);
-    await serverLegacy.connect(c1);
+    serve(serverLegacy, c1);
     await clientLegacy.connect(c2);
+    expect(client2026.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+    expect(client2026NeverSub.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+    expect(clientLegacy.getNegotiatedProtocolVersion()).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
 
     const received2026: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const received2026NeverSub: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const receivedLegacy: Array<{ method: string; params?: Record<string, unknown> }> = [];
-    const toolsChangedSchema = z.object({ method: z.literal('notifications/tools/list_changed'), params: z.optional(z.looseObject({})) });
 
-    client2026.setNotificationHandler(toolsChangedSchema, (n) => {
+    client2026.setNotificationHandler('notifications/tools/list_changed', (n) => {
       received2026.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
     });
-    client2026NeverSub.setNotificationHandler(toolsChangedSchema, (n) => {
+
+    client2026NeverSub.setNotificationHandler('notifications/tools/list_changed', (n) => {
       received2026NeverSub.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
     });
-    clientLegacy.setNotificationHandler(toolsChangedSchema, (n) => {
+
+    clientLegacy.setNotificationHandler('notifications/tools/list_changed', (n) => {
       receivedLegacy.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
     });
 
     const acks2026: Array<unknown> = [];
-    client2026.setNotificationHandler(McpSubscriptionAcknowledgedNotificationSchema, (n) => {
-      acks2026.push(n.params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
+    client2026.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params }, (n) => {
+      acks2026.push(n._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
     });
 
     try {
@@ -839,7 +858,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     peer.onmessage = (message) => {
       messages.push(message as unknown as Record<string, unknown>);
     };
-    await server.connect(serverTransport);
+    serve(server, serverTransport);
     await peer.start();
 
     const flush = async () => {
@@ -857,7 +876,7 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
           method: 'subscriptions/listen',
           params: {
             notifications: { toolsListChanged: true },
-            _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+            _meta: createMcp2026RequestMetadataV1({ name: 'watch-wire-fixture', version: '1' }, {}),
           },
         });
         await flush();
@@ -872,7 +891,6 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
             method: 'notifications/subscriptions/acknowledged',
             params: {
               notifications: { toolsListChanged: true },
-              toolsListChanged: true,
               _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: requestId },
             },
           },

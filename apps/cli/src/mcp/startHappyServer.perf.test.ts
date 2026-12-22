@@ -578,10 +578,9 @@ describe('Relay, HTTP tools/call, and forwardingMcpServer cost contracts (CM2-B1
     });
 
     it('caches projectedName -> originalName in forwardingMcpServer across aliased tools/call (20 -> 10) and tags tools/list with list_tools kind', async () => {
-        const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-        const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-        const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
-        const { ListToolsRequestSchema, CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+        const { Client } = await import('@modelcontextprotocol/client');
+        const { InMemoryTransport } = await import('@modelcontextprotocol/server');
+        const { McpServer } = await import('@modelcontextprotocol/server');
         const { createForwardingMcpServer } = await import('@/mcp/bridges/forwardingMcpServer');
 
         const longToolName = 'very_long_plugin_namespace_tool_name_that_exceeds_budget_significantly';
@@ -596,7 +595,7 @@ describe('Relay, HTTP tools/call, and forwardingMcpServer cost contracts (CM2-B1
                 upstreamKinds.push(kind);
                 const upstreamServer = new McpServer({ name: 'upstream', version: '1.0.0' });
                 upstreamServer.server.registerCapabilities({ tools: { listChanged: false } });
-                upstreamServer.server.setRequestHandler(ListToolsRequestSchema, () => {
+                upstreamServer.server.setRequestHandler('tools/list', () => {
                     listToolsCalls += 1;
                     return {
                         tools: [{
@@ -606,7 +605,7 @@ describe('Relay, HTTP tools/call, and forwardingMcpServer cost contracts (CM2-B1
                         }],
                     };
                 });
-                upstreamServer.server.setRequestHandler(CallToolRequestSchema, (req) => {
+                upstreamServer.server.setRequestHandler('tools/call', (req) => {
                     callToolCalls += 1;
                     return {
                         content: [{ type: 'text' as const, text: JSON.stringify({ called: req.params.name }) }],

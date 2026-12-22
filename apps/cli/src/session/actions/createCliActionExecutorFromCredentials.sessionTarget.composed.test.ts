@@ -1,9 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios, { AxiosError } from 'axios';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret, deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -279,7 +277,7 @@ describe('original CLI Session Action delivery', () => {
                 await mcp.connect(server);
                 await client.connect(transport);
                 try {
-                    const response = await client.callTool({ name: 'session_message_send', arguments: input }, CallToolResultSchema);
+                    const response = await client.callTool({ name: 'session_message_send', arguments: input });
                     const receipt = response.content[0];
                     if (receipt?.type !== 'text') throw new Error('Missing MCP receipt');
                     expect(JSON.parse(receipt.text)).toMatchObject({ errorCode: 'credential_scope_denied', effectAttempted: false });

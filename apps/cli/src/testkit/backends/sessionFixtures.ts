@@ -345,6 +345,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         isSignalReady: () => fixture.isDaemonPluginCatalogSignalReady(),
         getLifetimeSignal: () => lifetime.signal,
     });
+    fixture.readDaemonPluginToolCatalog = options?.overrides?.readDaemonPluginToolCatalog ?? daemonPluginToolCatalog.read;
 
     return fixture as unknown as MutableApiSessionClientFixture<TMetadata>;
 }

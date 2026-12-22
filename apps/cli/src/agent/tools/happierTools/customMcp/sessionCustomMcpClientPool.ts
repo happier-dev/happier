@@ -1,5 +1,4 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { Client, Transport } from "@/mcp/sdk/client";
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
 import type { McpServerConfig } from '@/agent';
@@ -10,7 +9,7 @@ import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSe
 import type { PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { z } from 'zod/mini';
-import { createCustomMcpClientTransport } from './createCustomMcpClientTransport';
+import { logger } from '@/ui/logger';
 
 export type ResolvedSessionCustomMcpConnection =
   | Readonly<{ kind: 'stdio'; config: McpServerConfig; dispose?: () => void | Promise<void> }>
@@ -35,6 +34,7 @@ type SessionCustomMcpClientPool = {
   get: (serverId: string, connection: SessionCustomMcpConnection) => Promise<ClientEntry>;
   readOpen: (serverId: string) => Promise<ClientEntry> | undefined;
   dispose: (reason?: unknown) => Promise<void>;
+  subscribeToolsChanged: (notify: (serverId: string, connection: Promise<ClientEntry>) => Promise<void>) => () => void;
   signal: AbortSignal;
 };
 
@@ -59,6 +59,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
   const lifetime = new AbortController();
   const capabilities = input.appsEnabled ? MCP_APP_CLIENT_CAPABILITIES : {};
   const clients = new Map<string, Promise<ClientEntry>>();
+  const toolChanges = new Set<(serverId: string, connection: Promise<ClientEntry>) => Promise<void>>();
   const retiring = new Set<Promise<void>>();
   let disposal: Promise<void> | undefined;
 
@@ -66,6 +67,7 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     if (disposal) return disposal;
     input.signal?.removeEventListener('abort', onAbort);
     lifetime.abort(reason);
+    toolChanges.clear();
     const pending = [...clients.values()];
     clients.clear();
     disposal = Promise.allSettled([
@@ -94,9 +96,16 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     lifetime.signal.throwIfAborted();
     const previous = clients.get(serverId);
     if (previous) return previous;
-    const pending = open(connection);
-    clients.set(serverId, pending);
-    void pending.then(entry => {
+    const pending = import('@/mcp/bridges/outboundMcpTransport').then(({ getOutboundMcpListen }) => open(connection).then(entry => {
+      let notifying = Promise.resolve();
+      const notifyToolsChanged = () => {
+        notifying = notifying.then(async () => {
+          if (clients.get(serverId) !== pending) return;
+          await Promise.all([...toolChanges].map(notify => notify(serverId, pending)));
+        }).catch(error => logger.warnLocalFile('[happierMCP] Selected tool catalog refresh failed', entry.redactError(error)));
+        return notifying;
+      };
+      entry.client.setNotificationHandler('notifications/tools/list_changed', notifyToolsChanged);
       const evict = () => {
         if (clients.get(serverId) !== pending) return;
         clients.delete(serverId);
@@ -110,7 +119,19 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
         // synchronous close would replace the pending call's typed result.
         if (!isRemoteMcpRequestAuthFailure(error)) evict();
       };
-    }, () => {
+      const listen = getOutboundMcpListen(entry.client.transport);
+      if (listen && entry.client.getServerCapabilities()?.tools?.listChanged) {
+        void listen({ notifications: { toolsListChanged: true } }, {
+          signal: lifetime.signal,
+          onNotification: async notification => {
+            if (notification.method === 'notifications/tools/list_changed') await notifyToolsChanged();
+          },
+        }).catch(error => { if (!lifetime.signal.aborted) entry.client.onerror?.(entry.redactError(error)); });
+      }
+      return entry;
+    }));
+    clients.set(serverId, pending);
+    void pending.catch(() => {
       if (clients.get(serverId) === pending) clients.delete(serverId);
     });
     return pending;
@@ -158,9 +179,12 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     // The native launch owner already handles requester custody and supervises
     // the child's real stdio. The pool changes only the connection lifetime.
     let transport: Transport | undefined;
-    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const [{ Client }, { createCustomMcpClientTransport }] = await Promise.all([
+      import('@/mcp/sdk/client'),
+      import('./createCustomMcpClientTransport'),
+    ]);
     const clientInfo = { name: 'happier-session-tools', version: '1.0.0' };
-    const client = new Client(clientInfo, { capabilities });
+    const client = new Client(clientInfo, { capabilities, listMaxPages: 0 });
     try {
       transport = await createCustomMcpClientTransport(resolved.config, input.processEnv,
         { clientInfo, capabilities, signal, prepareTransport: input.prepareTransport });
@@ -183,5 +207,11 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
     };
   }
 
-  return { admit, get, readOpen: (serverId: string) => clients.get(serverId), dispose, signal: lifetime.signal };
+  return {
+    admit, get, readOpen: (serverId: string) => clients.get(serverId), dispose, signal: lifetime.signal,
+    subscribeToolsChanged(notify: (serverId: string, connection: Promise<ClientEntry>) => Promise<void>) {
+      toolChanges.add(notify);
+      return () => { toolChanges.delete(notify); };
+    },
+  };
 }

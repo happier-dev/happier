@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -98,7 +98,7 @@ async function withMcpEndpoint(
       } });
       if (body.method === 'server/discover') return respond(200, {
         result: {
-          resultType: 'complete', supportedVersions: [version], capabilities: { tools: {} },
+          resultType: 'complete', supportedVersions: [version], capabilities: { tools: {}, resources: { subscribe: true } },
           _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'modern-fixture', version: '1' } },
         },
       });
@@ -173,6 +173,8 @@ it('keeps a watch open across the public stdio bridge and closes its upstream HT
         },
       }).catch((error: unknown) => error);
       await expect.poll(() => notifications).toEqual(['acknowledged']);
+      // The native downstream acknowledgement precedes the upstream HTTP listener.
+      await expect.poll(() => events.listenerCount('update')).toBe(1);
       events.emit('update');
       await expect.poll(() => notifications).toEqual(['acknowledged', uri]);
       const closed = once(events, 'stream-closed');
@@ -244,9 +246,12 @@ describe('outbound MCP wire era negotiation', () => {
     });
   });
 
-  it.each([['unauthorized', 401], ['discovery-failed', -32603]] as const)('preserves %s without trying a legacy handshake', async (mode, code) => {
+  it.each([
+    ['unauthorized', { code: SdkErrorCode.ClientHttpAuthentication, data: { status: 401 } }],
+    ['discovery-failed', { code: -32603 }],
+  ] as const)('preserves %s without trying a legacy handshake', async (mode, expectedError) => {
     await withMcpEndpoint(mode, async (url, wire) => {
-      await expect(connect(url)).rejects.toMatchObject({ code });
+      await expect(connect(url)).rejects.toMatchObject(expectedError);
       expect(wire).toEqual(['server/discover']);
     });
   });
@@ -264,7 +269,7 @@ describe('outbound MCP wire era negotiation', () => {
         await client.connect(new StdioClientTransport(config));
         expect((await client.listTools()).tools.map(tool => tool.name)).toEqual([fixtureTool.name]);
         expect((await client.callTool({ name: fixtureTool.name })).content).toEqual([{ type: 'text', text: 'Hello' }]);
-        expect(wire).toEqual(['server/discover', 'tools/list', 'tools/call']);
+        expect(wire).toEqual(['server/discover', 'subscriptions/listen', 'tools/list', 'tools/call']);
       } finally {
         await client.close();
       }

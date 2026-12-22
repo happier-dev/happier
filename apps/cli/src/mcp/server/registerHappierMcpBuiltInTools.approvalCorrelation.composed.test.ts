@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import '../../../../ui/sources/dev/artifactCacheVitestSetup';
+import { describe, expect, it, vi } from 'vitest';
+import { Client } from "@modelcontextprotocol/client";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { ActionsSettingsV1Schema, ApprovalRequestV2Schema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -15,6 +15,11 @@ import { registerHappierMcpBuiltInTools } from './registerHappierMcpBuiltInTools
 import { doesApprovalMatchToolCall, selectMatchingToolApprovalRequests } from '../../../../ui/sources/components/tools/shell/views/toolApprovalPromptMatching';
 import { listTranscriptApprovalArtifactsForSession } from '../../../../ui/sources/sync/domains/artifacts/approvalArtifacts';
 import { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '../../../../ui/sources/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
+
+vi.mock('react-native', async () =>
+  (await import('../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () =>
+  (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 // Admit the shipped manifest Agents first so fixture variants spread a typed contribution.
 const CODEX_AGENT = PluginAgentContributionV2Schema.parse(CODEX_MANIFEST.contributes.agents?.[0]);

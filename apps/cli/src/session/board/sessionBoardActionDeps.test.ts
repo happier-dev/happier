@@ -45,10 +45,9 @@ import { listBuiltInHappierTools } from '@/agent/tools/happierTools/listBuiltInH
 import { resolveTranscriptSessionBoardItemReferenceV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { buildHappierToolsPromptAppendix } from '@/agent/tools/happierTools/runtime/buildHappierToolsPromptAppendix';
 import { parseTrustedHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { z } from 'zod/mini';
 import type { ApprovalRequest } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -457,7 +456,7 @@ describe('CLI Board Action family', () => {
       await client.listTools();
       const result = await client.callTool({ name: 'session_board_item_upsert', arguments: {
         itemId: 'visual', expectedItemRevision: null, destination: 'transcript', item: { ...item, destination: 'transcript' },
-      } }, CallToolResultSchema);
+      } });
       if (status === 500) {
         expect(result.isError).toBe(true);
         expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ errorCode: 'server_error', error: 'server_error' }) }]);
@@ -505,7 +504,7 @@ describe('CLI Board Action family', () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     registerHappierMcpBuiltInTools({ registerTool: (name, meta, handler) => {
       // Preserve the SDK's real input/output validation at the transport boundary.
-      server.registerTool(name, meta as { inputSchema: z.ZodMiniType }, async (args, extra) => CallToolResultSchema.parse(await handler(args, extra)));
+      server.registerTool(name, meta, async (args, ctx) => CallToolResultSchema.parse(await handler(args, ctx)));
     } }, { sessionId: 'session-one', surface: 'agent', actionsSettings,
       deps: { changeTitle: async () => ({ success: true }), executeActionByToolName: tools.executeActionByToolName } });
     await server.connect(serverTransport);
@@ -627,7 +626,7 @@ describe('CLI Board Action family', () => {
     let result;
     try {
       await runtime.mcp.connect(hostTransport); await client.connect(agentTransport); await client.listTools();
-      result = await client.callTool({ name: tool!.name, arguments: input }, CallToolResultSchema);
+      result = await client.callTool({ name: tool!.name, arguments: input });
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
     } finally { await client.close(); await runtime.mcp.close(); }
     expect(committed).toMatchObject({ itemId: 'daily-usage', itemContent: { t: 'plain', v: {
@@ -982,7 +981,7 @@ describe('CLI Board Action family', () => {
         const [agentTransport, hostTransport] = InMemoryTransport.createLinkedPair();
         try {
           await runtime.mcp.connect(hostTransport); await client.connect(agentTransport);
-          const result = await client.callTool({ name: 'session_board_item_upsert', arguments: input }, CallToolResultSchema);
+          const result = await client.callTool({ name: 'session_board_item_upsert', arguments: input });
           expect(result.isError, JSON.stringify(result)).not.toBe(true);
           expect(result.structuredContent).toMatchObject({ itemDestination: 'transcript', result: { outcome: 'created' } });
           if (networkPolicy === 'off') expect(result.structuredContent).toMatchObject({
@@ -990,7 +989,7 @@ describe('CLI Board Action family', () => {
           });
           const retargeted = await client.callTool({ name: 'session_board_item_upsert', arguments: {
             ...input, sessionId: 'c222222222222222222222222',
-          } }, CallToolResultSchema);
+          } });
           expect(retargeted.isError).toBe(true);
           expect(writes).toHaveLength(1);
         } finally { await client.close(); await runtime.mcp.close(); }

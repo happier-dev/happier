@@ -9,9 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { CallToolResultSchema, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -423,13 +423,13 @@ describe('Session MCP through the native holder relay', () => {
             stall = true;
             process.env[timeoutKey] = '10000';
             reloadConfiguration();
-            await expect(agent.callTool(call, undefined, { timeout: 100 })).rejects.toMatchObject({
-                code: ErrorCode.RequestTimeout,
+            await expect(agent.callTool(call, { timeout: 100 })).rejects.toMatchObject({
+                code: SdkErrorCode.RequestTimeout,
             });
 
             process.env[timeoutKey] = '100';
             reloadConfiguration();
-            const timeout = await agent.callTool(call, undefined, { timeout: 5_000 });
+            const timeout = await agent.callTool(call, { timeout: 5_000 });
 
             process.env[timeoutKey] = '10000';
             reloadConfiguration();
@@ -437,7 +437,7 @@ describe('Session MCP through the native holder relay', () => {
             expect(next.isError).toBe(false);
             expect(timeout).toMatchObject({
                 isError: true,
-                structuredContent: { code: ErrorCode.RequestTimeout },
+                structuredContent: { code: SdkErrorCode.RequestTimeout },
             });
         } finally {
             if (priorTimeout === undefined) delete process.env[timeoutKey];
@@ -554,7 +554,7 @@ describe('Session MCP through the native holder relay', () => {
             stall = true;
             vi.stubEnv('HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS', '1000');
             reloadConfiguration();
-            const timedOut = await agent.callTool(call, undefined, { timeout: 10_000 });
+            const timedOut = await agent.callTool(call, { timeout: 10_000 });
             expect(desktopStalled).toBe(true);
             vi.stubEnv('HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS', priorTimeout);
             reloadConfiguration();
@@ -565,7 +565,7 @@ describe('Session MCP through the native holder relay', () => {
             transport.child.stdin.end();
             const [code, signal] = await exited;
             expect({ code, signal, stderr }).toEqual({ code: 0, signal: null, stderr: '' });
-            expect(timedOut).toMatchObject({ isError: true, structuredContent: { code: ErrorCode.RequestTimeout } });
+            expect(timedOut).toMatchObject({ isError: true, structuredContent: { code: SdkErrorCode.RequestTimeout } });
         } finally {
             desktopReply.resolve(applied);
             vi.stubEnv('HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS', priorTimeout);

@@ -4,10 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { clearTimeout, setTimeout } from 'node:timers';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { Metadata } from '@/api/types';
@@ -28,7 +26,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import {
-  createMcp2026HttpRequestHeadersV1, MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_META_KEY,
+  createMcp2026HttpRequestHeadersV1, createMcp2026RequestMetadataV1,
   MCP_SUBSCRIPTION_ID_META_KEY, readMcpHttpEventStream,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
@@ -898,7 +896,7 @@ describe('startHappyServer (MCP integration)', () => {
           jsonrpc: '2.0', id: requestId, method,
           params: {
             notifications: { toolsListChanged: true },
-            _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28 },
+            _meta: createMcp2026RequestMetadataV1({ name: 'stateless-watch-fixture', version: '1' }, {}),
           },
         }),
         signal: abort.signal,

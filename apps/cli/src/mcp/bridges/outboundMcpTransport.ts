@@ -1,11 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import {
-  ErrorCode, McpError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse,
-  type ClientCapabilities, type Implementation, type JSONRPCErrorResponse, type JSONRPCRequest,
-  type JSONRPCNotification, type JSONRPCResultResponse, type RequestId,
-} from '@modelcontextprotocol/sdk/types.js';
+import { DEFAULT_REQUEST_TIMEOUT_MSEC, ProtocolError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse, ProtocolErrorCode, SdkErrorCode, SdkError } from "@/mcp/sdk/server";
+import type { Transport, ClientCapabilities, Implementation, JSONRPCErrorResponse, JSONRPCRequest, JSONRPCNotification, JSONRPCResultResponse, RequestId } from "@/mcp/sdk/server";
 import {
   MCP_PROTOCOL_VERSION_2025_11_25,
   MCP_PROTOCOL_VERSION_2026_07_28,
@@ -38,14 +33,21 @@ export type OutboundMcpListen = (params: McpListenParams, options: Readonly<{
 }>) => Promise<JSONRPCResultResponse['result']>;
 export type OutboundMcpTransport = Transport & Readonly<{ protocolVersion?: string; listen: OutboundMcpListen }>;
 
+/** Read the listen port owned by this negotiated outbound transport. */
+export function getOutboundMcpListen(transport: Transport | undefined): OutboundMcpListen | undefined {
+  return transport && 'protocolVersion' in transport && transport.protocolVersion === MCP_PROTOCOL_VERSION_2026_07_28
+    && 'listen' in transport && typeof transport.listen === 'function'
+    ? transport.listen as OutboundMcpListen : undefined;
+}
+
 const DISCOVERY_ID = 'happier:server/discover';
 const MODERN_VERSION = MCP_PROTOCOL_VERSION_2026_07_28;
 const UNSUPPORTED_PROTOCOL_VERSION = -32022;
 
 function isLegacyDiscoveryRejection({ code, message }: JSONRPCErrorResponse['error']): boolean {
-  return code === ErrorCode.MethodNotFound || code === ErrorCode.InvalidRequest || code === ErrorCode.InvalidParams
+  return code === ProtocolErrorCode.MethodNotFound || code === ProtocolErrorCode.InvalidRequest || code === ProtocolErrorCode.InvalidParams
     // SDK 1.x also uses -32000 for unrelated failures. Match its legacy handshake refusals.
-    || (code === ErrorCode.ConnectionClosed && (
+    || (code === -32000 && (
       message === 'Bad Request: Server not initialized'
       || message.startsWith(`Bad Request: Unsupported protocol version: ${MODERN_VERSION} (supported versions: `)
     ));
@@ -55,17 +57,17 @@ function readDiscovery(response: DiscoverResponse): McpServerDiscoverResult | un
   if (isJSONRPCErrorResponse(response)) {
     const { code, message, data } = response.error;
     if (isLegacyDiscoveryRejection(response.error)) return undefined;
-    throw McpError.fromError(code, message, data);
+    throw ProtocolError.fromError(code, message, data);
   }
   const parsed = McpServerDiscoverResultSchema.safeParse(response.result);
   if (!parsed.success) {
     if ('resultType' in response.result || 'supportedVersions' in response.result) {
-      throw new McpError(ErrorCode.InvalidRequest, 'Invalid MCP server discovery result');
+      throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'Invalid MCP server discovery result');
     }
     return undefined;
   }
   if (!parsed.data.supportedVersions.includes(MODERN_VERSION)) {
-    throw new McpError(UNSUPPORTED_PROTOCOL_VERSION, 'No mutually supported modern MCP protocol version', {
+    throw new ProtocolError(UNSUPPORTED_PROTOCOL_VERSION, 'No mutually supported modern MCP protocol version', {
       supported: parsed.data.supportedVersions,
       requested: MODERN_VERSION,
     });
@@ -94,16 +96,16 @@ export function createOutboundMcpTransport(
     if (closed) return;
     closed = true;
     for (const watch of watches.values()) {
-      if (watch.kind === 'relay') watch.fail(new McpError(ErrorCode.ConnectionClosed, 'MCP connection closed during watch'));
+      if (watch.kind === 'relay') watch.fail(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP connection closed during watch'));
     }
     watches.clear();
-    pendingDiscovery?.reject(new McpError(ErrorCode.ConnectionClosed, 'MCP connection closed during discovery'));
+    pendingDiscovery?.reject(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP connection closed during discovery'));
     outbound.onclose?.();
   };
   const reportError = (error: unknown) => outbound.onerror?.(error instanceof Error ? error : new Error(String(error)));
   const acknowledgeRequest = (id: RequestId) => outbound.onmessage?.({ jsonrpc: '2.0', id, result: {} });
   const rejectWatch = (id: RequestId, message: string) => outbound.onmessage?.({
-    jsonrpc: '2.0', id, error: { code: ErrorCode.InvalidRequest, message },
+    jsonrpc: '2.0', id, error: { code: ProtocolErrorCode.InvalidRequest, message },
   });
   const cancelWatch = async (id: RequestId) => {
     if (watches.delete(id)) await active.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
@@ -126,7 +128,7 @@ export function createOutboundMcpTransport(
             return;
           }
           if (watch.acknowledged) {
-            if (isJSONRPCErrorResponse(message)) reportError(McpError.fromError(message.error.code, message.error.message, message.error.data));
+            if (isJSONRPCErrorResponse(message)) reportError(ProtocolError.fromError(message.error.code, message.error.message, message.error.data));
             return;
           }
           if (isJSONRPCResultResponse(message)) {
@@ -172,7 +174,7 @@ export function createOutboundMcpTransport(
     };
     // This is the existing SDK request lifetime. A silent legacy subprocess may
     // ignore unknown pre-initialize requests, so it gets the same wait as an RPC.
-    const timeout = new McpError(ErrorCode.RequestTimeout, 'MCP server discovery timed out');
+    const timeout = new SdkError(SdkErrorCode.RequestTimeout, 'MCP server discovery timed out');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abort = () => pendingDiscovery?.reject(signal?.reason);
     try {
@@ -198,8 +200,8 @@ export function createOutboundMcpTransport(
     async listen(params, options) {
       const { signal, onNotification, requestId } = options;
       signal.throwIfAborted();
-      if (closed) throw new McpError(ErrorCode.ConnectionClosed, 'MCP connection is closed');
-      if (!discovery) throw new McpError(ErrorCode.InvalidRequest, 'The upstream does not support MCP watch streams', {
+      if (closed) throw new SdkError(SdkErrorCode.ConnectionClosed, 'MCP connection is closed');
+      if (!discovery) throw new ProtocolError(ProtocolErrorCode.InvalidRequest, 'The upstream does not support MCP watch streams', {
         code: 'watch_subscriptions_unavailable', reason: 'upstream_protocol_version',
       });
       const id = requestId ?? `happier:watch:${randomUUID()}`;
@@ -221,7 +223,7 @@ export function createOutboundMcpTransport(
         });
         if (isJSONRPCErrorResponse(response)) {
           const { code, message, data } = response.error;
-          throw McpError.fromError(code, message, data);
+          throw ProtocolError.fromError(code, message, data);
         }
         return response.result;
       } finally {

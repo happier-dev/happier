@@ -4,11 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Server } from "@modelcontextprotocol/server";
 import { FeaturesResponseSchema, accountSettingsParse } from '@happier-dev/protocol';
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { McpServerCatalogV1Schema, sealMcpServerCatalogContentV1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -302,12 +302,12 @@ it('admits an OAuth server from the Session requester catalog and supplies reque
   const upstream = createServer({ key: await readFile(tls.privateKeyPath), cert: await readFile(tls.leafCertificatePath) }, async (request, response) => {
     if (request.headers.authorization !== 'Bearer fixture-bearer') { response.writeHead(401).end(); return; }
     const server = new Server({ name: 'oauth-fixture', version: '1' }, { capabilities: { tools: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }));
-    server.setRequestHandler(CallToolRequestSchema, async () => {
+    server.setRequestHandler('tools/list', async () => ({ tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }));
+    server.setRequestHandler('tools/call', async () => {
       toolCalls++;
       return { content: [{ type: 'text', text: 'OAUTH_SESSION_TOOL_OK' }] };
     });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     response.once('close', () => { void transport.close(); void server.close(); });
     await server.connect(transport);
     await transport.handleRequest(request, response);

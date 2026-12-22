@@ -74,8 +74,7 @@ import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.te
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { NativeAgentSessionRunToolBinding } from '@/agent/runtime/registry/engineRegistryTypes';

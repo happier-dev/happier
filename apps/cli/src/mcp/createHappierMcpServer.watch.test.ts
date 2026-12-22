@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema, ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpServer } from './createHappierMcpServer';
@@ -30,7 +29,7 @@ it('the real Session MCP factory advertises subscriptions and refuses unsupporte
   try {
     expect(client.getServerCapabilities()?.resources?.subscribe).toBe(true);
     expect(toolNames).toContain('watch');
-    const { tools } = await client.request({ method: 'tools/list' }, ListToolsResultSchema);
+    const { tools } = await client.request({ method: 'tools/list' });
     expect(tools.map(tool => tool.name).sort()).toEqual([...toolNames].sort());
     const watch = tools.find(tool => tool.name === 'watch');
     expect(watch).toBeDefined();

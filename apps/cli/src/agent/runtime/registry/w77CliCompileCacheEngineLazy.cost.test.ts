@@ -61,11 +61,11 @@ describe("W77 CLI engine adapter boundary lazy imports", () => {
     expect(graph.externals).not.toContain("ws");
   }, 60_000);
 
-  it("defers @modelcontextprotocol/sdk at the custom MCP pool and execution-run MCP bridge boundaries", async () => {
+  it("defers @modelcontextprotocol/ at the custom MCP pool and execution-run MCP bridge boundaries", async () => {
     const pool = await collectStaticImports("apps/cli/src/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool.ts");
-    expect(pool.externals.some((e) => e.startsWith("@modelcontextprotocol/sdk"))).toBe(false);
+    expect(pool.externals.some((e) => e.startsWith("@modelcontextprotocol/"))).toBe(false);
 
     const bridge = await collectStaticImports("apps/cli/src/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge.ts");
-    expect(bridge.externals.some((e) => e.startsWith("@modelcontextprotocol/sdk"))).toBe(false);
+    expect(bridge.externals.some((e) => e.startsWith("@modelcontextprotocol/"))).toBe(false);
   }, 60_000);
 });

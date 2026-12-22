@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import * as jsonSchemaValidation from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import * as hostedValidation from './validation';
 import { startPluginHostedMcpLoopbackServer } from './startPluginHostedMcpLoopbackServer';

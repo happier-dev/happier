@@ -124,9 +124,8 @@ import { createOwnServerDockerBoundary, type OwnServerDockerInvocation } from '@
 import { createLocalServiceLauncherFeed } from '@/daemon/local/services/launch/feed';
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicePreviewRegistry } from '@/daemon/local/services/preview/registry';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 if (process.env.HAPPIER_RUN_DBW_TELEMETRY_F14 === '1') {

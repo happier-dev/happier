@@ -34,7 +34,7 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { startHappyServer } from '@/mcp/startHappyServer';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from "@modelcontextprotocol/client";
 import { sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import { writeDaemonState } from '@/persistence';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';

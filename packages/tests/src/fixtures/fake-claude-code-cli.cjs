@@ -17,7 +17,6 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { createRequire } = require('node:module');
 const { resolveClaudeProjectId } = require('../testkit/claudeProjectId.cjs');
 const {
   fakeClaudeEchoResponseText,
@@ -250,10 +249,11 @@ async function callSessionMcpTool({ id: commandId, name, arguments: args }) {
     const relay = mergedMcpServers.happier;
     if (!relay || typeof relay.command !== 'string') throw new Error('Session MCP relay unavailable');
     phase = 'initialize';
-    const requireCli = createRequire(path.resolve(__dirname, '../../../../apps/cli/package.json'));
-    const { Client } = requireCli('@modelcontextprotocol/sdk/client/index.js');
-    const { StdioClientTransport } = requireCli('@modelcontextprotocol/sdk/client/stdio.js');
-    client = new Client({ name: 'fake-claude', version: '1' });
+    const [{ Client }, { StdioClientTransport }] = await Promise.all([
+      import('@modelcontextprotocol/client'),
+      import('@modelcontextprotocol/client/stdio'),
+    ]);
+    client = new Client({ name: 'fake-claude', version: '1' }, { supportedProtocolVersions: ['2025-11-25'] });
     await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
       env: relay.env ?? {}, stderr: 'ignore' }));
     phase = 'tool_call';

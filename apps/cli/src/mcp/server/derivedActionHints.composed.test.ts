@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { ActionInputHintsSchema } from '@happier-dev/protocol';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -43,7 +41,7 @@ describe('derived Action hints through MCP discovery and elicitation', () => {
     });
     const client = new Client({ name: 'derived-hint-consumer', version: '1' }, { capabilities: { elicitation: { form: {} } } });
     let elicited = false;
-    client.setRequestHandler(ElicitRequestSchema, async request => {
+    client.setRequestHandler('elicitation/create', async request => {
       if ('url' in request.params) throw new Error('Expected ordinary form elicitation');
       expect(mcpElicitationFormRequest(request.params.requestedSchema, request.params.message)).toEqual({
         kind: 'questions', title: 'Choose how to review', questions: [{ id: 'mode', prompt: 'Review mode', type: 'singleChoice', required: true,

@@ -1,4 +1,4 @@
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Client } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -91,13 +91,11 @@ describe('callMcpToolWithResolvedTimeout', () => {
     expect(callTool).toHaveBeenNthCalledWith(
       1,
       { name: 'execution_run_start', arguments: { waitForCompletion: true, waitTimeoutSeconds: 120 } },
-      undefined,
       { timeout: 165_000 },
     );
     expect(callTool).toHaveBeenNthCalledWith(
       2,
       { name: 'execution_run_start', arguments: { waitForCompletion: false } },
-      undefined,
       { timeout: DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS },
     );
     expect(callTool).toHaveBeenNthCalledWith(
@@ -106,7 +104,6 @@ describe('callMcpToolWithResolvedTimeout', () => {
         name: 'mcp__happier__execution_run_start',
         arguments: { waitForCompletion: true, waitTimeoutSeconds: 120 },
       },
-      undefined,
       { timeout: 165_000 },
     );
   });
@@ -125,7 +122,6 @@ describe('callMcpToolWithResolvedTimeout', () => {
 
     expect(callTool).toHaveBeenCalledWith(
       { name: 'get_status', arguments: {} },
-      undefined,
       expect.objectContaining({
         signal: controller.signal,
       }),
@@ -151,7 +147,6 @@ describe('callMcpToolWithResolvedTimeout', () => {
         arguments: {},
         _meta: { progressToken: 'downstream-progress', callId: 'codex-native-call', 'claudecode/toolUseId': 'claude-native-call' },
       },
-      undefined,
       expect.objectContaining({
         onprogress,
         resetTimeoutOnProgress: true,

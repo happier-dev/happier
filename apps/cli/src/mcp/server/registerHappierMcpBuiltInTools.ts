@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpLocalContext';
-import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { CallToolResultSchema, type CallToolResult, type ProgressNotification, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { RegisteredTool, CallToolResult, ProgressNotification, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1, BrowserScreenshotMediaReferenceV1 } from '@happier-dev/protocol';
@@ -15,12 +14,12 @@ import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessio
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { z } from 'zod/mini';
+import type { z } from 'zod';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
-import { toMcpToolInputSchema } from './toolSchemas';
+import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolSchemas';
 import {
     BrowserMediaUnavailableError,
     browserMediaToStructuredImageInput,
@@ -30,17 +29,13 @@ import {
 } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 
 const MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
-let cachedStructuredContentSchema: ReturnType<typeof CallToolResultSchema.shape.structuredContent.unwrap> | undefined;
-function getStructuredContentSchema() {
-    return cachedStructuredContentSchema ??= CallToolResultSchema.shape.structuredContent.unwrap();
-}
 
 type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' | 'annotations' | '_meta'> & Readonly<{
-    inputSchema: z.ZodMiniType;
-    outputSchema?: z.ZodMiniType;
+    inputSchema: z.ZodType;
+    outputSchema?: z.ZodType;
 }>;
 
-type RegisteredToolHandle = Pick<RegisteredTool, 'remove'> & Partial<Pick<RegisteredTool, 'update' | 'inputSchema' | 'outputSchema'>>;
+type RegisteredToolHandle = Pick<RegisteredTool, 'remove'> & Partial<Pick<RegisteredTool, 'update'>>;
 
 export type ToolRegistrar<TExtra = unknown> = Readonly<{
     registerTool: (name: string, meta: McpToolRegistrationMetadata, handler: (args: unknown, extra?: TExtra) => Promise<CallToolResult>) => void | RegisteredToolHandle;
@@ -57,16 +52,10 @@ export type HappierMcpToolInventory = HappierToolInventory & Readonly<{
 
 type DispatchDeps = Parameters<typeof dispatchBuiltInHappierTool>[0]['deps'];
 
-type McpRequestHandlerExtra = Readonly<{
-    _meta?: Readonly<{ progressToken?: unknown }>;
-    signal?: AbortSignal;
-    sendNotification?: (notification: ProgressNotification) => Promise<void>;
-}>;
-
-function startMcpToolProgress(extra: unknown) {
-    const request = extra && typeof extra === 'object' ? extra as McpRequestHandlerExtra : null;
+function startMcpToolProgress(context: ServerContext | undefined) {
+    const request = context?.mcpReq;
     const progressToken = request?._meta?.progressToken;
-    const sendNotification = request?.sendNotification;
+    const sendNotification = request?.notify;
     const signal = request?.signal;
     if (
         (typeof progressToken !== 'string' && typeof progressToken !== 'number')
@@ -105,11 +94,11 @@ function buildSessionAgentApprovalOrigin(params: Readonly<{
     surface: BuiltInHappierToolsSurface;
     sessionId?: string;
     toolName: string;
-    extra: unknown;
+    context?: ServerContext;
     toolCallId?: string;
 }>): ApprovalRequestOriginV1 | null {
     if (params.surface !== 'agent' || !params.sessionId) return null;
-    const rawRequestId = (params.extra as { requestId?: unknown } | null | undefined)?.requestId;
+    const rawRequestId = params.context?.mcpReq.id;
     const requestId =
         typeof rawRequestId === 'string' || typeof rawRequestId === 'number'
             ? String(rawRequestId).trim()
@@ -350,8 +339,9 @@ export function registerHappierMcpBuiltInTools(
         const handle = server.registerTool(
             tool.name,
             meta,
-            async (args: unknown, extra?: unknown): Promise<CallToolResult> => {
-                const progress = startMcpToolProgress(extra);
+            async (args: unknown, ctx?: unknown): Promise<CallToolResult> => {
+                const context = ctx as ServerContext | undefined;
+                const progress = startMcpToolProgress(context);
                 const operationOwnerUpdate: ActionExecutorContext['operationOwnerUpdate'] = params.surface === 'mcp' && progress ? {
                     update({ progress: update }) {
                         if (update?.phase !== 'waiting_for_approval' || !update.approval) return;
@@ -362,13 +352,13 @@ export function registerHappierMcpBuiltInTools(
                 let actionRequestId: string | undefined;
                 try {
                     const sessionId = params.resolveSessionId ? params.resolveSessionId(args) : params.sessionId;
-                    const metadata = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
+                    const metadata = context?.mcpReq?._meta;
                     const nativeId = readSessionMcpToolCallId(metadata, params.mcpToolCallIdMetaKey);
                     const approvalOrigin = buildSessionAgentApprovalOrigin({
                         surface: params.surface,
                         sessionId,
                         toolName: tool.name,
-                        extra,
+                        context,
                         toolCallId: typeof nativeId === 'string' ? nativeId.trim() || undefined : undefined,
                     });
                     // JSON-RPC ids correlate a connection and can restart at zero,
@@ -399,8 +389,8 @@ export function registerHappierMcpBuiltInTools(
                         ...(approvalOrigin ? { approvalOrigin } : {}),
                         actionRequestId,
                         ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
-                        ...((extra as McpRequestHandlerExtra | undefined)?.signal
-                            ? { signal: (extra as McpRequestHandlerExtra).signal } : {}),
+                        ...(context?.mcpReq?.signal
+                            ? { signal: context.mcpReq.signal } : {}),
                         deps: params.deps,
                     });
 
@@ -452,9 +442,9 @@ export function registerHappierMcpBuiltInTools(
                                     text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) }] : []),
                                 ...images],
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
-                                // The MCP wire contract requires an object even though
+                                // Happier advertises object output schemas even though
                                 // Action dispatch can return arbitrary JSON values.
-                                structuredContent: getStructuredContentSchema().parse(result.result),
+                                structuredContent: HappierMcpStructuredContentSchema.parse(result.result),
                             }),
                             isError: false as const,
                         };
@@ -529,12 +519,11 @@ export function registerHappierMcpBuiltInTools(
                 if (isMcpToolMetaEqual(existing.meta, nextEntry.meta)) {
                     continue;
                 }
-                if (existing.handle && typeof existing.handle.update === 'function') {
-                    if ('inputSchema' in existing.handle) {
-                        existing.handle.inputSchema = nextEntry.meta.inputSchema;
-                        existing.handle.outputSchema = nextEntry.meta.outputSchema;
-                    }
+                if (existing.handle && typeof existing.handle.update === 'function'
+                    && !(existing.meta.outputSchema && !nextEntry.meta.outputSchema)) {
                     existing.handle.update({
+                        paramsSchema: nextEntry.meta.inputSchema,
+                        outputSchema: nextEntry.meta.outputSchema,
                         title: nextEntry.meta.title,
                         description: nextEntry.meta.description,
                         annotations: nextEntry.meta.annotations,

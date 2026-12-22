@@ -4,8 +4,7 @@ import { createConnection } from 'node:net';
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport, ProtocolError } from "@modelcontextprotocol/client";
 import { accountSettingsParse, ActionsSettingsV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -61,7 +60,6 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './runtime/sessionMcpLocalTransport';
 import { connectSessionMcpClient, readSessionMcpContextFromEnvironment } from './runtime/sessionMcpLocalClient';
-import { McpError, ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { waitForExecutionRun } from '@/session/services/executionRuns';
 import { ExecutionRunWaitConditionSchema, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -222,7 +220,7 @@ describe('startHappyServer notification stream', () => {
             if (!server.localContext || !('socketPath' in server.localContext)) throw new Error('missing_local_context');
             connection = await connectSessionMcpClient(server.localContext);
             const notifications: string[] = [];
-            connection.client.setNotificationHandler(ResourceUpdatedNotificationSchema, n => { notifications.push(n.params.uri); });
+            connection.client.setNotificationHandler('notifications/resources/updated', n => { notifications.push(n.params.uri); });
             const input = { target: { kind: 'execution_run', serverId: 'home', machineId: 'machine', sessionId: session.sessionId, runId: 'run' }, condition: { kind: 'needs_attention' } };
             const uri = 'happier://watch/' + Buffer.from(JSON.stringify(input)).toString('base64url');
             expect(reads).toBe(0);
@@ -231,7 +229,7 @@ describe('startHappyServer notification stream', () => {
             expect((await sendLocalSessionRequest(server.localContext.socketPath, 'Bearer wrong', subscribe)).status).toBe(401);
             expect(reads).toBe(0);
             await connection.client.readResource({ uri }).catch((error: unknown) => {
-                if (error instanceof McpError) throw new Error(`watch baseline refused: ${JSON.stringify(error.data)}`, { cause: error });
+                if (error instanceof ProtocolError) throw new Error(`watch baseline refused: ${JSON.stringify(error.data)}`, { cause: error });
                 throw error;
             });
             expect(listeners.size).toBe(0);
@@ -446,6 +444,7 @@ describe('startHappyServer notification stream', () => {
             });
             expect(candidates, 'the offer must name a callable transport with its actual routing arguments').toHaveLength(1);
             const invocation = z.parse(z.strictObject({ tool: z.string(), arguments: z.strictObject({
+
                 actionId: z.literal('session.user_action.answer'), input: z.strictObject({ sessionId: z.string(), requestId: z.string() }),
             }) }), candidates[0]);
             const key = assignInjectedServerKeys(['happier']).get('happier');
@@ -454,6 +453,7 @@ describe('startHappyServer notification stream', () => {
             const tool = tools.find(tool => tool.name === invocation.tool)!;
             const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
             expect(validate(invocation.arguments)).toBe(true);
+
             expect(invocation.arguments.input).toEqual({ sessionId: 'worker', requestId: 'worker-question' });
             const discovery = await client.callTool({ name: 'action_spec_get', arguments: { id: invocation.arguments.actionId } });
             expect(discovery).toMatchObject({ isError: false, structuredContent: { actionSpec: { id: invocation.arguments.actionId } } });
@@ -797,7 +797,7 @@ describe('startHappyServer notification stream', () => {
         }
     });
 
-    it('P1-04: refuses resources/subscribe and subscriptions/listen on headerless HTTP with a typed error instead of accepting a request-scoped watch', async () => {
+    it('P1-04: refuses legacy resource watches on headerless HTTP and rejects modern methods without a modern envelope', async () => {
         daemonCatalogBoundary.read.mockReset();
         daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
 
@@ -834,13 +834,17 @@ describe('startHappyServer notification stream', () => {
                 expect(res.status).toBe(200);
                 const payload = await parseJsonRpc(res);
                 expect(payload.result).toBeUndefined();
-                expect(payload.error).toMatchObject({
-                    code: -32600,
-                    data: {
-                        code: 'watch_subscriptions_unavailable',
-                        reason: 'no_persistent_notification_session',
-                    },
-                });
+                if (method === 'resources/subscribe') {
+                    expect(payload.error).toMatchObject({
+                        code: -32600,
+                        data: {
+                            code: 'watch_subscriptions_unavailable',
+                            reason: 'no_persistent_notification_session',
+                        },
+                    });
+                } else {
+                    expect(payload.error).toMatchObject({ code: -32601 });
+                }
             }
         } finally {
             await server.stop();

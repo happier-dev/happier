@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -148,7 +147,8 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
           ensureMachineIdForCredentials,
           readDaemonPluginCatalog,
           resolveLiveDaemonControlTargetForServer,
-          connectMcpStdio: async (server) => {
+          connectMcpStdio: async (factory) => {
+            const server = await factory({ era: 'legacy' });
             connectedServerRef.current = server as { close?: () => Promise<void> };
             await server.connect(serverTransport);
           },

@@ -397,7 +397,10 @@
     "@happier-dev/vercel-api": "0.0.0",
     "@happier-dev/model-packs": "0.0.0",
     "@homebridge/node-pty-prebuilt-multiarch": "^0.15.0",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/core": "2.5.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
     "@stablelib/hex": "^2.0.1",
     "@types/cross-spawn": "^6.0.6",
     "@types/http-proxy": "^1.17.17",
@@ -495,6 +498,8 @@
     "@happier-dev/plugins-klipy": "0.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server-legacy": "2.5.0",
     "@huggingface/transformers": "4.3.2",
     "@anthropic-ai/sdk": "1.18.0",
     "@types/archiver": "^8.0.0",

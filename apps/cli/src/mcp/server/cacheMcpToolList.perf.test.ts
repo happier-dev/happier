@@ -1,20 +1,34 @@
 import { describe, expect, it, vi } from 'vitest';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import {
-  CallToolRequestSchema,
-  CallToolResultSchema,
-  ListToolsRequestSchema,
-  ListToolsResultSchema,
-  ToolSchema,
-} from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, ListToolsResultSchema, ToolSchema } from "@modelcontextprotocol/core";
+import { Client } from "@modelcontextprotocol/client";
+import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { z } from 'zod';
 
 import { cacheMcpToolList } from './cacheMcpToolList';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 
 describe('cacheMcpToolList & sessionMcpToolsBridge cost contracts (CM-B6)', () => {
+  it('preserves custom request registration while caching standard tool handlers', async () => {
+    const server = new McpServer({ name: 'custom-handler', version: '1' });
+    const client = new Client({ name: 'custom-client', version: '1' });
+    cacheMcpToolList(server);
+    const resultSchema = z.object({ value: z.string() });
+    server.server.setRequestHandler('happier/test/cache', {
+      params: z.object({ value: z.string() }),
+      result: resultSchema,
+    }, async params => ({ value: params.value }));
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      await expect(client.request({ method: 'happier/test/cache', params: { value: 'custom' } }, resultSchema))
+        .resolves.toEqual({ value: 'custom' });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('uses Set lookup and avoids redundant CallToolRequestSchema/ListToolsResultSchema/ToolSchema parses on SDK-validated calls', async () => {
     const server = new McpServer({ name: 'perf-test', version: '1.0.0' });
     let includesCalls = 0;
@@ -52,7 +66,7 @@ describe('cacheMcpToolList & sessionMcpToolsBridge cost contracts (CM-B6)', () =
 
     server.registerTool('echo', {
       description: 'Echo',
-      inputSchema: { text: z.string() },
+      inputSchema: z.object({ text: z.string() }),
     }, async ({ text }) => ({ content: [{ type: 'text', text }] }));
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

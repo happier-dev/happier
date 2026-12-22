@@ -1,274 +1,212 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { isJSONRPCErrorResponse, isJSONRPCNotification, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import {
-  buildMcpServerDiscoverResultV1,
-  isMcpProtocol2026OrNewer,
-  MCP_PROTOCOL_VERSION_2025_11_25,
-  MCP_PROTOCOL_VERSION_2026_07_28,
-  McpServerDiscoverRequestSchema,
-  readMcpRequestProtocolVersionV1,
-  wrapMcp2026ResultV1,
-  type McpProtocolVersion,
-  type McpServerDiscoverResult,
-} from '@happier-dev/protocol/mcp/protocol2026V1';
+import { logger } from '@/ui/logger';
+import { createMcpHandler, InMemoryServerEventBus, SUBSCRIPTION_ID_META_KEY, SERVER_INFO_META_KEY } from '@/mcp/sdk/server';
+import type { McpServer, Server, McpServerFactory, McpHttpHandler, CreateMcpHandlerOptions, ServerEvent, Notification, SubscriptionFilter, Transport } from '@/mcp/sdk/server';
+import { SubscriptionsListenRequestSchema } from '@/mcp/sdk/core';
+import { serveStdio, StdioServerTransport } from '@/mcp/sdk/serverStdio';
+import type { ServeStdioOptions, StdioServerHandle } from '@/mcp/sdk/serverStdio';
 
-/**
- * Public-surface derivation of the MCP SDK tool schema union, replacing the
- * fragile `@modelcontextprotocol/sdk/server/zod-compat.js` internal subpath.
- */
 export type SdkToolSchema = NonNullable<Parameters<McpServer['registerTool']>[1]['inputSchema']>;
-
-/**
- * Classifies OAuth `invalid_client` errors across SDK v1 and v2 without
- * importing `@modelcontextprotocol/sdk/server/auth/errors.js` in client code.
- */
 export function isMcpOAuthInvalidClientError(cause: unknown): boolean {
   if (!(cause instanceof Error)) return false;
   if (cause.name === 'InvalidClientError') return true;
-  return 'errorCode' in cause && (cause as { errorCode?: unknown }).errorCode === 'invalid_client';
+  return ('code' in cause && cause.code === 'invalid_client') || ('errorCode' in cause && cause.errorCode === 'invalid_client');
 }
 
-/**
- * Resolves tool display name (`title -> annotations.title -> name`) without
- * importing `@modelcontextprotocol/sdk/shared/metadataUtils.js`.
- */
-export function getMcpToolDisplayName(tool: Pick<Tool, 'name' | 'title' | 'annotations'>): string {
-  if (tool.title !== undefined && tool.title !== '') {
-    return tool.title;
-  }
-  if (tool.annotations?.title) {
-    return tool.annotations.title;
-  }
-  return tool.name;
+/** A domain feed, independent of the SDK's wire subscription and disposable HTTP server. */
+export type McpSubscriptionSource = (
+  filter: SubscriptionFilter,
+  signal: AbortSignal,
+  notify: (notification: Notification) => Promise<void>,
+) => Promise<void>;
+const subscriptionSources = new WeakMap<object, McpSubscriptionSource>();
+export function registerMcpSubscriptionSource(server: McpServer | Server, source: McpSubscriptionSource): void {
+  subscriptionSources.set(server, source);
 }
 
-export function isStatelessMcpDiscoveryRequest(body: unknown): boolean {
-  const messages = Array.isArray(body) ? body : [body];
-  return messages.some(
-    message => message !== null && typeof message === 'object' && 'method' in message
-      && (message as { method?: unknown }).method === 'server/discover',
-  );
-}
-
-const attachedServers = new WeakMap<object, { protocolVersion?: McpProtocolVersion; sessionProtocolVersion?: McpProtocolVersion }>();
-const UNCACHED_MCP_2026_RESULT = { ttlMs: 0, cacheScope: 'private' } as const;
-const MCP_2026_CACHEABLE_METHODS = new Set([
-  'tools/list',
-  'prompts/list',
-  'resources/list',
-  'resources/templates/list',
-  'resources/read',
-]);
-
-export function getAttachedMcpProtocolVersion(server: McpServer): McpProtocolVersion | undefined {
-  const state = server.server ? attachedServers.get(server.server) : undefined;
-  return state?.protocolVersion ?? state?.sessionProtocolVersion;
-}
-
-type InternalSdkServerShape = Readonly<{
-  _serverInfo?: Readonly<{ name?: string; version?: string; title?: string }>;
-  _capabilities?: Record<string, unknown>;
-  _instructions?: string;
-  getCapabilities?: () => Record<string, unknown>;
-}>;
-
-/**
- * Attaches the dual `2025-11-25` / `2026-07-28` boundary (`server/discover` and
- * versioned `wrapMcp2026ResultV1` result encoding) to an `McpServer` instance idempotently.
- */
-export function attachDualMcpProtocolBoundary(
-  server: McpServer,
-  options?: Readonly<{
-    serverInfo?: Readonly<{ name: string; version: string; title?: string }>;
-    instructions?: string;
-    protocolVersion?: McpProtocolVersion;
-  }>,
+/** A catalog publisher with no resource feed uses the same native source lifetime. */
+export function registerMcpToolsChangedSource(
+  server: McpServer | Server,
+  subscribe: (listener: () => Promise<void>) => () => void,
 ): void {
-  const lowLevel = server.server;
-  if (!lowLevel || typeof lowLevel.setRequestHandler !== 'function') {
-    return;
-  }
-  const existingState = attachedServers.get(lowLevel);
-  if (existingState) {
-    if (options?.protocolVersion) {
-      existingState.protocolVersion = options.protocolVersion;
-    }
-    return;
-  }
-  const boundaryState: { protocolVersion?: McpProtocolVersion; sessionProtocolVersion?: McpProtocolVersion } = {
-    ...(options?.protocolVersion ? { protocolVersion: options.protocolVersion } : {}),
-  };
-  attachedServers.set(lowLevel, boundaryState);
-
-  lowLevel.setRequestHandler(McpServerDiscoverRequestSchema, async (): Promise<McpServerDiscoverResult & typeof UNCACHED_MCP_2026_RESULT> => {
-    const internal = lowLevel as unknown as InternalSdkServerShape;
-    const rawCapabilities = typeof internal.getCapabilities === 'function'
-      ? internal.getCapabilities()
-      : (internal._capabilities ?? {});
-    const info = options?.serverInfo ?? internal._serverInfo;
-    const instructions = options?.instructions ?? internal._instructions;
-    return {
-      ...buildMcpServerDiscoverResultV1({
-        capabilities: rawCapabilities,
-        serverInfo: info,
-        ...(typeof instructions === 'string' ? { instructions } : {}),
-      }),
-      ...UNCACHED_MCP_2026_RESULT,
-    };
+  registerMcpSubscriptionSource(server, async (filter, signal, notify) => {
+    const unsubscribe = filter.toolsListChanged
+      ? subscribe(() => notify({ method: 'notifications/tools/list_changed' })) : undefined;
+    let stop!: () => void;
+    try {
+      await new Promise<void>(resolve => {
+        stop = resolve;
+        signal.addEventListener('abort', stop, { once: true });
+        if (signal.aborted) stop();
+      });
+    } finally { signal.removeEventListener('abort', stop); unsubscribe?.(); }
   });
+}
 
-  if (typeof lowLevel.connect === 'function') {
-    const origConnect = lowLevel.connect.bind(lowLevel);
-    lowLevel.connect = async (transport) => {
-      let sessionProtocolVersion: McpProtocolVersion | undefined;
-      const pendingRequests = new Map<string | number, Readonly<{ version: McpProtocolVersion; method: string }>>();
+function sourceNotification(notification: Notification): Notification {
+  const { _meta, ...params } = notification.params ?? {};
+  if (!_meta) return notification;
+  const { [SUBSCRIPTION_ID_META_KEY]: _subscription, [SERVER_INFO_META_KEY]: _server, ...metadata } = _meta;
+  return { ...notification, params: { ...params, ...(Object.keys(metadata).length ? { _meta: metadata } : {}) } };
+}
 
-      const origSend = transport.send.bind(transport);
-      transport.send = (message, sendOptions) => {
-        if (isJSONRPCErrorResponse(message) && message.id !== undefined) pendingRequests.delete(message.id);
-        if (
-          message
-          && typeof message === 'object'
-          && 'id' in message
-          && 'result' in message
-          && (typeof message.id === 'string' || typeof message.id === 'number')
-        ) {
-          const pending = pendingRequests.get(message.id);
-          if (pending) {
-            pendingRequests.delete(message.id);
-          }
-          const effectiveVersion = pending?.version ?? boundaryState.protocolVersion ?? sessionProtocolVersion;
-          if (
-            effectiveVersion === MCP_PROTOCOL_VERSION_2026_07_28
-            && pending?.method !== 'initialize'
-            && pending?.method !== 'server/discover'
-            && message.result !== null
-            && typeof message.result === 'object'
-            && !Array.isArray(message.result)
-          ) {
-            const result = wrapMcp2026ResultV1(effectiveVersion, message.result as Readonly<Record<string, unknown>>);
-            if (pending && MCP_2026_CACHEABLE_METHODS.has(pending.method)) {
-              Object.assign(result, UNCACHED_MCP_2026_RESULT);
-            }
-            return origSend(
-              { ...message, result } as typeof message,
-              sendOptions,
-            );
-          }
-        }
-        return origSend(message, sendOptions);
-      };
-
-      const origStart = transport.start.bind(transport);
-      transport.start = async () => {
-        const currentOnMessage = transport.onmessage;
-        if (currentOnMessage) {
-          transport.onmessage = (message, extra) => {
-            if (isJSONRPCNotification(message) && message.method === 'notifications/cancelled') {
-              const cancelledId = message.params?.requestId;
-              if (typeof cancelledId === 'string' || typeof cancelledId === 'number') pendingRequests.delete(cancelledId);
-            }
-            if (
-              message
-              && typeof message === 'object'
-              && 'id' in message
-              && 'method' in message
-              && (typeof message.id === 'string' || typeof message.id === 'number')
-              && typeof message.method === 'string'
-            ) {
-              const params = 'params' in message ? message.params : undefined;
-              if (
-                message.method === 'initialize'
-                && params !== null
-                && typeof params === 'object'
-                && 'protocolVersion' in params
-                && typeof (params as { protocolVersion?: unknown }).protocolVersion === 'string'
-              ) {
-                const initVersion = readMcpRequestProtocolVersionV1({
-                  initializeProtocolVersion: (params as { protocolVersion?: unknown }).protocolVersion,
-                });
-                sessionProtocolVersion = initVersion;
-                boundaryState.sessionProtocolVersion = initVersion;
-              }
-              const version = readMcpRequestProtocolVersionV1({
-                headerVersion: boundaryState.protocolVersion,
-                requestParams: params,
-                initializeProtocolVersion: sessionProtocolVersion,
-              });
-              pendingRequests.set(message.id, { version, method: message.method });
-            }
-            currentOnMessage(message, extra);
-          };
-        }
-        return origStart();
-      };
-
-      return origConnect(transport);
-    };
+function changeEvent(notification: Notification): ServerEvent | undefined {
+  switch (notification.method) {
+    case 'notifications/tools/list_changed': return { kind: 'tools_list_changed', params: notification.params };
+    case 'notifications/prompts/list_changed': return { kind: 'prompts_list_changed', params: notification.params };
+    case 'notifications/resources/list_changed': return { kind: 'resources_list_changed', params: notification.params };
+    case 'notifications/resources/updated': {
+      const uri = notification.params?.uri;
+      return typeof uri === 'string' ? { kind: 'resource_updated', uri, params: notification.params } : undefined;
+    }
+    default: return undefined;
   }
 }
 
-export type DualProtocolHttpRequestGuard = Readonly<{
-  requestedProtocolVersion: McpProtocolVersion;
-  is2026Client: boolean;
-  restore: () => void;
-}>;
-
-/**
- * Normalizes `MCP-Protocol-Version: 2026-07-28` at the HTTP transport boundary
- * so SDK 1.x `StreamableHTTPServerTransport` accepts `2026-07-28` clients
- * without returning HTTP 400 while echoing `MCP-Protocol-Version: 2026-07-28`
- * on the response.
- */
-export function prepareDualProtocolHttpRequest(
-  req: IncomingMessage,
-  res: ServerResponse,
-  requestParams?: unknown,
-): DualProtocolHttpRequestGuard {
-  const rawHeader = req.headers['mcp-protocol-version'];
-  const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
-  const requestedProtocolVersion = readMcpRequestProtocolVersionV1({
-    headerVersion: headerValue,
-    requestParams,
-  });
-  const is2026Client = isMcpProtocol2026OrNewer(requestedProtocolVersion);
-  const savedRawHeaderIndices: Array<readonly [number, string]> = [];
-
-  if (is2026Client) {
-    if (!res.headersSent) {
-      res.setHeader('MCP-Protocol-Version', requestedProtocolVersion);
-    }
-    req.headers['mcp-protocol-version'] = MCP_PROTOCOL_VERSION_2025_11_25;
-    if (Array.isArray(req.rawHeaders)) {
-      for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) {
-        if (req.rawHeaders[i]?.toLowerCase() === 'mcp-protocol-version') {
-          savedRawHeaderIndices.push([i + 1, req.rawHeaders[i + 1] ?? '']);
-          req.rawHeaders[i + 1] = MCP_PROTOCOL_VERSION_2025_11_25;
-        }
-      }
-    }
-  }
-
-  let restored = false;
+/** Native HTTP serving; each request bus listener owns its domain feed lifetime. */
+export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<CreateMcpHandlerOptions, 'onerror'> = {}): McpHttpHandler {
+  const reportError = options.onerror ?? ((error: Error) => logger.debug('[happierMCP] Subscription feed failed', error));
+  const bus = new InMemoryServerEventBus();
+  const handlers = new Set<McpHttpHandler>();
+  const notifier = createMcpHandler(factory, { bus, onerror: reportError });
   return {
-    requestedProtocolVersion,
-    is2026Client,
-    restore() {
-      if (restored) return;
-      restored = true;
-      if (is2026Client) {
-        if (rawHeader === undefined) {
-          delete req.headers['mcp-protocol-version'];
-        } else {
-          req.headers['mcp-protocol-version'] = rawHeader;
-        }
-        if (Array.isArray(req.rawHeaders)) {
-          for (const [valueIndex, originalValue] of savedRawHeaderIndices) {
-            req.rawHeaders[valueIndex] = originalValue;
+    bus,
+    notify: notifier.notify,
+    async fetch(request, requestOptions) {
+      const body = requestOptions?.parsedBody === undefined ? request.clone() : undefined;
+      let source: McpSubscriptionSource | undefined;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([request.signal, controller.signal]);
+      const handler = createMcpHandler(async context => {
+        const product = await factory(context);
+        source = subscriptionSources.get(product);
+        return product;
+      }, { onerror: reportError, bus: {
+        publish: event => bus.publish(event),
+        subscribe(listener) {
+          const unsubscribe = bus.subscribe(listener);
+          if (source) {
+            void (async () => {
+              const parsed = SubscriptionsListenRequestSchema.parse(requestOptions?.parsedBody ?? await body?.json());
+              await source!(parsed.params.notifications, signal, async notification => {
+                const event = changeEvent(sourceNotification(notification));
+                if (event) listener(event);
+              });
+            })().catch(error => {
+              if (signal.aborted) return;
+              controller.abort(error);
+              reportError(error instanceof Error ? error : new Error(String(error)));
+              void handler.close().catch(reportError);
+            });
           }
+          return () => { controller.abort(); unsubscribe(); };
+        },
+      } });
+      handlers.add(handler);
+      const finish = async () => { controller.abort(); handlers.delete(handler); await handler.close().catch(reportError); };
+      try {
+        const response = await handler.fetch(request, requestOptions);
+        if (!response.body) { await finish(); return response; }
+        const reader = response.body.getReader();
+        return new Response(new ReadableStream<Uint8Array>({
+          async pull(stream) {
+            try {
+              const result = await reader.read();
+              if (result.done) { stream.close(); await finish(); }
+              else stream.enqueue(result.value);
+            } catch (error) { stream.error(error); await finish(); }
+          },
+          async cancel(reason) { await reader.cancel(reason); await finish(); },
+        }), response);
+      } catch (error) { await finish(); throw error; }
+    },
+    async close() { await Promise.all([...handlers].map(handler => handler.close())); await notifier.close(); },
+  };
+}
+
+/** The SDK owns era selection, filtering, acknowledgements and subscription identifiers. */
+export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOptions = {}): StdioServerHandle {
+  const wire = options.transport ?? new StdioServerTransport();
+  const filters = new Map<string | number, SubscriptionFilter>();
+  const feeds = new Map<string, AbortController>();
+  let product: McpServer | Server | undefined;
+  let source: McpSubscriptionSource | undefined;
+  let serving: StdioServerHandle | undefined;
+  const reportError = (error: unknown) => {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    if (options.onerror) options.onerror(cause);
+    else logger.debug('[happierMCP] Subscription feed failed', cause);
+  };
+  const refresh = () => {
+    // Keep each honored URI/category alive until its last SDK listener leaves.
+    // Restarting the union would replace surviving watches' baselines.
+    const desired = new Map<string, SubscriptionFilter>();
+    for (const subscribed of filters.values()) {
+      if (subscribed.toolsListChanged) desired.set('tools', { toolsListChanged: true });
+      if (subscribed.promptsListChanged) desired.set('prompts', { promptsListChanged: true });
+      if (subscribed.resourcesListChanged) desired.set('resources', { resourcesListChanged: true });
+      for (const uri of subscribed.resourceSubscriptions ?? []) desired.set(`uri:${uri}`, { resourceSubscriptions: [uri] });
+    }
+    for (const [key, controller] of feeds) {
+      if (desired.has(key)) continue;
+      feeds.delete(key);
+      controller.abort();
+    }
+    const currentProduct = product;
+    const currentSource = source;
+    if (!currentProduct || !currentSource) return;
+    const target = 'server' in currentProduct ? currentProduct.server : currentProduct;
+    for (const [key, filter] of desired) {
+      if (feeds.has(key)) continue;
+      const controller = new AbortController();
+      feeds.set(key, controller);
+      void (async () => {
+        try {
+          await currentSource(filter, controller.signal, notification => target.notification(sourceNotification(notification)));
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            reportError(error);
+            await serving?.close().catch(reportError);
+          }
+        }
+      })();
+    }
+  };
+  const stop = (id: string | number) => { if (filters.delete(id)) refresh(); };
+  const closeFeeds = () => { filters.clear(); for (const controller of feeds.values()) controller.abort(); feeds.clear(); };
+  const transport: Transport = {
+    async start() {
+      wire.onmessage = (message, extra) => {
+        if ('method' in message && message.method === 'notifications/cancelled') {
+          const id = message.params?.requestId;
+          if (typeof id === 'string' || typeof id === 'number') stop(id);
+        }
+        transport.onmessage?.(message, extra);
+      };
+      wire.onclose = () => { closeFeeds(); transport.onclose?.(); };
+      wire.onerror = error => transport.onerror?.(error);
+      await wire.start();
+    },
+    async send(message, sendOptions) {
+      await wire.send(message, sendOptions);
+      if ('method' in message && message.method === 'notifications/subscriptions/acknowledged' && source && product) {
+        const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
+        const filter = message.params?.notifications;
+        if ((typeof id === 'string' || typeof id === 'number') && filter && typeof filter === 'object' && Object.keys(filter).length > 0) {
+          filters.set(id, filter as SubscriptionFilter);
+          refresh();
         }
       }
     },
+    async close() { closeFeeds(); await wire.close(); },
   };
+  serving = serveStdio(async context => {
+    product = await factory(context);
+    source = subscriptionSources.get(product);
+    if (context.era === 'legacy' && source) {
+      filters.set('legacy', { toolsListChanged: true });
+      refresh();
+    }
+    return product;
+  }, { ...options, transport });
+  return serving;
 }

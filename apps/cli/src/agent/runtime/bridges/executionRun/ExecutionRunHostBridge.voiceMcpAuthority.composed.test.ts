@@ -6,8 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -46,7 +45,6 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -358,7 +356,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
       const client = new Client({ name: 'recorded-opencode-acp', version: '1' });
       try {
         await client.connect(transport);
-        const listing = await client.request({ method: 'tools/list' }, ListToolsResultSchema);
+        const listing = await client.request({ method: 'tools/list' });
         expect(listing.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['action_spec_search', 'action_spec_get', 'action_execute']));
         const search = await client.callTool({ name: 'action_spec_search', arguments: { query: 'settings' } });
         expect(search.isError, JSON.stringify(search)).not.toBe(true);

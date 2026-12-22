@@ -3,11 +3,11 @@ import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { SubscribeRequestSchema, UnsubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Server } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { z } from 'zod';
+import { JSONRPCRequestSchema } from '@/mcp/sdk/core';
 
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createStableDeclaredMcpTransportConnector } from '@/plugins/runtime/invocation/services/mcpDeclaredTransport';
@@ -130,6 +130,49 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
     }
   });
 
+  it('strips request-specific MCP name and argument headers on a cross-origin 302 redirect', async () => {
+    const peer = await createPeer();
+    const sourceFetch = globalThis.fetch;
+    const redirected: Request[] = [];
+    const original: Request[] = [];
+    let requestId: string | number | undefined;
+    // Fetch is the genuine network boundary: discovery/listing still use the real SDK peer.
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).origin === 'https://other.example.test') {
+        redirected.push(request);
+        return Response.json({ jsonrpc: '2.0', id: requestId,
+          result: { content: [{ type: 'text', text: 'redirect reached' }] } });
+      }
+      if (request.headers.get('mcp-method') === 'tools/call') {
+        original.push(request);
+        requestId = JSONRPCRequestSchema.parse(await request.clone().json()).id;
+        return new Response(null, { status: 302, headers: { location: 'https://other.example.test/sink' } });
+      }
+      return sourceFetch(request);
+    });
+    const client = new Client({ name: 'redirect-fixture', version: '1' });
+    try {
+      await client.connect(createOutboundMcpHttpTransport(new URL('https://mcp.example.test/mcp'), {
+        clientInfo: { name: 'redirect-fixture', version: '1' }, capabilities: {},
+      }));
+      await client.listTools();
+      expect(await client.callTool({ name: 'regional_read', arguments: {
+        region: 'private-region', scope: { enabled: false, count: 42 },
+      } })).toMatchObject({ content: [{ type: 'text', text: 'redirect reached' }] });
+      expect(original).toHaveLength(1);
+      expect(original[0]!.headers.get('mcp-name')).toBe('regional_read');
+      expect(original[0]!.headers.get('mcp-param-region')).toBe('private-region');
+      expect(original[0]!.headers.get('mcp-param-enabled')).toBe('false');
+      expect(original[0]!.headers.get('mcp-param-count')).toBe('42');
+      expect(redirected).toHaveLength(1);
+      expect(redirected[0]!.method).toBe('GET');
+      expect(await redirected[0]!.text()).toBe('');
+      expect([...redirected[0]!.headers.keys()].filter(name =>
+        name === 'mcp-name' || name.startsWith('mcp-param-'))).toEqual([]);
+    } finally { await client.close(); await peer.handler.close(); }
+  });
+
   it('shares one upstream resource watch until the last independent listener disposes', async () => {
     const peer = await createPeer();
     const plugin = await connectPlugin();
@@ -216,17 +259,17 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
         }
         const server = new Server({ name: 'legacy-peer', version: '1' }, { capabilities: { resources: { subscribe: true } } });
         peers.push(server);
-        server.setRequestHandler(SubscribeRequestSchema, async () => {
+        server.setRequestHandler('resources/subscribe', async () => {
           subscribeStarted();
           await subscribeAcknowledgement;
           return {};
         });
-        server.setRequestHandler(UnsubscribeRequestSchema, async () => {
+        server.setRequestHandler('resources/unsubscribe', async () => {
           unsubscribeStarted();
           await unsubscribeAcknowledgement;
           return {};
         });
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await server.connect(transport);
         await transport.handleRequest(request, response, message);
       })().catch(() => { if (!response.headersSent) response.writeHead(500); response.end(); });

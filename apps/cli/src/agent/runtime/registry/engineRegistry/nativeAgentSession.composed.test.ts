@@ -15,7 +15,6 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createJiti } from 'jiti';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { ErrorCode as McpErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { readEffectiveAgentSessionCompactionCapability } from '@happier-dev/agents';
 import { applyModelIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
@@ -259,6 +258,7 @@ import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions
 import { ApprovalRequestSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { SdkErrorCode } from "@modelcontextprotocol/server";
 
 it.each([undefined, []])('omits MCP servers without probing them when deny allows no tools (%j)', async (allowedTools) => {
     const policy = { unlistedTools: 'deny' as const, allowedTools };
@@ -7553,7 +7553,7 @@ describe('native Agent session host adapter', () => {
             request: { kind: 'create', sessionId: 'codex-catalog-refusal', cwd: '/repo' },
             failure: { phase: 'agent_runtime_open', code: 'mcp_tool_catalog_unavailable',
                 failureCause: expect.objectContaining({ phase: 'client_start', failureReason: 'unclassified_provider_error',
-                    providerErrorCode: McpErrorCode.ConnectionClosed }) } }));
+                    providerErrorCode: SdkErrorCode.ConnectionClosed }) } }));
         expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'prepare' }));
     });
 

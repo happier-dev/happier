@@ -47,8 +47,7 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, ty
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../process/agentRuntimeDaemonServiceTurnWitness';
 import { startHappyServer } from '@/mcp/startHappyServer';
 import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { FeaturesResponseSchema, accountSettingsParse } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';

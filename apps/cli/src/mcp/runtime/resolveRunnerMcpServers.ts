@@ -1,6 +1,6 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
+import type { RequestMeta } from "@/mcp/sdk/server";
 import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
