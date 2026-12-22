@@ -303,12 +303,27 @@ const ACCOUNT_ENCRYPTION_PATH = '/v1/account/encryption';
 const ACCOUNT_SETTINGS_V2_PATH = '/v2/account/settings';
 const ARTIFACT_CREATE_PATH = '/v1/artifacts';
 
+async function sealAccountSettingsForTests(secret: string, settings: unknown) {
+    const { decodeBase64 } = await import('@/encryption/base64');
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const encryption = await Encryption.create(decodeBase64(secret, 'base64url'));
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind: 'account_settings', material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() }, payload: settings,
+        // Synthetic boundary fixture only; no production keys or private data are used.
+        randomBytes: length => new Uint8Array(length).fill(17),
+    }) };
+}
+
 type HomeRecord = {
     serverId: string;
     serverUrl: string;
     /** The Account this device holds there, for Account-scoped policy writes. */
     accountId: string | null;
     token: string | null;
+    /** The switched-in Account's legacy secret, when a case supplied one; E2EE settings are sealed with it. */
+    secret?: string;
     answers: Map<string, HomeDomainAnswer>;
     /** This Home's Artifact rows for its Account; an explicit `answer` for a path wins. */
     artifacts: ArtifactStoreBoundary;
@@ -699,9 +714,12 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             // policy at this Home's real settings boundary so the request still
             // observes the Account-owned decision instead of falling back to the
             // harness's empty baseline.
-            record.answers.set(ACCOUNT_SETTINGS_V2_PATH, {
-                body: { content: { t: 'plain', v: settings }, version },
-            });
+            // An E2EE Home stores Account settings sealed; the settings reader refuses a Plain body there.
+            const homeMode = (record.answers.get(ACCOUNT_ENCRYPTION_PATH)?.body as { mode?: unknown } | undefined)?.mode;
+            const content = homeMode === 'e2ee' && record.secret
+                ? await sealAccountSettingsForTests(record.secret, settings)
+                : { t: 'plain' as const, v: settings };
+            record.answers.set(ACCOUNT_SETTINGS_V2_PATH, { body: { content, version } });
             // The approval request itself crosses the Artifact write boundary,
             // which every Home already answers statefully (`artifacts`).
         },
@@ -735,6 +753,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             credentialWrites.push(write);
             record.accountId = accountId;
             record.token = nextCredentials.token;
+            record.secret = 'secret' in nextCredentials && typeof nextCredentials.secret === 'string' ? nextCredentials.secret : undefined;
             if (isAppliedHome && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, record.serverId)) {
                 await loadSyncSingletonForTests();
                 const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');

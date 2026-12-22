@@ -489,11 +489,12 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     { mode: 'e2ee', requireApproval: true }] as const)('instantiates released content and private instance through browser birth before Pending activation ($mode/approval=$requireApproval)', async ({ mode, requireApproval }) => {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true });
-    if (requireApproval) await homes.requireUiApproval(serverId, 'template.instantiate');
     const storedCredentials = await TokenStorage.getCredentialsForServerUrl('https://browser-template.test', { serverId });
     if (!storedCredentials) throw new Error('Missing credentials');
     const credentials = mode === 'e2ee' ? { token: storedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : storedCredentials;
     if (mode === 'e2ee') await homes.switchAccount(serverId, 'recipient', credentials);
+    // The E2EE Account's own secret seals its approval policy at the Home.
+    if (requireApproval) await homes.requireUiApproval(serverId, 'template.instantiate');
     // Artifact custody on an e2ee Home seals to the Account's signed current recipient.
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
         body: mode === 'e2ee'
