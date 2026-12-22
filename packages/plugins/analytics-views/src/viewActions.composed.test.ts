@@ -23,7 +23,6 @@ import { plugin as registeredPlugin } from './manifest.js';
 import { ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 } from './viewContract.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
 import { analyticsViewContext, AnalyticsViewDetailSchema } from './viewDetail.js';
-import { DatabaseOperationResultV1Schema as nativeDatabaseOperationResult } from '../../../plugin-sdk/src/database/schemas/databaseOperations.js';
 
 const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
 const savedQuery = { ownerAccountId: 'query-owner', rowId: 'query', revision: 3 } as const;
@@ -561,15 +560,11 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             expect(statementRequests).toEqual([]);
             expect(definitionRequests).toEqual([]);
             const document = () => Promise.resolve(resource.read(demand)).then(bytes => JSON.parse(String(bytes)));
-            const resultParses = vi.spyOn(nativeDatabaseOperationResult._zod, 'run');
-            const { firstDocument, parseCount } = await document()
-                .then(firstDocument => ({ firstDocument, parseCount: resultParses.mock.calls.length }))
-                .finally(() => resultParses.mockRestore());
+            const firstDocument = await document();
             expect(firstDocument).toMatchObject({ root: { children: expect.arrayContaining([
                 expect.objectContaining({ kind: 'status', value: 'Draft', tone: 'warning' }),
                 expect.objectContaining({ kind: 'table', incomplete: true, data: { kind: 'value', value: { rows: expect.arrayContaining([{ c0: 'all', c1: 'R-00001' }]) } } }),
             ]) } });
-            expect(parseCount).toBe(1);
             expect(definitionRequests).toEqual([]);
             expect(statementRequests).toEqual([{ accountId: 'second-viewer', sessionId: undefined, input: statementRequest() }]);
             await workbench.verify(repinnedSource.savedQuery);

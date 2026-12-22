@@ -1,7 +1,7 @@
 import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
     DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -12,6 +12,7 @@ import {
     defineProtocolUnion,
     projectNativeJsonValueForTransport,
     ProtocolActionApprovalRequestCreatedResultSchema,
+    type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
@@ -41,21 +42,120 @@ const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
 const viewResult = { title: text, source: DataViewRefV1Schema };
 const observedView = { ...viewResult, observedAtMs: defineProtocolNumber() };
 const preserve = { policy: 'additive-open/preserve' } as const;
-const readResult = defineProtocolUnion([
+
+const statementFields = { ...observedView, result: DatabaseOperationResultV1Schema };
+const chartFields = { ...observedView, chart: AnalyticsViewReadChartV1Schema };
+const unavailableFields = { ...viewResult, unavailable: defineProtocolLiteral(collectorViewUnavailable) };
+const failureFields = { ok: defineProtocolLiteral(false), code: text, status: text };
+
+type ReadObjectSchema<
+    Shape extends Parameters<typeof defineProtocolObject>[0],
+    Options extends Parameters<typeof defineProtocolObject>[1],
+> = ReturnType<typeof defineProtocolObject<Shape, Options>>;
+
+const statementResult: ReadObjectSchema<typeof statementFields, typeof preserve> = defineProtocolObject(statementFields, preserve);
+const chartResult: ReadObjectSchema<typeof chartFields, typeof preserve> = defineProtocolObject(chartFields, preserve);
+const unavailableResult: ReadObjectSchema<typeof unavailableFields, typeof closed> = defineProtocolObject(unavailableFields, closed);
+// Keep Workbench's typed failure and its optional private input until Workflow settlement.
+const failureResult: ReadObjectSchema<typeof failureFields, typeof preserve> = defineProtocolObject(failureFields, preserve);
+
+type ReadResultMembers = readonly [
+    typeof ProtocolActionApprovalRequestCreatedResultSchema,
+    typeof AnalyticsViewSourceEstimateV1Schema,
+    typeof statementResult,
+    typeof chartResult,
+    typeof unavailableResult,
+    typeof failureResult,
+];
+type ReadResultSchema = ReturnType<typeof defineProtocolUnion<ReadResultMembers>>;
+const readResult: ReadResultSchema = defineProtocolUnion([
     ProtocolActionApprovalRequestCreatedResultSchema,
     AnalyticsViewSourceEstimateV1Schema,
-    defineProtocolObject({ ...observedView, result: DatabaseOperationResultV1Schema }, preserve),
-    defineProtocolObject({ ...observedView, chart: AnalyticsViewReadChartV1Schema }, preserve),
-    defineProtocolObject({ ...viewResult, unavailable: defineProtocolLiteral(collectorViewUnavailable) }, closed),
-    // Workbench owns the typed failure. Keep the optional private billing input until Workflow settlement.
-    defineProtocolObject({ ok: defineProtocolLiteral(false), code: text, status: text }, preserve),
+    statementResult,
+    chartResult,
+    unavailableResult,
+    failureResult,
 ]);
+type ReadResult = ProtocolSchemaOutput<ReadResultSchema>;
+
+function projectReadResult(result: unknown): ReadResult {
+    // The registered result schema checks this JSON projection at the Action boundary.
+    return projectNativeJsonValueForTransport(result) as ReadResult;
+}
 
 const common = {
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
 } as const;
 const readOnly = { ...common, dangerLevel: 'safe', readOnly: true, returnsContent: 'none' } as const;
 const write = { ...common, dangerLevel: 'writesRemote' } as const;
+
+type ReadInput = ProtocolSchemaOutput<typeof AnalyticsViewReadInputV1Schema>;
+type OrdinaryReadAction = typeof readOnly & {
+    title: string;
+    inputSchema: typeof AnalyticsViewReadInputV1Schema;
+    resultSchema: ReadResultSchema;
+    observeRead: PluginActionReadObserver<ReadInput>;
+    run(input: ReadInput, context: ActionContext): Promise<ReadResult>;
+};
+
+function createOrdinaryReadAction(queryReadAction: PluginContributionRef): OrdinaryReadAction {
+    return {
+        ...readOnly, title: 'Read analytics view',
+        inputSchema: AnalyticsViewReadInputV1Schema,
+        resultSchema: readResult,
+        observeRead(input, invalidate, context) {
+            if ('artifactId' in input) return observeAnalyticsView(input.artifactId, queryReadAction, invalidate, context);
+            return { dispose() {} };
+        },
+        async run(input, context) {
+            const { range, includeTrust } = input;
+            const preview = 'definition' in input;
+            const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition) : await readAnalyticsView(context, input.artifactId);
+            const parameters = 'parameters' in input ? input.parameters : undefined;
+            const pricing = input.pricing;
+            if (!isDatabaseQueryAnalyticsViewV1(view)) {
+                if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
+                if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
+                const { caller } = context;
+                const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
+                    && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
+                        || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+                return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
+            }
+            const operand: DatabaseStatementReadSavedQueryInputV1 = {
+                operation: 'statement.run', mode: 'read',
+                savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
+                ...(range ? { range } : {}), ...(pricing === undefined ? {} : { pricing }),
+            };
+            const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
+            if (isPluginActionApprovalRequestCreated(output)) return projectReadResult(output);
+            // The registered Workbench Action validates its result before returning it.
+            const result = output as DatabaseOperationResultV1;
+            if (!result.ok) return projectFailedViewSourceResult(result, context.caller, operand) as ReadResult;
+            if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+            if (pricing?.kind === 'estimate') return { kind: 'source-estimate',
+                ...(result.cost === undefined ? {} : { cost: result.cost }) };
+            const trustStatus = includeTrust ? result.provenance?.status : undefined;
+            const data = {
+                title: view.title, source: view.source, observedAtMs: context.invokedAtMs,
+                ...retainViewSourceBillingOperand(context.caller, result.cost, operand),
+                ...(trustStatus === undefined ? {} : { trustStatus }),
+            };
+            if (preview && view.presentation.kind === 'chart') {
+                return projectReadResult({
+                    ...data,
+                    chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),
+                    ...(result.completeness === undefined ? {} : { completeness: result.completeness }),
+                    ...(result.cost === undefined ? {} : { sourceCost: result.cost }),
+                });
+            }
+            return projectReadResult({
+                ...data, result,
+                ...(view.presentation.kind === 'chart' ? { chartSeries: view.presentation.series } : {}),
+            });
+        },
+    };
+}
 
 export function createAnalyticsViewActions(queryReadAction: PluginContributionRef, connectionReadAction: PluginContributionRef) {
     const listInput = defineProtocolObject({
@@ -75,62 +175,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 return projectNativeJsonValueForTransport(await listAnalyticsViews(context, input));
             },
         },
-        [ANALYTICS_VIEW_ACTION_IDS.read]: {
-            ...readOnly, title: 'Read analytics view',
-            inputSchema: AnalyticsViewReadInputV1Schema,
-            resultSchema: readResult,
-            observeRead(input: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
-                if ('artifactId' in input) return observeAnalyticsView(input.artifactId, queryReadAction, invalidate, context);
-                return { dispose() {} };
-            },
-            async run(input: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
-                const { range, includeTrust } = input;
-                const preview = 'definition' in input;
-                const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition) : await readAnalyticsView(context, input.artifactId);
-                const parameters = 'parameters' in input ? input.parameters : undefined;
-                const pricing = input.pricing;
-                if (!isDatabaseQueryAnalyticsViewV1(view)) {
-                    if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
-                    if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
-                    const { caller } = context;
-                    const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
-                        && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
-                            || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
-                    return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context, range, mounted));
-                }
-                const operand: DatabaseStatementReadSavedQueryInputV1 = {
-                    operation: 'statement.run', mode: 'read',
-                    savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
-                    ...(range ? { range } : {}), ...(pricing === undefined ? {} : { pricing }),
-                };
-                const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
-                if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
-                // The registered Workbench Action validates its result before returning it.
-                const result = output as DatabaseOperationResultV1;
-                if (!result.ok) return projectFailedViewSourceResult(result, context.caller, operand);
-                if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
-                if (pricing?.kind === 'estimate') return { kind: 'source-estimate',
-                    ...(result.cost === undefined ? {} : { cost: result.cost }) };
-                const trustStatus = includeTrust ? result.provenance?.status : undefined;
-                const data = {
-                    title: view.title, source: view.source, observedAtMs: context.invokedAtMs,
-                    ...retainViewSourceBillingOperand(context.caller, result.cost, operand),
-                    ...(trustStatus === undefined ? {} : { trustStatus }),
-                };
-                if (preview && view.presentation.kind === 'chart') {
-                    return projectNativeJsonValueForTransport({
-                        ...data,
-                        chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),
-                        ...(result.completeness === undefined ? {} : { completeness: result.completeness }),
-                        ...(result.cost === undefined ? {} : { sourceCost: result.cost }),
-                    });
-                }
-                return projectNativeJsonValueForTransport({
-                    ...data, result,
-                    ...(view.presentation.kind === 'chart' ? { chartSeries: view.presentation.series } : {}),
-                });
-            },
-        },
+        [ANALYTICS_VIEW_ACTION_IDS.read]: createOrdinaryReadAction(queryReadAction),
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readSeries],
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
             ...write, title: 'Update analytics view', confirmation: { title: 'Update this analytics view?' },
