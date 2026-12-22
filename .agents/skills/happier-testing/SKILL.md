@@ -12,9 +12,23 @@ Use this skill whenever work adds, changes, reviews, deletes, or audits tests, f
 
 Apply strict RED-GREEN-REFACTOR while following Happier-specific lane, fixture, and rerun rules so changes do not silently drift until a late pipeline sweep.
 
-For fixed revisions or patch packets in the 0.3 workspace, use the
-[exact-tree test command](../../../docs/testing.md#run-tests-against-an-exact-tree).
-It runs named tests on an eligible Linux worker and can run RED and GREEN together.
+In the 0.3 workspace, iterate and land ordinary behavior changes on a focused
+RED/GREEN run through `hstack-exec` from the lane worktree. Use the
+[exact-tree test command](../../../docs/testing.md#run-tests-against-an-exact-tree)
+for schema, migration, encryption-envelope and release packets; it runs named
+tests on an eligible Linux worker with RED and GREEN in one submission. See
+[choosing the route](../../../docs/testing.md#choose-a-focused-run-or-an-exact-tree).
+
+**Live QA owns the fix.** A QA agent that finds a defect on its journey
+reproduces it, fixes it at the owning code, lands it, replays it on a build that
+carries it and continues the journey. Before editing a shared owner another lane
+could also fix, add a one-line intent to the programme's `FIXES.md` (failure,
+owner, lane) and continue without waiting. No workaround that only makes QA
+pass: no catch-and-continue, no caller-local copy of a decision, no flag or
+special case at the consumer. The final report lists every fix: symptom, root
+cause, owner and file changed, why that layer is correct, sibling callers
+checked, commit, and live replay. Placement and security reviews batch these
+entries afterwards and never block landing.
 
 ## Workflow
 

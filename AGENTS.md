@@ -247,7 +247,7 @@ Before changing production behavior:
 ### New packets in lane worktrees
 
 - Start each new packet in its own sparse checkout with `node scripts/workspaces/laneWorktree.mjs create <lane> --sparse=<component> --sparse=scripts/testing --sparse=apps/stack`. Include the folders your packet needs. Finish packets already in the shared checkout there.
-- Run RED and GREEN together with the [exact-tree runner](docs/testing.md#run-tests-against-an-exact-tree). Use it for new runs in place of private archive recipes.
+- Iterate and land ordinary behavior changes on a focused RED/GREEN run through `hstack-exec` from your lane worktree, then the commit gate ([choosing the route](docs/testing.md#choose-a-focused-run-or-an-exact-tree)). Schema, migration, encryption-envelope and release packets use the [exact-tree runner](docs/testing.md#run-tests-against-an-exact-tree), with RED and GREEN in one submission. Check that every requested test file actually ran. Never use private archive recipes.
 - Submit the tested GREEN patch with `commitFromPrivateIndex.mjs --patch-file`, verify it on origin, then release your lane worktree. After three days without a landing, park the patch before releasing the checkout.
 - For live preview, use the next shared cut or an approved test bed with your lane overlay. Keep preview edits in the lane worktree.
 

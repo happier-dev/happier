@@ -2542,6 +2542,21 @@ and artifact jobs retain interim 90/95-minute deadlines. These are bounded execu
 not a claim that the full Gate has met its 15-minute wall-clock target; reducing
 preparation and the remaining bodies is still required.
 
+## Choose a focused run or an exact tree
+
+Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
+
+| Change | Route |
+|---|---|
+| Ordinary behavior change, test-only fixture correction, UI-only change | Focused RED on the base and GREEN with the patch through `hstack-exec` from the lane worktree, then the commit gate |
+| Schema, migration, encryption envelope, release packet | Exact-tree runner below, RED and GREEN in one submission |
+
+- Placement belongs to `hstack-exec` and the scheduler. Lane briefs name no hosts.
+- A run counts only when every requested spec executed and reached its assertions. A setup failure, or a run with zero relevant assertions, is no verdict.
+- After the change lands, cancel your own queued exact units for it. Keep a healthy pending request that still provides unique evidence.
+- Read test-unit logs one named unit at a time (`journalctl --user -u <unit> -n 200 -o cat`). Never run `journalctl` over a unit glob or with `-g` across units, and never poll journals in a loop. On 2026-12-22, about 290 concurrent scans overloaded the controller.
+- Do not run heavy test work on the controller. Release your lane worktree, App seat and scratch files as soon as the change lands.
+
 ## Run tests against an exact tree
 
 The exact commit type-coherence worker acquires a warm worktree with its host
