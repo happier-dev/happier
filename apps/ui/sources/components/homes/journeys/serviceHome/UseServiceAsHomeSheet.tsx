@@ -20,7 +20,7 @@ import { useUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds
 import { shouldFocusConnectedHome } from '../../add/addHomeFlowModel';
 
 import type { ServiceHomeStorage } from '../homesJourneyModel';
-import { useJourneyAccountService, useJourneySignInRequest } from '../useJourneyAccountService';
+import { useJourneyAccountService, useJourneySignInRequest, type JourneyAccountService } from '../useJourneyAccountService';
 import { EmptyPersonalHomeOption, useEmptyPersonalHomeChoice } from '../reconcile/EmptyPersonalHomeOption';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -39,7 +39,8 @@ import {
  * is a Home (`hostsHome`); names are the configured service's own.
  */
 export function UseServiceAsHomeSheet(props: CustomModalInjectedProps) {
-    return <UseServiceAsHomeBody onDone={props.onClose} />;
+    const service = useJourneyAccountService();
+    return <UseServiceAsHomeBody service={service} onDone={props.onClose} />;
 }
 
 /** The sheet header's service mark. The facts' icon column takes its width so their text starts on the title's edge. */
@@ -49,8 +50,12 @@ const SERVICE_MARK_PX = 36;
  * The body of "Use <service> as your Home": in its sheet, and in place as the Add a Home form's
  * pane. `onDone` runs when the sign-in finishes or the person goes back.
  */
-export function UseServiceAsHomeBody(props: Readonly<{ onDone: () => void; shouldFocusNewHome?: boolean }>) {
-    const service = useJourneyAccountService();
+export function UseServiceAsHomeBody(props: Readonly<{
+    service: JourneyAccountService;
+    onDone: () => void;
+    shouldFocusNewHome?: boolean;
+}>) {
+    const { service, onDone: onClose } = props;
     const phone = useViewportClass() === 'compact';
     // Standalone sheets capture the same entry policy as the shared Add a Home flow.
     const usableHomesAtEntry = React.useRef(useUsableHomeServerIds()).current;
@@ -61,7 +66,6 @@ export function UseServiceAsHomeBody(props: Readonly<{ onDone: () => void; shoul
     );
     const personal = React.useMemo(() => findPersonalHomeBootstrapCompletedProfile(listServerProfiles()), []);
     const emptyChoice = useEmptyPersonalHomeChoice(personal);
-    const { onDone: onClose } = props;
     // The flow also exits when the person goes back. Only a completed entry or
     // enrollment for this service Home may commit the chosen Personal Home removal.
     const done = React.useCallback((completion?: CompletedAccountPostAuthResult) => {

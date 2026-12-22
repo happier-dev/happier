@@ -208,7 +208,7 @@ export function HomeAddForm(props: Readonly<{
                     backControl={hostBack || sheetFlow ? 'host' : 'pane'} onPrimaryChange={sheetFlow ? slots.setPrimary : undefined} />;
                 break;
             case 'use_service_as_home':
-                pane = <UseServiceAsHomeBody shouldFocusNewHome={flow.shouldFocusNewHome} onDone={onClose} />;
+                pane = <UseServiceAsHomeBody service={service} shouldFocusNewHome={flow.shouldFocusNewHome} onDone={onClose} />;
                 break;
             case 'server_home':
                 pane = sheetFlow ? (
