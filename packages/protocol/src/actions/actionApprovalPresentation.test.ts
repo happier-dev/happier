@@ -710,6 +710,25 @@ describe('approval field presentation', () => {
     });
   });
 
+  it.each([
+    { actionId: 'projects.organization.update' as const, row: 'sessionDefaults', actionArgs: { projectRef: { serverId: 'home', projectKey: 'field-guide' },
+      expectedRevision: 'absent', sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } },
+    { actionId: 'projects.sources.update' as const, row: 'patch', actionArgs: { serverId: 'home', sourceId: 'source', expectedRevision: 4,
+      patch: { sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } } },
+  ])('names the approval profile a Project Session default clears, not a technical null: $actionId', ({ actionId, row, actionArgs }) => {
+    expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const { rows } = describeApprovalActionFields({ actionId, actionArgs });
+    const defaults = rows.find(candidate => candidate.path === row);
+    // VC p73: clearing a Project's profile read as "Approval profile id  null" under Technical details only.
+    expect(defaults).toMatchObject({ kind: 'value' });
+    expect(defaults?.kind === 'value' && defaults.technical).toBeFalsy();
+    expect(defaults?.kind === 'value' ? defaults.entries?.filter(entry => entry.reference?.kind === 'approvalProfile') : undefined)
+      .toMatchObject([{ reference: { kind: 'approvalProfile', id: null } }]);
+    if (actionId === 'projects.organization.update') {
+      expect(rows.find(candidate => candidate.path === 'projectRef')).toMatchObject({ reference: { kind: 'project', id: 'field-guide' } });
+    }
+  });
+
   it.each(['session.spawn_new', 'template.instantiate'] as const)('keeps raw launch environment and private connected references out of %s observations and review', actionId => {
     const creation = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

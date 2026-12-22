@@ -3012,6 +3012,7 @@ export const pt: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Documento", audience: "Público", anonymous: "Qualquer pessoa com o link", signedIn: "Pessoas com sessão iniciada", consent: "Exigir consentimento", networkOff: "Desativar acesso à rede", preserveExisting: "Manter publicação existente" },
+    projectFields: { project: "Projeto" },
     requesterRunsAs: "Executa como",
     requesterWritesWith: "Escreve com",
     requesterAction: "Ação",

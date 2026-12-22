@@ -168,6 +168,22 @@ function createProjectContextActionSpecs() {
       { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
       { path: 'sessionDefaults', title: 'Personal Session defaults and their expected revision (null defaults to clear)', widget: 'json' },
     ] },
+    // The reviewer reads the Project by its name and a Session default's approval profile by its name, a null profile
+    // as the None choice (VC p73); the labels are the Project page's own.
+    approvalPresentation: {
+      referenceForField: (path, value) => path === 'projectRef' && typeof value === 'object' && value !== null
+        && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
+        : path === 'sessionDefaults.defaults.approvalProfileId' && (value === null || typeof value === 'string' && value.trim())
+          ? { kind: 'approvalProfile', id: value } : undefined,
+      inputHints: { fields: [
+        { path: 'projectRef', title: 'approvals.projectFields.project', widget: 'json', required: true },
+        { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
+        { path: 'label', title: 'Project label (null to reset)', widget: 'text' },
+        { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
+        { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
+        { path: 'sessionDefaults.defaults', title: 'projects.sessionDefaults.scopeMe', widget: 'json' },
+      ] },
+    },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'projects.visibility.set', approval: {result: 'required'}, title: 'Hide or show a Project',

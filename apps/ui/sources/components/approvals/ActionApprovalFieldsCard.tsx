@@ -127,8 +127,10 @@ export function demoteOpaqueValues(presentation: ApprovalFieldsPresentation): Ap
     return { ...presentation, rows: presentation.rows.map(row => isOpaqueValueRow(row) ? { ...row, technical: true as const } : row) };
 }
 
+/** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
 function isPermissionRow(row: ApprovalFieldRow): boolean {
-    return row.kind === 'value' && isPermissionFieldPath(row.path);
+    return row.kind === 'value' && (isPermissionFieldPath(row.path)
+        || row.entries?.some(entry => entry.reference?.kind === 'approvalProfile') === true);
 }
 
 function isPermissionModeRow(row: ApprovalFieldRow): boolean {

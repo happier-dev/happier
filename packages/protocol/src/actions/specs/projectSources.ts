@@ -185,6 +185,9 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     inputHints: { description: 'Edit the selected Source’s metadata or a context or dashboard attachment.', fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
       { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true }] },
+    // A Session default's approval profile reads by its name, a null profile as the None choice (VC p73).
+    approvalPresentation: { referenceForField: (path, value) => path === 'patch.sessionDefaults.defaults.approvalProfileId'
+      && (value === null || typeof value === 'string' && value.trim()) ? { kind: 'approvalProfile', id: value } : undefined },
   },
   {
     ...common, id: 'projects.sources.delete', approval: {result: 'required'}, title: 'Delete repository source',

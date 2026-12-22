@@ -31,6 +31,7 @@ import { presentApprovalFailureOutcome } from '@/components/tools/shell/approval
 import { DiscussionReplyDestinationResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentActionApproval, readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { approvalProfileDefaultNoneTitle } from './approvalProfileDefaultChoiceCopy';
 
 it.each([
     { actionId: 'machines.managed.delete', actionArgs: { homeId: 'home-a', managedId: 'managed-a', expectedRevision: 2,
@@ -1330,6 +1331,10 @@ it.each([
         actionArgs: { executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             title: 'Child session', approvalProfileId: 'profile-1' } },
+    // VC p73: a Project's cleared profile read only as a technical null under its Session defaults.
+    { name: 'a Project profile clear', actionId: 'projects.organization.update' as const, reads: () => approvalProfileDefaultNoneTitle(),
+        actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
+            sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } },
 ])('reads the approval profile a request runs under before Details, as its permission: $name', async ({ actionId, actionArgs, reads }) => {
     const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a"
         presentation={describeApprovalActionFields({ actionId, actionArgs })} />);
