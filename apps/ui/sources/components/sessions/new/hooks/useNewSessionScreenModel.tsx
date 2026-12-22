@@ -3379,7 +3379,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getBackendEntryMachineAgent,
         selectedMachineName: selectedMachineSentenceName,
         machineAgentsStatus: machineAgents.status,
-        machineAgentsLastCheckedAt: machineAgents.lastCheckedAt,
         selectedBackendTargetKey,
         setBackendTarget,
         modelMode,

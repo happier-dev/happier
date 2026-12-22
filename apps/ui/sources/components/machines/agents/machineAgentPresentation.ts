@@ -263,9 +263,9 @@ export function resolveMachineAgentStatus(
  * Where an agent sits in the engine popover's rail for the composer's machine (user ruling 2026-09-30:
  * the real rail + pane popover): agents on the machine first, then "Not on <machine> yet" marked with a
  * download glyph, then the ones that can't run there. `opensSetup`: selecting the row shows the setup
- * form in the right pane instead of the models, and never makes it the session's agent. `pending`: the Machine's
- * first check is still running and nothing places this row yet (no last-known inventory, no published installation),
- * so the rail holds its place below the placed rows instead of drawing it where it may not stay.
+ * form in the right pane instead of the models, and never makes it the session's agent. `pending`: nothing places this
+ * row yet (no retained facts, no published installation) and its answer is still coming, so the rail holds its place
+ * below the placed rows instead of drawing it where it may not stay.
  */
 export type MachineAgentPickerPlacement = Readonly<{
     group: 'onMachine' | 'notOnMachine' | 'cantRun' | 'pending';
@@ -273,17 +273,21 @@ export type MachineAgentPickerPlacement = Readonly<{
     opensSetup: boolean;
 }>;
 
-/** The inventory facts that decide whether a row's place is known yet: its status and whether any check settled. */
-export type MachineAgentPlacementInventory = Pick<MachineAgentsSnapshot, 'status' | 'lastCheckedAt'>;
+/** The inventory fact that decides whether a row's answer is still coming. */
+export type MachineAgentPlacementInventory = Pick<MachineAgentsSnapshot, 'status'>;
 
 /**
- * Only the first check of a Machine waits: a retained (last-known) inventory or a Machine-published installation
- * places a row at once, and the inventory's own settled status (ready, offline, error) ends the wait, leaving an
- * unanswered row unknown on the Machine, never "not installed".
+ * Decided per row. A row waits only while it has no place (not installed, no retained facts) and its answer is still
+ * coming: the check is running, or a settled check never asked about it (`missing_result`, as after New Session probes
+ * only the selected Agent; the daemon answers every id it is asked about, so the full check clears it). `offline` and
+ * `error` always end the wait, leaving the row unknown on the Machine, never "not installed".
  */
 function isMachineAgentPlacementPending(agent: MachineAgent | null, inventory: MachineAgentPlacementInventory | undefined): boolean {
-    if (!inventory || inventory.lastCheckedAt !== null || (inventory.status !== 'idle' && inventory.status !== 'loading')) return false;
-    return !agent || (!agent.installed && !agent.stale && (agent.state === 'checking' || agent.state === 'unknown'));
+    if (!inventory || inventory.status === 'offline' || inventory.status === 'error') return false;
+    const unasked = agent?.unavailableReason?.reason === 'missing_result';
+    if (inventory.status === 'ready' && !unasked) return false;
+    // An unasked row reads stale (its retained facts, if any, are unconfirmed), so only its installation places it.
+    return !agent || (!agent.installed && (unasked || (!agent.stale && (agent.state === 'checking' || agent.state === 'unknown'))));
 }
 
 export function resolveMachineAgentPickerPlacement(

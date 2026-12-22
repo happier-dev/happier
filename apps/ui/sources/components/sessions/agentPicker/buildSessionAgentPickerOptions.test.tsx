@@ -57,7 +57,7 @@ describe('buildSessionAgentPickerOptions', () => {
         ]);
     });
 
-    it('leads with favorites, then applicable rows, then blocked rows', () => {
+    it('leads with favorites, then keeps catalog order whatever each row can do', () => {
         const options = buildSessionAgentPickerOptions({
             entries: [entry('claude'), entry('codex'), entry('gemini'), entry('kimi')],
             identityScope,
@@ -82,6 +82,19 @@ describe('buildSessionAgentPickerOptions', () => {
             'agent:happier.agent.codex/codex',
             'agent:happier.agent.kimi/kimi',
         ]);
+    });
+
+    it('keeps every row in place when the Machine goes offline, changing only how rows look', () => {
+        const build = (offline: boolean) => buildSessionAgentPickerOptions({
+            entries: [entry('claude'), entry('codex'), entry('cursor'), entry('muse')],
+            identityScope,
+            // Offline, only Cursor (which can run in Cloud) stays pickable; the others are blocked in place.
+            resolvePresentation: (candidate) => (offline && candidate.backendId !== 'cursor'
+                ? { disabled: true, muted: true } : availablePresentation),
+            resolveBehavior: () => ({}),
+        });
+        const online = build(false).map((option) => option.id);
+        expect(build(true).map((option) => option.id)).toEqual(online);
     });
 
     it('carries the caller-owned explanation, availability, and behavior onto each row', () => {

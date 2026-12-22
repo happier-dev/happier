@@ -237,7 +237,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
                 getBackendEntryUnavailabilityReason: (candidate) => selectable(candidate) ? null : `agent-not-ready:${candidate.agentId as 'claude'}`,
                 getBackendEntryMachineAgent: (candidate) => agents.get(candidate) ?? null,
                 renderMachineAgentSetup: () => null,
-                selectedMachineName: 'devbox', machineAgentsStatus: settled ? 'ready' : 'loading', machineAgentsLastCheckedAt: settled ? 1_000 : null,
+                selectedMachineName: 'devbox', machineAgentsStatus: settled ? 'ready' : 'loading',
                 getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
                 selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(), selectedMachineId: 'machine-1', capabilityServerId: 'server-1',
                 selectedPath: '/repo', selectedBackendTargetKey: claude.backendTargetKey, selectedModelId: 'default',
@@ -255,6 +255,83 @@ describe('buildNewSessionAgentPickerOptions', () => {
         expect(ids(before.filter(option => option.placementPending === true))).toEqual([gemini.backendTargetKey, opencode.backendTargetKey]);
         expect(before.some(option => option.sectionId === 'notOnMachine')).toBe(false);
         expect(after.some(option => option.placementPending === true)).toBe(false);
+    });
+
+    it('keeps named rows in place when the picker opens after the selected Agent alone was checked', () => {
+        const entry = (id: 'claude' | 'codex' | 'gemini' | 'opencode') => createEntry({
+            backendId: id, kind: 'builtInAgent', title: id, providerId: id, catalogAgentId: id, builtInAgentId: id,
+            capabilities: { session: { supported: true } },
+        });
+        const [claude, codex, gemini, opencode] = (['claude', 'codex', 'gemini', 'opencode'] as const).map(entry);
+        const facts = (agentId: string, installed: boolean) => MachineAgentInventoryItemSchema.parse({ agentId, title: agentId,
+            installed, version: installed ? '1.0.0' : null, latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true },
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] });
+        const checked = (agentId: string, installed: boolean) => projectMachineAgent({ agentId, title: agentId,
+            facts: facts(agentId, installed), checking: false, stale: false, connectedServices: [], job: null });
+        // New Session probed only the selected Claude: the inventory reads ready, and the others were never asked.
+        const unasked = (agentId: string, installed?: boolean) => projectMachineAgent({ agentId, title: agentId, facts: null,
+            ...(installed === undefined ? {} : { installed }), checking: false, stale: false, connectedServices: [], job: null,
+            unavailableReason: { reason: 'missing_result' } });
+        const build = (settled: boolean) => {
+            const agents = new Map(settled
+                ? [[claude, checked('claude', true)], [codex, checked('codex', true)], [gemini, checked('gemini', false)], [opencode, checked('opencode', true)]]
+                : [[claude, checked('claude', true)], [codex, unasked('codex', true)], [gemini, unasked('gemini')], [opencode, unasked('opencode')]]);
+            const selectable = (candidate: ResolvedBackendCatalogEntry) => candidate === claude || (settled && candidate !== gemini);
+            return buildNewSessionAgentPickerOptions({
+                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                resolvedBackendEntries: [claude, codex, gemini, opencode],
+                getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: selectable,
+                getBackendEntryUnavailabilityReason: (candidate) => selectable(candidate) ? null : `agent-not-ready:${candidate.agentId as 'claude'}`,
+                getBackendEntryMachineAgent: (candidate) => agents.get(candidate) ?? null,
+                renderMachineAgentSetup: () => null,
+                selectedMachineName: 'devbox', machineAgentsStatus: 'ready',
+                getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+                selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(), selectedMachineId: 'machine-1', capabilityServerId: 'server-1',
+                selectedPath: '/repo', selectedBackendTargetKey: claude.backendTargetKey, selectedModelId: 'default',
+            }).agentPickerOptions ?? [];
+        };
+        const before = build(false);
+        const after = build(true);
+        const ids = (options: typeof before) => options.map(option => option.id);
+        const named = before.filter(option => option.placementPending !== true);
+        expect(named.map(option => [option.label, ids(after).indexOf(option.id)]))
+            .toEqual(named.map(option => [option.label, ids(before).indexOf(option.id)]));
+        expect(ids(named)).toEqual([claude.backendTargetKey, codex.backendTargetKey]);
+        expect(after.some(option => option.placementPending === true)).toBe(false);
+    });
+
+    it('never holds or groups an Agent that can run in Cloud as not on this machine', () => {
+        const entry = (id: 'claude' | 'kilo') => createEntry({
+            backendId: id, kind: 'builtInAgent', title: id, providerId: id, catalogAgentId: id, builtInAgentId: id,
+            capabilities: { session: { supported: true } },
+        });
+        const [claude, kilo] = (['claude', 'kilo'] as const).map(entry);
+        const kiloFacts = MachineAgentInventoryItemSchema.parse({ agentId: 'kilo', title: 'kilo',
+            installed: false, version: null, latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'unknown', loginSupport: 'login_terminal' }, platform: { supported: true },
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] });
+        const build = (status: 'loading' | 'ready') => buildNewSessionAgentPickerOptions({
+            useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+            resolvedBackendEntries: [claude, kilo],
+            getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true,
+            getBackendEntryPlacementAvailability: (candidate) => candidate === kilo
+                ? { preferred: 'cloud', reason: null } as const : { preferred: 'machine', reason: null } as const,
+            getBackendEntryMachineAgent: (candidate) => candidate === kilo && status === 'ready'
+                ? projectMachineAgent({ agentId: 'kilo', title: 'kilo', facts: kiloFacts, checking: false, stale: false, connectedServices: [], job: null })
+                : null,
+            renderMachineAgentSetup: () => null,
+            selectedMachineName: 'devbox', machineAgentsStatus: status,
+            getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+            selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(), selectedMachineId: 'machine-1', capabilityServerId: 'server-1',
+            selectedPath: '/repo', selectedBackendTargetKey: claude.backendTargetKey, selectedModelId: 'default',
+        }).agentPickerOptions ?? [];
+        for (const status of ['loading', 'ready'] as const) {
+            const row = build(status).find(option => option.id === kilo.backendTargetKey);
+            expect(row).toMatchObject({ muted: false });
+            expect(row?.placementPending).toBeUndefined();
+            expect(row?.sectionId).toBeUndefined();
+        }
     });
 
     it('says once, in the open Agent pane, that the machine is offline instead of leaving every greyed Agent unexplained', () => {

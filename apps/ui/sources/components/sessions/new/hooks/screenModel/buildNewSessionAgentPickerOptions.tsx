@@ -22,8 +22,7 @@ import { buildSessionAgentPickerOptions } from '@/components/sessions/agentPicke
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
-import { presentMachineAgentPlacementGroup, presentMachineAgentSetupRow, resolveMachineAgentSetupRow, type MachineAgentSetupRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
-import { resolveMachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
+import { presentMachineAgentSetupRow, resolveMachineAgentRailGroup, resolveMachineAgentSetupRow, type MachineAgentSetupRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import { buildNewSessionAgentPickerOptionInteractions } from './buildNewSessionAgentPickerOptionInteractions';
 import {
@@ -96,8 +95,6 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
      * ready report, Agents are unready with no per-row reason; the open Agent's pane says why once.
      */
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
-    /** When the composer machine's inventory last settled (null: never), so a first check holds unplaced rows. */
-    machineAgentsLastCheckedAt?: MachineAgentsSnapshot['lastCheckedAt'];
 }>;
 
 type MachineAgentsPaneStatus = Readonly<{
@@ -228,7 +225,12 @@ export function buildNewSessionAgentPickerOptions(
             favoriteBackendTargetKeys: params.favoriteBackendTargetKeys ?? [],
             leadingOptions: favoriteOption ? [favoriteOption] : [],
             resolvePresentation: (entry) => {
-                const group = resolveMachineAgentRailGroup(params, entry);
+                const group = params.getBackendEntryMachineAgent ? resolveMachineAgentRailGroup({
+                    agent: params.getBackendEntryMachineAgent(entry),
+                    inventoryStatus: params.machineAgentsStatus,
+                    selected: entry.backendTargetKey === params.selectedBackendTargetKey,
+                    cloudPreferred: params.getBackendEntryPlacementAvailability?.(entry).preferred === 'cloud',
+                }) : null;
                 if (group?.placementPending) return { disabled: true, ...group };
                 const setup = resolveMachineAgentSetupOption(params, entry);
                 if (setup) {
@@ -308,21 +310,6 @@ export function buildNewSessionAgentPickerOptions(
         }),
         selectableBackendEntries,
     };
-}
-
-/**
- * The rail group of an Agent on the composer's Machine, from the one placement owner. The selected Agent is always
- * placed (it shows by name while the others wait), and a picker with no Machine has no placement to wait on.
- */
-function resolveMachineAgentRailGroup(
-    params: Pick<BuildNewSessionAgentPickerOptionsParams, 'getBackendEntryMachineAgent' | 'machineAgentsStatus' | 'machineAgentsLastCheckedAt' | 'selectedBackendTargetKey'>,
-    entry: ResolvedBackendCatalogEntry,
-) {
-    if (!params.getBackendEntryMachineAgent) return null;
-    const inventory = params.machineAgentsStatus !== undefined && params.machineAgentsLastCheckedAt !== undefined
-        && entry.backendTargetKey !== params.selectedBackendTargetKey
-        ? { status: params.machineAgentsStatus, lastCheckedAt: params.machineAgentsLastCheckedAt } : undefined;
-    return presentMachineAgentPlacementGroup(resolveMachineAgentPickerPlacement(params.getBackendEntryMachineAgent(entry), null, inventory));
 }
 
 function resolveMachineAgentSetupOption(
