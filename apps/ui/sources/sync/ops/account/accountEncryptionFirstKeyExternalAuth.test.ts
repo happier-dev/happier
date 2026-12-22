@@ -1692,7 +1692,7 @@ describe('first Account key external auth', () => {
         );
     });
 
-    it.each(['before-admission', 'after-commit'] as const)('does not adopt a first-key migration after the settings scope retires (%s)', async (retirement) => {
+    it.each(['before-admission', 'after-commit'] as const)('preserves first-key custody when the settings scope retires (%s)', async (retirement) => {
         const fixture = await createFixture();
         fixture.request = AccountEncryptionMigrateRequestSchema.parse({ ...fixture.request,
             profileRows: { items: [], expectedReferenceGuardRevision: 11,
@@ -1731,21 +1731,29 @@ describe('first Account key external auth', () => {
         });
         const persistCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
 
-        await expect(
-            resumeAccountEncryptionFirstKeyExternalAuth({
-                provider: 'github',
-                pending: 'oauth-pending',
-                target: {
-                    serverId: 'server-a',
-                    serverUrl: 'https://server-a.example.test',
-                },
-                currentCredentials: fixture.currentCredentials,
-                persistCredentials,
-                scopeGuard: { isCurrent: () => isCurrent },
-            }),
-        ).rejects.toThrow('account_encryption_scope_changed');
-        expect(persistCredentials).not.toHaveBeenCalled();
-        if (retirement === 'before-admission') expect(mocks.migrate).not.toHaveBeenCalled();
+        const resume = resumeAccountEncryptionFirstKeyExternalAuth({
+            provider: 'github',
+            pending: 'oauth-pending',
+            target: {
+                serverId: 'server-a',
+                serverUrl: 'https://server-a.example.test',
+            },
+            currentCredentials: fixture.currentCredentials,
+            persistCredentials,
+            scopeGuard: { isCurrent: () => isCurrent },
+        });
+        if (retirement === 'before-admission') {
+            await expect(resume).rejects.toThrow('account_encryption_scope_changed');
+            expect(persistCredentials).not.toHaveBeenCalled();
+            expect(mocks.migrate).not.toHaveBeenCalled();
+        } else {
+            await expect(resume).resolves.toMatchObject({ migration: { mode: 'e2ee' } });
+            expect(persistCredentials).toHaveBeenCalledOnce();
+            expect(persistCredentials).toHaveBeenCalledWith(fixture.proposedCredentials, expect.objectContaining({
+                target: { serverId: 'server-a', serverUrl: 'https://server-a.example.test' },
+            }));
+            expect(mocks.reconfigureAuthoringMemory).not.toHaveBeenCalled();
+        }
     });
 
     it('fails closed and clears pending state on a wrong provider without posting or persisting', async () => {

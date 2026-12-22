@@ -1918,7 +1918,9 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
             }
             throw error;
         }
-        assertAccountEncryptionScopeCurrent(params.scopeGuard);
+        // The Home already committed this key. Page retirement only cancels
+        // local projection, so the captured Home must still take custody.
+        if (migration.mode !== 'e2ee') throw new Error('Invalid Account mode migration response');
         const persistence = await params.persistCredentials(
             proposedCredentials,
             {

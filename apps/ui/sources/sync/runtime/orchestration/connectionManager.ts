@@ -1,6 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
-import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
+import { TokenStorage, areCredentialsEqual, holdsAccountE2eeMaterial, homeAccountCredentialScope, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
@@ -25,6 +25,10 @@ import {
 } from './homeAccountChange';
 import { retireRefusedHomeRequests, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
+import { prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
+import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
+import { AccountRecoverySignInRequiredError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { isRetryOfKnownFailure } from '@happier-dev/connection-supervisor';
@@ -233,6 +237,34 @@ export function isAppliedActiveServerCredentialAdmitted(serverId: string, creden
         && appliedCredentialScopeKey !== null
         && appliedCredentialScopeKey === readCredentialScopeKey(credentials);
 }
+
+function checkAppliedAccountEncryption(credentials: AuthCredentials | null, observed?: AccountEncryptionObservationBinding): void {
+    if (!isAppliedActiveServerRuntimeAvailable()) return;
+    const snapshot = getActiveServerSnapshot();
+    if (!credentials || holdsAccountE2eeMaterial(credentials) || !isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials)) return;
+    const observation = observed ?? sync.getAccountEncryptionObservationBinding(credentials, snapshot.serverId);
+    if (!observation || !areServerProfileIdentifiersEquivalent(observation.serverId, snapshot.serverId)
+        || !matchesAccountEncryptionObservationCredentials(observation, credentials) || observation.peek()?.mode !== 'e2ee') return;
+
+    fireAndForget((async () => {
+        const { guardAccountEncryptionFirstKeyCredentialMutation } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
+        // The Home publishes to the writer before its migration response arrives.
+        // The pending first key belongs to that device's ongoing conversion.
+        const mustSignInAgain = async () => (await guardAccountEncryptionFirstKeyCredentialMutation(snapshot)).kind === 'allowed'
+            && capturePublicationTargetForSnapshot(snapshot) !== null
+            && isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials) && observation.peek()?.mode === 'e2ee';
+        // Signing in replaces the open page: its drafts flush locally, and any other unsaved editor asks first.
+        // Keep editing leaves the page open, where the Home already refuses its Plain writes.
+        if (!await mustSignInAgain() || !await prepareMountedWindowPresentationTransfer() || !await mustSignInAgain()) return;
+        const accountId = homeAccountCredentialScope(snapshot.serverId, credentials.token)?.accountId;
+        publishAppliedActiveServerRuntimeAvailability(false);
+        retireRefusedHomeRequests();
+        abortServerFetches();
+        publishHomeAdmission(snapshot, readHomeOpenFailure(new AccountRecoverySignInRequiredError()), accountId);
+    })(), { tag: 'connectionManager.checkAppliedAccountEncryption' });
+}
+
+subscribeKeylessEncryptedAccount(observation => checkAppliedAccountEncryption(observation.credentials, observation));
 
 /** A scoped capture may use a renewed bearer with the same admitted application credentials. */
 export function isCapturedActiveServerCredentialAdmitted(
@@ -809,6 +841,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         // The running Account replaces the saved view a failed cold restore left on screen.
         retireLocalAccountPresentation(snapshot);
         if (credentials) clearHomeAdmission();
+        checkAppliedAccountEncryption(admission?.readCredentials() ?? credentials);
         stopFailedApplyRecovery?.();
         bootstrapAppliedCredentials(admission?.readCredentials() ?? credentials, syncTarget);
     }
@@ -1092,6 +1125,7 @@ async function restoreTransportToActiveServer(
     publishAppliedActiveServerSnapshot(syncTarget);
     retireLocalAccountPresentation(snapshot);
     clearHomeAdmission();
+    checkAppliedAccountEncryption(admission.readCredentials());
     stopFailedApplyRecovery?.();
     bootstrapAppliedCredentials(admission.readCredentials(), syncTarget);
 }

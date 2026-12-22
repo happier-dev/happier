@@ -127,7 +127,7 @@ function mockSyncInfra(): {
     ) => {});
     const retryNow = vi.fn();
     const abortServerFetches = vi.fn();
-    vi.doMock('@/sync/sync', () => ({ syncSwitchServer, sync: { retryNow } }));
+    vi.doMock('@/sync/sync', () => ({ syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null } }));
     vi.doMock('@/sync/http/client', async (importOriginal) => ({
         ...(await importOriginal<typeof import('@/sync/http/client')>()),
         abortServerFetches,

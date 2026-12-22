@@ -14,7 +14,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 
 import { HappyError } from '@/utils/errors/errors';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
-import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { AccountEncryptionMaterialUnavailableError, AccountRecoverySignInRequiredError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { HomeCarrierAuthenticationRefusal, ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
@@ -36,7 +36,7 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'unavailable'; code: string; carrier?: 'iroh'; retryable: true }>
     | Readonly<{ kind: 'fail_closed'; code: string; fallbackAllowed: boolean; retryable: false }>
     | Readonly<{ kind: 'offline'; code: typeof SERVER_UNREACHABLE_ERROR_CODE; retryable: true }>
-    | Readonly<{ kind: 'auth_failed'; code: HomeCarrierAuthenticationRefusal['code'] | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
+    | Readonly<{ kind: 'auth_failed'; code: HomeCarrierAuthenticationRefusal['code'] | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified' | AccountRecoverySignInRequiredError['code']; status?: 401 | 403; retryable: false }>
     | Readonly<{ kind: 'refused'; code: HomeClientCertificateFailureCode | 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
         | AccountEncryptionMaterialUnavailableError['code'] | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
@@ -117,6 +117,9 @@ export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmission
     // This device holds the Account's active keys and the Home reports it Plain: it stays closed and signs in again.
     if (isAccountModeDowngradeUnverifiedError(error)) {
         return { kind: 'auth_failed', code: 'account_mode_downgrade_unverified', retryable: false };
+    }
+    if (error instanceof AccountRecoverySignInRequiredError) {
+        return { kind: 'auth_failed', code: error.code, retryable: false };
     }
     if (error instanceof AccountEncryptionMaterialUnavailableError) {
         return { kind: 'refused', code: error.code, retryable: false };

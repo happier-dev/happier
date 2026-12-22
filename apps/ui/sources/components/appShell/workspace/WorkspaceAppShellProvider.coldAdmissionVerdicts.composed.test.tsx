@@ -33,6 +33,9 @@ it.each([
     { title: 'known-outage', retryPending: true, code: 'server_unreachable', action: 'retry' },
     { title: 'rate-limited-currentness', respond: () => Response.json({ error: 'retry_later' }, { status: 429, headers: { 'Retry-After': '30' } }),
         code: 'account-encryption-currentness-unavailable', status: 429, action: 'retry' },
+    { title: 'encrypted-on-another-device', tokenOnly: true, respond: () => Response.json(createAccountEncryptionCurrentnessFixtureForCredentials({
+        token: createAccountTokenForTests('cold-encrypted-on-another-device-home'), secret: Buffer.alloc(32, 8).toString('base64url') })),
+        code: 'account_recovery_sign_in_required', action: 'restore', keepsSignIn: true },
     // The key was replaced on another device: the Home answers, and this device cannot open the Account.
     { title: 'replaced-account-key', respond: () => Response.json(createAccountEncryptionCurrentnessFixtureForCredentials({
         token: createAccountTokenForTests('cold-replaced-account-key-home'), secret: Buffer.alloc(32, 8).toString('base64url') })),
@@ -47,4 +50,8 @@ it('applies sign-out during a failed cold restore and stops requests with the pr
             { status: 429, headers: { 'Retry-After': '30' } }),
         code: 'account-encryption-currentness-unavailable', status: 429, action: 'retry', signOutDuringRecovery: true,
     });
+});
+
+it('replaces an already-open token-only workspace with the Home sign-in action after opt-in', async () => {
+    await expectColdHomeLaunch('home', 'token-only-live-opt-in');
 });

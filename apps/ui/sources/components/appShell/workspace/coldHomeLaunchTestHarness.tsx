@@ -5,10 +5,10 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { createDeferred, findAllHostTestInstances, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
-import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { BrowserIrohHomeCarrier, BrowserIrohHomeCarrierRequest } from '@/sync/runtime/browserIroh/homeCarrier/browserHomeCarrier';
 import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -45,6 +45,7 @@ await import('@/components/sessions/shell/SessionDestinationBody');
 
 type RefusalFixture = Readonly<{
     title: string;
+    tokenOnly?: true;
     respond?: () => Response;
     retire?: 'clear' | 'replace';
     signsOut?: true;
@@ -66,7 +67,7 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | RefusalFixture = 'blocked',
 ) {
     if (connection === 'held-settings-machines') {
         // App boot prepares local draft persistence before rendering the Home composer.
@@ -134,7 +135,10 @@ export async function expectColdHomeLaunch(
     }
     let machineResponses = 0;
     const token = createAccountTokenForTests(accountId);
-    const credentials = { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
+    const liveOptIn = connection === 'token-only-live-opt-in';
+    const credentials = liveOptIn || (typeof connection === 'object' && connection.tokenOnly)
+        ? { token }
+        : { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
     let identityReadStarted = false;
@@ -256,6 +260,7 @@ export async function expectColdHomeLaunch(
     // and verify each card and action with the initial curtain already gone.
     const coldDocument = curtain() === 'up';
     let unmounted = false;
+    let activeSocket: Parameters<typeof configureConnectedServerSocketBoundary>[0] | undefined;
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
@@ -271,9 +276,9 @@ export async function expectColdHomeLaunch(
                     ] },
             });
         } } : {}),
-        configureSocket: connection === 'blocked' || typeof connection === 'object'
+        configureSocket: connection === 'blocked' || (typeof connection === 'object' && !connection.tokenOnly)
             ? socket => { socket.connect = vi.fn<typeof socket.connect>(() => socket); }
-            : configureConnectedServerSocketBoundary,
+            : socket => { configureConnectedServerSocketBoundary(socket); activeSocket = socket; },
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
@@ -346,6 +351,12 @@ export async function expectColdHomeLaunch(
         expect(storage.getState().sessions['uncached-session']).toBeUndefined();
         if (coldDocument) expect(curtain()).toBe('up');
         await screen.update(<App boot={false} />);
+        if (typeof connection === 'object' && connection.tokenOnly) {
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-admission-restore')).not.toBeNull());
+            expect(admit()).toBe(0);
+            expect(getCurrentAuth()?.isAuthenticated).toBe(true);
+            return;
+        }
         if (connection === 'blocked' || typeof connection === 'object') {
             if (carrierFailure) {
                 await carrierAcquisitionStarted.promise;
@@ -612,6 +623,50 @@ export async function expectColdHomeLaunch(
         }
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         expect(retry()).toBeNull();
+        if (liveOptIn) {
+            const socket = activeSocket;
+            if (!socket?.connected) throw new Error('The rendered Plain workspace must have an active user socket');
+            const { registerMountedTabUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
+            const { HomeStartupReachabilityGate } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const now = Date.now();
+            let seq = 1;
+            const publishMode = (id: string, version: number) => act(async () => {
+                deliverServerSocketUpdate(socket, { id: `mode-change-${++seq}`, seq, createdAt: now, body: { t: 'update-account', id,
+                    encryptionCurrentness: { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(17) }),
+                        version, updatedAt: now + version } } });
+            });
+            window.history.replaceState(null, '', '/?panel=notes');
+            const isDirtyRef = { current: true };
+            const requestDecision = vi.fn(async () => 'keepEditing' as const);
+            const releaseEditor = registerMountedTabUnsavedChangesGuard('cold', { isDirtyRef, requestDecision, tag: 'live opt-in editor' });
+            try {
+                await publishMode('another-account', 2);
+                await paint();
+                expect(requestDecision).not.toHaveBeenCalled();
+                expect(admit()).toBe(1);
+                // An unsaved editor keeps its page until the person lets it go.
+                await publishMode(accountId, 2);
+                await vi.waitFor(() => expect(requestDecision).toHaveBeenCalledTimes(1));
+                await paint();
+                expect(screen.findHostByTestId('home-admission-restore')).toBeNull();
+                expect(admit()).toBe(1);
+                isDirtyRef.current = false;
+                await publishMode(accountId, 3);
+                await vi.waitFor(() => expect(screen.findHostByTestId('home-admission-restore')).not.toBeNull(), { timeout: 8000 });
+                expect(admit()).toBe(0);
+                expect(getCurrentAuth()?.isAuthenticated).toBe(true);
+                expect(screen.root.findByType(HomeStartupReachabilityGate).props.returnTo).toBe('/?panel=notes');
+                // The same Home, signed out: its public page shows no Account verdict.
+                await act(async () => {
+                    expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: restore.serverId })).toBe(true);
+                });
+                await vi.waitFor(() => expect(getCurrentAuth()?.isAuthenticated).toBe(false), { timeout: 8000 });
+                await paint();
+                expect(screen.findHostByTestId('home-admission-restore')).toBeNull();
+                expect(admit()).toBe(1);
+            } finally { releaseEditor(); }
+        }
     } finally {
         accountRead.resolve();
         releaseRetiredRead.resolve();

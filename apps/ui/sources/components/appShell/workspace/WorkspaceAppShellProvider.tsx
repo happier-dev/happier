@@ -97,12 +97,16 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const retainColdRefusal = Platform.OS === 'web' && requestedPresentation === null
         && admittedLifetime.current === undefined && resolveDesktopWindowContext().role === 'primary'
         && (isWelcomeRoute(routeSegments) || !isPublicRouteForUnauthenticated([...routeSegments]));
-    const readsColdAdmission = retainColdRefusal || displaying
+    // The presentation is null when signed out and 'entry' on public pages, so only the open workspace
+    // whose Account was withdrawn reads its Home's typed admission result.
+    const retainWarmRefusal = Platform.OS === 'web' && presentation !== null && presentation !== 'entry'
+        && admittedLifetime.current?.isCurrent() === false && resolveDesktopWindowContext().role === 'primary';
+    const readsHomeAdmission = retainColdRefusal || retainWarmRefusal || displaying
         || (presentation !== null && presentation !== 'entry' && admittedLifetime.current === undefined);
-    const coldAdmission = useStorage(state => readsColdAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
+    const homeAdmission = useStorage(state => readsHomeAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
         { homeAdmission: true });
-    const coldAuthRefusal = (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
-        && coldAdmission?.verdict.kind === 'auth_failed';
+    const homeAuthRefusal = (retainColdRefusal || retainWarmRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
+        && homeAdmission?.verdict.kind === 'auth_failed';
     // The verified Home can present its own layout and acquire its visible inventories
     // while core Settings are still loading. Addressed routes keep their normal handoff.
     const mayRestoreVerifiedRoot = Platform.OS === 'web' && !dataReady && presentation !== null
@@ -155,7 +159,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             if (destination && readWorkspacePluginAppPageAddress(destination)) pendingPhonePluginHref = href;
         }
     }
-    const pendingFirstAccount = coldAuthRefusal || (firstWorkspace
+    const pendingFirstAccount = homeAuthRefusal || (firstWorkspace
         && ((!displayScope && !reconcilingPrepaint && (!accountScope || (!dataReady && !restoreRetainedHome))) || pendingPhonePluginHref !== null));
     React.useLayoutEffect(() => {
         // A public route's descriptive catalog has not admitted an Account. Marking it here
@@ -175,6 +179,8 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // Web retains its initial navigator gate so a transient first scope cannot consume its deep link.
     // While it waits, the person sees the startup state, or the Home's Retry once it is unreachable.
     const restoring = Platform.OS === 'web' && pendingFirstAccount;
+    const openPage = retainWarmRefusal ? readCurrentRouteAddress() : null;
+    const openPageHref = openPage ? openPage.pathname + openPage.search : null;
     const inputPending = displayScope !== null;
     if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
@@ -189,7 +195,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         inputPending={inputPending} presentationCatalog={presentationCatalog}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
         <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending}
-            admission={coldAdmission} returnTo={pendingPhonePluginHref ?? pathname}>
+            admission={homeAdmission} returnTo={pendingPhonePluginHref ?? openPageHref ?? pathname}>
             <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
                 <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
                     accessibilityElementsHidden={inputPending}

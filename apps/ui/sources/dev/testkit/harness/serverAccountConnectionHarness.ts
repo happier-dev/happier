@@ -112,15 +112,20 @@ function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initial
                     const witness = scope && socketBoundary.initialCurrentness
                         ? socketBoundary.initialCurrentness(scope, token) ?? null
                         : null;
-                    const update = UpdateContainerSchema.parse({ id: 'connect-currentness', seq: 1, createdAt: 1,
+                    deliverServerSocketUpdate(socket, { id: 'connect-currentness', seq: 1, createdAt: 1,
                         body: { t: 'update-account', id: parseToken(token), encryptionCurrentness: witness } });
-                    for (const listener of [...socket.listeners('update')]) listener.call(socket, update);
-                    for (const listener of socket.listenersAny()) listener('update', update);
                 });
             }
         }
         return socket;
     });
+}
+
+/** Deliver a schema-checked Home update through the registered SDK listeners. */
+export function deliverServerSocketUpdate(socket: Socket, raw: unknown): void {
+    const update = UpdateContainerSchema.parse(raw);
+    for (const listener of [...socket.listeners('update')]) listener.call(socket, update);
+    for (const listener of socket.listenersAny()) listener('update', update);
 }
 
 /** Socket and HTTP fixtures consume the same Home-owned Account fact. */

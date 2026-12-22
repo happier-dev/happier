@@ -355,6 +355,12 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             bootWitness = witness;
         },
     };
+    const reportKeylessEncryptedAccount = () => {
+        if (!published || binding.peek()?.mode !== 'e2ee') return;
+        for (const listener of [...keylessEncryptedAccountListeners]) listener(binding);
+    };
+    const unsubscribeKeyless = readAccountE2eeCustody(options.credentials) === 'absent'
+        ? observation.subscribeWitness(reportKeylessEncryptedAccount) : undefined;
     socketBootWitnessControllers.set(binding, bootController);
     if (bootLookupKey) {
         connectingBootKey = bootLookupKey;
@@ -367,6 +373,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             published = true;
             detachConnectingBoot();
             notify('transport-withdrawal');
+            if (unsubscribeKeyless) reportKeylessEncryptedAccount();
         },
         connected: () => {
             if (options.isCurrent()) {
@@ -398,6 +405,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             clearBootWitness();
             if (bootLookupKey) preSocketBootWitnesses.delete(bootLookupKey);
             accountEncryptionModeCacheInvalidationListeners.delete(invalidate);
+            unsubscribeKeyless?.();
             observation.dispose();
             if (!options?.retainAdmitted) notify(reason);
         },
@@ -474,6 +482,14 @@ export function captureAccountEncryptionCurrentness(serverId?: string | null, on
  * Observe disclosure withdrawal. Callers re-read through the canonical identity
  * owner instead of retaining another settled value channel.
  */
+const keylessEncryptedAccountListeners = new Set<(binding: AccountEncryptionObservationBinding) => void>();
+
+/** The live observation of a sign-in that holds no Account key reports an encrypted Account. Reads stay admitted. */
+export function subscribeKeylessEncryptedAccount(listener: (binding: AccountEncryptionObservationBinding) => void): () => void {
+    keylessEncryptedAccountListeners.add(listener);
+    return () => { keylessEncryptedAccountListeners.delete(listener); };
+}
+
 export function subscribeAccountEncryptionModeCacheInvalidation(
     listener: (invalidation: AccountEncryptionInvalidationEvent) => void,
     serverId?: string | null,
