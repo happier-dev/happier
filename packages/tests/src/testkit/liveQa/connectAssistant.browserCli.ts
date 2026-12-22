@@ -50,6 +50,7 @@ import {
 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import {
     PROJECT_ACCOUNT_ROWS_ROUTE_V1,
@@ -59,12 +60,14 @@ import {
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '../../../../../apps/cli/src/mcp/bridges/connectRemoteMcpClient';
+import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../auth';
 import { seedCliAuthForTestAccount } from '../cliAuth';
 import { startTestDaemon } from '../daemon/daemon';
 import { repoRootDir } from '../paths';
 import { gotoCommittedWithRetries } from '../uiE2e/pageNavigation';
 
+const onePixelPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
 const profileDraft = 'settings-actions:approval-profile-draft';
 const headers = buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
 
@@ -91,7 +94,14 @@ function configuration() {
         revision: values['loaded-sha'], cdp: cdp?.href, checkOnly: values['check-config'] === true };
 }
 
-async function consent(page: Page, home: string, profileId: string) {
+async function chooseProfile(page: Page, profileId: string) {
+    await page.getByTestId('mcp-oauth-consent-limited').click({ timeout: 120_000 });
+    await page.getByTestId('api-token-grant-actions').click();
+    await page.getByTestId(`api-token-grant-actions-choice:profile:${profileId}`).click();
+    await page.getByTestId('mcp-oauth-consent-step-done').click();
+}
+
+async function consent(page: Page, home: string, profileId?: string) {
     const state = randomBytes(24).toString('base64url');
     const verifier = randomBytes(32).toString('base64url');
     let code: string | null = null;
@@ -127,10 +137,11 @@ async function consent(page: Page, home: string, profileId: string) {
             redirect_uri: redirectUri, resource, state, scope: 'mcp:tools', code_challenge_method: 'S256',
             code_challenge: createHash('sha256').update(verifier).digest('base64url') }).toString();
         await gotoCommittedWithRetries(page, authorize.href);
-        await page.getByTestId('mcp-oauth-consent-limited').click({ timeout: 120_000 });
-        await page.getByTestId('api-token-grant-actions').click();
-        await page.getByTestId(`api-token-grant-actions-choice:profile:${profileId}`).click();
-        await page.getByTestId('mcp-oauth-consent-step-done').click();
+        if (profileId) {
+            await chooseProfile(page, profileId);
+        } else {
+            await page.getByTestId('mcp-oauth-consent-read-only').click({ timeout: 120_000 });
+        }
         await page.getByTestId('mcp-oauth-consent-connect').click();
         await page.waitForURL(`${loopback}/complete`);
         if (!code) throw new Error('Consent did not deliver an authorization code');
@@ -147,6 +158,29 @@ async function consent(page: Page, home: string, profileId: string) {
     }
 }
 
+async function signIn(page: Page, home: string, signingSeed: Uint8Array) {
+    const welcome = page.getByTestId('welcome-scan-existing-home');
+    const decision = page.getByTestId('brand-hero-get-started');
+    await expect(welcome.or(decision).filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
+    if (await decision.isVisible()) await decision.click();
+    await welcome.click();
+    const secret = page.getByTestId('restore-manual-secret-input');
+    const manual = page.getByTestId('restore-open-manual');
+    await expect(secret.or(manual).filter({ visible: true }).first()).toBeVisible();
+    if (await manual.isVisible()) await manual.click();
+    try {
+        await secret.fill(formatRecoveryKey(signingSeed));
+        const signedIn = page.waitForResponse(response => response.ok()
+            && new URL(response.url()).origin === home && new URL(response.url()).pathname === '/v1/account/profile');
+        await page.getByTestId('restore-manual-submit').click();
+        await signedIn;
+    } catch {
+        throw new Error('The disposable Account did not complete recovery sign-in');
+    }
+}
+
+type ToolBody = { errorCode?: string; kind?: string; details?: { artifactId?: string } };
+
 async function connect(home: string, bearer: string) {
     const config: RemoteBridgeConfig = {
         transport: 'http', url: new URL('/mcp', home).href,
@@ -160,11 +194,7 @@ async function connect(home: string, bearer: string) {
                 const result = await client.callTool({ name, arguments: args });
                 const content = Array.isArray(result.content) ? result.content[0] : undefined;
                 if (!content || content.type !== 'text') throw new Error('Expected a typed MCP result');
-                return { isError: result.isError === true, body: JSON.parse(content.text) as {
-                    errorCode?: string;
-                    kind?: string;
-                    details?: { artifactId?: string };
-                } };
+                return { isError: result.isError === true, body: JSON.parse(content.text) as ToolBody };
             },
             async close() {
                 try { await client.close(); } finally { redaction.close(); }
@@ -198,11 +228,20 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
         await operation();
         console.log(`PASS ${label}`);
     };
+    const expectRefused = async (
+        client: Awaited<ReturnType<typeof connect>>, actionId: string, input: Record<string, unknown> = {}, machineId?: string,
+    ) => {
+        const { isError, body } = await client.call(ACTION_EXECUTE_TOOL_NAME, { actionId, input, ...(machineId ? { machineId } : {}) });
+        const outcome = isError ? body.errorCode?.match(/^[a-z0-9_]+$/u)?.[0] ?? 'untyped error' : 'answered';
+        if (outcome !== 'credential_scope_denied') phase += `: ${actionId} gave ${outcome}`;
+        expect(outcome).toBe('credential_scope_denied');
+    };
     const features = await fetch(new URL('/v1/features', home));
     expect(features.status).toBe(200);
     const serverId = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
     if (!serverId) throw new Error('Missing bed Home identity');
     const fixture = await createTestAuth(home, { allowPlain: true });
+    console.info('Disposable Account provisioned', { accountId: readAccountIdFromToken(fixture.token), serverId });
     let personToken = fixture.token;
     const request = (path: string, body?: unknown) => fetch(new URL(path, home), {
         method: body === undefined ? 'GET' : 'POST', headers: {
@@ -239,9 +278,10 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
                 HAPPIER_WEBAPP_URL: appOrigin, HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1' },
         });
         const profileId = randomUUID();
+        const profileName = 'Connect journey selected actions';
         const artifactId = randomUUID();
         const profile = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: {
-            name: 'Connect journey selected actions', unlistedDefault: 'off', actions: {
+            name: profileName, unlistedDefault: 'off', actions: {
                 'artifact.list': { enabled: true }, 'session.list': { enabled: true },
                 'projects.list': { enabled: true, approvalRequiredSurfaces: ['mcp'] },
             },
@@ -293,19 +333,35 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             await gotoCommittedWithRetries(page, url.href);
         };
         await open('/');
-        await page.getByTestId('welcome-scan-existing-home').click({ timeout: 120_000 });
-        const secret = page.getByTestId('restore-manual-secret-input');
-        const manual = page.getByTestId('restore-open-manual');
-        await expect(secret.or(manual).filter({ visible: true }).first()).toBeVisible();
-        if (await manual.isVisible()) await manual.click();
-        await secret.fill(formatRecoveryKey(fixture.accountSigningSeed));
-        const signedIn = page.waitForResponse(response => response.ok()
-            && new URL(response.url()).origin === home && new URL(response.url()).pathname === '/v1/account/profile');
-        await page.getByTestId('restore-manual-submit').click();
-        await signedIn;
+        await signIn(page, home, fixture.accountSigningSeed);
         console.log('PASS browser signed in to the disposable Plain Account');
+
+        await step('one Read only OAuth bearer reads the known Session and refuses six data-bearing Actions', async () => {
+            const readOnly = await consent(page, home);
+            const client = await connectRoot(readOnly.access_token);
+            const checkSession = async () => {
+                const result = await client.call(tool('session.list'));
+                expect(result.isError).toBe(false);
+                expect(JSON.stringify(result.body)).toContain(sessionId);
+            };
+            await checkSession();
+            // Valid input: a malformed call is refused for its input before its scope is read.
+            await expectRefused(client, 'daemon.filesystem.readFile', { rootPath: cliHome, path: 'sample.txt' }, machineId);
+            await expectRefused(client, 'computer.clipboard.read', { machineId }, machineId);
+            await expectRefused(client, 'browser.automation.download', { v: 1, automationRequestId: randomUUID(),
+                browserSessionId: randomUUID(), viewId: randomUUID(), navigationGeneration: 0, requestedBy: 'agent',
+                requesterRef: { kind: 'session', id: sessionId }, actionKind: 'download',
+                payload: { downloadId: randomUUID(), offset: 0, byteLength: 1 }, timeoutMs: 30_000 }, machineId);
+            await expectRefused(client, 'session.workspace.return.prepare', { sessionId, machineId }, machineId);
+            await expectRefused(client, 'computer.capture', { machineId }, machineId);
+            await expectRefused(client, buildQualifiedPluginContributionKey({ pluginId: 'happier.design', localId: 'actions/sources/extract' }),
+                { kind: 'screenshot', imageDataUrl: onePixelPng }, machineId);
+            await checkSession();
+        });
+
         const root = await consent(page, home, profileId);
         const second = await consent(page, home, profileId);
+        const rootClient = await connectRoot(root.access_token);
         const tokenList = await request(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, {});
         expect(tokenList.status).toBe(200);
         const roots = AccountApiTokensListActionOutputV1Schema.parse(await tokenList.json()).tokens;
@@ -315,12 +371,16 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             expect(grant?.actionPolicy?.['projects.list']?.approvalRequiredSurfaces).toContain('mcp');
         }
         console.log('PASS two distinct Limited OAuth roots used the same profile');
-        const rootClient = await connectRoot(root.access_token);
         const secondClient = await connectRoot(second.access_token);
         const projects = (client: typeof rootClient) => client.call(tool('projects.list'), { serverId, machineId });
         const sessions = (client: typeof rootClient) => client.call(tool('session.list'));
         const artifacts = () => rootClient.call(tool('artifact.list'));
 
+        await step('the chosen Actions return the known Artifact and Session and refuse Discussions', async () => {
+            expect(JSON.stringify((await artifacts()).body)).toContain(artifactId);
+            expect(JSON.stringify((await sessions(rootClient)).body)).toContain(sessionId);
+            await expectRefused(rootClient, 'discussion.list');
+        });
         await step('typed Project receipt opens and executes through Inbox', async () => {
             const held = await projects(rootClient);
             console.log('Project receipt', {
@@ -376,6 +436,7 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             await open(`/settings/actions/profiles/${encodeURIComponent(profileId)}/${encodeURIComponent(actionId)}`);
             await page.getByTestId(`settings-actions:action:${actionId}:target:mcp:mode:off`).click({ timeout: 120_000 });
         };
+        const manage = (tokenId: string) => `/settings/account/api-tokens/${encodeURIComponent(tokenId)}?serverId=${encodeURIComponent(serverId)}`;
         const draft = page.getByTestId(profileDraft);
         const save = draft.getByTestId(`${profileDraft}:save`);
         const updateEndpoint = (url: URL) => url.origin === home && url.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1;
@@ -425,10 +486,26 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             } finally {
                 await page.unrouteAll({ behavior: 'wait' });
             }
-            await open(`/settings/account/api-tokens/${encodeURIComponent(second.token_id)}?serverId=${encodeURIComponent(serverId)}`);
+            await open(manage(second.token_id));
             await page.getByTestId('settings-api-token-profile.retry').click({ timeout: 120_000 });
             await expect.poll(async () => JSON.stringify((await sessions(secondClient)).body).includes(sessionId), { timeout: 60_000 }).toBe(true);
             expect(await projects(secondClient)).toMatchObject({ isError: true, body: { errorCode: 'credential_scope_denied' } });
+        });
+        await step('Manage names the applied profile and revokes only that connection', async () => {
+            await open(manage(root.token_id));
+            await expect(page.getByTestId('settings-api-token-detail-can-do')).toContainText(profileName, { timeout: 120_000 });
+            await page.getByTestId('settings-api-token-revoke').click();
+            await page.getByRole('dialog').getByRole('button', { name: /revoke/i }).filter({ visible: true }).last().click();
+            await expect.poll(() => sessions(rootClient).then(() => 'answered', String), { timeout: 60_000 })
+                .toMatch(/401|mcp_sign_in_required/u);
+            expect(JSON.stringify((await sessions(secondClient)).body)).toContain(sessionId);
+        });
+        await step('connecting again works under the current rules', async () => {
+            const again = await consent(page, home, profileId);
+            expect(again.token_id).not.toBe(root.token_id);
+            const client = await connectRoot(again.access_token);
+            expect(JSON.stringify((await sessions(client)).body)).toContain(sessionId);
+            expect(await projects(client)).toMatchObject({ isError: true, body: { errorCode: 'credential_scope_denied' } });
         });
     } catch (error) {
         reportFailure(error);
