@@ -37,6 +37,7 @@ import {
   useServerScopedMachineLabel,
   useSetting,
 } from '@/sync/domains/state/storage';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -109,11 +110,15 @@ export const SessionAllowedActionsSection = React.memo(
       enabled: props.machineId !== null && (pluginRow || addDemand),
       sections: ACTION_SETTINGS_PROJECTION_SECTIONS,
     });
+    const localize = usePluginLocalizedTextResolver({
+      projection: projection.inputs?.pluginUiProjection,
+      enabled: props.machineId !== null && (pluginRow || addDemand),
+    });
     const byId = projection.inputs?.pluginProjectionById;
     const catalog = React.useMemo((): SessionAllowedActionsCatalog | null => byId ? {
-      actions: buildActionSettingsContributedActions(byId).filter((action) => !action.resource),
+      actions: buildActionSettingsContributedActions(byId, localize).filter((action) => !action.resource),
       pluginTitles: new Map(Object.values(byId).map((plugin) => [plugin.pluginId, plugin.title] as const)),
-    } : null, [byId]);
+    } : null, [byId, localize]);
     return (
       <SessionAllowedActionsGroup
         serverId={props.address.serverId}
