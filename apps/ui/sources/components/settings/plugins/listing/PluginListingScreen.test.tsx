@@ -260,6 +260,20 @@ describe('PluginListingScreen', () => {
         expect(consentText).toContain(prompt);
         expect(consentText).not.toContain(t('settingsPlugins.surfaces.listingChooseMachine'));
     });
+    it('offers no Install on selector when the Home has no Machine, leaving the notice and consent to lead', async () => {
+        state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
+            readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
+        const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.consent')).toBeTruthy();
+        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
+    });
+    it('keeps the Install on selector while a Machine can still be chosen', async () => {
+        state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
+            readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } } });
+        const screen = await renderListing();
+        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector'
+            && node.props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
+    });
     it('says the catalog does not list the contents when the listing declares none', async () => {
         const { t } = await import('@/text');
         state.value = screenState({ discoverEntries: [{ ...listing, contributions: [] }] });

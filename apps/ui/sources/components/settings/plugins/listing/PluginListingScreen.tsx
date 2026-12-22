@@ -29,7 +29,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 
-import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
+import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry, pluginPageShowsMachineChip, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { buildPluginDetailRoute, buildPluginsHomeRoute, readStoreProjectRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
@@ -115,6 +115,8 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     // its recovery, instead of an endless loading row, and a Home with no Machine leads to adding one.
     // "Refreshing" is transient and stays loading; a choice to make is the install row's own chooser.
     const notice = resolvePluginChipPageNotice(state.readOnlySnapshotNotice);
+    // With no Machine in the Home there is nothing to choose: the notice and the consent line lead instead.
+    const showsMachineTarget = pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
     const listingRequested = pane || props.listingRequested === true;
 
     const entry = state.discoverEntries.find((candidate) => (
@@ -176,15 +178,15 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
             onInstallOnMachines={installOnMachines.available ? installOnMachines.open : undefined}
             // The target is a row in the install block (lab scene 2, pane and page alike): the same Machine
-            // selection the page chip owns.
-            target={(
+            // selection the page chip owns, and left out with it when the Home has no Machine to choose.
+            target={showsMachineTarget ? (
                 <MachineAdministrationTargetSelector
                     presentation="value"
                     selection={state.administrationTargetSelection}
                     testIDPrefix="settings.plugins.listing.installOn"
                     groupTitle={t('settingsPlugins.surfaces.installOnTitle')}
                 />
-            )}
+            ) : undefined}
         />
     ) : null;
     // A recipe added to a preset's Setup opens the one preset editor here, where it was chosen; its Save writes.
@@ -249,7 +251,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                     <>
                         {installedStatus}
                         {/* Before install the target is the Install on row; once installed the header names it. */}
-                        {installed ? <MachineAdministrationTargetSelector
+                        {installed && showsMachineTarget ? <MachineAdministrationTargetSelector
                             presentation="chip"
                             selection={state.administrationTargetSelection}
                             testIDPrefix="settings.plugins.listing.target"
