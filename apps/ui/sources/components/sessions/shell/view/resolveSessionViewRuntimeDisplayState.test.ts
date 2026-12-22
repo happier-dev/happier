@@ -35,6 +35,7 @@ function resolveRuntime(overrides: Partial<RuntimeInput>) {
         isMachineReachable: true,
         machineReachability: 'reachable',
         allowInputWhileInactive: false,
+        runsWithoutRequesterSignIn: false,
         externalOperationBlocksNewOperation: false,
         externalControlFooter: null,
         providerName: 'Muse',
@@ -76,6 +77,15 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         expect(t('session.accessWithdrawnBody', { machine: 'NLDW4' })).toContain('NLDW4');
         expect(resolveNotice({ session: { ...session, metadata: { ...session.metadata!, lifecycleStateReason: undefined } } }))
             .not.toEqual(expect.objectContaining({ title: t('session.accessWithdrawn') }));
+    });
+
+    it('names the missing sign-in, not the Agent, for a stopped Session on someone else’s Machine', () => {
+        const session = createSessionFixture({ id: 'scoped-runtime-display', active: false });
+        // The same Session first: the Machine's fact can arrive after the notice is on screen.
+        expect(resolveNotice({ session })).toEqual({ title: t('session.inactiveNotResumableNoticeTitle'),
+            body: t('session.inactiveNotResumableNoticeBody', { provider: 'Muse' }) });
+        expect(resolveNotice({ session, runsWithoutRequesterSignIn: true })).toEqual({
+            title: t('session.inactiveNotResumableNoticeTitle'), body: t('errors.stoppedSessionOnOthersMachine') });
     });
 
     it('uses the Home lifecycle reason when a deleted Machine can no longer publish', () => {
