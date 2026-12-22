@@ -32,30 +32,31 @@ function fixture(t, { initialBranch } = {}) {
   return { cwd, git, write, messageFile: path.join(cwd, 'message') };
 }
 
-test('a queued launcher still kicks rolling checks after a new input export lands', t => {
+test('a queued launcher still kicks rolling checks after a resource export lands', t => {
   const f = fixture(t);
   f.write('changed', 'after\n');
-  // Simulate an atomic tooling upgrade at the module loader boundary. The
-  // launcher, publication, reconciliation and compiler kick all run for real.
-  const launcher = new URL('./commitFromPrivateIndex.mjs', import.meta.url).href;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+  const launcher = new URL('./commitFromPrivateIndex.mjs', import.meta.url);
+  const resources = new URL('../../apps/stack/scripts/utils/dev_targets/command_resources.mjs', launcher).href;
+  // Cache the old export surface only inside the launcher, as if it loaded before the update.
+  f.write('stale-resources.mjs', `
+    import assert from 'node:assert/strict';
     import { registerHooks } from 'node:module';
-    const launcher = ${JSON.stringify(launcher)};
-    const inputs = new URL('../workspaces/actionDtoCommitInputs.mjs', launcher).href;
-    const compiler = new URL('../workspaces/commitPackageTypecheck.mjs', launcher).href;
-    let upgraded = false;
-    registerHooks({ load(url, context, next) {
+    const resources = ${JSON.stringify(resources)};
+    const hooks = registerHooks({ load(url, context, next) {
       const file = next(url, context);
-      if (!upgraded) return file;
-      if (url === inputs) return { ...file, source: Buffer.from(file.source).toString() + '\\nexport const newInput = true;' };
-      if (url === compiler) return { ...file, source: Buffer.from(file.source).toString() + "\\nimport { newInput } from './actionDtoCommitInputs.mjs';" };
-      return file;
+      if (url !== resources) return file;
+      return { ...file, source: Buffer.from(file.source).toString().replace(
+        'export function supportsFocusedTestTools', 'function supportsFocusedTestTools',
+      ) };
     } });
-    const { commitFromPrivateIndex } = await import(launcher);
-    upgraded = true;
-    await commitFromPrivateIndex({ paths: ['changed'], messageFile: 'message' });
-  `], { cwd: f.cwd, encoding: 'utf8' });
+    assert.equal('supportsFocusedTestTools' in await import(resources), false);
+    hooks.deregister();
+  `);
+  const result = spawnSync(process.execPath, [
+    '--import', './stale-resources.mjs', fileURLToPath(launcher), '--message-file', 'message', '--', 'changed',
+  ], { cwd: f.cwd, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, f.git('rev-parse', 'HEAD'));
   assert.equal(f.git('show', 'HEAD:changed'), 'after\n');
   assert.match(result.stderr, /rolling HEAD typecheck: no packages/, result.stderr);
 });

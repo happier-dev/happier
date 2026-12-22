@@ -27,8 +27,7 @@ function hunkDiff(git, name, ...trees) {
 }
 
 async function reconcileCheckout(cwd, env, commit, { exactTree, rollingGeneratedOutputs } = {}) {
-  // Load projection rules after the publication wait. A rolling compiler
-  // that landed during the wait can depend on newly exported rules.
+  // Load the current projection rules after the publication wait.
   const { isSdkActionDtoOutput, SDK_ROOT } = await import('../workspaces/actionDtoCommitInputs.mjs');
   const git = gitAt(cwd, env);
   const sharedEnv = { ...env };
@@ -523,14 +522,15 @@ export async function commitFromPrivateIndex({
     if (dry) return commit;
     console.error(`Committed ${commit}`);
     await reconcileExactTreeCheckout({ repo: cwd, commit }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
-    // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
+    // The rolling HEAD typecheck covers the commit without waiting for its verdict (owner ruling 2026-11-15).
     try {
       if (partial && process.env.P03_COMMIT_KICK?.trim()) {
         const [command, ...args] = process.env.P03_COMMIT_KICK.trim().split(/\s+/);
         execFileSync(command, args, { cwd, stdio: 'inherit' });
       } else {
-        const { kickRollingHeadTypecheck } = await import('../workspaces/commitPackageTypecheck.mjs');
-        console.error(kickRollingHeadTypecheck({ repo: cwd }));
+        // A queued launcher can retain modules from before the tooling was updated.
+        const typecheck = fileURLToPath(new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url));
+        execFileSync(process.execPath, [typecheck, '--kick'], { cwd, stdio: ['ignore', 2, 'inherit'] });
       }
     } catch (error) {
       console.error(`rolling HEAD typecheck kick failed for ${commit}: ${error.message}`);
