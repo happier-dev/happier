@@ -1,15 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
+import { projectDeploymentReceiptCancellableV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentEnvironmentCreateResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol';
 import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readDeploymentReceiptInTx } from '@/app/deployments/deploymentReadService';
 import { readHostedProviderPendingPage, readHostedRecoveryCandidates, readNextHostedProviderObservationAt,
     readNextHostedRecoveryStartAfter, requestCancelDeploymentInTx } from '@/app/deployments/deploymentService';
 import { readHostedDeploymentReceipt } from '@/app/deployments/deploymentHostedOperation';
+import { readPlainDeploymentReceiptContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { createBrokerTestAccount } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
@@ -1316,6 +1319,24 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 }, { timeout: 5_000 });
 
                 const runningOk = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                const mountedReceipt = await inTx(async tx => {
+                    const receipt = await readDeploymentReceiptInTx(tx, accountId, {
+                        serverId, environmentId: envCancelOk.environmentId, deploymentId: depOk,
+                    });
+                    expect(receipt).toMatchObject({ ok: true, deployment: { state: 'running' }, cancellable: true });
+                    if (!receipt.ok) throw new Error(receipt.error);
+                    if (!hasDeploymentReceiptContentV1(receipt.deployment)) throw new Error('Running deployment receipt has no artifact');
+                    const opened = await readPlainDeploymentReceiptContentInTx(tx, accountId, { kind: 'account', accountId }, receipt.deployment);
+                    expect(opened).toMatchObject({ ok: true, content: { platform: expect.any(Object) } });
+                    if (!opened.ok || !opened.content) throw new Error('Running deployment receipt content is unavailable');
+                    return {
+                        observation: opened.content.platform?.observation,
+                        cancellable: projectDeploymentReceiptCancellableV1({ deployment: receipt.deployment, content: opened.content }, receipt.cancellable),
+                    };
+                });
+                expect(mountedReceipt).toMatchObject({
+                    observation: { state: 'running', providerDeploymentId: 'dpl_stop_ok' }, cancellable: true,
+                });
                 const stopOk = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
                     serverId,
                     environmentId: envCancelOk.environmentId,

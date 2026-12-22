@@ -887,14 +887,18 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         ? { machineId: input.telemetryMachineId, tokenHash: input.telemetryTokenHash } : null);
     const now = await readTransactionDatabaseTime(tx);
     let contentUpdate = input.contentUpdate;
-    if (hosted?.outcome) {
+    const hostedOutcome = hosted?.outcome;
+    const pendingProvider = hosted?.pendingAtProvider;
+    const publishesHostedObservation = Boolean(hostedOutcome || pendingProvider);
+    if (publishesHostedObservation) {
         const opened = await readPlainDeploymentReceiptContentInTx(tx, actorAccountId, loaded.owner, nextContent);
         const content = opened.ok ? opened.content : null;
         if (content?.platform) {
-            const result = 'result' in hosted.outcome ? hosted.outcome.result : null;
-            const observation = { ...result, v: 1 as const, state: input.state, observedAtMs: result?.observedAtMs ?? now.getTime() };
+            const result = hostedOutcome && 'result' in hostedOutcome ? hostedOutcome.result : null;
+            const observation = { ...result, v: 1 as const, state: input.state, observedAtMs: result?.observedAtMs ?? now.getTime(),
+                ...(pendingProvider ? { providerDeploymentId: pendingProvider.providerDeploymentId } : {}) };
             const failureCause = result?.failureCause;
-            const failure = 'error' in hosted.outcome ? { phase: 'observe', code: hosted.outcome.error, failureCause: hosted.outcome.failureCause }
+            const failure = hostedOutcome && 'error' in hostedOutcome ? { phase: 'observe', code: hostedOutcome.error, failureCause: hostedOutcome.failureCause }
                 : failureCause || input.state === 'failed' ? { phase: 'observe', code: failureCause?.errorCode ?? 'deployment_failed', failureCause }
                 : undefined;
             contentUpdate = { expectedBodyVersion: nextContent.contentBodyVersion,
@@ -908,7 +912,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
             ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [];
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, nextContent, contentUpdate,
             DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, telemetryPublicationAccountIds, accountIds,
-            hosted?.outcome ? true : undefined);
+            publishesHostedObservation ? true : undefined);
         if (!updated.ok) return updated;
         nextContent = updated.reference;
     }
