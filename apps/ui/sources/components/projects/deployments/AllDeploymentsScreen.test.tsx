@@ -136,7 +136,7 @@ describe('Projects → All deployments', () => {
     const rowId = 'all-deployments.row.env-unlinked';
     const screen = await render(controller, rowId);
     try {
-      const icons = screen.findByTestId(rowId)!.findAllByType(Icon).map(node => node.props.name);
+      const icons = screen.findByTestId(`${rowId}:cell`)!.findAllByType(Icon).map(node => node.props.name);
       expect(icons).toContain('link-break');
       expect(icons).not.toContain('hard-drives');
     } finally { await screen.unmount(); controller.retire(); }
@@ -290,12 +290,13 @@ describe('Projects → All deployments', () => {
         await waitForTestEvent(screen.subscribe, () => screen.findByTestId(appsRow), node => node !== null);
       });
       const sidebarRow = `services-column:environment:${environment.id}`;
-      for (const id of [appsRow, railRow]) {
+      const appsCell = `${appsRow}:cell`;
+      for (const id of [appsCell, railRow]) {
         expect(textOf(screen, id), id).toContain('Degraded');
       }
       // The column places the status outside the row's press target beside the menu.
       expect(textOf(screen, `${sidebarRow}:end`)).toContain('Degraded');
-      for (const id of [appsRow, railRow, sidebarRow]) {
+      for (const id of [appsCell, railRow, sidebarRow]) {
         expect(textOf(screen, id), id).toContain('web stopped');
         expect(textOf(screen, id), id).not.toContain('HTTP · another port');
       }
@@ -360,7 +361,7 @@ describe('Projects → All deployments', () => {
         title: 'Deploy main', commitSubject: 'fix(invoices): round VAT per line' } };
     const { controller } = controllerFor(() => page([shipped]));
     const screen = await render(controller, 'all-deployments.row.env-shop');
-    const text = screen.findByTestId('all-deployments.row.env-shop')!.findAll(() => true)
+    const text = screen.findByTestId('all-deployments.row.env-shop:cell')!.findAll(() => true)
       .map((node) => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
     expect(text).toContain('fix(invoices): round VAT per line');
     expect(text).not.toContain('Deploy main');
@@ -644,7 +645,7 @@ describe('Projects → All deployments', () => {
     };
     const wide = controllerFor(() => page([failed]));
     const wideScreen = await render(wide.controller, 'all-deployments.row.env-failed');
-    const wideText = wideScreen.findByTestId('all-deployments.row.env-failed')!.findAll(() => true)
+    const wideText = wideScreen.findByTestId('all-deployments.row.env-failed:cell')!.findAll(() => true)
       .map(node => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
     // Wide rows say the status and the Machine in their own columns.
     expect(wideScreen.findByTestId('all-deployments.row.env-failed:column:state')).not.toBeNull();
@@ -656,7 +657,7 @@ describe('Projects → All deployments', () => {
     phoneWindow.on = true;
     const phone = controllerFor(() => page([failed]));
     const phoneScreen = await render(phone.controller, 'all-deployments.row.env-failed');
-    const phoneText = phoneScreen.findByTestId('all-deployments.row.env-failed')!.findAll(() => true)
+    const phoneText = phoneScreen.findByTestId('all-deployments.row.env-failed:cell')!.findAll(() => true)
       .map(node => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
     // A phone row keeps the status (the fold of its columns at a measured narrow width is the Collection's own test).
     expect(phoneText).toContain('Failed');
@@ -726,7 +727,7 @@ describe('Projects → All deployments', () => {
     });
     // No column header row ("Environment / Last deploy / State").
     expect(screen.findByTestId('all-deployments.table:sheet-header')).toBeNull();
-    const rowText = screen.findByTestId('all-deployments.row.env-shop-prod')!.findAll(() => true)
+    const rowText = screen.findByTestId('all-deployments.row.env-shop-prod:cell')!.findAll(() => true)
       .map((node) => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
     expect(screen.getTextContent()).toContain('storefront · Production');
     expect(rowText).toContain('Build · 0:52 · started by you');
@@ -1007,7 +1008,7 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     }
   });
 
-  it('gives a phone degraded row failing-check cause its own wrapping line so it does not clip at "not passi…" (AP4)', async () => {
+  it('discloses the full deploy byline and wrapping check cause on a phone-width Apps row (AP4, CT21)', async () => {
     const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { projectDeploymentHealthAggregateV1 } = await import('@happier-dev/deployments');
@@ -1040,16 +1041,16 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
         status: 'down',
       }],
     });
+    const commitSubject = 'fix(arrivals): keep the latest harbor estimate visible after the carrier switches routes';
     const degraded = {
       environment: env,
       runtimeTargetLink: targetLink,
       title: 'Production',
       projectSourceName: 'Harbor Dispatch · Design Review',
-      currentDeployment: createDeploymentReceiptHeaderV1({
-        id: 'receipt-harbor',
-        environmentId: env.id,
-        state: 'succeeded',
-      }),
+      currentDeployment: {
+        ...createDeploymentReceiptHeaderV1({ id: 'receipt-harbor', environmentId: env.id, state: 'succeeded' }),
+        commitSubject,
+      },
       healthAggregate,
     };
     const { controller } = controllerFor(() => page([degraded]));
@@ -1072,6 +1073,29 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       expect(wrapStyle.width).toBe('100%');
       // State column still renders Degraded beside the row.
       expect(screen.findByTestId('all-deployments.row.env-harbor:column:state')).not.toBeNull();
+
+      const bylineId = 'all-deployments.row.env-harbor.byline';
+      const byline = screen.findHostByTestId(bylineId);
+      expect(byline?.props.accessibilityLabel).toContain(commitSubject);
+      const cause = screen.findHostByTestId('all-deployments.row.env-harbor.causeWrap');
+      expect(cause?.props.accessibilityLabel).toContain('Harbor arrival p95');
+
+      for (const [triggerId, text] of [[bylineId, commitSubject], ['all-deployments.row.env-harbor.causeWrap', 'Harbor arrival p95']] as const) {
+        const trigger = screen.findHostByTestId(triggerId)!;
+        await act(async () => { trigger.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }); });
+        await vi.waitFor(() => {
+          const disclosure = screen.findByTestId(`${triggerId}-tooltip`);
+          expect(disclosure?.findAll((node) => typeof node.props.children === 'string'
+            && node.props.children.includes(text)).length ?? 0).toBeGreaterThan(0);
+        });
+        await act(async () => { trigger.props.onPointerLeave(); });
+      }
+      expect(routerMock.spies.push).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync(bylineId);
+      const { deploymentEnvironmentRoute } = await import('./deploymentNavigation');
+      expect(routerMock.spies.push).toHaveBeenCalledExactlyOnceWith(deploymentEnvironmentRoute({
+        serverId: 'home', projectSourceId: env.projectSourceId, environmentId: env.id,
+      }));
     } finally {
       await screen.unmount();
       controller.retire();

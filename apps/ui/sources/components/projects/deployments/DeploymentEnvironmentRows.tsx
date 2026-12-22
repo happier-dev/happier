@@ -23,6 +23,7 @@ import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/list
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
@@ -293,20 +294,21 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       );
       const age = !columns && !row.steps ? row.lastDeployAtMs : null;
       if (cause === null && age === null && line === null && facts.length === 0) return null;
+      const rowId = testID(row);
+      const onOpen = () => openEnvironment(row);
+      const bylineReadout = { testID: `${rowId}.byline`, onOpen };
       return <View pointerEvents="box-none" style={rowStyles.byline}>
-        {age !== null || line !== null ? <View pointerEvents="none" style={rowStyles.bylineTextWrap}>
-          {age === null ? <Text variant="meta" numberOfLines={1} style={rowStyles.meta}>{line}</Text>
-            : <DeploymentRowAge atMs={age} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')} />}
-        </View> : null}
+        {age !== null ? <DeploymentRowAge atMs={age} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')}
+          readout={bylineReadout} /> : line !== null ? <DeploymentBylineText text={line} {...bylineReadout} /> : null}
         {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
-          environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${testID(row)}:byline:${fact.field.id}`}
-          onOpen={() => openEnvironment(row)} />)}
-        {cause !== null ? <View pointerEvents="none" testID={`${testID(row)}.causeWrap`} style={rowStyles.bylineCauseWrap}>
-          <Text variant="meta" numberOfLines={2} style={rowStyles.meta} testID={`${testID(row)}.cause`}>{cause}</Text>
-        </View> : null}
+          environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${rowId}:byline:${fact.field.id}`}
+          onOpen={onOpen} />)}
+        {cause !== null ? <Tooltip label={cause} onPress={onOpen} testID={`${rowId}.causeWrap`} style={rowStyles.bylineCauseControl}>
+          <Text variant="meta" numberOfLines={2} style={rowStyles.meta} testID={`${rowId}.cause`}>{cause}</Text>
+        </Tooltip> : null}
       </View>;
     },
-    bylineHasControls: contributed.byline.length > 0,
+    bylineHasControls: true,
     fields: contributed.columns.map(column => ({ ...column, listColumn: !phone,
       ...('field' in column ? { control: true } : {}),
       render: row => renderDeploymentEnvironmentColumn(column, row, testID(row), openEnvironment),
@@ -378,14 +380,23 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
   }, [accountId, items, parts, presentations]);
 }
 
+type DeploymentBylineReadout = Readonly<{ testID: string; onOpen: () => void }>;
+
+function DeploymentBylineText(props: DeploymentBylineReadout & Readonly<{ text: string }>) {
+  return <Tooltip label={props.text} onPress={props.onOpen} testID={props.testID} style={rowStyles.bylineTextControl}>
+    <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.text}</Text>
+  </Tooltip>;
+}
+
 function DeploymentRowAge(props: Readonly<{
   atMs: number;
   prefix: string | null;
+  readout?: DeploymentBylineReadout;
 }>) {
   const age = useCompactRelativeTime(props.atMs);
-  return <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>
-    {props.prefix ? `${props.prefix} · ${age}` : age}
-  </Text>;
+  const text = props.prefix ? `${props.prefix} · ${age}` : age;
+  return props.readout ? <DeploymentBylineText text={text} {...props.readout} />
+    : <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{text}</Text>;
 }
 
 function DeploymentRemovedState(props: Readonly<{ atMs: number; testID: string }>) {
@@ -525,8 +536,8 @@ const rowStyles = StyleSheet.create((theme) => ({
   byline: {
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, columnGap: theme.space.s8, rowGap: theme.space.s2,
   },
-  bylineTextWrap: { flexShrink: 1, minWidth: 0 },
-  bylineCauseWrap: { width: '100%', minWidth: 0 },
+  bylineTextControl: { flexShrink: 1, minWidth: 0, pointerEvents: 'auto' },
+  bylineCauseControl: { width: '100%', minWidth: 0, pointerEvents: 'auto' },
   stepDots: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   stepDot: { width: 5, height: 5, borderRadius: 999 },
   stepDotNow: { width: 12 },
