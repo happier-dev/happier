@@ -186,24 +186,27 @@ export function ProjectOpenResolutionPage(
     props.resolution && props.resolution.kind !== 'resolved'
       ? props.resolution
       : { kind: 'missing' };
-  return (
-    <ItemList testID="project-open-resolution-page">
-      <View style={styles.page}>
-        <ProjectOpenResolutionCard
-          page
-          issue={issue}
-          onChoose={(candidate) => {
-            openProjectCandidate(openProject, candidate);
-          }}
-          action={{
-            label: t('projects.identity.backToProjects'),
-            onPress: () => router.push('/projects'),
-          }}
-          onRetry={retry}
-        />
-      </View>
-    </ItemList>
+  const card = (
+    <ProjectOpenResolutionCard
+      page
+      issue={issue}
+      onChoose={(candidate) => {
+        openProjectCandidate(openProject, candidate);
+      }}
+      action={{
+        label: t('projects.identity.backToProjects'),
+        onPress: () => router.push('/projects'),
+      }}
+      onRetry={retry}
+    />
   );
+  // Only the choice between checkouts can outgrow the page; the other states stand centred in it, like every page that
+  // cannot open.
+  return issue.kind === 'ambiguous' ? (
+    <ItemList>
+      <View style={styles.page}>{card}</View>
+    </ItemList>
+  ) : card;
 }
 
 /**

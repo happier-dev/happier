@@ -31,6 +31,7 @@ import { isMachineDisplayHydrating } from '@/utils/sessions/machineDisplayNames'
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { sync } from '@/sync/sync';
 
+import { MachineNotFoundPage } from './MachineNotFoundPage';
 import { MachineTabSubHead } from './MachineTabSubHead';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useMachinesDoor } from './machinesDoor';
@@ -97,6 +98,8 @@ export function MachineSubPageScreen() {
         return href ? <Redirect href={href as never} /> : null;
     }
 
+    if (!target.machine && !target.isHydratingMachine) return <MachineNotFoundPage />;
+
     const content = (
         <ItemList pageColumn="wide" refreshControl={refreshControl} keyboardShouldPersistTaps="handled">
             <MachineTabSubHead
@@ -111,9 +114,7 @@ export function MachineSubPageScreen() {
                 <MachineSubPageBody page={page} target={target} machine={target.machine} refreshKey={refreshKey} />
             ) : (
                 <ItemGroup surface="none">
-                    {target.isHydratingMachine
-                        ? <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
-                        : <SurfaceStateCard replacesContent testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} reason={t('machine.notFoundReason')} />}
+                    <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
                 </ItemGroup>
             )}
         </ItemList>
