@@ -6,7 +6,7 @@ import { PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1, PLUGIN_COLLECTION_LIMIT
 import { type FeatureId } from '@happier-dev/protocol/features/catalog';
 import {
     HOME_CERTIFICATE_FORWARDED_FORMATS,
-    HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT,
+    HOME_CERTIFICATE_IDENTITY_SOURCES,
 } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { type ServerConfigEntryInput } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
@@ -705,7 +705,7 @@ export const FEATURE_READER_DEFAULTS = {
     authMtlsIdentitySource: {
         type: 'enum',
         default: 'san_email',
-        bounds: { values: HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT.nginx_escaped_pem },
+        bounds: { values: HOME_CERTIFICATE_IDENTITY_SOURCES },
         ...POLICY,
         featureId: 'auth.mtls',
         description: 'Certificate field that identifies the account.',

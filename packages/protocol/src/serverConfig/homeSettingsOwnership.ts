@@ -38,13 +38,13 @@ export const HOME_CERTIFICATE_SETTING_KEYS = Object.freeze({
 });
 const LEGACY_CERTIFICATE_IDENTITY_SOURCES = Object.freeze(['san_email', 'san_upn', 'subject_cn', 'fingerprint'] as const);
 export const HOME_CERTIFICATE_DIRECTORY_ID_SOURCE = 'ad_sid';
-const WHOLE_CERTIFICATE_IDENTITY_SOURCES = Object.freeze([...LEGACY_CERTIFICATE_IDENTITY_SOURCES, HOME_CERTIFICATE_DIRECTORY_ID_SOURCE] as const);
+export const HOME_CERTIFICATE_IDENTITY_SOURCES = Object.freeze([...LEGACY_CERTIFICATE_IDENTITY_SOURCES, HOME_CERTIFICATE_DIRECTORY_ID_SOURCE] as const);
 
 /** Identity sources that can be obtained from each forwarded input format. */
 export const HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT = Object.freeze({
     legacy_headers: LEGACY_CERTIFICATE_IDENTITY_SOURCES,
-    nginx_escaped_pem: WHOLE_CERTIFICATE_IDENTITY_SOURCES,
-    rfc9440_client_cert: WHOLE_CERTIFICATE_IDENTITY_SOURCES,
+    nginx_escaped_pem: HOME_CERTIFICATE_IDENTITY_SOURCES,
+    rfc9440_client_cert: HOME_CERTIFICATE_IDENTITY_SOURCES,
 });
 
 export type HomeCertificateForwardedFormat = keyof typeof HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT;
