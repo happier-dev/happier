@@ -45,6 +45,8 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
 import { UsagePlanDisclosure } from './plans/UsagePlanParts';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
+import { mcpServerDisplayName } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import {
   UsageBodyInsufficient,
   UsageBodyReadFailed,
@@ -444,6 +446,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
       controller={controller}
       snapshot={snapshot}
       query={props.slice.requestedQuery}
+      serverId={props.serverId}
       testID={`${props.testID}.finding.${finding.detectorId}`}
     />
   );
@@ -659,6 +662,14 @@ function UsageCoachNextStep(props: Readonly<{ testID: string }>) {
     onPress={() => { void commands.invoke('open'); }} />;
 }
 
+/** The MCP server a finding's remedy acts on, by the name its settings page shows; null while it can't be read. */
+function UsageCoachMcpServerName(props: Readonly<{ homeServerId: string; mcpServerId: string;
+  children: (name: string | null) => React.ReactNode }>) {
+  const catalog = useMcpServerCatalogForServer(props.homeServerId);
+  const server = catalog.value?.servers.find(entry => entry.id === props.mcpServerId);
+  return props.children(server ? mcpServerDisplayName(server) : null);
+}
+
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   props: Readonly<{
     finding: UsageCoachFinding;
@@ -670,6 +681,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     controller: UsageCoachController | null;
     snapshot: UsageCoachSnapshot;
     query: UsageBodyProps['query'];
+    serverId: string;
     testID: string;
   }>,
 ) {
@@ -711,12 +723,18 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const lineMeasurements = finding.measurements
     .filter(measurement => measurement.unit !== 'currency' || measurement.value !== 0)
     .slice(0, COACH_LINE_MEASUREMENTS);
-  const evidence = [
-    ...lineMeasurements.map(measurement => formatMeasurement(measurement)),
+  // A remedy for one MCP server names it, in place of a count of one that only repeats the title (lab ucoach-C: the
+  // body names where).
+  const mcpServerId = finding.remedy?.kind === 'mcp_binding' ? finding.remedy.serverId : null;
+  const evidenceLine = (mcpServerName: string | null) => [
+    ...(mcpServerName === null ? [] : [mcpServerName]),
+    ...lineMeasurements.filter(measurement => mcpServerName === null || measurement.metric !== 'unused_mcp_bindings' || measurement.value !== 1)
+      .map(measurement => formatMeasurement(measurement)),
     ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
       ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
   ].join(' · ');
+  const evidence = evidenceLine(null);
   const method = [
     t('usage.board.coach.evidenceLine', {
       count: finding.evidence.length,
@@ -755,7 +773,11 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     fontSize: metrics[size].fontSize,
     lineHeight: metrics[size].lineHeight,
   });
-  const evidenceInk = <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{evidence}</Text>;
+  const evidenceText = (line: string) => <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{line}</Text>;
+  const evidenceInk = mcpServerId === null ? evidenceText(evidence)
+    : <UsageCoachMcpServerName homeServerId={props.serverId} mcpServerId={mcpServerId}>
+      {name => evidenceText(evidenceLine(name))}
+    </UsageCoachMcpServerName>;
   const action =
     canApply && controller ? (
       <RoundButton

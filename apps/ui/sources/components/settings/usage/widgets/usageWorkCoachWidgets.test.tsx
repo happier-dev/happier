@@ -86,6 +86,10 @@ import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAcco
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
+import { resetMcpServerCatalogEngineForTests } from '@/sync/engine/settings/mcpServerCatalogEngine';
 
 let actionHome: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 let CommandWrapper: React.ComponentType<React.PropsWithChildren>;
@@ -3108,6 +3112,43 @@ describe('Work and Coach widget bodies', () => {
       .findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join(' ');
     expect(text).toContain('1 compaction');
     expect(text).not.toContain('1 compactions');
+  });
+
+  it('names the MCP server its remedy turns off, and never repeats the title as a count of one (lab ucoach-C)', async () => {
+    const scope = { serverId: actionHome!.homes.work!.id, accountId: 'work-account' };
+    const mcp = evaluateUsageCoach({ queryKey: key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current',
+      detail: { coverage: 'complete', mcpUsage: [{ v: 1, evidenceId: 'mcp', sessionId: 's', turnId: 't', observedAtMs: 20, window: { startMs: 10, endMs: 20 },
+        coverage: 'complete', bindings: [{ serverId: 'docs', serverRevision: 1, bindingId: 'binding', bindingRevision: 1, catalogRevision: 1, toolCallCount: 0, schemaBytes: null }] }] },
+    }, bundledUsageModelPriceCatalog);
+    const finding = mcp.findings.find(entry => entry.summaryCode === 'unused_mcp_binding_observed')!;
+    const remedied = { ...mcp, findings: [{ ...finding, remedy: { kind: 'mcp_binding' as const, bindingId: 'binding', serverId: 'docs',
+      target: { t: 'allMachines' as const }, enabled: false, expectedRevision: 1 } }] };
+    const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'docs', name: 'docs', title: 'Company docs', transport: 'stdio',
+      stdio: { command: 'docs-mcp', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] });
+    applyMcpServerCatalogSnapshot(scope, { status: 'ready', catalog, revision: 1, authority: 'active', diagnostics: [] }, true);
+    try {
+      const line = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findHostByTestId('coach.finding.mcp_overhead.meta')!.children.join('');
+      const count = `1 ${t('usage.board.coach.metric_unused_mcp_bindings', { count: 1 })}`;
+      // The catalog binds to its Home after mount. A sibling reader says when, so the line itself is checked once, not waited for.
+      const ready = createDeferred<void>();
+      const CatalogReady = () => {
+        const catalog = useMcpServerCatalogForServer(scope.serverId);
+        React.useEffect(() => { if (catalog.value) ready.resolve(); }, [catalog.value]);
+        return null;
+      };
+      const named = await renderScreen(<><UsageCoachWidget {...props} serverId={scope.serverId} slice={{ ...slice, coach: remedied }}
+        id="usage_coach" testID="coach" /><CatalogReady /></>);
+      await act(async () => { await ready.promise; });
+      expect(line(named)).toBe('Company docs');
+      await named.unmount();
+      // Without a readable name the measurement stays, so the finding never loses its line.
+      const unnamed = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach: remedied }} id="usage_coach" testID="coach" />);
+      expect(line(unnamed)).toBe(count);
+      await unnamed.unmount();
+    } finally {
+      resetMcpServerCatalogEngineForTests();
+      resetMcpServerCatalogSnapshotsForTests();
+    }
   });
 
   it('lists a finding\'s many observations behind Why as a led list with Show all, not a wall of lines', async () => {
