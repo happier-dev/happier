@@ -299,10 +299,38 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
                 data: { bytes: expect.stringMatching(/^\d+$/u), measurement: 'table_bytes_estimate' },
             } });
             expect(DatabaseOperationResultV1Schema.safeParse(size).success).toBe(true);
+            const relation = { schema: 'native_fixture', name: 'items' };
+            const coverage = { status: 'partial', reasons: ['visibility_restricted'] };
+            const tables = DatabaseOperationResultV1Schema.parse(await connection.execute({
+                operation: 'stats.read', target, request: { kind: 'stats.read', group: 'tables', selection: { relation } },
+            }));
+            expect.soft(tables).toMatchObject({
+                ok: true, operation: 'stats.read', observation: {
+                    status: 'available', group: 'tables', coverage, data: [{ relation, estimatedRows: '1',
+                        size: { measurement: 'table_bytes_estimate', bytes: expect.stringMatching(/^[1-9][0-9]*$/u) } }],
+                },
+            });
+            if (tables.ok && tables.operation === 'stats.read' && tables.observation.status === 'available'
+                && tables.observation.group === 'tables') {
+                for (const counter of ['rowsRead', 'inserted', 'updated', 'deleted']) {
+                    expect(tables.observation.data[0]).not.toHaveProperty(counter);
+                }
+            }
+            const indexes = DatabaseOperationResultV1Schema.parse(await connection.execute({
+                operation: 'stats.read', target, request: { kind: 'stats.read', group: 'indexes', selection: { relation } },
+            }));
+            expect.soft(indexes).toMatchObject({
+                ok: true, operation: 'stats.read', observation: {
+                    status: 'available', group: 'indexes', coverage,
+                    data: [{ relation, name: 'PRIMARY', columns: ['id'], unique: true, primary: true, constraint: true }],
+                },
+            });
+            if (indexes.ok && indexes.operation === 'stats.read' && indexes.observation.status === 'available'
+                && indexes.observation.group === 'indexes') {
+                expect(indexes.observation.data[0]).not.toHaveProperty('scans');
+            }
             for (const request of [
                 { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } },
-                { kind: 'stats.read', group: 'tables', selection: { schema: 'native_fixture', page: { rows: 10 } } },
-                { kind: 'stats.read', group: 'indexes', selection: { schema: 'native_fixture', page: { rows: 10 } } },
                 { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },
             ] as const) {
                 expect(await connection.execute({ operation: 'stats.read', target, request })).toMatchObject({

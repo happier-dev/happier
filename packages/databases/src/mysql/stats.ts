@@ -25,12 +25,23 @@ export function decodeMysqlTableEstimates(row: DatabaseStatsNativeRowV1) {
     };
 }
 
-export function compileMysqlStatsV1(operation: DatabaseStatsReadV1, options: Readonly<{
+type MysqlStatsOptions = Readonly<{
     dialect?: 'mysql' | 'mariadb'; performanceSchema?: boolean;
-}> = {}): DatabaseStatsSqlPlanV1 {
+}>;
+
+function hasMysqlPerformanceSchemaCounters(options: MysqlStatsOptions): boolean {
     // In MariaDB the tables can exist while instrumentation is globally disabled.
-    const instrumented = options.dialect !== 'mariadb' || options.performanceSchema !== false;
-    const counterCoverage = [instrumented ? 'reset_marker_unavailable' : 'instrumentation_disabled'] as const;
+    return options.dialect !== 'mariadb' || options.performanceSchema !== false;
+}
+
+export function compileMysqlStatsV1(operation: DatabaseStatsReadV1, options: MysqlStatsOptions = {}): DatabaseStatsSqlPlanV1 {
+    return compileMysqlStats(operation, options);
+}
+
+function compileMysqlStats(operation: DatabaseStatsReadV1, options: MysqlStatsOptions,
+    catalogOnlyReason?: 'visibility_restricted'): DatabaseStatsSqlPlanV1 {
+    const instrumented = catalogOnlyReason === undefined && hasMysqlPerformanceSchemaCounters(options);
+    const counterCoverage = [catalogOnlyReason ?? (instrumented ? 'reset_marker_unavailable' : 'instrumentation_disabled')] as const;
     const parameters: (string | number)[] = [];
     const bind = (value: string | number) => { parameters.push(value); return '?'; };
     const page = () => 'page' in operation.selection ? ` LIMIT ${bind(operation.selection.page.rows + 1)} OFFSET ${bind(operation.selection.page.offset ?? 0)}` : '';
@@ -113,4 +124,21 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1, options: Rea
 
 export function mysqlStatsVisibilityRestricted(code: string): boolean {
     return code === 'ER_TABLEACCESS_DENIED_ERROR' || code === 'ER_COLUMNACCESS_DENIED_ERROR';
+}
+
+export function compileMysqlStatsVisibilityFallbackV1(operation: DatabaseStatsReadV1, options: MysqlStatsOptions,
+    code: string): DatabaseStatsSqlPlanV1 | undefined {
+    if (operation.group === 'activity' && options.dialect === 'mariadb') {
+        // PROCESS is required for InnoDB lock tables. PROCESSLIST still shows the login's sessions.
+        return code === 'ER_SPECIFIC_ACCESS_DENIED_ERROR' ? compileMariaDbActivityStatsV1(operation, false) : undefined;
+    }
+    if (!mysqlStatsVisibilityRestricted(code)) return undefined;
+    if (operation.group === 'activity') {
+        // The metadata_locks and setup_instruments tables are optional for MySQL Activity.
+        return compileMysqlActivityStatsV1(operation, false);
+    }
+    if ((operation.group === 'tables' || operation.group === 'indexes') && hasMysqlPerformanceSchemaCounters(options)) {
+        return compileMysqlStats(operation, options, 'visibility_restricted');
+    }
+    return undefined;
 }

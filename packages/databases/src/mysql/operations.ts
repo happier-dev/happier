@@ -20,8 +20,7 @@ import { admitMysqlWorkbenchStatement, type MysqlLexicalOptions } from './statem
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
-import { compileMariaDbActivityStatsV1, compileMysqlActivityStatsV1 } from './activity.js';
-import { compileMysqlStatsV1, decodeMysqlTableEstimates, mysqlSelectedTableEstimateHint, mysqlStatsVisibilityRestricted, mysqlTableEstimateColumns } from './stats.js';
+import { compileMysqlStatsV1, compileMysqlStatsVisibilityFallbackV1, decodeMysqlTableEstimates, mysqlSelectedTableEstimateHint, mysqlTableEstimateColumns } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsSqlPlanV1 } from '../stats.js';
 
 export interface MysqlNativeField { name: string; columnType: number; characterSet: number }
@@ -473,17 +472,9 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             try {
                 return await read(compileMysqlStatsV1(input.request, options));
             } catch (error) {
-                if (input.request.group !== 'activity') throw error;
-                const { code } = mysqlFailureCause(error);
-                if (options.dialect === 'mariadb') {
-                    // PROCESS is required for InnoDB lock tables. PROCESSLIST still shows the login's sessions.
-                    if (code !== 'ER_SPECIFIC_ACCESS_DENIED_ERROR') throw error;
-                    return read(compileMariaDbActivityStatsV1(input.request, false));
-                }
-                // Existing Activity grants can see InnoDB waits without the
-                // metadata_locks and setup_instruments tables.
-                if (!mysqlStatsVisibilityRestricted(code)) throw error;
-                return read(compileMysqlActivityStatsV1(input.request, false));
+                const fallback = compileMysqlStatsVisibilityFallbackV1(input.request, options, mysqlFailureCause(error).code);
+                if (!fallback) throw error;
+                return read(fallback);
             }
         }
     }
