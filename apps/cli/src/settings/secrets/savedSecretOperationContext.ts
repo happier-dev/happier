@@ -69,7 +69,7 @@ export type SavedSecretOperationContextV1 = Readonly<{
 }>;
 
 /** Each holder retires its own keys; borrowed catalogs must not share mutable buffers. */
-function captureInvocationSecretMaterial(
+export function captureInvocationSecretMaterial(
   snapshot: ActiveAccountSettingsSnapshot,
   retainedResources?: ActiveAccountSettingsSnapshot['savedSecretResources'],
 ): ActiveAccountSettingsSnapshot {

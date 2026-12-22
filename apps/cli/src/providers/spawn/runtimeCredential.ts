@@ -130,8 +130,7 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
     if (admitted.scopeKey !== snapshot.scopeKey || current?.scopeKey !== snapshot.scopeKey) {
       return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
     }
-    return { ok: true, snapshot: { ...snapshot, savedSecretResources: admitted.savedSecretResources,
-      savedSecretCatalogState: admitted.savedSecretCatalogState,
+    return { ok: true, snapshot: { ...snapshot, ...admission.material,
       settingsSecretsReadKeys: admitted.settingsSecretsReadKeys }, catalogRead: admission.catalogRead, primaryReference };
   } catch (error) {
     if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;

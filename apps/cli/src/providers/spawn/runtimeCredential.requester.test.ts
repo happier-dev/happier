@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema,
+import tweetnacl from 'tweetnacl';
+import { sealEncryptedDataKeyEnvelopeV1, AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema,
   ProviderConnectionIdSchema, ProviderConnectionSecurityFingerprintV1Schema, ProviderContributionV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
@@ -10,6 +11,8 @@ import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connect
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveAdmittedProviderConnectionSourceSnapshot } from '../broker/providerConnectionSource';
 import { createProviderOperationLifetime, ProviderOperationAbandonedError } from '../operationLifetime';
+import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { resolveProviderCredentialReference } from './credentials';
 import { admitRuntimeProviderSavedSecret, resolveRuntimeProviderCredential, providerSavedSecretAdmissionError } from './runtimeCredential';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
@@ -20,11 +23,12 @@ function featuresResponse() {
   ), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
-function gatewayAdmission({ custody, slotId, companion, signal }: Readonly<{
+function gatewayAdmission({ custody, slotId, companion, signal, encryption = null }: Readonly<{
   custody: 'issued' | 'missing';
   slotId: 'apiKey' | 'managementKey';
   companion: 'none' | 'unused' | 'selected';
   signal?: AbortSignal;
+  encryption?: Parameters<typeof createInvocationSavedSecretOperationContextV1>[0]['credentials']['encryption'];
 }>) {
   const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
   const ref = 'happier:shared-secret:v1:bob-provider';
@@ -41,7 +45,7 @@ function gatewayAdmission({ custody, slotId, companion, signal }: Readonly<{
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog } };
   setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('alice-token') });
   const alice = getActiveAccountSettingsSnapshot();
-  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token: 'bob-token', encryption: null },
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token: 'bob-token', encryption },
     snapshot, serverHttpBaseUrl: 'https://bob-home.test', isCurrent: async () => true });
   const definition = ProviderContributionV1Schema.parse({ v: 1, id: 'gateway', name: 'Gateway', kind: 'cloud',
     endpointTemplates: [{ id: 'main', protocol: 'openai-responses', baseUrl: 'https://gateway.test', publicHeaders: {}, capabilities: {
@@ -162,6 +166,57 @@ it('keeps a cancelled Provider admission a cancellation, not a Saved Secret refu
   vi.spyOn(axios, 'get').mockImplementation(async () => { controller.abort(); return new Promise(() => {}); });
 
   await expect(admitRuntimeProviderSavedSecret(admission)).rejects.toBeInstanceOf(ProviderOperationAbandonedError);
+});
+
+it('opens an admitted encrypted credential while a second launch refreshes the same secret', async () => {
+  const machineKey = new Uint8Array(32).fill(7);
+  const { publicKey } = tweetnacl.box.keyPair.fromSecretKey(machineKey);
+  const resourceDataKey = new Uint8Array(32).fill(11);
+  const { admission, ref } = gatewayAdmission({ custody: 'issued', slotId: 'apiKey', companion: 'none',
+    encryption: { type: 'dataKey', machineKey, publicKey } });
+  const response = { status: 200, data: { resources: [{ resourceId: 'bob-provider', encryptionMode: 'e2ee',
+    entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Bob key', kind: 'apiKey',
+      ownerAccountId: 'bob', revision: 1, materialStatus: 'ready',
+      capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'bob-provider', mode: 'e2ee', resourceDataKey,
+      randomBytes: length => new Uint8Array(length).fill(12),
+      content: { v: 1, name: 'Bob key', kind: 'apiKey', value: 'bob-private-key' } }),
+    recipientEnvelope: { recipientContentPublicKeyFingerprint: 'bob-content',
+      encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy',
+        dataKey: resourceDataKey, recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64') },
+  }] } };
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(featuresResponse());
+  const reads = vi.spyOn(axios, 'get').mockResolvedValue(response);
+  const launch = async () => {
+    const admitted = await admitRuntimeProviderSavedSecret(admission);
+    if (!admitted.ok) throw new Error(admitted.error.code);
+    const { snapshot } = admitted;
+    const bound = resolveProviderCredentialReference({ providerSettings: admission.providerSettings, accountSettings: snapshot.settings,
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot), connectionId: admission.connection.connectionId,
+      machineId: 'machine', credentialSlotId: 'apiKey', required: true });
+    if (!bound.ok) throw new Error(bound.error.code);
+    return { admittedSnapshot: snapshot, reference: bound.reference };
+  };
+  const open = (launched: Awaited<ReturnType<typeof launch>>) => resolveRuntimeProviderCredential({
+    credentialRef: { connectionId: admission.connection.connectionId, machineId: 'machine', ...launched,
+      protocol: 'openai-responses', transport: { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
+    getAccountSettingsSnapshot: admission.getAccountSettingsSnapshot,
+  });
+  const first = await launch();
+  const home = Promise.withResolvers<typeof response>();
+  const rereading = Promise.withResolvers<void>();
+  reads.mockImplementation(() => { rereading.resolve(); return home.promise; });
+  const second = launch();
+  await rereading.promise;
+
+  const firstCredential = await open(first);
+  home.resolve(response);
+  const secondCredential = await open(await second);
+
+  const opened = { ok: true, lease: { credential: { value: 'Bearer bob-private-key' } } };
+  expect(firstCredential).toMatchObject(opened);
+  expect(secondCredential).toMatchObject(opened);
 });
 
 it.each(['snapshot', 'materializer'] as const)('retains the %s failure through runtime credential refusal', async phase => {

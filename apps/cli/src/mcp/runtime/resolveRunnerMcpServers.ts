@@ -59,7 +59,7 @@ import {
   SavedSecretResolutionError,
   type SavedSecretCatalogResourceInputV1,
 } from '@/settings/secrets/savedSecretCatalog';
-import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
+import { refreshSavedSecretCatalogAdmissionForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -857,7 +857,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
       refreshForSecretReferences: async references => {
         const refreshSecrets = async () => {
           try {
-            const refresh = () => refreshSavedSecretCatalogForOperation({
+            const refresh = () => refreshSavedSecretCatalogAdmissionForOperation({
               expectedScopeKey: resolveAccountSettingsScopeKeyForToken(accountCredentials.token),
               references,
               ...(operationContext ? { operationContext } : {}),
@@ -876,14 +876,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams): P
             throw error;
           }
         };
-        const [admitted, nativeServers] = await Promise.all([refreshSecrets(), discoverNativeServers()]);
+        const [{ snapshot: admitted, material }, nativeServers] = await Promise.all([refreshSecrets(), discoverNativeServers()]);
         nativeDiscoveryDone = true;
         const discoveredNativeNames = readLoadedMcpNativeServerNames({ servers: nativeServers, agentId: params.agentId });
         selectionNativeNames = discoveredNativeNames.length > 0 ? discoveredNativeNames : nativeServerNames;
         accountSettings = admitted.settings;
         recordStartupPhase('saved_secret_admission');
-        savedSecretResources = admitted.savedSecretResources;
-        savedSecretCatalogState = admitted.savedSecretCatalogState;
+        ({ savedSecretResources, savedSecretCatalogState } = material);
         // This operation opened only the selected bindings' secret references.
         // A newer catalog needs a fresh selection before opening its references.
         await assertCatalogCurrent();

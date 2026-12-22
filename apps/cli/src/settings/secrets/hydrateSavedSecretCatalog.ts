@@ -4,7 +4,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
-import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
+import { captureInvocationSecretMaterial, type SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import {
   acquireSavedSecretMaterializerForOperation,
   readRequestedSavedSecretOperationReferences,
@@ -92,7 +92,10 @@ export type { SavedSecretOperationAdmissionFailureReason } from './savedSecretCa
 export type { SavedSecretLegacyImportResultV1 } from './savedSecretCatalog';
 type SharedSavedSecretPromoteInputV1 = ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>;
 
-export async function refreshSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1> {
+export async function refreshSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1 & Readonly<{
+  /** This operation's own rows. The live snapshot's keys are retired by any later refresh. */
+  material: Pick<ActiveAccountSettingsSnapshot, 'savedSecretResources' | 'savedSecretCatalogState'>;
+}>> {
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const readSnapshot = () => input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   const imported: { admission?: SavedSecretCatalogOperationAdmissionV1 } = {};
@@ -100,6 +103,7 @@ export async function refreshSavedSecretCatalogAdmissionForOperation(input: Save
   const observedSnapshot = readSnapshot();
   const observedSourceVersion = observedSnapshot?.settingsVersion;
   let admission: SavedSecretCatalogOperationAdmissionV1;
+  let material: ActiveAccountSettingsSnapshot;
   try {
     input.signal?.throwIfAborted();
     // History recovery already admitted these materials in this operation.
@@ -110,6 +114,9 @@ export async function refreshSavedSecretCatalogAdmissionForOperation(input: Save
     } else {
       admission = await readSavedSecretCatalogAdmissionForOperation(input);
     }
+    // Capture before the next await: a sibling refresh withdraws the live rows
+    // and zeroes their keys in place.
+    material = captureInvocationSecretMaterial(admission.snapshot);
   } finally {
     // A denied reference still has an import outcome to report at this source.
     const refreshed = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
@@ -124,7 +131,8 @@ export async function refreshSavedSecretCatalogAdmissionForOperation(input: Save
   }
   const snapshot = input.operationContext ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   if (!snapshot) throw new Error('saved_secret_account_lifetime_changed');
-  return { snapshot, catalogRead: admission.catalogRead };
+  return { snapshot, catalogRead: admission.catalogRead, material: {
+    savedSecretResources: material.savedSecretResources, savedSecretCatalogState: material.savedSecretCatalogState } };
 }
 
 export async function refreshSavedSecretCatalogForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<ActiveAccountSettingsSnapshot> {
