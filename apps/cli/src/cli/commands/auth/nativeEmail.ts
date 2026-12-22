@@ -26,6 +26,7 @@ import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type S
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
@@ -168,6 +169,11 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
   }
 }
 
+/** The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it. */
+function acceptSignInHome(serverApiUrl: string): void {
+  recordSavedHttpHomeAnswer(serverApiUrl, { status: 'ready' });
+}
+
 /** Signing in here is the person's choice of Home for this address, including a reinstalled one. */
 async function saveSignedInHome(home: CapturedNativeAttempt): Promise<void> {
   await saveHttpHomeIdentityId({ serverId: home.serverId, serverUrl: home.serverApiUrl,
@@ -184,6 +190,7 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
   const serverIdentityId =
     snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '' : '';
   if (!serverIdentityId) throw new NativeEmailCommandError('unsupported');
+  acceptSignInHome(serverApiUrl);
   const invitationToken = readFlagValue(args, '--invitation-token');
   return {
     serverId,
@@ -1072,6 +1079,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           normalizedEmail: '',
           invitationToken: null,
         };
+        acceptSignInHome(serverApiUrl);
         phase = 'machine_registration';
         const rePair = keepMachineId ? await (await import('@/ui/auth')).resolveMachineSignInRePairTarget() : undefined;
         phase = 'challenge_redemption';

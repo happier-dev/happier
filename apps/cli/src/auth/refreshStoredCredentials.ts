@@ -17,6 +17,7 @@ import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { logger } from '@/ui/logger';
+import { assertSavedHttpHomeAnswering } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -116,6 +117,8 @@ export async function renewStoredProfileCredential(
       fetchWithRecheckedHomeTransport, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
   const readResponse = async (path: string, init: RequestInit): Promise<RefreshResponse | null> =>
     await withAbortTimeout(Math.min(input.timeoutMs ?? REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), async (signal) => {
+      // The renewal credential travels in the body, where the shared transport cannot see it.
+      await assertSavedHttpHomeAnswering(serverHttpBaseUrl, { signal });
       const response = await request(path, { ...init, signal });
       return { ok: response.ok, status: response.status,
         data: response.ok ? await response.json().catch(() => null) : null };

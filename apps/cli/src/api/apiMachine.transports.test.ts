@@ -96,6 +96,8 @@ vi.mock('@/persistence', () => ({
   writeAccountChangesCursor: vi.fn(),
   readStoredCredentials: vi.fn(async () => null),
   readStoredCredentialsForServerId: vi.fn(async () => null),
+  readSavedHttpHomeIdentityId: vi.fn(() => null),
+  readSettingsSync: vi.fn(() => ({})),
 }));
 vi.mock('./client/loopbackUrl', () => ({ resolveLoopbackHttpUrl: (value: string) => value }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({

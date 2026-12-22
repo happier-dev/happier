@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ACCOUNT_DELETE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';

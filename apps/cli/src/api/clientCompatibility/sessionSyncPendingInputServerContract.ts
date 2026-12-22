@@ -145,7 +145,6 @@ export function createSessionSyncPendingInputServerContractController(options: R
     readHomeFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
 }>) {
     const timeoutMs = options.timeoutMs ?? 6_000;
-    const fetchImpl = options.fetchImpl ?? fetch;
     let active: {
         readonly sessionConnectionEpoch: number;
         readonly socket: ProbeSocket;
@@ -179,7 +178,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
                 token: options.token,
                 projection: 'public',
                 timeoutMs,
-                fetchImpl,
+                ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
             });
             if (!isCurrent(attempt) || probe.socket.connected !== true) {
                 return answer(probe, INDETERMINATE);

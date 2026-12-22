@@ -165,6 +165,19 @@ happier daemon status --all
 
 `happier daemon install`, `happier daemon uninstall` and `happier daemon service …` remain legacy aliases for the `happier service` commands.
 
+### A different Home answers at a Home's address
+
+This applies to Homes you reach over a plain `http://` address. Once such a Home has accepted this computer's sign-in, the CLI remembers which Home it is. If something else later answers at that address, `happier` commands do not send your sign-in there. They work again when your Home is back.
+
+If you reinstalled the Home with new data, sign out, then sign in again by email or with your recovery key:
+
+```bash
+happier --server personal auth logout
+happier --server personal auth login --email you@example.com --password "your-password"
+```
+
+This check notices a different machine. It does not protect plain `http://` traffic from someone who can read or imitate it. Use HTTPS for that.
+
 ## Recommended flow
 
 1. Add or select the target Home.

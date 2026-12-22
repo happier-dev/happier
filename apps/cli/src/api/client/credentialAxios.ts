@@ -13,6 +13,7 @@ import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
 import { prepareConfiguredManagedCertificateForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
+import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
 import { cliRequestOrigin } from './requestOrigin';
 import { sessionSignInToken } from './sessionSignInToken';
 
@@ -62,6 +63,9 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   installAxiosProxySupport({ axios, env: process.env });
   const signal = config?.signal instanceof AbortSignal ? config.signal : undefined;
   const url = client.getUri(config);
+  if (purpose === 'home' && Object.keys(config?.headers ?? {}).some(name => name.toLowerCase() === 'authorization')) {
+    await assertSavedHttpHomeAnswering(url, { signal, timeoutMs: config?.timeout });
+  }
   const homeTransport = purpose === 'accountService'
     ? await prepareConfiguredManagedCertificateForUrl(url, purpose, { signal })
     : await resolveConfiguredHomeTransportForUrl(url, signal);

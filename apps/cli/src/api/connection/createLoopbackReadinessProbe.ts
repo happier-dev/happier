@@ -10,6 +10,7 @@ import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { readSavedHttpHomeIdentityId } from '@/persistence';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
+import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -72,7 +73,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   const serverUrl = resolveLoopbackHttpUrl(params.serverUrl).replace(/\/+$/, '');
   const homeReadinessRefusal: typeof refuseHomeReadiness = params.savedServerIdentityId ? savedHomeUnreachable : refuseHomeReadiness;
 
-  return async () => {
+  const probe = async (): Promise<ReadinessProbeResult> => {
     try {
       params.signal?.throwIfAborted();
       const snapshot = await observeServerFeaturesSnapshot({
@@ -130,6 +131,12 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
     } catch (error) {
       return readHomeProbeFailure(error, serverUrl, homeReadinessRefusal);
     }
+  };
+  if (!params.savedServerIdentityId) return probe;
+  return async () => {
+    const readiness = await probe();
+    recordSavedHttpHomeAnswer(serverUrl, readiness);
+    return readiness;
   };
 }
 

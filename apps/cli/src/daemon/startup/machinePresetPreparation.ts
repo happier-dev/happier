@@ -1,6 +1,6 @@
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';

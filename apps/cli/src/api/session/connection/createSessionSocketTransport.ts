@@ -1,7 +1,7 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { RestrictedSessionSocketProof } from '@/agent/runtime/sessionAttachPayload';
 import type { Socket } from 'socket.io-client';
-import { createHappierSocket } from '@happier-dev/sync-client';
+import { createHomeSocket } from '@/api/client/createHomeSocket';
 
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 
@@ -9,7 +9,6 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/clie
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { configuration } from '@/configuration';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
-import { resolveHomeSocketTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import {
     buildCurrentSessionRunnerCompatibilitySocketAuth,
@@ -36,7 +35,7 @@ export function createSessionSocketTransport(params: Readonly<{
     const transports = params.transports ?? configuration.socketIoTransports;
     const env = params.env ?? sessionProcessEnvironment();
 
-    const { socket: sharedSocket, transport: socketTransport } = createHappierSocket({
+    const { socket: sharedSocket, transport: socketTransport } = createHomeSocket({
         endpoint: serverUrl,
         token: params.token,
         ...(params.resolveToken ? { resolveToken: params.resolveToken } : {}),
@@ -50,11 +49,10 @@ export function createSessionSocketTransport(params: Readonly<{
         connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
         ...(transports ? { transports } : null),
         withCredentials: true,
-        resolveSocketTransport: signal => resolveHomeSocketTransport(serverUrl, env, signal),
         engineOptions: {
             ...(transports && transports.length > 1 ? { tryAllTransports: true } : null),
         },
-    });
+    }, () => env);
     const socket = sharedSocket as Socket<ServerToClientEvents, ClientToServerEvents>;
     const transport: ManagedConnectionTransport = {
         ...socketTransport,

@@ -1,0 +1,214 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { join } from 'node:path';
+import { Server as SocketServer } from 'socket.io';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+
+// Real HTTP and socket servers; each case loads a fresh process-lifetime answer.
+const SAVED = 'srv_saved';
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+  'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+const stops: Array<() => Promise<void>> = [];
+beforeEach(() => { vi.resetModules(); });
+afterEach(async () => {
+  for (const stop of stops.splice(0).reverse()) await stop();
+  env.restore();
+  reloadConfiguration();
+});
+
+async function listen(identity: string, secrets: readonly string[], port = 0, refusesSockets = false) {
+  const paths: string[] = [];
+  let credentials = 0;
+  const record = (value: unknown) => {
+    const text = JSON.stringify(value);
+    if (secrets.some(secret => text.includes(secret))) credentials += 1;
+  };
+  const http = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url?.startsWith('/v1/features')) response.end(JSON.stringify({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: identity } } }));
+    else response.writeHead(404).end('{}');
+  });
+  const io = new SocketServer(http, { path: '/v1/updates' });
+  io.use((socket, next) => { record([socket.handshake.auth, socket.handshake.query, socket.handshake.headers]); next(refusesSockets ? new Error('restarting') : undefined); });
+  const observe = (request: IncomingMessage) => {
+    paths.push(request.url?.split('?')[0] ?? '');
+    record([request.url, request.headers]);
+    if (request.url?.startsWith('/v1/updates')) return;
+    let body = '';
+    request.on('data', chunk => { body += String(chunk); }).on('end', () => record(body));
+  };
+  http.prependListener('request', observe);
+  http.prependListener('upgrade', observe);
+  const connections = new Set<Socket>();
+  http.on('connection', socket => { connections.add(socket); socket.on('close', () => connections.delete(socket)); });
+  await new Promise<void>(resolve => http.listen(port, '127.0.0.1', resolve));
+  const address = (http.address() as AddressInfo).port;
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    await new Promise<void>(resolve => { http.close(() => resolve()); for (const socket of connections) socket.destroy(); });
+  };
+  stops.push(stop);
+  return { serverUrl: `http://127.0.0.1:${address}`, port: address, paths, stop, credentials: () => credentials };
+}
+
+async function saveHome(homeDir: string, serverUrl: string, options: Readonly<{ active?: false; localServerUrl?: string }> = {}) {
+  const active = options.active !== false;
+  env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+    HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+  const { reloadConfiguration: reload } = await import('@/configuration');
+  reload();
+  const { setServerProfileEndpointsById } = await import('@/server/serverProfiles');
+  const persistence = await import('@/persistence');
+  await setServerProfileEndpointsById({ id: 'plain-home', serverUrl, webappUrl: serverUrl, use: active,
+    ...(options.localServerUrl ? { localServerUrl: options.localServerUrl } : {}) });
+  if (!active) await setServerProfileEndpointsById({ id: 'other', serverUrl: 'https://other.example.test', webappUrl: 'https://other.example.test', use: true });
+  reload();
+  await persistence.saveHttpHomeIdentityId({ serverId: 'plain-home', serverUrl, homeServerIdentityId: SAVED });
+  // An expiring session makes the real renewal owner send its renewal credential.
+  const token = [{ alg: 'none' }, { sub: 'made-up', sid: 'sign-in', session: 'made-up', exp: Math.floor(Date.now() / 1000) + 30 }]
+    .map(part => Buffer.from(JSON.stringify(part)).toString('base64url')).join('.') + `.${randomUUID()}`;
+  const refreshCredential = randomUUID();
+  await persistence.writeStoredCredentialsForServerId('plain-home', { token, refreshCredential, encryption: null });
+  return { token, refreshCredential };
+}
+
+type Sender = (input: Readonly<{ serverUrl: string; token: string }>) => Promise<unknown>;
+/** Commands first, then what daemon startup and a Session started through local control send to the Home. */
+const senders: ReadonlyArray<readonly [string, Sender]> = [
+  ['auth logout', async ({ token }) => (await import('@/api/accountSignInLogout')).confirmAccountSignInLogout(token)],
+  ['stored sign-in validation', async ({ token }) => (await import('@/auth/validateStoredAuthTokenAgainstActiveServer')).validateStoredAuthTokenAgainstActiveServer(token)],
+  ['a one-off socket', async ({ token }) => {
+    const { socket, transport } = (await import('@/api/session/sockets')).createUserScopedSocketConnection({ token, connectTimeoutMs: 5_000 });
+    try { await transport.connect(); } finally { socket.disconnect(); await transport.destroy(); }
+  }],
+  ['startup: credential renewal', async () => (await import('@/auth/refreshStoredCredentials')).renewStoredCredentialsForActiveHome()],
+  ['startup: approval recovery', async ({ token }) => (await import('@/session/actions/approvals/artifactStore'))
+    .createCliApprovalsArtifactStore({ credentials: { token, encryption: null } }).approvalsRecoverExecuting({ machineId: 'machine-1' })],
+  ['startup: Project rows', async ({ token }) => (await import('@/workspaces/projectAccountRows')).readProjectAccountRows({
+    credentials: { token, encryption: null }, publication: 'installed', serverId: 'plain-home', signal: AbortSignal.timeout(10_000) })],
+  ['startup: features store', async ({ serverUrl, token }) => (await import('@/features/serverFeaturesClient')).fetchServerFeaturesSnapshot({ serverUrl, token })],
+  ['Account deletion', async ({ serverUrl, token }) => {
+    const { createCliAccountLifecycleAction } = await import('@/session/actions/cliActionDeps/accountLifecycle');
+    const credentials = await (await import('@/persistence')).readStoredCredentialsForServerId('plain-home');
+    if (credentials?.token !== token) throw new Error('Expected the saved sign-in');
+    return await createCliAccountLifecycleAction({ credentials, serverId: 'plain-home', serverHttpBaseUrl: () => serverUrl,
+      retireLocalSignIn: async () => undefined })({ actionId: 'account.delete',
+      input: { accountId: 'made-up', serverId: 'plain-home' }, context: { surface: 'cli', authority: 'present_user' } } as never);
+  }],
+  ['the backup vault', async ({ serverUrl, token }) => (await import('@/deployments/backups/vaultAccess')).readBackupVaultAccessForHost({
+    accountId: 'cmxyys3ne0000nvmbhewwbxpi', token, serverHttpBaseUrl: serverUrl, requestedBytes: 1 })],
+  ['pet import', async ({ serverUrl }) => (await import('@/pets/storage/createAccountPetClient')).createAccountPetViaActiveServer({} as never, { serverUrl })],
+  ['the pending-input check', async ({ serverUrl, token }) => (await import('@/api/clientCompatibility/sessionSyncPendingInputServerContract'))
+    .createSessionSyncPendingInputServerContractController({ serverUrl, token })
+    .resolve({ sessionConnectionEpoch: 1, socket: { connected: true } as never, machineId: 'machine-1' })],
+  ['local control: Session creation', async ({ token }) => (await (await import('@/api/api')).ApiClient.create({ token, encryption: null }))
+    .getOrCreateSession({ tag: 'made-up', metadata: { path: '/tmp', host: 'host' } as never, state: null })],
+];
+
+it.each(senders)('sends nothing signed to another Home for %s', async (_name, send) => {
+  await withTempDir('happier-saved-http-home-gate-', async homeDir => {
+    const secrets: string[] = [];
+    const wrong = await listen('srv_wrong', secrets);
+    const { token, refreshCredential } = await saveHome(homeDir, wrong.serverUrl);
+    secrets.push(token, refreshCredential);
+    await send({ serverUrl: wrong.serverUrl, token }).catch(() => undefined);
+    expect(wrong.credentials()).toBe(0);
+    expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
+  });
+}, 120_000);
+
+it.each(senders)('still reaches the saved Home for %s', async (_name, send) => {
+  await withTempDir('happier-saved-http-home-gate-right-', async homeDir => {
+    const secrets: string[] = [];
+    const right = await listen(SAVED, secrets);
+    const { token, refreshCredential } = await saveHome(homeDir, right.serverUrl);
+    secrets.push(token, refreshCredential);
+    await send({ serverUrl: right.serverUrl, token }).catch(() => undefined);
+    expect(right.credentials()).toBeGreaterThan(0);
+  });
+}, 120_000);
+
+it('compares once per process, however many signed requests a command sends', async () => {
+  await withTempDir('happier-saved-http-home-gate-once-', async homeDir => {
+    const right = await listen(SAVED, []);
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    const { default: axios } = await import('./credentialAxios');
+    const get = () => axios.get(`${right.serverUrl}/v1/anything`, { headers: { Authorization: `Bearer ${token}` }, validateStatus: () => true });
+    await Promise.all([get(), get(), get()]);
+    await get();
+    expect(right.paths.filter(path => path === '/v1/features')).toHaveLength(1);
+    expect(right.paths.filter(path => path === '/v1/anything')).toHaveLength(4);
+  });
+});
+
+it.each(['its only address', 'its public address beside a separate local one'] as const)('covers a saved Home that is not the active one at %s, as `auth logout --all` does', async address => {
+  await withTempDir('happier-saved-http-home-gate-other-', async homeDir => {
+    const secrets: string[] = [];
+    const wrong = await listen('srv_wrong', secrets);
+    const { token, refreshCredential } = await saveHome(homeDir, wrong.serverUrl, { active: false,
+      ...(address === 'its only address' ? {} : { localServerUrl: 'http://127.0.0.1:9' }) });
+    secrets.push(token, refreshCredential);
+    const { runWithServerHttpBaseUrl } = await import('./serverHttpBaseUrl');
+    const { confirmAccountSignInLogout } = await import('@/api/accountSignInLogout');
+    await expect(runWithServerHttpBaseUrl(wrong.serverUrl, () => confirmAccountSignInLogout(token))).resolves.toBe(false);
+    expect(wrong.credentials()).toBe(0);
+    expect(wrong.paths).toEqual(['/v1/features']);
+  });
+});
+
+it.each([
+  ['after a dropped connection', { refusesSockets: false, signedOutElsewhere: false }],
+  ['after another process signed out', { refusesSockets: false, signedOutElsewhere: true }],
+  ['after its Home answered but refused the socket', { refusesSockets: true, signedOutElsewhere: false }],
+] as const)('asks again before the Account updates socket reconnects to an address another Home took, %s', async (_name, { refusesSockets, signedOutElsewhere }) => {
+  await withTempDir('happier-saved-http-home-gate-socket-', async homeDir => {
+    const right = await listen(SAVED, [], 0, refusesSockets);
+    const { token, refreshCredential } = await saveHome(homeDir, right.serverUrl);
+    const { openAccountUpdatesSocket } = await import('@/api/session/sharedAccountUpdatesSocket');
+    const { createUserScopedSocketConnection } = await import('@/api/session/sockets');
+    const updates = openAccountUpdatesSocket('made-up', () => createUserScopedSocketConnection({ token, connectTimeoutMs: 5_000 }));
+    updates.connect();
+    try {
+      if (refusesSockets) await vi.waitFor(() => expect(right.paths).toContain('/v1/updates/'), { timeout: 10_000 });
+      else await vi.waitFor(() => expect(updates.connected).toBe(true), { timeout: 10_000 });
+      if (signedOutElsewhere) {
+        // What `auth logout` in another process leaves on disk; this socket still holds the sign-in.
+        const path = join(homeDir, 'server-profile-observations.json');
+        const observations = JSON.parse(await readFile(path, 'utf8'));
+        delete observations['plain-home'].homeServerIdentityId;
+        await writeFile(path, JSON.stringify(observations));
+        await rm(join(homeDir, 'servers', 'plain-home', 'access.key'));
+      }
+      await right.stop();
+      const wrong = await listen('srv_wrong', [token, refreshCredential], right.port);
+      await vi.waitFor(() => expect(wrong.paths.length).toBeGreaterThan(1), { timeout: 20_000 });
+      expect(wrong.credentials()).toBe(0);
+      expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
+    } finally {
+      updates.disconnect();
+    }
+  });
+}, 60_000);
+
+it('closes again when a reconnect finds another Home, and reopens when the saved one is back', async () => {
+  await withTempDir('happier-saved-http-home-gate-reconnect-', async homeDir => {
+    const right = await listen(SAVED, []);
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    const { default: axios } = await import('./credentialAxios');
+    const answer = await import('./savedHttpHomeAnswer');
+    const get = () => axios.get(`${right.serverUrl}/v1/anything`, { headers: { Authorization: `Bearer ${token}` }, validateStatus: () => true });
+    await get();
+    answer.recordSavedHttpHomeAnswer(right.serverUrl, { status: 'server_unreachable' });
+    await get();
+    expect(right.paths.filter(path => path === '/v1/features')).toHaveLength(2);
+  });
+});

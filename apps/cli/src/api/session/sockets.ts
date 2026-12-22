@@ -2,10 +2,9 @@ import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/run
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import type { Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
-import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
+import { createHomeSocket } from '@/api/client/createHomeSocket';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '../client/serverHttpBaseUrl';
 import { sessionSignInToken } from '../client/sessionSignInToken';
-import { resolveHomeSocketTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
     buildCurrentCliClientCompatibilitySocketAuth,
 } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -21,7 +20,7 @@ type SessionSocketConnection = Readonly<{
 export function createSessionScopedSocketConnection(opts: { token: string; sessionId: string; machineId?: string; serverUrl?: string; connectTimeoutMs?: number }): SessionSocketConnection {
     const serverUrl = opts.serverUrl ? normalizeServerHttpBaseUrl(opts.serverUrl) : resolveServerHttpBaseUrl();
     const transports = resolveServerSocketIoTransports();
-    return createHappierSocket({
+    return createHomeSocket({
         endpoint: serverUrl,
         token: opts.token,
         resolveToken: async () => await sessionSignInToken(opts.token, () => serverUrl),
@@ -33,9 +32,8 @@ export function createSessionScopedSocketConnection(opts: { token: string; sessi
         },
         ...(transports ? { transports } : null),
         withCredentials: true,
-        resolveSocketTransport: signal => resolveHomeSocketTransport(serverUrl, sessionProcessEnvironment(), signal),
         ...(opts.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: opts.connectTimeoutMs }),
-    }) as SessionSocketConnection;
+    }, sessionProcessEnvironment) as SessionSocketConnection;
 }
 
 export function createSessionScopedSocket(opts: { token: string; sessionId: string; machineId?: string; serverUrl?: string }): Socket<ServerToClientEvents, ClientToServerEvents> {
@@ -47,7 +45,7 @@ export function createUserScopedSocketConnection(opts: { token: string; resolveT
     accountChangeRows?: readonly ChangeKind[] }): SessionSocketConnection {
     const serverUrl = opts.serverUrl ? normalizeServerHttpBaseUrl(opts.serverUrl) : resolveServerHttpBaseUrl();
     const transports = resolveServerSocketIoTransports();
-    return createHappierSocket({
+    return createHomeSocket({
         endpoint: serverUrl,
         token: opts.token,
         resolveToken: opts.resolveToken ?? (async () => await sessionSignInToken(opts.token, () => serverUrl)),
@@ -60,9 +58,8 @@ export function createUserScopedSocketConnection(opts: { token: string; resolveT
         },
         ...(transports ? { transports } : null),
         withCredentials: true,
-        resolveSocketTransport: signal => resolveHomeSocketTransport(serverUrl, sessionProcessEnvironment(), signal),
         ...(opts.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: opts.connectTimeoutMs }),
-    }) as SessionSocketConnection;
+    }, sessionProcessEnvironment) as SessionSocketConnection;
 }
 
 export function createUserScopedSocket(opts: { token: string; resolveToken?: () => Promise<string>; serverUrl?: string; accountChangeRows?: readonly ChangeKind[] }): AccountUpdatesSocket {
