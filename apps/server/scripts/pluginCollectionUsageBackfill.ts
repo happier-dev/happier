@@ -2,7 +2,11 @@ import { pathToFileURL } from 'node:url';
 import { requireDbProviderFromEnv } from '../sources/storage/db';
 import { runPluginCollectionUsageBackfill } from '../sources/app/plugins/data/collections/usageTotalsBackfill';
 
-export * from '../sources/app/plugins/data/collections/usageTotalsBackfill';
+export { runPluginCollectionUsageBackfill };
+export {
+    PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION,
+    PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION,
+} from '../sources/app/plugins/data/collections/usageTotalsMigrationDeployment';
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const provider = requireDbProviderFromEnv(process.env, 'postgres');

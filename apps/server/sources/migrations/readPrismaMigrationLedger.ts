@@ -1,4 +1,4 @@
-import { createDbMaintenanceClient, type DbProvider } from "@/storage/db";
+import type { DbProvider } from "@/config/databaseProvider";
 
 function isMissingMigrationLedger(error: unknown): boolean {
     const message = String((error as { message?: unknown })?.message ?? error ?? "").toLowerCase();
@@ -15,6 +15,7 @@ export async function hasFinishedPrismaMigration(params: Readonly<{
 }>): Promise<boolean> {
     const provider = params.provider;
     if (!/^\d{14}_[a-z0-9_]+$/.test(params.migrationName)) throw new Error("Invalid Prisma migration name");
+    const { createDbMaintenanceClient } = await import("@/storage/prismaClientConstruction");
     const client = await createDbMaintenanceClient(provider, params.databaseUrl);
     let failed = false;
     try {

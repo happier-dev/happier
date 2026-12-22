@@ -8,7 +8,7 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decryptWithDataKey, encryptWithDataKey } from '../../../cli/src/api/encryption';
 
-import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsBackfill';
+import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsMigrationDeployment';
 import { createDbMaintenanceClient, type PrismaClientType } from '../../sources/storage/prisma';
 import { runPostgresMigrationDeploy } from '../migrate.full.deploy';
 import { MYSQL_VOICE_GRANT_PROVENANCE_MIGRATION, runMysqlMigrationDeployMain } from '../migrate.mysql.deploy';

@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { isFullRuntimeMigrationApplied, runFullRuntimeMigration } from './migrateFullRuntime';
-import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsBackfill';
+import { PLUGIN_COLLECTION_USAGE_EXPAND_MIGRATION, PLUGIN_COLLECTION_USAGE_BACKFILLED_MIGRATION } from '../../sources/app/plugins/data/collections/usageTotalsMigrationDeployment';
 import { loadDefaultPrismaClientModule } from '../../sources/storage/prismaClientConstruction';
 
 const tempRoots: string[] = [];
