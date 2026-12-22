@@ -761,6 +761,7 @@ export function WorkspaceProvider(props: Readonly<{
             if (runtime.browser) runtime.adapter.step(-1);
             else guardTraversal(-1, () => runtime.adapter.step(-1), 'history');
         };
+        const canReturnToRetained = () => isCurrentUiOwner() && runtime.adapter.canReturnToRetained(tabId);
         const navigation: DestinationNavigation = {
             retainCurrent,
             push: (href) => navigate(href, false),
@@ -785,8 +786,9 @@ export function WorkspaceProvider(props: Readonly<{
             replace: (href) => navigate(href, true),
             redirect: (href) => navigate(href, true, true),
             back,
+            canReturnToRetained,
             returnToRetained: () => {
-                if (!isCurrentUiOwner() || !runtime.adapter.canReturnToRetained(tabId)) return false;
+                if (!canReturnToRetained()) return false;
                 back();
                 return true;
             },

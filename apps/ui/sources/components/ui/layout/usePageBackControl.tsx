@@ -5,6 +5,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { Href } from 'expo-router';
 
 import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { BACK_GLYPH_INK_INSET_PX, DefaultBackButton } from '@/components/navigation/Header';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
@@ -41,15 +42,21 @@ export function usePageBackControl(testID: string, onBack: () => void): Navigati
 /**
  * The Back of a phone page that hides the native header: its page head is the way out, and a direct load with
  * no history goes to `fallbackHref` (Home unless the page names the thing it belongs to). A main screen (a rail
- * destination's own route: Boards, Discussions, People) has none: the tab bar is its way around (owner 11-10).
+ * destination's own route: Boards, Discussions, People) uses the tab bar unless it was pushed over a
+ * retained destination, such as Settings over the Session Wizard.
  * Null on wider hosts, which keep whatever Back they inherit.
  */
 export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'): NavigationBackControl | null {
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
     const mainScreen = useIsAppDestinationRootPath(usePathname());
-    const control = usePageBackControl(testID, () => safeRouterBack({ router, fallbackHref }));
-    return phone && !mainScreen ? control : null;
+    const canReturnToRetained = useOptionalWorkspaceNavigation(workspace =>
+        Boolean(workspace && phone && mainScreen && router.canReturnToRetained?.()));
+    const control = usePageBackControl(testID, () => {
+        if (mainScreen) router.returnToRetained?.();
+        else safeRouterBack({ router, fallbackHref });
+    });
+    return phone && (!mainScreen || canReturnToRetained) ? control : null;
 }
 
 const backLineStyles = StyleSheet.create(() => ({

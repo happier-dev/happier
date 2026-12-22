@@ -262,7 +262,7 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         canReturnToRetained(tabId: string): boolean {
             const current = history.entries[history.index];
             const preceding = history.entries[history.index - 1];
-            return current?.tabId === tabId && focusedEntry().tabId === tabId
+            return this.canGoBack && current?.tabId === tabId && focusedEntry().tabId === tabId
                 && preceding !== undefined && current.retainedFromTabId === preceding.tabId
                 && input.getState().tabs[preceding.tabId] !== undefined;
         },
@@ -446,8 +446,9 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
                     ...opened, target: backTarget, sectionPathname: backPath.split(/[?#]/, 1)[0]!,
                 });
             }
+            const retainedFromTabId = options.retainedFromTabId ?? (options.retainOverlaySource ? sourceTab?.id : undefined);
             visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
-                history.entries[history.index]?.tabId === options.retainedFromTabId ? options.retainedFromTabId : undefined);
+                history.entries[history.index]?.tabId === retainedFromTabId ? retainedFromTabId : undefined);
             options.onOpened?.();
             return true;
         },

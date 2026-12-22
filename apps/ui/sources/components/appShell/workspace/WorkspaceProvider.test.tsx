@@ -3025,11 +3025,13 @@ describe('consumed workspace navigation owner', () => {
         expect(navigation().navigationForTab(activeTab().id).returnToRetained?.()).toBe(false);
     });
 
-    it('keeps the original phone Home destination when opening Settings from a root Wizard modal', async () => {
+    it.each(['browser', 'page header'] as const)('keeps the original phone Home destination when opening Settings from a root Wizard modal and returning by %s', async backControl => {
         boundary.platform = 'web';
         boundary.pathname = '/';
         boundary.params = {};
         boundary.dataReady = true;
+        boundary.width = 390;
+        onTestFinished(() => { boundary.width = 800; });
         storage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'modal' });
         const location = new URL('/', 'https://workspace.test');
         const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: '/' }];
@@ -3058,8 +3060,21 @@ describe('consumed workspace navigation owner', () => {
             const router = useDestinationRouter();
             return React.createElement('SettingsCommand', { open: () => router.push('/settings') });
         }
+        const { SettingsPageSearch } = await import('@/components/settings/shell/SettingsPageSearch');
+        const { SettingsPageSearchProvider } = await import('@/components/settings/shell/SettingsPageSearchContext');
         const element = () => <WorkspaceProvider phone enabled={false} catalog={catalog}>
-            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<SettingsCommand /></>}
+            {navigation => {
+                const { state } = navigation;
+                const tab = state.tabs[state.groups[state.focusedGroupId].activeTabId]!;
+                return <>{React.createElement('WorkspaceOwner', { navigation })}<SettingsCommand />
+                    {backControl === 'page header' && tab.target.kind === 'settings' && (
+                        <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname="/settings" focused visible phone
+                            navigation={navigation.navigationForTab(tab.id)}>
+                            <SettingsPageSearchProvider><SettingsPageSearch>{null}</SettingsPageSearch></SettingsPageSearchProvider>
+                        </DestinationInstanceHost>
+                    )}
+                </>;
+            }}
         </WorkspaceProvider>;
         const screen = await renderScreen(element());
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
@@ -3085,10 +3100,27 @@ describe('consumed workspace navigation owner', () => {
             expect(navigation().state.tabs[home.id]?.target).toBe(home.target);
             expect(projectWorkspaceSharedTabs(navigation().state)).toEqual(sharedTabs);
 
-            await act(async () => history.go(-1));
+            if (backControl === 'page header') {
+                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
+                await screen.pressByTestIdAsync('settings:back');
+            } else {
+                await act(async () => history.go(-1));
+            }
             expect(location.pathname).toBe('/new');
             expect(navigation().overlayActive).toBe(true);
             expect(activeTab().id).toBe(home.id);
+
+            if (backControl === 'page header') {
+                await act(async () => {
+                    boundary.pathname = '/';
+                    history.go(-1);
+                    await screen.update(element());
+                });
+                await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
+                expect(location.pathname).toBe('/settings');
+                expect(screen.findByTestId('settings-page-header')).toBeTruthy();
+                expect(screen.findHostByTestId('settings:back')).toBeNull();
+            }
         } finally { await screen.unmount(); }
     });
 

@@ -52,10 +52,10 @@ export function MachineTabSubHead(props: Readonly<{
     children?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
-    // One Back per page: under a phone bar that already draws one (in-app history), the crumb steps aside, as a
-    // PageHeader's does; a deep link without history keeps it.
+    // A standalone Machine page has a named parent even after a direct link. Tab details
+    // defer to the surrounding Back when that chrome already draws one.
     const chromeShowsBack = useNavigationChromeShowsBack();
-    const back = props.underNativeChrome && chromeShowsBack ? null : props.back;
+    const back = props.placement !== 'page' && props.underNativeChrome && chromeShowsBack ? null : props.back;
     // Its crumb is the page's one Back: inside Settings the shell's floating back steps aside.
     useClaimSettingsBack(back !== null);
     return (

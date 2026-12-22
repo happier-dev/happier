@@ -52,7 +52,7 @@ export function MachineSubPageScreen() {
     const door = useMachinesDoor();
     const router = useRouter();
     const hostedInCollection = useHappierCollectionLayout() !== null;
-    // Under a phone's title chrome the head keeps the shorter top inset; the head drops its crumb when that bar draws a Back.
+    // Title chrome changes the top inset; the shared page header owns the named route Up.
     const underChrome = useNavigationTitleChromeShowsTitle();
     const [refreshKey, bumpRefreshKey] = React.useReducer((value: number) => value + 1, 0);
     const [isRefreshing, setIsRefreshing] = React.useState(false);
@@ -75,8 +75,8 @@ export function MachineSubPageScreen() {
     const screenOptions = React.useMemo(() => ({
         headerShown: !hostedInCollection,
         headerTitle: '',
-        headerBackTitle: backLabel,
-    } as const), [language, hostedInCollection, backLabel]);
+        headerBackVisible: false,
+    } as const), [language, hostedInCollection]);
 
     const pageHref = target.machineId ? machinePageHref({ door, target: { machineId: target.machineId, serverId: target.serverId || undefined } }) : null;
     const goBack = React.useCallback(() => {

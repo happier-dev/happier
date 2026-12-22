@@ -21,6 +21,7 @@ afterEach(() => standardCleanup());
 
 async function crumbShown(
   chrome: Readonly<{ showsTitle: boolean; showsBack: boolean }>,
+  placement: 'tab' | 'page' = 'page',
 ) {
   const screen = await renderScreen(
     <NavigationTitleChromeProvider
@@ -28,7 +29,7 @@ async function crumbShown(
       showsBack={chrome.showsBack}
     >
       <MachineTabSubHead
-        placement="page"
+        placement={placement}
         underNativeChrome={chrome.showsTitle}
         title="Sharing"
         back={{
@@ -47,8 +48,8 @@ async function crumbShown(
   return found;
 }
 
-it('leaves the way back to a phone bar that already draws one: one Back per page', async () => {
-  expect(await crumbShown({ showsTitle: true, showsBack: true })).toBe(false);
+it('leaves the way back from a tab detail to a phone bar that already draws one', async () => {
+  expect(await crumbShown({ showsTitle: true, showsBack: true }, 'tab')).toBe(false);
 });
 
 it('keeps its crumb where nothing else leads back (wide layouts, a phone deep link without history)', async () => {

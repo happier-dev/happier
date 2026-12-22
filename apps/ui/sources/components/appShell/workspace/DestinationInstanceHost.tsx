@@ -40,6 +40,7 @@ type DestinationRouter = ReturnType<typeof useRouter> & {
     redirect: ReturnType<typeof useRouter>['replace'];
     replaceAdmitted: ReturnType<typeof useRouter>['replace'];
     pushRetainingCurrent: ReturnType<typeof useRouter>['push'];
+    canReturnToRetained?: () => boolean;
     returnToRetained?: () => boolean;
     retainCurrent: () => void;
 };
@@ -266,6 +267,7 @@ function DestinationNavigationChrome(props: Readonly<{
     }), [identityKey, publishTitle, titlePublication]);
     const identityPublisher = React.useMemo(() => publicationOnly ? { setPageTitle: publisher.setPageTitle } : publisher, [publicationOnly, publisher]);
     const canGoBack = props.navigation?.canGoBack?.() ?? false;
+    const showsDefaultBack = canGoBack && options.headerBackVisible !== false;
     const tintColor = options.headerTintColor ?? theme.colors.chrome.header.foreground;
     const chromeShown = props.phone && options.headerShown !== false;
     // Only the trailing actions are lent: `headerLeft` is the hidden header's way back, which the page header's
@@ -289,11 +291,11 @@ function DestinationNavigationChrome(props: Readonly<{
     </DestinationHeaderOptionsContext.Provider>;
     return <DestinationHeaderOptionsContext.Provider value={updateOptions}>
         <NavigationTitleChromeProvider showsTitle={chromeShown} pageTopOpen={props.phone && !chromeShown}
-            showsBack={chromeShown && Boolean(hasChrome) && Boolean(options.headerLeft || back || options.headerFallbackLeft || canGoBack)} publisher={publisher}>
+            showsBack={chromeShown && Boolean(hasChrome) && Boolean(options.headerLeft || back || options.headerFallbackLeft || showsDefaultBack)} publisher={publisher}>
             {chromeShown && hasChrome ? <View testID="workspace-destination-header">
                 <Header title={titleNode}
                     subtitle={(options as Readonly<{ headerSubtitle?: string }>).headerSubtitle}
-                    headerLeft={options.headerLeft ? () => options.headerLeft!({ tintColor, canGoBack }) : () => back ?? options.headerFallbackLeft?.({ tintColor, canGoBack }) ?? (canGoBack
+                    headerLeft={options.headerLeft ? () => options.headerLeft!({ tintColor, canGoBack }) : () => back ?? options.headerFallbackLeft?.({ tintColor, canGoBack }) ?? (showsDefaultBack
                         ? <DefaultBackButton tintColor={tintColor} onPress={() => props.navigation?.back()} /> : null)}
                     headerRight={options.headerRight ? () => options.headerRight!({ tintColor, canGoBack }) : undefined} />
             </View> : null}
