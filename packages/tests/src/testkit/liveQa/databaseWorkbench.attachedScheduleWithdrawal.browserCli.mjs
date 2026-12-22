@@ -9,7 +9,7 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 
 import { createAutomationWorkflowRecipeFixture } from '../../../../../apps/server/sources/testkit/automationWorkflowRecipe.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
-import { acceptsHostedTelemetryReader, hostedTelemetryProviders, withDatabaseWorkbenchTelemetryFixture } from './databaseWorkbench.telemetryFixture.mjs';
+import { acceptsHostedTelemetryReader, hostedTelemetryPath, hostedTelemetryProviders, withDatabaseWorkbenchTelemetryFixture } from './databaseWorkbench.telemetryFixture.mjs';
 import { withDatabaseWorkbenchEnvironmentTeam } from './databaseWorkbench.environmentTeam.mjs';
 
 // Run on the matched Home worker with this harness's daemon and App arguments.
@@ -53,11 +53,11 @@ async function replay(fixture, hosted) {
                 await mount('owner', async page => {
                     const workloadPage = await page.context().newPage();
                     try {
-                        assert.ok((await workloadPage.goto(new URL('/postgresql/', workload).href, { waitUntil: 'domcontentloaded' }))?.ok());
+                        assert.ok((await workloadPage.goto(new URL(hostedTelemetryPath(hosted, ''), workload).href, { waitUntil: 'domcontentloaded' }))?.ok());
                         await workloadPage.getByText(hostedProvider.marker, { exact: true }).waitFor();
                         const [fault, receipt] = await Promise.all([
                             workloadPage.waitForEvent('pageerror'),
-                            workloadPage.waitForResponse(response => response.url() === new URL('/postgresql/browser-error', workload).href
+                            workloadPage.waitForResponse(response => response.url() === new URL(hostedTelemetryPath(hosted, 'browser-error'), workload).href
                                 && response.request().method() === 'POST'),
                             workloadPage.getByRole('button', { name: 'Refresh arrivals', exact: true }).click(),
                         ]);

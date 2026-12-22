@@ -2,13 +2,43 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
-import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload.ts';
-import { createPqEnrolledTestAccount } from '../auth.ts';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
+import { withLiveUsageAccountLifetime } from './usageLiveAccount.mjs';
 
 export async function withDatabaseWorkbenchEnvironmentTeam(fixture, { memberships, report }, run) {
-    const { home, homeId, accountId, signed, browserStep } = fixture;
+    const { home, homeId, accountId } = fixture;
     const actors = { owner: { accountId, auth: fixture.auth } };
+    const roles = [...memberships.map(([actor]) => actor), 'outsider'];
+    const withTeam = () => runEnvironmentTeam(fixture, { memberships, report, actors }, run);
+    const withActors = roles.reduceRight((next, role) => async () => {
+        try {
+            return await withLiveUsageAccountLifetime({
+                home: new URL(home), label: `dbw-d42-${role}`,
+                emit(event, details) {
+                    if (event === 'fixture_recovery_locator') {
+                        report('Schedule fixture recovery', { role, locator: details.path });
+                    } else if (event === 'fixture_account_erasure_result') {
+                        report('Schedule fixture cleanup', { label: role, accountId: actors[role]?.accountId, ok: true, ...details });
+                    } else if (event === 'fixture_retirement_failed') {
+                        report('Schedule fixture cleanup', { label: role, accountId: actors[role]?.accountId, ok: false, ...details });
+                        process.exitCode = 1;
+                    }
+                },
+            }, async ({ auth, terminal, accountId: roleAccountId, serverId }) => {
+                assert.equal(serverId, homeId);
+                actors[role] = { auth, terminal, accountId: roleAccountId };
+                return next();
+            });
+        } finally {
+            actors[role]?.auth.accountSigningSeed.fill(0);
+            actors[role]?.auth.accountMachineKey.fill(0);
+        }
+    }, withTeam);
+    return withActors();
+}
+
+async function runEnvironmentTeam(fixture, { memberships, report, actors }, run) {
+    const { home, homeId, accountId, signed, browserStep } = fixture;
     const call = async (role, path, method = 'GET', body) => {
         const headers = { authorization: `Bearer ${actors[role].auth.token}`, 'content-type': 'application/json' };
         const response = await fetch(new URL(path, home), { method, headers, redirect: 'error',
@@ -31,10 +61,6 @@ export async function withDatabaseWorkbenchEnvironmentTeam(fixture, { membership
     const machineId = signed.machineId;
     const machineAccess = `/v1/machines/${machineId}/access`;
     try {
-        for (const [role] of [...memberships, ['outsider']]) {
-            const { auth, terminal } = await createPqEnrolledTestAccount(home, homeId);
-            actors[role] = { auth, terminal, accountId: readAccountIdFromToken(auth.token) };
-        }
         assert.equal(new Set(Object.values(actors).map(actor => actor.accountId)).size, memberships.length + 2);
         const name = `DBW D42 ${randomUUID()}`;
         const eligibility = await call('owner', '/v1/home/governance/eligibility/get', 'POST', {});
@@ -84,13 +110,5 @@ export async function withDatabaseWorkbenchEnvironmentTeam(fixture, { membership
         if (machineShared) await retire('Team Machine view', async () => assert.equal(
             (await call('owner', machineAccess, 'DELETE', { principal: { kind: 'team', teamId } })).status, 200));
         if (teamId) await retire('Team', async () => assert.equal((await call('owner', '/v1/teams/archive', 'POST', { v: 1, teamId })).status, 200));
-        for (const role of ['outsider', ...memberships.map(([role]) => role).reverse()]) if (actors[role]) {
-            await retire(role, async () => {
-                assert.equal((await call(role, '/v1/auth/account/delete', 'POST', { confirmation: 'DELETE' })).status, 200);
-                assert.equal((await call(role, '/v1/account/profile')).status, 401);
-            });
-            actors[role].auth.accountSigningSeed.fill(0);
-            actors[role].auth.accountMachineKey.fill(0);
-        }
     }
 }

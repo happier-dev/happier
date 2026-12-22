@@ -16,8 +16,23 @@ const imageDirectory = fileURLToPath(new URL('../../../../../apps/cli/src/deploy
 const enabled = { events: true, metrics: true, exceptions: true, appLlmCost: false };
 const disabled = { events: false, metrics: false, exceptions: false, appLlmCost: false };
 
-export const hostedKeyFlowEndpoint = '/postgresql/key-flow';
+export function hostedTelemetryPath(provider, action) {
+    return `/${provider?.engine ?? 'postgresql'}/${action}`;
+}
+
+export const hostedKeyFlowEndpoint = hostedTelemetryPath(undefined, 'key-flow');
+const railwayTelemetryApp = new URL('./fixtures/dbwHostedTelemetry/railway.cjs', import.meta.url);
+const acceptsRailwayReader = address => /^[a-z0-9-]+\.proxy\.rlwy\.net$/u.test(address.hostname);
+
 export const hostedTelemetryProviders = {
+    'railway-postgresql': {
+        engine: 'postgresql', label: 'Railway PostgreSQL', marker: 'dbw-qf-railway-1218-captured',
+        browserException: 'RailwayPostgresArrivalUnavailable', app: railwayTelemetryApp, acceptsReader: acceptsRailwayReader,
+    },
+    'railway-mysql': {
+        engine: 'mysql', label: 'Railway MySQL', marker: 'dbw-railway-1218-mysql',
+        browserException: 'RailwayMySQLArrivalUnavailable', app: railwayTelemetryApp, acceptsReader: acceptsRailwayReader,
+    },
     neon: {
         label: 'Neon', marker: 'neon-omitted-1214', browserException: 'NeonArrivalUnavailable1218',
         app: new URL('./fixtures/dbwHostedTelemetry/neon.cjs', import.meta.url),
@@ -33,7 +48,7 @@ export const hostedTelemetryProviders = {
 export function acceptsHostedTelemetryReader(provider, databaseUrl) {
     if (!URL.canParse(databaseUrl)) return false;
     const address = new URL(databaseUrl);
-    return address.protocol === 'postgresql:' && provider.acceptsReader(address);
+    return address.protocol === `${provider.engine ?? 'postgresql'}:` && provider.acceptsReader(address);
 }
 
 async function docker(args) {
@@ -177,7 +192,7 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
         const ips = [...new Set(Object.values(addresses).map(network => network.IPAddress).filter(isIPv4))];
         assert.equal(ips.length, 1);
         const workload = `http://${ips[0]}:3000`;
-        const qualification = await fetch(new URL(hosted ? hostedKeyFlowEndpoint : '/orders?captureLog=1', workload));
+        const qualification = await fetch(new URL(hosted ? hostedTelemetryPath(hosted, 'key-flow') : '/orders?captureLog=1', workload));
         assert.equal(qualification.status, 200);
         let initialTraceId;
         if (hosted) {

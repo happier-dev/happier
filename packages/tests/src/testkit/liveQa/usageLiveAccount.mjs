@@ -180,10 +180,11 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
         });
         accountId = readAccountIdFromToken(auth.token);
         await recovery.bindAccount(accountId);
-        auth = (await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth)).auth;
+        const { auth: enrolled, terminal } = await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth);
+        auth = enrolled;
         auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
         assert.equal((await (await request('/v1/account/encryption')).json()).mode, 'e2ee');
-        return await run({ auth, accountId, serverId, scratch, request }, retire);
+        return await run({ auth, terminal, accountId, serverId, scratch, request }, retire);
     } finally {
         // A dropped provisioning reply may still have created the Account.
         if (recovery && !accountId) retirementFailed = true;
