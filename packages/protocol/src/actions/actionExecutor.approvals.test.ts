@@ -1917,9 +1917,9 @@ describe('createActionExecutor (approvals)', () => {
       // Artifact IO and Account catalog persistence are the system boundaries.
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'catalog-approval' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('missing_approval');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -4300,10 +4300,10 @@ describe('createActionExecutor (approvals)', () => {
         return { artifactId: 'stopped-session-delete' };
       },
       approvalsGet: async () => storedRequest,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!storedRequest) throw new Error('missing approval fixture');
         const parsed = ApprovalRequestV2Schema.parse(request);
-        const transition = decideApprovalRequestTransition(storedRequest, parsed);
+        const transition = decideApprovalRequestTransition(storedRequest, parsed, { expectedStatus });
         if (!transition.ok) return transition;
         storedRequest = parsed;
         return { ok: true as const };
