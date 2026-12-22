@@ -54,6 +54,14 @@ you will sign in. Happier reads the macOS Keychain or the Cursor login file. On
 Linux and Windows, follow the checklist’s file-store login instructions before
 selecting the Machine for import.
 
+### Trust the folder in Cursor
+
+Recent Cursor CLI releases refuse to start in a folder you haven't trusted.
+Happier says so when you start a Session and never trusts a folder for you on
+its own. On the Machine, open the folder in a terminal, run `cursor-agent`,
+choose **Trust this workspace**, then start the Session again. Cursor remembers
+the choice for that folder.
+
 ## What Happier can drive
 
 - **Session modes** come from ACP and can be changed mid-session.

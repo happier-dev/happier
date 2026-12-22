@@ -10412,6 +10412,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         agent_resume_session_in_use: "Этот нативный сеанс открыт в другом процессе. Закройте его там, затем возобновите здесь.",
         cloud_permission_policy_unsupported: "Эта облачная среда не может обеспечить соблюдение заданной политики разрешений.",
         codex_cloud_github_origin_required: "Для Codex Cloud в выбранной рабочей копии нужен origin с GitHub.com. Выберите рабочую копию GitHub или введите идентификатор сохранённой среды.",
+        cursor_workspace_trust_required: "Cursor требует сначала подтвердить доверие к этой папке. На компьютере запустите cursor-agent в этой папке и выберите «Trust this workspace», затем запустите сессию снова.",
         codex_refresh_free_auth_unsupported: "Codex не удалось войти с подключённым аккаунтом. Проверьте его в настройках Codex и запустите сессию снова.",
         codex_refresh_bridge_unavailable: "Вход агента недоступен на этом компьютере. Переподключите или обновите Happier на компьютере.",
         codex_experimental_api_unavailable: "Эта версия агента не поддерживает необходимый API входа. Обновите агента на компьютере.",

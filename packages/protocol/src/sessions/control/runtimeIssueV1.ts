@@ -59,6 +59,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   native_adapter_invocation_unavailable: 'Agent native runtime invocation is unavailable',
   AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
   agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
+  cursor_workspace_trust_required: 'Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and trust it, then start the session again.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This Cloud runtime cannot enforce the requested permission policy.',
   codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',

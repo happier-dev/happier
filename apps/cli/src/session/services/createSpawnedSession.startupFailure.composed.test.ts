@@ -46,6 +46,7 @@ describe('durable creation after daemon startup refusal', () => {
     it.each([
         ['agent_startup_failed', 'returned'], ['agent_startup_failed', 'nonce'],
         ['agent_cli_not_runnable', 'returned'],
+        ['cursor_workspace_trust_required', 'returned'],
         ['broker_unavailable', 'returned'],
     ] as const)('retains the typed startup cause after the webhook (%s, %s)', async (code, settlementKind) => {
         const failureCause = code === 'broker_unavailable'

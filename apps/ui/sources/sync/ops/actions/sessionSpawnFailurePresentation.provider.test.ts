@@ -27,6 +27,23 @@ describe('Provider causes in Session-start failures', () => {
         expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'PRIVATE_CODE', error: 'PRIVATE_BODY' }, 'details'))
             .toBe(t('newSession.failedToStart'));
     });
+    it('says in every language that Cursor needs the folder trusted and how to trust it', async () => {
+        const code = 'cursor_workspace_trust_required';
+        const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code, message: 'PRIVATE_NATIVE_BODY',
+                failureCause: { code, phase: 'client_start', failureReason: 'unclassified_provider_error', retryable: false } },
+        });
+        if (result.type !== 'error') throw new Error('Expected trust refusal');
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await preloadTranslations(language);
+            setPreferredLanguageFromSettings(language);
+            const message = resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details');
+            expect(message, language).toContain('cursor-agent');
+            expect(message, language).toContain('Trust this workspace');
+            expect(message, language).not.toContain('PRIVATE_NATIVE_BODY');
+        }
+        setPreferredLanguageFromSettings('en');
+    });
     it('localizes each typed workspace refusal without exposing producer prose', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await preloadTranslations(language);
