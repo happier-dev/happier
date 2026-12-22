@@ -44,13 +44,15 @@ function retainOpenedTitles(previous: ReviewListSnapshot['openedTitles'], next: 
     return previous;
 }
 export function applyReviewListPage(key: string, page: ReviewListResponseV1, append = false, current = true,
-    openedTitles?: ReviewListSnapshot['openedTitles']): void {
+    openedTitles?: ReviewListSnapshot['openedTitles'], titlesPending = false): void {
     const previous = getReviewListSnapshot(key);
     const incoming = append ? [...new Map([...previous.items ?? [], ...page.items].map(row => [row.reviewId, row])).values()] : page.items;
     const titles = append && previous.openedTitles ? new Map([...previous.openedTitles, ...(openedTitles ?? [])]) : openedTitles;
     write(key, { items: retainKeyedRows(previous.items, incoming, row => row.reviewId),
         openedTitles: retainOpenedTitles(previous.openedTitles, titles),
-        cursor: page.cursor, status: 'ready', error: null, stale: !current });
+        // Keep the existing continuation owned by this read until all of its titles settle.
+        cursor: titlesPending ? previous.cursor : page.cursor,
+        status: titlesPending ? (append ? 'loading_more' : 'refreshing') : 'ready', error: null, stale: !current });
 }
 export function beginReviewListLoad(key: string, append = false): void {
     const previous = getReviewListSnapshot(key);

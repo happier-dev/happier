@@ -261,7 +261,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message });
             },
             readArtifactHeaders: async (_artifactIds: readonly string[], _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> => artifactUnavailable(),
-            readArtifactTitles: async (_artifactIds: readonly string[], _signal?: AbortSignal): Promise<ReadonlyMap<string, string | null>> => artifactUnavailable(),
+            readArtifactTitles: async (_artifactIds: readonly string[], _signal?: AbortSignal,
+                _onReadyTitles?: (titles: ReadonlyMap<string, string | null>) => void): Promise<ReadonlyMap<string, string | null>> => artifactUnavailable(),
             resolveReviewResourceContext: async (_reviewId: string, _signal?: AbortSignal): Promise<ReviewHumanResourceV1 & Readonly<{
                 associatedContentCommitment: (domain: string, components: readonly string[]) => string;
             }>> => artifactUnavailable(),
@@ -860,7 +861,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     return artifact;
                 }));
             });
-        const readArtifactTitles = (artifactIds: readonly string[], signal?: AbortSignal): Promise<ReadonlyMap<string, string | null>> =>
+        const readArtifactTitles = (artifactIds: readonly string[], signal?: AbortSignal,
+            onReadyTitles?: (titles: ReadonlyMap<string, string | null>) => void): Promise<ReadonlyMap<string, string | null>> =>
             withArtifactReadSignal(signal, async borrowerSignal => {
                 const titles = new Map<string, string | null>();
                 const unread: string[] = [];
@@ -881,7 +883,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     else reading.push(waitForArtifactTitle(pending, borrowerSignal).then(title =>
                         [id, key === artifactTitleReadKey(id) ? title : undefined] as const));
                 }
-                const [, borrowed] = await Promise.all([readHeaders(unread), Promise.all(reading)]);
+                const [, borrowed] = await Promise.all([
+                    readHeaders(unread).then(() => {
+                        if (onReadyTitles && reading.length) {
+                            assertCurrent();
+                            borrowerSignal?.throwIfAborted();
+                            onReadyTitles(new Map(titles));
+                        }
+                    }),
+                    Promise.all(reading),
+                ]);
                 const fallback: string[] = [];
                 for (const [id, title] of borrowed) {
                     if (title === undefined) fallback.push(id);

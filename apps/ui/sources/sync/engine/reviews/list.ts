@@ -15,13 +15,15 @@ function targetFor(scope: ServerAccountScope, input: ReviewListRequestV1): Targe
 }
 
 /** My Work's searchable titles come from the captured Artifact reader on each admitted Home. */
-async function openMyWorkPageTitles(target: Target, page: ReviewListResponseV1, signal: AbortSignal) {
+type OpenedTitles = ReadonlyMap<string, string | null>;
+async function openMyWorkPageTitles(target: Target, page: ReviewListResponseV1, signal: AbortSignal,
+    onReadyTitles: (titles: OpenedTitles) => void) {
     if (target.input.scope !== 'myWork' || page.items.length === 0) return undefined;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     try {
         const account = await captureLazyActionAccountContext(target.serverId, signal, undefined, target.scope);
         try {
-            return await account.readArtifactTitles(page.items.map(row => row.reviewId), signal);
+            return await account.readArtifactTitles(page.items.map(row => row.reviewId), signal, onReadyTitles);
         } finally { account.dispose(); }
     } catch {
         // The metadata page remains usable if its owned Artifact read can't open titles.
@@ -36,10 +38,15 @@ const loader = createScopedSnapshotLoader<Target>({
     load: async (target, context) => {
         beginReviewListLoad(target.key);
         const result = await readReviewList(target.scope, target.input, context.signal);
-        const openedTitles = result.kind === 'completed' ? await openMyWorkPageTitles(target, result.value, context.signal) : undefined;
         if (context.signal.aborted) return;
-        if (result.kind === 'completed') applyReviewListPage(target.key, result.value, false, context.isCurrent(), openedTitles);
-        else applyReviewListFailure(target.key, result.failure);
+        if (result.kind !== 'completed') {
+            applyReviewListFailure(target.key, result.failure);
+            return;
+        }
+        const publish = (titles: OpenedTitles | undefined, titlesPending = false) => {
+            if (!context.signal.aborted) applyReviewListPage(target.key, result.value, false, context.isCurrent(), titles, titlesPending);
+        };
+        publish(await openMyWorkPageTitles(target, result.value, context.signal, titles => publish(titles, true)));
     },
     shouldLoadOnObserve: target => getReviewListSnapshot(target.key).stale,
     invalidateServer: () => {},
@@ -71,10 +78,16 @@ export function loadMoreReviews(scope: ServerAccountScope, input: ReviewListRequ
     const pending = loader.readContinuation(target, async signal => {
         beginReviewListLoad(target.key, true);
         const result = await readReviewList(scope, { ...input, cursor }, signal);
-        const openedTitles = result.kind === 'completed' ? await openMyWorkPageTitles(target, result.value, signal) : undefined;
-        if (signal.aborted || getReviewListSnapshot(target.key).cursor !== cursor) return;
-        if (result.kind === 'completed') applyReviewListPage(target.key, result.value, true, true, openedTitles);
-        else applyReviewListFailure(target.key, result.failure);
+        const canPublish = () => !signal.aborted && getReviewListSnapshot(target.key).cursor === cursor;
+        if (!canPublish()) return;
+        if (result.kind !== 'completed') {
+            applyReviewListFailure(target.key, result.failure);
+            return;
+        }
+        const publish = (titles: OpenedTitles | undefined, titlesPending = false) => {
+            if (canPublish()) applyReviewListPage(target.key, result.value, true, true, titles, titlesPending);
+        };
+        publish(await openMyWorkPageTitles(target, result.value, signal, titles => publish(titles, true)));
     }).finally(() => { continuations.delete(target.key); });
     continuations.set(target.key, pending);
     return pending;

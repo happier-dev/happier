@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
@@ -14,9 +14,9 @@ await import('../ReviewChangesHost');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
-function reviewArtifact(id: string): Extract<DecryptedArtifact, { isDecrypted: true }> {
-    return { id, title: 'Captured review', isDecrypted: true, ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
-        header: { kind: 'review.v1', v: 1, reviewId: id, title: 'Captured review' },
+function reviewArtifact(id: string, title = 'Captured review'): Extract<DecryptedArtifact, { isDecrypted: true }> {
+    return { id, title, isDecrypted: true, ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
+        header: { kind: 'review.v1', v: 1, reviewId: id, title },
         body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
 }
@@ -146,9 +146,10 @@ it('opens a known Review from one bundled detail read without a standalone Artif
     } finally { detailResponseGate.resolve(); await screen.unmount(); }
 });
 
-it('opens an untyped Artifact as a Review without My Work re-reading the selected header', async () => {
-    const artifact = reviewArtifact('generic-cold-review');
-    const other = reviewArtifact('another-my-work-review');
+it('publishes unrelated My Work rows while the selected Review body is held', async () => {
+    const selected = reviewArtifact('generic-cold-review');
+    const artifact = { ...selected, body: `${selected.body}${' '.repeat(96 * 1024)}` };
+    const other = reviewArtifact('another-my-work-review', 'Unrelated ready Review');
     const releaseBody = createDeferred<void>();
     const reads: { projection?: string; artifactIds: string[] }[] = [];
     const reviewReads: string[] = [];
@@ -188,6 +189,7 @@ it('opens an untyped Artifact as a Review without My Work re-reading the selecte
     const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
     const { useArtifact } = await import('@/sync/domains/state/storage');
     const selection = { scope: 'myWork' as const, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 };
+    const key = reviewListKey(scope, selection);
     function ActiveArtifactEntry() {
         return <ArtifactView artifactId={artifact.id} artifact={useArtifact(artifact.id)} presentation="page" />;
     }
@@ -195,15 +197,26 @@ it('opens an untyped Artifact as a Review without My Work re-reading the selecte
     try {
         await waitForHomeGovernance(() => expect(reads.some(read => read.artifactIds.includes(artifact.id))).toBe(true));
         const myWork = refreshReviewList(scope, selection);
-        // The unrelated title can hydrate while the selected Review's body is held.
-        await waitForHomeGovernance(() => expect(reads.some(read => read.projection === 'headers')).toBe(true));
-        releaseBody.resolve();
-        await myWork;
+        try {
+            await waitForHomeGovernance(() => expect(reads.filter(read => read.projection === 'headers')
+                .flatMap(read => read.artifactIds)).toEqual([other.id]));
+            // My Work consumes this page and its titles directly, even while it refreshes.
+            await vi.waitFor(() => {
+                const page = getReviewListSnapshot(key);
+                expect(page.items?.map(row => row.reviewId), 'first My Work page while the selected body is held')
+                    .toContain(other.id);
+                expect(page.openedTitles?.get(other.id)).toBe(other.title);
+                expect(page.openedTitles?.has(artifact.id)).toBe(false);
+            }, { timeout: 5000 });
+        } finally {
+            releaseBody.resolve();
+            await myWork;
+        }
         await waitForHomeGovernance(() => {
             expect(screen.findByTestId('review-detail:header')).not.toBeNull();
             expect(readReviewRunComments({ scope, reviewId: artifact.id }).status).toBe('loaded');
         });
-        expect(getReviewListSnapshot(reviewListKey(scope, selection)).openedTitles).toEqual(new Map([
+        expect(getReviewListSnapshot(key).openedTitles).toEqual(new Map([
             [artifact.id, artifact.title], [other.id, other.title],
         ]));
         expect(reads.filter(read => read.projection === 'headers').flatMap(read => read.artifactIds)).toEqual([other.id]);
