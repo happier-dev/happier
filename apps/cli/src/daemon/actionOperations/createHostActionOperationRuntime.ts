@@ -1,4 +1,4 @@
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -731,6 +731,10 @@ export async function runHostActionOperation(
   const workflowCaller = context.actionCaller?.kind === 'workflowRun'
     || Boolean(context.externalActionExecutionAuthorization?.binding.workflowActionOrigin);
   const workflowOperationReceipt = isMachineSetupOperationActionIdV1(request.actionId);
+  // Spawn's declared receipt carries the child or the owner's refusal. The
+  // runner already handles terminal and committed-Session observation for it.
+  const toolOperationReceipt = (context.surface === 'agent' || context.surface === 'mcp')
+    && !workflowCaller && !isSessionSpawnNewActionIdV1(request.actionId);
   const creationContinuationResult = readManagedCreationContinuationResultPort(context);
   const observesExecWake = isReviewedManagedExecWake(request.actionId, request.input, context);
   const binding = context.externalActionExecutionAuthorization?.binding;
@@ -745,8 +749,7 @@ export async function runHostActionOperation(
       // output, regardless of whether the Workflow originated from UI, Agent,
       // MCP, or PAT (`api`). Other Workflow Actions retain their own declared
       // result shape.
-      : ((workflowCaller && workflowOperationReceipt)
-        || (context.surface === 'agent' || context.surface === 'mcp') && !workflowCaller)
+      : ((workflowCaller && workflowOperationReceipt) || toolOperationReceipt)
         && !context.approvedActionReplay
       ? { response: 'admission' as const } : {}),
     ...(request.resumeRetained ? { resumeRetained: true as const } : {}),
