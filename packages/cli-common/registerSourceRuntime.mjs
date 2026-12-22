@@ -14,15 +14,24 @@ function registerTsxWorkerTransforms(overrides) {
   const tsxRequire = nodeModule.createRequire(tsxEntry);
   const esbuildPath = tsxRequire.resolve('esbuild');
   const service = `happier.source-runtime.transform:${esbuildPath}`;
+  const transformKey = Symbol.for(service);
+  if (globalThis[transformKey]) return;
+  if (!workers.isMainThread && !workers.getEnvironmentData(service)) {
+    // A Worker can explicitly preload this loader under a non-Happier parent.
+    // esbuild's one-shot synchronous path waits for its subprocess itself.
+    overrides.set('ESBUILD_WORKER_THREADS', '0');
+    return;
+  }
+
+  const esbuild = tsxRequire(esbuildPath);
   if (workers.isMainThread) {
-    if (workers.getEnvironmentData(service)) return;
     workers.setEnvironmentData(service, true);
     process.on('workerMessage', (message) => {
       if (message?.service !== service || !(message.port instanceof workers.MessagePort)) return;
       const port = message.port;
       port.on('message', async ({ source, options, reply, completion }) => {
         try {
-          const result = await tsxRequire(esbuildPath).transform(source, options);
+          const result = await esbuild.transform(source, options);
           reply.postMessage({ result });
         } catch (error) {
           reply.postMessage({ error, errors: error?.errors, warnings: error?.warnings });
@@ -36,25 +45,56 @@ function registerTsxWorkerTransforms(overrides) {
       });
       port.unref();
     });
-    return;
+    globalThis[transformKey] = {
+      version: esbuild.version,
+      transform: esbuild.transform,
+      transformSync(source, options) {
+        const nodeOptions = process.env.NODE_OPTIONS;
+        if (!nodeOptions) return esbuild.transformSync(source, options);
+        // esbuild starts its private Worker synchronously with execArgv: [].
+        // Exclude application preloads inherited through the environment too:
+        // they can request another transform while this thread is blocked.
+        delete process.env.NODE_OPTIONS;
+        try {
+          return esbuild.transformSync(source, options);
+        } finally {
+          process.env.NODE_OPTIONS = nodeOptions;
+        }
+      },
+    };
+  } else {
+    // The parent owns the native transform service beyond any one Worker.
+    globalThis[transformKey] = createWorkerTsxTransforms(service, esbuild.version);
   }
 
-  if (!workers.getEnvironmentData(service)) {
-    // A Worker can explicitly preload this loader under a non-Happier parent.
-    // esbuild's one-shot synchronous path waits for its subprocess itself.
-    overrides.set('ESBUILD_WORKER_THREADS', '0');
-    return;
-  }
+  // Only tsx consumes this process's source transform adapter.
+  const tsxDist = new URL('../../', tsxEntry).href;
+  const shim = new URL('./tsx-esbuild-proxy.cjs', import.meta.url).href;
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'esbuild' && context.parentURL?.startsWith(tsxDist)) {
+        return { url: shim, format: 'commonjs', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url !== shim) return nextLoad(url, context);
+      return { format: 'commonjs', shortCircuit: true, source: `
+const transforms = globalThis[Symbol.for(${JSON.stringify(service)})];
+exports.version = transforms.version;
+exports.transform = transforms.transform;
+exports.transformSync = transforms.transformSync;
+` };
+    },
+  });
+}
 
-  const transformKey = Symbol.for(service);
-  if (globalThis[transformKey]) return;
+function createWorkerTsxTransforms(service, version) {
   let connection;
   function connect() {
     if (!connection) {
       const { port1: port, port2: owner } = new workers.MessageChannel();
-      // tsx's own esbuild Worker inherits this preload while its parent is
-      // blocked in transformSync. Connect only when a Worker needs a source
-      // transform. Messages sent before the parent attaches are queued.
+      // Messages sent before the parent attaches are queued.
       const registered = workers.postMessageToThread(0, { service, port: owner }, [owner]);
       port.unref();
       connection = { port, registered };
@@ -65,8 +105,8 @@ function registerTsxWorkerTransforms(overrides) {
     if (error) throw Object.assign(error, { errors, warnings });
     return result;
   }
-  globalThis[transformKey] = {
-    version: tsxRequire(esbuildPath).version,
+  return {
+    version,
     transformSync(source, options) {
       const { port } = connect();
       const { port1: result, port2: reply } = new workers.MessageChannel();
@@ -94,28 +134,6 @@ function registerTsxWorkerTransforms(overrides) {
       }
     },
   };
-
-  // Redirect only tsx's transform calls. Its native helper would otherwise
-  // belong to this Worker and outlive its event loop when the Worker closes.
-  const tsxDist = new URL('../../', tsxEntry).href;
-  const shim = new URL('./tsx-esbuild-proxy.cjs', import.meta.url).href;
-  nodeModule.registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === 'esbuild' && context.parentURL?.startsWith(tsxDist)) {
-        return { url: shim, format: 'commonjs', shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-    load(url, context, nextLoad) {
-      if (url !== shim) return nextLoad(url, context);
-      return { format: 'commonjs', shortCircuit: true, source: `
-const transforms = globalThis[Symbol.for(${JSON.stringify(service)})];
-exports.version = transforms.version;
-exports.transform = transforms.transform;
-exports.transformSync = transforms.transformSync;
-` };
-    },
-  });
 }
 
 const repoDir = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
