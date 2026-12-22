@@ -15810,6 +15810,13 @@ bindings because earlier strict development readers reject the added fields.
 The inspected 0.2 frontier `fa460d79ed6` has no Provider model descriptor,
 Provider connection or Provider SDK contract on these paths.
 
+Unreleased 0.3 Provider model descriptors can also carry
+`apiCapabilities.openaiResponses.structuredOutput` for positively observed
+Responses models. Walkthrough admission reads this fact from the model with its
+selected endpoint protocol. Existing rows omit it and can be refreshed through
+the current catalog. Deploy the catalog producer and strict descriptor readers
+together, including the readers of retained Session bindings.
+
 Unreleased 0.3 plugin Session input sources and durable `pluginSession`
 provenance accept optional `displayNameSnapshot`, a descriptive source label
 using the existing NFC/128-code-point display snapshot contract. Actor names

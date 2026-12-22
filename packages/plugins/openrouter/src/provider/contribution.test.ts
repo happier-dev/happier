@@ -26,6 +26,33 @@ describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
     }
   });
 
+  it('retains the observed strict output support of models from the Responses catalog', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const contribution = PLUGIN_MANIFEST.contributes.providers[0];
+      const catalog = contribution?.catalog;
+      if (catalog?.source !== 'probe') throw new Error('Expected the OpenRouter catalog probe');
+      const probe = catalog.probes[0]!;
+      expect(contribution?.endpointTemplates.find(endpoint => endpoint.id === probe.endpointTemplateId)?.protocol)
+        .toBe('openai-responses');
+      const parser = kit.registration('providers', 'openrouter')?.catalogParsers?.[probe.parser];
+      const models = parser?.({ data: [
+        { id: 'openai/gpt-oss-20b', supported_parameters: ['tools', 'response_format', 'structured_outputs'] },
+        { id: 'control/tools-only', supported_parameters: ['tools'] },
+        { id: 'control/unreported' },
+      ] }).models;
+      expect(models?.[0]).toMatchObject({
+        apiCapabilities: { openaiResponses: { structuredOutput: 'supported' } },
+        capabilities: { toolRoundTrips: 'supported' },
+      });
+      expect(models?.[0]?.capabilities?.structuredOutput).toBeUndefined();
+      expect(models?.[1]?.apiCapabilities).toBeUndefined();
+      expect(models?.[2]?.apiCapabilities).toBeUndefined();
+    } finally {
+      await kit.dispose();
+    }
+  });
+
   it('declares OpenAI and Claude Code endpoints using the OpenRouter account key', () => {
     expect(PLUGIN_MANIFEST.contributes.providers[0]).toMatchObject({
       v: 1,

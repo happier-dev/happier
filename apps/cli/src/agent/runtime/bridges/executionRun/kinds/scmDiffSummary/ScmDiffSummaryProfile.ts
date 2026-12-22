@@ -10,7 +10,7 @@ import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromTex
 
 import { buildDiffSummaryPrompt, buildDiffSummaryRefinementTask, SCM_DIFF_SUMMARY_PR_DRAFT_TASK } from './buildDiffSummaryPrompt';
 import { loadScmDiffSummaryContext } from './loadScmDiffSummaryContext';
-import { parseDiffSummaryModelOutput, type DiffSummaryModelOutput } from './parseDiffSummaryModelOutput';
+import { buildNativeDiffSummaryOutputSchema, parseDiffSummaryModelOutput, type DiffSummaryModelOutput } from './parseDiffSummaryModelOutput';
 import { presentScmDiffSummaryModelContext, scopeScmDiffSummaryComparison } from './presentScmDiffSummaryModelContext';
 import { advanceDiffSummaryAnalysis, hasActiveDiffSummaryAnalysis, planDiffSummaryAnalysis,
   readDiffSummaryPartProgress } from './advanceDiffSummaryAnalysis';
@@ -138,6 +138,7 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
   intent: 'scm_diff_summary',
   supportsDetached: true,
   transcriptMaterialization: 'full',
+  buildNativeOutputSchema: buildNativeDiffSummaryOutputSchema,
   createSidechainStreamText: () => createStructuredSidechainTextProjection(SCM_DIFF_SUMMARY_OUTPUT_KEYS),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, SCM_DIFF_SUMMARY_OUTPUT_KEYS),
   prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, captureScmCommitTarget, capturedScmComparison }) => {

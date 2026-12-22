@@ -94,6 +94,8 @@ export const ProviderModelUpstreamRefV1Schema = z.strictObject({
 });
 
 const ProviderModelApiCapabilitiesV1Schema = z.strictObject({
+  // Catalog evidence applies to this wire protocol even when the descriptor is shared by other templates.
+  openaiResponses: z.optional(z.strictObject({ structuredOutput: z.literal('supported') })),
   anthropic: z.optional(z.strictObject({
     systemPromptUpdate: z.enum(['leading-only', 'in-history']),
     toolUpdate: z.enum(['leading-only', 'addition-only']),
@@ -270,11 +272,14 @@ export function resolveModelDisplayName(
  * This describes JSON publication with host validation/repair, not native schema enforcement.
  */
 export function resolveModelStructuredOutputSupport(params: Readonly<{
-  model?: Pick<ProviderModelDescriptorV1, 'capabilities'> | null;
+  model?: Pick<ProviderModelDescriptorV1, 'capabilities' | 'apiCapabilities'> | null;
+  endpointProtocol?: string;
   catalogModel: boolean;
   agentFormats?: readonly string[] | null;
 }>): z.infer<typeof CapabilitySupportSchema> {
-  const explicit = params.model?.capabilities?.structuredOutput;
+  const explicit = params.endpointProtocol === 'openai-responses'
+    ? params.model?.apiCapabilities?.openaiResponses?.structuredOutput ?? params.model?.capabilities?.structuredOutput
+    : params.model?.capabilities?.structuredOutput;
   if (explicit !== undefined) return explicit;
   return params.catalogModel && params.agentFormats?.includes('json') === true ? 'supported' : 'unknown';
 }

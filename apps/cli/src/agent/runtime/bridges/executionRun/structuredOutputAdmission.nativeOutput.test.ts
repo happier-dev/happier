@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
+import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
+import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 
 describe('Review native output selection', () => {
   it.each(['supported', 'unsupported', 'unknown'] as const)('uses the selected native model fact: %s', async structuredOutput => {
@@ -70,4 +71,27 @@ it('does not read a native model catalog for a profile without a native output s
     readNativeOfferedModel: async () => { reads += 1; return { id: 'selected', name: 'Selected', capabilities: { structuredOutput: 'supported' } }; },
   })).toBe(false);
   expect(reads).toBe(0);
+});
+
+it('admits strict Walkthrough output only on the prepared Responses endpoint', async () => {
+  const parsed = ProviderModelDescriptorV1Schema.safeParse({
+    id: 'openai/gpt-oss-20b', name: 'GPT OSS 20B',
+    apiCapabilities: { openaiResponses: { structuredOutput: 'supported' } },
+  });
+  expect(parsed.success).toBe(true);
+  if (!parsed.success) return;
+  const model = parsed.data;
+  const input = {
+    backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' },
+    intent: 'scm_diff_summary',
+    modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_test', modelId: model.id },
+  };
+  const using = (protocol: 'openai-responses' | 'openai-chat' | 'anthropic') => ({
+    ...input, prepared: { providerBinding: { model, upstream: { protocol } } },
+  });
+  await expect(assertExecutionRunStructuredAnalysisModelAllowed(using('openai-responses'))).resolves.toBeUndefined();
+  for (const protocol of ['openai-chat', 'anthropic'] as const) {
+    await expect(assertExecutionRunStructuredAnalysisModelAllowed(using(protocol)))
+      .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+  }
 });

@@ -789,6 +789,12 @@ owns caching, cache lifetime and precedence with saved presets. Enabling it lets
 OpenRouter retain matching responses for the configured lifetime. Happier leaves
 both values unset by default. [Response caching](https://openrouter.ai/docs/guides/features/response-caching)
 
+In 0.3 development, OpenRouter's catalog retains `structured_outputs` as
+evidence for the model's Responses endpoint. Strict Walkthrough admission uses
+the selected endpoint. The Walkthrough profile sends its output schema through
+the native Codex turn. A later OpenRouter refusal remains visible as a Run
+failure. [OpenRouter structured outputs](https://openrouter.ai/docs/guides/features/structured-outputs)
+
 OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
 key allowance through `/api/v1/key`, labelled **this key**. Its separately bound
 management key supplies account credits through `/api/v1/credits`. Vercel uses

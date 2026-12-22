@@ -16,6 +16,8 @@ export const parseOpenRouterModelCatalog: ProviderCatalogFormatParser = input =>
       const row = rows[index];
       const slug = providerCatalogFields.optionalData(row, 'canonical_slug');
       const upstream = typeof slug === 'string' ? /^([^/\s]+)\/([^/\s]+)$/u.exec(slug) : null;
+      const supportedParameters = providerCatalogFields.optionalData(row, 'supported_parameters');
+      const strictResponses = providerCatalogFields.listCapability(supportedParameters, 'structured_outputs') === 'supported';
       const reasoning = providerCatalogFields.optionalData(row, 'reasoning');
       const defaultEnabled = providerCatalogFields.optionalData(reasoning, 'default_enabled');
       const hasBinaryControl = providerCatalogFields.optionalData(reasoning, 'mandatory') === false
@@ -23,6 +25,9 @@ export const parseOpenRouterModelCatalog: ProviderCatalogFormatParser = input =>
         && typeof defaultEnabled === 'boolean';
       return {
         ...model,
+        ...(strictResponses ? {
+          apiCapabilities: { ...model.apiCapabilities, openaiResponses: { structuredOutput: 'supported' as const } },
+        } : {}),
         ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
         ...(hasBinaryControl ? {
           capabilities: { ...model.capabilities, reasoningControls: 'supported' as const },
