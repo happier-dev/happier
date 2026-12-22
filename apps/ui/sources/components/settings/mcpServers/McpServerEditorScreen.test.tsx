@@ -46,7 +46,7 @@ import {
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import {
@@ -54,6 +54,18 @@ import {
   PluginAvailabilityIntentsListActionOutputV1Schema,
   PluginAvailabilityMaterializationsReadActionOutputV1Schema,
 } from '@happier-dev/protocol/plugins/availability';
+import {
+  AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1,
+  AutomationActionAdmitRequestV1Schema,
+  AutomationActionAdmitResultV1Schema,
+} from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
+import {
+  ActionAutomationIndexV1Schema,
+  AUTOMATION_ACTION_INDEX_HTTP_PATH_V1,
+} from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import {
   createArtifactStoreBoundary,
@@ -346,7 +358,8 @@ async function renderEditorScreen(
     activeAccount?: boolean;
     ask?: boolean;
     mcpImportDisabled?: boolean;
-    mcpUpdatePolicy?: 'disabled' | 'ask';
+    mcpUpdateDisabled?: boolean;
+    workflowHome?: (path: string, init: RequestInit | undefined, accountId: string) => Response | undefined;
     mcpDeletePolicy?: 'ask' | 'allowed';
     hosted?: boolean;
     machineDifferenceModal?: boolean;
@@ -388,13 +401,15 @@ async function renderEditorScreen(
   }> = {},
 ) {
   const configuredHome = await upsertServerProfileOnly({
-    serverUrl: options.mcpUpdatePolicy
-      ? `https://mcp-editor-update-${options.mcpUpdatePolicy}.test`
-      : options.ask
-        ? 'https://mcp-editor-ask-row.test'
-        : options.activeAccount
-          ? 'https://mcp-editor-active-row.test'
-          : 'https://mcp-editor-row.test',
+    serverUrl: options.workflowHome
+      ? 'https://mcp-editor-workflow-home.test'
+      : options.mcpUpdateDisabled
+        ? 'https://mcp-editor-update-disabled.test'
+        : options.ask
+          ? 'https://mcp-editor-ask-row.test'
+          : options.activeAccount
+            ? 'https://mcp-editor-active-row.test'
+            : 'https://mcp-editor-row.test',
     name: 'MCP editor',
   });
   const serverIdentityId = `srv_${new URL(configuredHome.serverUrl).hostname.replace(/\./g, '-')}`;
@@ -453,6 +468,7 @@ async function renderEditorScreen(
     userNote: 'unrelated',
     actionsSettingsV1: ActionsSettingsV1Schema.parse({
       v: 1,
+      defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1,
       actions: {
         ...(options.mcpImportDisabled
           ? { 'mcp.servers.import': { disabledSurfaces: ['ui'] } }
@@ -460,11 +476,8 @@ async function renderEditorScreen(
         ...(options.ask
           ? { 'mcp.servers.import': { approvalRequiredSurfaces: ['ui'] } }
           : {}),
-        ...(options.mcpUpdatePolicy === 'disabled'
+        ...(options.mcpUpdateDisabled
           ? { 'mcp.servers.update': { disabledSurfaces: ['ui'] } }
-          : {}),
-        ...(options.mcpUpdatePolicy === 'ask'
-          ? { 'mcp.servers.update': { approvalRequiredSurfaces: ['ui'] } }
           : {}),
         ...(options.mcpDeletePolicy === 'ask'
           ? { 'mcp.servers.delete': { approvalRequiredSurfaces: ['ui'] } }
@@ -482,7 +495,7 @@ async function renderEditorScreen(
         ...(options.mcpDeletePolicy === 'allowed'
           ? { 'mcp.servers.delete': ['ui'] }
           : {}),
-        ...(!options.mcpUpdatePolicy ? { 'mcp.servers.update': ['ui'] } : {}),
+        ...(!options.mcpUpdateDisabled ? { 'mcp.servers.update': ['ui'] } : {}),
       },
     }),
   };
@@ -579,8 +592,11 @@ async function renderEditorScreen(
       return Response.json(
         createRootLayoutFeaturesResponse({
           capabilities: { serverIdentity: { serverIdentityId } },
+          ...(options.workflowHome ? { features: { workflows: { enabled: true } } } : {}),
         }),
       );
+    const workflowResponse = options.workflowHome?.(path, init, accountId);
+    if (workflowResponse) return workflowResponse;
     if (path === '/v1/machines')
       return Response.json(
         machines.map((machine) =>
@@ -2733,7 +2749,7 @@ describe('McpServerEditorScreen', () => {
     mcpServersModuleState.routerSearchParams = { serverId: 'server-1' };
     const screen = await renderEditorScreen({
       activeAccount: true,
-      mcpUpdatePolicy: 'disabled',
+      mcpUpdateDisabled: true,
     });
     await typeConfig(
       screen,
@@ -2762,10 +2778,53 @@ describe('McpServerEditorScreen', () => {
 
   it('opens the original MCP approval while retaining the dirty editor and later edits without replay', async () => {
     mcpServersModuleState.routerSearchParams = { serverId: 'server-1' };
+    const check = { automationId: 'mcp-update-check', triggerId: AutomationTriggerIdSchema.parse('before-update') };
+    const runId = 'mcp-update-check-run';
+    const trigger = {
+      actionIds: ['mcp.servers.update'],
+      phase: 'before' as const,
+      mode: 'wait' as const,
+      onFailure: 'ask' as const,
+    };
     const screen = await renderEditorScreen({
       activeAccount: true,
-      mcpUpdatePolicy: 'ask',
       hosted: true,
+      workflowHome: (path, init, accountId) => {
+        if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+          return Response.json(ActionAutomationIndexV1Schema.parse({
+            v: 1,
+            rows: [{
+              ...check, ...trigger, triggerRevision: 1, workflowId: 'mcp-check-workflow',
+              workflowRevision: 1, ownerAccountId: accountId,
+              ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, ...check, triggerRevision: 1, triggerKind: 'action' },
+                definition: { kind: 'action', ...trigger },
+              }),
+            }],
+          }));
+        }
+        if (path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1) {
+          const { triggers } = AutomationActionAdmitRequestV1Schema.parse(JSON.parse(String(init?.body)));
+          return Response.json(AutomationActionAdmitResultV1Schema.parse({
+            results: triggers.map(({ automationId, triggerId }) => ({
+              automationId, triggerId, kind: 'admitted', runId,
+            })),
+          }));
+        }
+        if (path === '/v3/automations/runs/workflow-storage') {
+          const operation = JSON.parse(String(init?.body));
+          if (operation.operation !== 'wait' || operation.runId !== runId) return undefined;
+          return Response.json({
+            observation: 'terminal',
+            run: createWorkflowRunSummaryFixture({
+              id: runId, ownerAccountId: accountId, origin: { kind: 'automation', automationId: check.automationId },
+              state: 'failed', workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:01:00.000Z',
+            }),
+          });
+        }
+        return undefined;
+      },
     });
     await typeConfig(
       screen,
@@ -2789,17 +2848,26 @@ describe('McpServerEditorScreen', () => {
       expect(screen.findByTestId('mcp.server.editor.approval')).not.toBeNull(),
     );
     const artifact = approvalArtifacts!.list()[0]!;
-    const request = StoredApprovalRequestSchema.parse(
-      JSON.parse(approvalArtifacts!.readPlainBody(artifact.id)!),
-    );
-    if (request.v !== 2) throw new Error('Expected typed MCP update approval');
-    expect(request.actionId).toBe('mcp.servers.update');
-    expect(request.actionArgs).toMatchObject({
-      expectedRevision: 3,
-      entry: { id: 'server-1', stdio: { command: 'approved-policy-draft' } },
+    await vi.waitFor(() => {
+      const request = StoredApprovalRequestSchema.parse(
+        JSON.parse(approvalArtifacts!.readPlainBody(artifact.id)!),
+      );
+      expect(request).toMatchObject({
+        v: 2,
+        status: 'open',
+        actionId: 'mcp.servers.update',
+        actionArgs: {
+          expectedRevision: 3,
+          entry: { id: 'server-1', stdio: { command: 'approved-policy-draft' } },
+        },
+        automaticChecks: { phase: 'override', results: [{ ...check, runId, outcome: 'failed' }] },
+      });
     });
     await typeConfig(screen, 'mcp.server.editor.command', 'later-local-edit');
     unsavedChangesDecision = 'keepEditing';
+    const { Modal } = await import('@/modal');
+    const showReview = vi.spyOn(Modal, 'show').mockReturnValue('mcp-in-place-review');
+    onTestFailed(() => { showReview.mockRestore(); });
     await act(async () => {
       const notice = screen.findAll(
         (node) =>
@@ -2808,9 +2876,16 @@ describe('McpServerEditorScreen', () => {
       )[0]!;
       notice.props.onOpenApproval();
     });
-    expect(retainedApprovalNavigationSpy).toHaveBeenCalledWith(
-      `/inbox/approvals/${encodeURIComponent(artifact.id)}?serverId=${encodeURIComponent(accountScope!.serverId)}`,
+    expect(retainedApprovalNavigationSpy).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(showReview.mock.calls.map(([config]) => config)).toContainEqual(
+        expect.objectContaining({
+          chrome: expect.objectContaining({ testID: 'approvals.in-place.modal' }),
+          props: expect.objectContaining({ artifactId: artifact.id, serverId: accountScope!.serverId }),
+        }),
+      ),
     );
+    showReview.mockRestore();
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(configField(screen, 'mcp.server.editor.command').props.value).toBe(
       'later-local-edit',
