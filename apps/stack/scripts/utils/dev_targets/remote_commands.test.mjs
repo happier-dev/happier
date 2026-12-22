@@ -122,11 +122,12 @@ test('retained daemon-only connection survives an exited native worker for recov
     await mkdir(join(repoDir, 'apps/stack/bin'), { recursive: true });
     await mkdir(join(repoDir, 'apps/stack/scripts/utils/env'), { recursive: true });
     await mkdir(join(repoDir, 'apps/stack/scripts/utils/dev_targets'), { recursive: true });
+    await mkdir(join(repoDir, 'packages/cli-common'), { recursive: true });
     await mkdir(paths.stackBaseDir, { recursive: true });
     await writeFile(join(root, 'controller-env'), `HAPPIER_STACK_REPO_DIR=${repoDir}\n`);
     // Only the launched native processes are substituted: the worker exits
     // without runtime publication, while the real producer and env writer run.
-    await writeFile(join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'), '');
+    await writeFile(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
     await writeFile(join(repoDir, 'apps/stack/bin/hstack.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/env/env_file.mjs'),
@@ -3291,8 +3292,8 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   // is a separate process boundary, covered with a real owner in its suite.
   mkdirSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets'), { recursive: true });
   writeFileSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), '');
-  mkdirSync(join(repoDir, 'apps/stack/bin'), { recursive: true });
-  writeFileSync(join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'), '');
+  mkdirSync(join(repoDir, 'packages/cli-common'), { recursive: true });
+  writeFileSync(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), '');
   // The remote JavaScript executable is an OS/process boundary; Stack argument
   // selection and shell error propagation remain the real command owner.
   // Source builders admit their finite work themselves; startup must not hold

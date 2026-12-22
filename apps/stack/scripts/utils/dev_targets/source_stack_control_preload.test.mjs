@@ -263,9 +263,6 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     const database = join(root, 'apps/stack/scripts/stack/stack_database_identity.mjs');
     const dotenv = join(root, 'apps/stack/scripts/utils/env/dotenv.mjs');
     await mkdir(dirname(launcher), { recursive: true });
-    for (const name of ['localSourceRuntimeBootstrap.mjs', 'localToolingPackagePin.mjs']) {
-      await copyFile(new URL(`../../../bin/${name}`, import.meta.url), join(dirname(launcher), name));
-    }
     await mkdir(dirname(observer), { recursive: true });
     await writeFile(launcher, witness === 'moving' ? 'const = malformedStack;\n' : `
       import assert from 'node:assert/strict';

@@ -3360,10 +3360,10 @@ function buildPosixRemoteStackInitializationCommands(target, invocation, project
 }
 
 function remoteStackLauncher(invocation, { quiet = false, scriptPath } = {}) {
-  // The selected tooling root supplies its own bootstrap. Preload it before
-  // Node links the entry so direct scripts and hstack use the same source graph.
+  // Resolve tooling imports against the selected root before Node links the
+  // entry. Stack entry points retain their existing dependency admission.
   if (invocation.runtimeMode === 'source-snapshot') {
-    return `node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs ${scriptPath ?? './apps/stack/bin/hstack.mjs'}`;
+    return `node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs ${scriptPath ?? './apps/stack/bin/hstack.mjs'}`;
   }
   return scriptPath ? `node ${scriptPath}` : `pnpm ${quiet ? '--silent ' : ''}--filter @happier-dev/stack run`;
 }

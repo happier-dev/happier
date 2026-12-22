@@ -59,7 +59,9 @@ async function createScopeFixture(t) {
   // must select its retained home; the controller CLI cannot perform this login.
   const targetBin = join(fixture.monoRoot, 'apps/stack/bin/hstack.mjs');
   await mkdir(dirname(targetBin), { recursive: true });
-  await writeFile(join(dirname(targetBin), 'localSourceRuntimeBootstrap.mjs'), '');
+  const sourceLoader = join(fixture.monoRoot, 'packages/cli-common/registerSourceRuntime.mjs');
+  await mkdir(dirname(sourceLoader), { recursive: true });
+  await writeFile(sourceLoader, '');
   await writeFile(targetBin, `import {mkdirSync,writeFileSync} from 'node:fs'; import {join,dirname} from 'node:path';
     const file=join(process.env.HAPPIER_HOME_DIR,'servers',process.env.HAPPIER_ACTIVE_SERVER_ID,'access.key');
     mkdirSync(dirname(file),{recursive:true}); writeFileSync(file,JSON.stringify({token:process.env.HSTACK_TEST_FRESH_AUTH}));`);
@@ -253,6 +255,11 @@ test('retained bootstrap reaches real guided recovery through the controller-sta
     // The remote process models the native runner that startup provisioned.
     // Its real scoped process bindings attest the published connection. All
     // Stack dispatch, endpoint ownership and guided-login decisions run real code.
+    const sourceRuntime = new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href;
+    await writeFile(join(f.monoRoot, 'packages/cli-common/registerSourceRuntime.mjs'), `
+      await import(${JSON.stringify(sourceRuntime)});
+      process.env.NODE_OPTIONS = ${JSON.stringify(`--import=${sourceRuntime}`)};
+    `);
     await writeFile(join(f.monoRoot, 'apps/stack/bin/hstack.mjs'), `
       import { readFile } from 'node:fs/promises';
       import { recordStackRuntimeStart } from ${JSON.stringify(new URL('../utils/stack/runtime_state.mjs', import.meta.url).href)};
