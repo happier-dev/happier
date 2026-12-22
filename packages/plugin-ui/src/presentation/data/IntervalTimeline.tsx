@@ -609,7 +609,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
                 {props.renderMarker?.(interval)}
               </View> : null}
               {end !== null ? <View testID={props.testID ? `${props.testID}-end-${interval.id}` : undefined}
-                style={{ position: 'absolute', left: `${end * 100}%`, width: HAPPIER_DATA_METRICS.lineStrokePx,
+                // The end mark closes the bar from inside, so an interval that runs to the domain's end never spills past the plot.
+                style={{ position: 'absolute', left: `${end * 100}%`, marginLeft: -HAPPIER_DATA_METRICS.lineStrokePx * end, width: HAPPIER_DATA_METRICS.lineStrokePx,
                   height: HAPPIER_DATA_METRICS.proportionHeightPx, backgroundColor: color }} /> : null}
             </View>
             {valueCell}
