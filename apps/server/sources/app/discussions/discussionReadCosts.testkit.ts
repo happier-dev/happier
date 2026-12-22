@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { db } from '@/storage/db';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -20,6 +21,9 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContention.testkit';
 import { executeDocReadV1 } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { DiscussionListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createEnvPatcher } from '@/testkit/env';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionTitleV1Schema, DiscussionProducerV1StoredSchema } from '@happier-dev/protocol/discussions/content';
@@ -1409,6 +1413,100 @@ export function discussionReadCostContracts() {
         // All 3 per-discussion recursive-CTE ancestor lookups are batched into one serial query.
         expect(quoteAncestryWaveStats.waves).toBe(1);
         expect(quoteAncestryWaveStats.maxInFlight).toBe(1);
+    });
+
+    it.each(['anchor kind', 'Session ID'] as const)('reads archived presence without title content for %s', async selector => {
+        const owner = await account();
+        const viewer = await account();
+        const team = await db.team.create({ data: { name: 'Archived Discussion audience' } });
+        const featureEnv = createEnvPatcher([
+            'HAPPIER_FEATURE_SESSIONS__ENABLED', 'HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED', 'HAPPIER_FEATURE_TEAMS__ENABLED',
+        ]);
+        featureEnv.setMany({
+            HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        });
+        const app = createAuthenticatedTestApp();
+        try {
+            registerDiscussionRoutes(app);
+            await makeShareEligibleForTest(owner.id, viewer.id);
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: viewer.id, role: 'member' },
+            ] });
+            const newSession = () => db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            } });
+            const session = await newSession();
+            const matchingAnchor = { kind: 'session' as const, sessionId: session.id };
+            const actor = { actorAccountId: owner.id, authentication };
+            const titleContent = { t: 'plain' as const, v: { v: 1 as const, title: 'Archived discussion' } };
+            const directPrincipal = { kind: 'account', accountId: viewer.id } as const;
+            const create = async (principal: typeof directPrincipal | { kind: 'team'; teamId: string }, anchor?: DiscussionAnchorV1) => {
+                const result = await createDiscussion({ ...actor, request: {
+                    creationLocalId: randomUUID(), anchor, titleContent,
+                    firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+                } });
+                if (!result.ok) throw new Error(result.error);
+                const discussionId = result.value.discussion.id;
+                const grant = await setDiscussionGrant({ ...actor, discussionId, request: { principal, accessLevel: 'view' } });
+                expect(grant).toMatchObject({ ok: true, value: { changed: true } });
+                return discussionId;
+            };
+            const archive = async (discussionId: string) => {
+                const result = await archiveDiscussion({ ...actor, discussionId });
+                expect(result).toMatchObject({ ok: true, value: { discussion: { id: discussionId, archivedAt: expect.any(Number) } } });
+            };
+
+            const visible = await create(directPrincipal, matchingAnchor);
+            await archive(await create({ kind: 'team', teamId: team.id }, matchingAnchor));
+            await archive(await create(directPrincipal, selector === 'anchor kind' ? undefined : {
+                kind: 'session', sessionId: (await newSession()).id,
+            }));
+            // Without the required authentication evidence, the Team grant cannot establish archived presence.
+            const accepted = [{ kind: 'home_method', methodId: 'key_challenge' }];
+            await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted } } });
+
+            const filter = selector === 'anchor kind' ? { anchorKinds: 'session' } : { anchorSessionId: session.id };
+            const read = async ({ presence, state }: { presence?: boolean; state?: 'archived' } = {}) => {
+                const { result, statements } = await sqlProfile.measure(() => app.inject({
+                    method: 'GET', url: DISCUSSION_HTTP_PATHS_V1.collection, query: { ...filter, ...(state ? { state } : {}) },
+                    headers: {
+                        'x-test-user-id': viewer.id,
+                        ...(presence ? { accept: DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 } : {}),
+                    },
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                const titleStatements = statements.filter(({ sql }) => /["`]titleContent["`]/.test(sql));
+                return {
+                    page: DiscussionListResponseV1Schema.parse(result.json()),
+                    statements: statements.length,
+                    titleReads: titleStatements.length,
+                    titleRows: titleStatements.reduce((count, { rows }) => count + rows, 0),
+                };
+            };
+            const active = await read();
+            const excluded = await read({ presence: true });
+            expect(active.page).toMatchObject({ discussions: [{ id: visible, titleContent }], nextCursor: null });
+            expect(excluded.page).toEqual({ ...active.page, hasArchived: false });
+
+            await archive(visible);
+            const present = await read({ presence: true });
+            expect(present.page).toEqual({ discussions: [], nextCursor: null, hasArchived: true });
+            const archived = await read({ state: 'archived' });
+            expect(archived.page).toMatchObject({ discussions: [{ id: visible, titleContent }], nextCursor: null });
+
+            const costs = ({ statements, titleReads, titleRows }: typeof active) => ({ statements, titleReads, titleRows });
+            console.info('DISCUSSION_ARCHIVED_PRESENCE_COST', JSON.stringify({ selector, active: costs(active),
+                excluded: costs(excluded), present: costs(present), archived: costs(archived) }));
+            expect(active).toMatchObject({ titleReads: 1, titleRows: 1 });
+            expect(archived.titleRows).toBeGreaterThanOrEqual(1);
+            expect(excluded).toMatchObject({ titleReads: active.titleReads, titleRows: active.titleRows });
+            expect(present).toMatchObject({ titleReads: 0, titleRows: 0 });
+        } finally {
+            featureEnv.restore();
+            await app.close();
+            await db.team.delete({ where: { id: team.id } });
+        }
     });
 
     it('keeps My work candidate windows and round trips bounded as non-My-work Discussions grow', async () => {

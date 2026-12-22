@@ -547,46 +547,14 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         ${input.creationLocalId ? sql.sql`AND d.${name('createdByAccountId')} = ${input.actorAccountId} AND d.${name('creationLocalId')} = ${input.creationLocalId}` : sql.empty}
                         ${frontier ? sql.sql`AND (d.${name('lastMessageAt')} < ${position} OR (d.${name('lastMessageAt')} = ${position} AND d.${name('id')} < ${frontier.id}))` : sql.empty}
                     ORDER BY d.${name('lastMessageAt')} DESC, d.${name('id')} DESC LIMIT ${take + 1}`);
-                let scopedIds: Awaited<ReturnType<typeof readJsonWindow>> | null = null;
+                let window: Awaited<ReturnType<typeof readJsonWindow>> = [];
                 if (usesJsonWindow) {
                     if (scope?.ok) {
-                        scopedIds = [];
                         for (const ids of portableQueryChunks({ values: scope.resourceIds, bindingsPerValue: 1,
                             fixedBindings: take + 1 + (input.anchorKinds?.length ?? DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1.length) + 16 })) {
-                            scopedIds = await readJsonWindow([...ids, ...scopedIds.map(row => row.id)]);
+                            window = await readJsonWindow([...ids, ...window.map(row => row.id)]);
                         }
-                    } else scopedIds = await readJsonWindow();
-                }
-                if (scopedIds?.length === 0) return discussionSuccess({ discussions, nextCursor: null });
-                let contexts: ReadonlyMap<string, DiscussionContext>;
-                let admitted: DiscussionRow[];
-                let windowLength: number;
-                let windowLast: { id: string; at: number };
-                if (scopedIds) {
-                    contexts = await resolveDiscussionContextsInTx(tx, {
-                        discussionIds: scopedIds.map(row => row.id),
-                        accountId: input.actorAccountId,
-                        authentication: input.authentication,
-                        recipientEnvelopeUse: 'ordinary_read',
-                        includeActorAudience: !existenceOnly,
-                        includeDiscussionRow: true,
-                        ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }),
-                    });
-                    admitted = scopedIds.flatMap(entry => {
-                        const row = contexts.get(entry.id)?.discussionRow;
-                        if (!row) return [];
-                        if (!artifactAnchor) return [row];
-                        const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
-                        if ((artifactAnchor.kind === 'doc' && row.archivedAt !== null) || !anchor.success) return [];
-                        const value = anchor.data;
-                        if (value.kind !== artifactAnchor.kind) return [];
-                        const candidate = value.kind === 'doc' ? value.doc : value.canvas;
-                        return candidate.ref.artifactId === artifactAnchor.artifactId ? [row] : [];
-                    });
-                    windowLength = scopedIds.length;
-                    const lastEntry = scopedIds[scopedIds.length - 1]!;
-                    const lastRow = contexts.get(lastEntry.id)?.discussionRow;
-                    windowLast = { id: lastEntry.id, at: lastRow ? lastRow.lastMessageAt.getTime() : toRawTimestampMs(lastEntry.lastMessageAt) };
+                    } else window = await readJsonWindow();
                 } else {
                     const readWindow = (candidateIds?: readonly string[]) => tx.discussion.findMany({
                         where: {
@@ -598,7 +566,6 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                             ...(input.creationLocalId ? { createdByAccountId: input.actorAccountId, creationLocalId: input.creationLocalId } : {}),
                         }, select: { id: true, lastMessageAt: true }, orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }], take: take + 1,
                     });
-                    let rows: Awaited<ReturnType<typeof readWindow>> = [];
                     if (scope?.ok) {
                         // The next window merges each identity chunk with the current
                         // leading window. Its bind budget includes both that window
@@ -606,24 +573,36 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         // without exceeding SQLite's portable parameter boundary.
                         for (const ids of portableQueryChunks({ values: scope.resourceIds, bindingsPerValue: 1,
                             fixedBindings: take + 1 + 12 })) {
-                            rows = await readWindow([...ids, ...rows.map(row => row.id)]);
+                            window = await readWindow([...ids, ...window.map(row => row.id)]);
                         }
-                    } else rows = await readWindow();
-                    if (rows.length === 0) return discussionSuccess({ discussions, nextCursor: null });
-                    contexts = await resolveDiscussionContextsInTx(tx, { discussionIds: rows.map(row => row.id), accountId: input.actorAccountId,
-                        authentication: input.authentication, recipientEnvelopeUse: 'ordinary_read', includeActorAudience: !existenceOnly, includeDiscussionRow: true,
-                        ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }) });
-                    admitted = rows.flatMap(entry => {
-                        const row = contexts.get(entry.id)?.discussionRow;
-                        return row ? [row] : [];
-                    });
-                    windowLength = rows.length;
-                    const lastRow = rows[rows.length - 1]!;
-                    windowLast = { id: lastRow.id, at: lastRow.lastMessageAt.getTime() };
+                    } else window = await readWindow();
                 }
-                if (existenceOnly && admitted.length > 0) {
+                if (window.length === 0) return discussionSuccess({ discussions, nextCursor: null });
+                const contexts = await resolveDiscussionContextsInTx(tx, {
+                    discussionIds: window.map(row => row.id),
+                    accountId: input.actorAccountId,
+                    authentication: input.authentication,
+                    recipientEnvelopeUse: 'ordinary_read',
+                    includeActorAudience: !existenceOnly,
+                    includeDiscussionRow: !existenceOnly,
+                    ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }),
+                });
+                // Presence is only requested for non-Artifact lists. Their windows
+                // already apply the anchor and archive filters, so admission is enough.
+                if (existenceOnly && contexts.size > 0) {
                     return discussionSuccess({ discussions, nextCursor: null, hasArchived: true });
                 }
+                const admitted = window.flatMap(entry => {
+                    const row = contexts.get(entry.id)?.discussionRow;
+                    if (!row) return [];
+                    if (!artifactAnchor) return [row];
+                    const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
+                    if ((artifactAnchor.kind === 'doc' && row.archivedAt !== null) || !anchor.success) return [];
+                    const value = anchor.data;
+                    if (value.kind !== artifactAnchor.kind) return [];
+                    const candidate = value.kind === 'doc' ? value.doc : value.canvas;
+                    return candidate.ref.artifactId === artifactAnchor.artifactId ? [row] : [];
+                });
                 const selected = admitted.slice(0, take - discussions.length);
                 if (selected.length > 0) {
                     const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
@@ -635,8 +614,10 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 const lastSelected = selected[selected.length - 1];
                 if (lastSelected) frontier = { v: 1, at: lastSelected.lastMessageAt.getTime(), id: lastSelected.id };
                 if (admitted.length > selected.length) return discussionSuccess({ discussions, nextCursor: frontier ? encodeDiscussionListCursorV1(frontier) : null });
-                frontier = { v: 1, at: windowLast.at, id: windowLast.id };
-                if (windowLength <= take) return discussionSuccess({ discussions, nextCursor: null });
+                const lastEntry = window[window.length - 1]!;
+                const lastRow = contexts.get(lastEntry.id)?.discussionRow;
+                frontier = { v: 1, at: lastRow ? lastRow.lastMessageAt.getTime() : toRawTimestampMs(lastEntry.lastMessageAt), id: lastEntry.id };
+                if (window.length <= take) return discussionSuccess({ discussions, nextCursor: null });
             }
         };
         const page = await readPage(input.state, pageSize(input.limit), cursor);
