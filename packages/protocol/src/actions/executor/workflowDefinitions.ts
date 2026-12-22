@@ -318,7 +318,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       signal?: AbortSignal): Promise<WorkflowDefinitionListResultV1> => {
       const exactArtifactId = definitionId ?? (workflow !== undefined && parseWorkflowDefinitionRefV1(workflow)?.kind === 'artifact' ? workflow : undefined);
       if (workflow !== undefined && exactArtifactId === undefined) {
-        const source = await resolveWorkflowPluginSourceV1(workflow, { readPluginWorkflows });
+        const source = await resolveWorkflowPluginSourceV1(workflow, { readPluginWorkflows, ...(signal ? { signal } : {}) });
         return { definitions: [], pluginWorkflows: source === null ? [] : [source] };
       }
       const batchIds = definitionIds === undefined ? undefined : [...new Set(definitionIds)];
@@ -340,7 +340,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const definitions: WorkflowDefinitionListResultV1['definitions'] = [];
       let definitionBytes = 0;
       const pluginPage = async (start: number) => {
-        const sources = await readPluginWorkflows();
+        const sources = await readPluginWorkflows(undefined, signal);
         const pluginWorkflows: WorkflowPluginSourceV1[] = [];
         let pluginBytes = 0;
         for (let index = start; index < sources.length; index += 1) {

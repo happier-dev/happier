@@ -362,6 +362,68 @@ describe('shared workflow definition create', () => {
     expect(last.nextCursor).toBeUndefined();
     expect(measureExternalActionResultResponseEnvelopeUtf8BytesV1(last)).toBeLessThanOrEqual(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
   });
+  it.each(['exact plugin', 'plugin continuation'] as const)('cancels the pending external read from an %s Action', async route => {
+    const plugin = { workflow: 'plugin:com.acme.workflows/review', pluginId: 'com.acme.workflows',
+      version: '1.2.3', title: 'Review from plugin', definition };
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const saved = { artifactId: definitionId, ...revision, updatedAt: 1,
+      ownerAccountId: 'owner', access: 'owner' as const,
+      header: { kind: 'workflow-definition.v1', definitionId, revision, metadata: { title: 'Saved independently' },
+        previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks) },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) };
+    const unexpected = (): never => { throw new Error('unexpected_artifact_operation'); };
+    let markReadStarted = () => {};
+    const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
+    let finishRead = () => {};
+    let readCancelled = false;
+    const definitions = createWorkflowDefinitionActions({
+      artifactStore: {
+        list: async () => ({ items: [saved] }), read: unexpected, create: unexpected, update: unexpected, delete: unexpected,
+      },
+      encodeListCursor: row => row.artifactId,
+      readWorkflowTriggerSummaries: readEmptyTriggerSummaries,
+      readPluginWorkflows: (_workflow, signal) => new Promise<readonly (typeof plugin)[]>((resolve, reject) => {
+        // This is the pending remote read. The Action must forward its cancellation to this boundary.
+        const abortRead = () => {
+          readCancelled = true;
+          reject(signal?.reason);
+        };
+        finishRead = () => {
+          signal?.removeEventListener('abort', abortRead);
+          resolve([plugin]);
+        };
+        signal?.addEventListener('abort', abortRead, { once: true });
+        markReadStarted();
+      }),
+    });
+    const execute = createWorkflowActionExecutor({
+      isWorkflowFeatureEnabled: () => true, definitions,
+      runs: createWorkflowAccountRunActionOwner({
+        definitions, storage: { execute: unexpected }, resolveAccountId: async () => 'owner',
+        resolveEncryption: async () => ({ kind: 'available',
+          witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        normalizeAbsolutePath: () => null, randomBytes: unexpected,
+      }),
+    });
+    const list = (input: { workflow?: string; cursor?: string }, signal?: AbortSignal) =>
+      execute({ actionId: 'workflow.definition.list', input, context: { surface: 'agent', signal } });
+    const savedPage = WorkflowDefinitionListResultV1Schema.parse(await list({}));
+    expect(savedPage.definitions).toMatchObject([{ definitionId, contentStatus: 'available' }]);
+    expect(savedPage.nextCursor).toBeDefined();
+    const controller = new AbortController();
+    const pending = list(route === 'exact plugin' ? { workflow: plugin.workflow } : { cursor: savedPage.nextCursor },
+      controller.signal);
+    try {
+      await readStarted;
+      controller.abort();
+      expect(readCancelled).toBe(true);
+      await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      await expect(list({})).resolves.toEqual(savedPage);
+    } finally {
+      finishRead();
+      await pending;
+    }
+  });
   it('lists read-only plugin workflows through the same Action without reading or writing Artifacts', async () => {
     const plugin = { workflow: 'plugin:com.acme.workflows/review', pluginId: 'com.acme.workflows',
       version: '1.2.3', title: 'Review from plugin', definition };
