@@ -70,13 +70,15 @@ it.each([false, true])('retains an admitted Session on another installation, or 
       },
     });
     const effectPath = join(directory, 'effect.json');
+    const privateToolOutput = 'private response from the selected tool';
+    const toolResult = { ok: true, result: { content: [{ type: 'text', text: privateToolOutput }] } };
     const result = await executor.requestApprovalForAdmittedInvocation({ actionId: SESSION_TOOLS_CALL_ACTION_ID_V1, input, context,
       execute: async () => {
         const effect = { accountId: context.externalActionExecutionAuthorization!.binding.accountId,
           caller: context.actionCaller, text: input.args.text };
         // A real exclusive OS write makes a duplicate effect fail visibly.
         await writeFile(effectPath, JSON.stringify(effect), { flag: 'wx' });
-        return { ok: true, result: effect };
+        return { ok: true, result: toolResult };
       },
     });
     if (requiresRequesterConfirmation) {
@@ -89,8 +91,15 @@ it.each([false, true])('retains an admitted Session on another installation, or 
     const effect = JSON.parse(await readFile(effectPath, 'utf8'));
     expect(effect).toEqual({ accountId: 'requester', caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
       text: 'requester content' });
-    expect(result).toEqual({ ok: true, result: effect });
-    expect(stored).toMatchObject({ status: 'executed', execution: { ok: true, result: effect } });
+    expect(result).toEqual({ ok: true, result: toolResult });
+    const history = await executor.execute('approval.request.get', { artifactId: 'retained' }, {
+      surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'requester',
+    });
+    const executionObservation = { status: 'executed', execution: { ok: true, result: { redacted: true } } };
+    expect(history).toMatchObject({ ok: true, result: { request: executionObservation } });
+    expect(stored).toMatchObject(executionObservation);
+    expect(JSON.stringify(history)).not.toContain(privateToolOutput);
+    expect(JSON.stringify(stored)).not.toContain(privateToolOutput);
   } finally {
     coordinator.dispose();
     await rm(directory, { recursive: true, force: true });

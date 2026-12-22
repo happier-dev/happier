@@ -63,6 +63,8 @@ export const SESSION_TOOLS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
     inputHints: { description: 'Run the selected Session tool with its existing permissions and approvals.', fields: [] },
     bindings: { mcpToolName: 'tools_call' },
     inputSchema: SessionToolsCallInputV1Schema, outputSchema: SessionToolsCallOutputV1Schema,
+    approvalResultCustody: 'projected',
+    projectObservationOutput: () => ({ redacted: true }),
     projectObservationInput: raw => {
       const { source, tool } = SessionToolsCallInputV1Schema.parse(raw);
       return { source, tool };

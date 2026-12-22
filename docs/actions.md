@@ -11883,6 +11883,9 @@ returns `approval_stale`. The shared approval policy still owns waivers, and a
 successful live approval writes the confirmation once.
 
 Ordinary approved results stay schema-complete in the private approval Artifact.
+For a retained Session MCP tool call, the waiting invocation receives the live
+tool response. The settled approval Artifact and history reads retain only the
+Action’s safe result projection.
 Durable Session/MCP proposals return deferred approval custody, and their caller
 can read the settled private receipt. In 0.3 development, terminal deferred
 Agent/MCP approvals with a Session caller outside Discussion reply settlement
