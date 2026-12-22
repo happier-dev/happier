@@ -2313,6 +2313,7 @@
 | `./database` | `TELEMETRY_METRICS_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_LOCAL_ID_V1` | value | any |
 | `./database` | `TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1` | value | any |
+| `./database` | `TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1` | value | any |
 | `./database` | `TelemetryEnvironmentMetricsReadInputV1` | type | any |
 | `./database` | `TelemetryEnvironmentMetricsReadInputV1Schema` | value | any |
