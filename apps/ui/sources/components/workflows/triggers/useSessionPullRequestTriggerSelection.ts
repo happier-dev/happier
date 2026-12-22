@@ -18,7 +18,9 @@ type LifecycleEventRead = Readonly<{
     failure?: unknown;
 }>;
 const EMPTY_ATTACHMENTS: readonly WorkflowAttachedTriggerV1[] = [];
-// GitHub and Bitbucket Cloud setup omit a deployment from their saved repository selectors.
+// GitHub and Bitbucket Cloud setup omit a deployment from their saved repository selectors. The values mirror the
+// cloud origins owned by the scm-github and scm-bitbucket adapters (`BITBUCKET_URL_SAFETY.allowedBaseUrls`). The seed
+// is the Account's stored trigger content, so legacy rows cannot gain a `baseUrl` without a persisted-format migration.
 const CLOUD_EVENT_DEPLOYMENTS = { github: 'https://github.com', bitbucket: 'https://bitbucket.org' } as const;
 
 function matchesLifecycleEvent(seed: PluginEventAutomationEditSeed, scope: PullRequestScope): boolean {
