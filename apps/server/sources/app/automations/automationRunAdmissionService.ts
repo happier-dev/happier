@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx } from '../machines/machineDriveReach';
-import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
+import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -373,7 +373,7 @@ type QualifyNewAutomationRuns = (
 
 type PreparedAutomationRunAdmission = Readonly<{
     request: AutomationRunAdmissionRequest;
-    cause: AutomationRunCause;
+    cause: AutomationRunAdmissionCause;
     executionInputEnvelope: string | null;
     triggerDefinitionEnvelope: string | null;
     workflowDefinitionEnvelope: string | null;
@@ -547,7 +547,7 @@ export function freezeAutomationRunInput(params: Readonly<{
 
 function prepareAutomationRunAdmission(params: Readonly<{
     request: AutomationRunAdmissionRequest;
-    cause: AutomationRunCause;
+    cause: AutomationRunAdmissionCause;
     automationsById: ReadonlyMap<string, AutomationAdmissionDefinition>;
     triggersById: ReadonlyMap<string, AutomationAdmissionTrigger>;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
@@ -1091,7 +1091,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     if (params.admissions.length === 0) return [];
     const parsedAdmissions = params.admissions.map((request) => ({
         request,
-        cause: AutomationRunCauseSchema.parse(request.cause),
+        cause: AutomationRunAdmissionCauseSchema.parse(request.cause),
     }));
     const supersededTriggerIds = parsedAdmissions.flatMap(({ request, cause }) => {
         if (cause.kind === 'manual' || !cause.triggerId || !replacesQueuedScopedOccurrences(request, cause)) {

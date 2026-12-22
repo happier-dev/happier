@@ -46,17 +46,31 @@ export {
 
 const IDENTIFIER_SCHEMA = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
 
-const AutomationScheduleRunCauseSchema = lazyZodSchema(() => z.strictObject({
+const automationScheduleRunCauseShape = () => ({
   kind: z.literal('trigger'),
   triggerId: AutomationTriggerIdSchema,
-  triggerRevision: AutomationTriggerRevisionSchema,
   triggerKind: z.literal('schedule'),
-  occurrenceKey: AutomationOccurrenceKeyV1Schema,
   occurredAt: AutomationOccurredAtV1Schema,
   evidence: z.strictObject({
     scheduledFor: AutomationOccurredAtV1Schema,
   }),
+});
+
+const AutomationScheduleRunCauseSchema = lazyZodSchema(() => z.strictObject({
+  ...automationScheduleRunCauseShape(),
+  triggerRevision: AutomationTriggerRevisionSchema,
+  occurrenceKey: AutomationOccurrenceKeyV1Schema,
 }));
+
+// The event-automation migration stored a padded 43-character opaque ID at revision zero.
+// Keep its value for Run readback and replay. New admissions use only the digest arm.
+const AutomationRetainedScheduleRunCauseSchema = lazyZodSchema(() => z.strictObject({
+  ...automationScheduleRunCauseShape(),
+  triggerRevision: z.literal(0),
+  occurrenceKey: z.string().check(z.refine(
+    value => Array.from(value).length === 43 && !AutomationOccurrenceKeyV1Schema.safeParse(value).success,
+  )).brand<'AutomationRetainedScheduleOccurrenceKey'>(),
+}).check(z.refine(value => value.occurredAt === value.evidence.scheduledFor)));
 
 const AutomationPluginEventRunCauseSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('trigger'),
@@ -151,8 +165,8 @@ const AutomationActionRunCauseSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 /**
- * Immutable, bounded Run provenance. This is the sole current cause owner;
- * private payload bytes remain in the existing trigger-evidence envelope.
+ * Immutable, bounded provenance when admitting a new Run. Private payload bytes
+ * remain in the existing trigger-evidence envelope.
  *
  * Declared structurally instead of `z.infer` so downstream declaration-only
  * consumers (the public SDK projection re-exports this union through the
@@ -160,7 +174,7 @@ const AutomationActionRunCauseSchema = lazyZodSchema(() => z.strictObject({
  * declaration. The `satisfies` lockstep below fails compilation if the parser
  * and this declaration drift on any field, bound, or literal.
  */
-export type AutomationRunCause = Readonly<
+export type AutomationRunAdmissionCause = Readonly<
   | { kind: 'trigger'; triggerId: AutomationTriggerId; triggerRevision: AutomationTriggerRevision;
     triggerKind: 'action'; occurrenceKey: AutomationOccurrenceKeyV1; occurredAt: AutomationOccurredAtV1;
     evidence: AutomationActionRunEvidenceV1 }
@@ -233,6 +247,9 @@ export type AutomationRunCause = Readonly<
     occurredAt: AutomationOccurredAtV1;
   }
 >;
+
+/** Immutable Run provenance, including scheduled occurrences kept during migration. */
+export type AutomationRunCause = AutomationRunAdmissionCause | Readonly<z.infer<typeof AutomationRetainedScheduleRunCauseSchema>>;
 
 /**
  * The single declaration-neutral projection of `AutomationRunCause`. Public SDK
@@ -349,7 +366,7 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
   }
 >;
 
-export const AutomationRunCauseSchema = z.union([
+const automationRunAdmissionCauseArms = [
   AutomationActionRunCauseSchema,
   AutomationScheduleRunCauseSchema,
   AutomationPluginEventRunCauseSchema,
@@ -357,4 +374,10 @@ export const AutomationRunCauseSchema = z.union([
   AutomationRunLifecycleRunCauseSchema,
   AutomationManualRunCauseSchema,
   AutomationConversationRunCauseSchema,
+] as const;
+
+export const AutomationRunAdmissionCauseSchema = z.union(automationRunAdmissionCauseArms) satisfies z.ZodMiniType<AutomationRunAdmissionCause>;
+export const AutomationRunCauseSchema = z.union([
+  ...automationRunAdmissionCauseArms,
+  AutomationRetainedScheduleRunCauseSchema,
 ]) satisfies z.ZodMiniType<AutomationRunCause>;

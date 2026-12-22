@@ -4,7 +4,11 @@ import {
     AUTOMATION_SESSION_LIFECYCLE_MAX_MATCH_COUNT,
     AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
-import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
+import {
+    AutomationRunCauseSchema,
+    type AutomationRunAdmissionCause,
+    type AutomationRunCause,
+} from '@happier-dev/protocol/automations/run-cause';
 import type { Prisma } from "@prisma/client";
 
 import { automationRunCauseSelect, automationRunItemSelect } from "./automationPersistenceSelect";
@@ -222,24 +226,24 @@ function isCanonicalRunLifecycleEvidence(value: unknown): boolean {
  * string, extra key, action arm, non-ASCII workflow ID, or malformed input
  * falls back to the canonical Zod union schema unchanged.
  */
-function parseCanonicalAutomationRunCause(candidate: unknown): AutomationRunCause | null {
+function parseCanonicalAutomationRunCause(candidate: unknown): AutomationRunAdmissionCause | null {
     if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const proto = Object.getPrototypeOf(candidate);
     if (proto !== Object.prototype && proto !== null) return null;
     const record = candidate as Readonly<Record<string, unknown>>;
     if (record.kind === "manual") {
         return hasExactOwnKeyCount(record, 2) && isCanonicalOccurredAt(record.invokedAt)
-            ? record as unknown as AutomationRunCause
+            ? record as unknown as AutomationRunAdmissionCause
             : null;
     }
     if (record.kind === "conversation") {
         if (!isCanonicalOccurrenceKey(record.occurrenceKey) || !isCanonicalOccurredAt(record.occurredAt)) return null;
         if (Object.hasOwn(record, "triggerId")) {
             return hasExactOwnKeyCount(record, 4) && isCanonicalIdentifier(record.triggerId)
-                ? record as unknown as AutomationRunCause
+                ? record as unknown as AutomationRunAdmissionCause
                 : null;
         }
-        return hasExactOwnKeyCount(record, 3) ? record as unknown as AutomationRunCause : null;
+        return hasExactOwnKeyCount(record, 3) ? record as unknown as AutomationRunAdmissionCause : null;
     }
     if (record.kind !== "trigger") return null;
     if (!hasExactOwnKeyCount(record, 7)
@@ -252,7 +256,7 @@ function parseCanonicalAutomationRunCause(candidate: unknown): AutomationRunCaus
     if (record.triggerKind === "schedule") {
         return isPlainRecordWithKeyCount(record.evidence, 1)
             && isCanonicalOccurredAt(record.evidence.scheduledFor)
-            ? record as unknown as AutomationRunCause
+            ? record as unknown as AutomationRunAdmissionCause
             : null;
     }
     if (record.triggerKind === "pluginEvent") {
@@ -261,17 +265,17 @@ function parseCanonicalAutomationRunCause(candidate: unknown): AutomationRunCaus
             && isPlainRecordWithKeyCount(record.evidence.eventRef, 2)
             && isCanonicalPluginId(record.evidence.eventRef.pluginId)
             && isCanonicalPluginLocalId(record.evidence.eventRef.localId)
-            ? record as unknown as AutomationRunCause
+            ? record as unknown as AutomationRunAdmissionCause
             : null;
     }
     if (record.triggerKind === "sessionLifecycle") {
         return isCanonicalSessionLifecycleEvidence(record.evidence)
-            ? record as unknown as AutomationRunCause
+            ? record as unknown as AutomationRunAdmissionCause
             : null;
     }
     if (record.triggerKind === "runLifecycle") {
         return isCanonicalRunLifecycleEvidence(record.evidence)
-            ? record as unknown as AutomationRunCause
+            ? record as unknown as AutomationRunAdmissionCause
             : null;
     }
     return null;
@@ -414,7 +418,7 @@ export function retainedV2OriginKindForRun(run: CauseRow): "scheduled" | "manual
         : undefined;
 }
 
-/** The sole immutable cause to physical-row encoder. */
+/** The immutable cause projection used for both Run insertion and stored-row equality. */
 export function encodeAutomationRunCause(causeInput: AutomationRunCause) {
     const cause = parseAutomationRunCause(causeInput);
     if (cause.kind === "manual") {

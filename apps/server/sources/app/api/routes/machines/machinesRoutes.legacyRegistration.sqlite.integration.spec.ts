@@ -1,5 +1,6 @@
-import { AutomationV3RunMutationResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
-import { AutomationRunExecutionInputV1Schema, deriveAccountMachineKeyFromRecoverySecret, materializeWorkflowAcceptedSnapshotV1, openAutomationTemplateStoredV1 } from "@happier-dev/protocol";
+import { AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationOccurrenceKeyV1Schema, AutomationRunExecutionInputV1Schema, deriveAccountMachineKeyFromRecoverySecret, materializeWorkflowAcceptedSnapshotV1, openAutomationTemplateStoredV1 } from "@happier-dev/protocol";
+import { z } from "zod/mini";
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from "@happier-dev/protocol/automations/automationLegacyWorkflowV1";
 import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
@@ -8,6 +9,8 @@ import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from "@happi
 import { WorkflowRunRecipientCensusResponseV1Schema } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
+import { admitAutomationRunTx } from "@/app/automations/automationRunAdmissionService";
+import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { runWithServerHttpBaseUrl } from "../../../../../../cli/src/api/client/serverHttpBaseUrl";
 import { createAutomationClaimClient } from "../../../../../../cli/src/daemon/automation/automationClaimClient";
 import { signPluginInstallationPublisherHeader } from "../../../../../../cli/src/plugins/installations/publisherProof";
@@ -552,13 +555,14 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             installationPublicKey: offline.installation.publicKey,
         } });
         const dueAt = new Date(Date.now() - 1_000);
-        // Restore the captured 0.2 template bytes, then let the current queue produce the occurrence.
+        // Restore the captured 0.2 template bytes, then let the current queue admit the Run and its assignment.
+        const automationId = "b".repeat(43);
         const automation = await db.automation.create({ data: {
-            accountId: f.account.id, name: "Retained schedule", enabled: true,
+            id: automationId, accountId: f.account.id, name: "Retained schedule", enabled: true,
             targetType: "existing_session", templateVersion: 3,
             templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
             assignments: { create: { machineId: f.id, enabled: true } },
-            triggers: { create: { kind: "schedule", enabled: true, scheduleKind: "interval", everyMs: 60_000, nextRunAt: dueAt } },
+            triggers: { create: { id: automationId, kind: "schedule", enabled: true, scheduleKind: "interval", everyMs: 60_000, nextRunAt: dueAt } },
         }, select: { id: true, triggers: { select: { id: true, revision: true } } } });
         const trigger = automation.triggers[0]!;
         const occurrence = await inTx(tx => admitDueAutomationScheduleTriggerTx({ tx, triggerId: trigger.id,
@@ -566,12 +570,48 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(occurrence).toMatchObject({ kind: "admitted", run: { state: "queued", attempt: 0 } });
         if (occurrence?.kind !== "admitted") throw new Error("Expected the retained scheduled occurrence");
         const runId = occurrence.run.id;
-        const automationId = automation.id;
+        // 20260816231000_add_event_automations_v1 set revision zero and copied the padded, truncated Run/Automation ID.
+        const [migrated] = await db.$queryRaw<Array<{ occurrenceKey: string }>>`
+            UPDATE "AutomationRun"
+            SET "causeTriggerRevision" = 0,
+                "occurrenceKey" = substr("id" || '_' || "automationId" || '___________________________________________', 1, 43),
+                "executionInputEnvelope" = NULL
+            WHERE "id" = ${runId}
+            RETURNING "occurrenceKey"
+        `;
+        if (!migrated) throw new Error("Expected the retained scheduled Run row");
+        const { occurrenceKey } = migrated;
+        expect(occurrenceKey.endsWith("b")).toBe(true);
+        expect(AutomationOccurrenceKeyV1Schema.safeParse(occurrenceKey).success).toBe(false);
         const enrollment = await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
         const binding = enrollment.binding;
         const { homeId, accountId } = binding;
         const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
         const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const listPath = `/v3/automations/${automationId}/runs`;
+        const headers = { authorization: `Bearer ${holder}` };
+        const [listed, detailed] = await Promise.all([
+            app.inject({ method: "GET", url: listPath, headers }),
+            app.inject({ method: "GET", url: `${listPath}/${runId}`, headers }),
+        ]);
+        expect.soft(listed.statusCode, listed.body).toBe(200);
+        expect.soft(detailed.statusCode, detailed.body).toBe(200);
+        if (listed.statusCode !== 200 || detailed.statusCode !== 200) return;
+        const expectedRun = { id: runId, attempt: 0, state: "queued", cause: {
+            kind: "trigger", triggerKind: "schedule", triggerId: automationId, triggerRevision: 0,
+            occurrenceKey, occurredAt: dueAt.getTime(), evidence: { scheduledFor: dueAt.getTime() },
+        } };
+        expect(AutomationV3RunListResponseSchema.parse(listed.json()).runs).toMatchObject([expectedRun]);
+        const detail = AutomationV3RunDetailSchema.parse(detailed.json());
+        expect(detail).toMatchObject({ ...expectedRun, executionInputEnvelope: null });
+        const originWhere = encodeAutomationRunCause(detail.cause);
+        expect(await db.automationRun.findFirstOrThrow({
+            where: { id: runId, accountId, automationId, originKind: "automation", ...originWhere },
+            select: { occurrenceKey: true },
+        })).toEqual({ occurrenceKey });
+        await expect(inTx(tx => admitAutomationRunTx({
+            tx, accountId, automationId, now: dueAt, cause: detail.cause,
+        }))).rejects.toBeInstanceOf(z.core.$ZodError);
         const path = `/v1/machines/${f.id}/content-root-upgrade`;
         const post = (body: object, bearer = f.legacyBearer) => app.inject({
             method: "POST", url: path, headers: { authorization: `Bearer ${bearer}` }, payload: body,
@@ -617,13 +657,18 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             headers: { authorization: `Bearer ${holder}`, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
                 signPluginInstallationPublisherHeader({ identity, machineId: f.id, method: "POST", path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body }) } });
         const response = await client.claimRun({ machineId: f.id, scope: "workflow", leaseDurationMs: 30_000 });
-        expect(response.run, "the ready selected Machine receives the original retained occurrence").toMatchObject({ id: runId, attempt: 1 });
+        expect(response.run, "the ready selected Machine receives the original retained occurrence").toMatchObject({
+            id: runId, attempt: 1, cause: expectedRun.cause,
+        });
         const claimed = response.run;
         if (claimed?.recipeKind !== "legacy" || claimed.executionInputEnvelope === null || !("accountCurrentness" in response)) {
             throw new Error("Expected the retained occurrence and Account currentness");
         }
         const claimCurrentness = response.accountCurrentness;
         const executionInput = AutomationRunExecutionInputV1Schema.parse(JSON.parse(claimed.executionInputEnvelope));
+        expect(executionInput.origin).toEqual({ kind: "scheduled", scheduledFor: dueAt.getTime() });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { occurrenceKey: true } }))
+            .toEqual({ occurrenceKey });
         const contentRoot = await openMachineContentRootDeliveryV1({
             operation, enrollment, expectedAccount: binding, sealed,
             installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
