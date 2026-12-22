@@ -185,4 +185,62 @@ describe('normalizeLooseListContinuations', () => {
             'Description for the second idea.',
         ].join('\n'));
     });
+
+    it('joins a wrapped list item onto one line so the renderer draws one paragraph', () => {
+        const markdown = [
+            '- **Workspace-aware handoff** — choose a finite copy, a continuously updated relationship,',
+            '  or no workspace move. Happier now uses its verified engine for `reconciliation` and',
+            '  keeps intent in daemon-owned settings.',
+            '- **Safe mixed-version handoff** — older daemons return a typed result.',
+            '',
+            '1. First step wraps over',
+            '   two lines.',
+        ].join('\n');
+
+        expect(normalizeLooseListContinuations(markdown)).toBe([
+            '- **Workspace-aware handoff** — choose a finite copy, a continuously updated relationship, or no workspace move. Happier now uses its verified engine for `reconciliation` and keeps intent in daemon-owned settings.',
+            '- **Safe mixed-version handoff** — older daemons return a typed result.',
+            '',
+            '1. First step wraps over two lines.',
+        ].join('\n'));
+    });
+
+    it('keeps a nested list, a code fence, a separate paragraph and an authored hard break in a list item as they are', () => {
+        const markdown = [
+            '- parent line',
+            '  - nested item',
+            '- fenced',
+            '  ```ts',
+            '  const a = 1;',
+            '  const b = 2;',
+            '  ```',
+            '- hard break  ',
+            '  stays apart',
+            '- first paragraph',
+            '',
+            '  second paragraph',
+            '  carries on',
+        ].join('\n');
+
+        expect(normalizeLooseListContinuations(markdown)).toBe([
+            '- parent line',
+            '  - nested item',
+            '- fenced',
+            '  ```ts',
+            '  const a = 1;',
+            '  const b = 2;',
+            '  ```',
+            '- hard break  ',
+            '  stays apart',
+            '- first paragraph',
+            '',
+            '  second paragraph carries on',
+        ].join('\n'));
+    });
+
+    it('leaves an indented line outside a list alone', () => {
+        const markdown = ['A paragraph', '  indented but not in a list'].join('\n');
+
+        expect(normalizeLooseListContinuations(markdown)).toBe(markdown);
+    });
 });

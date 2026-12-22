@@ -279,6 +279,56 @@ function normalizeSegment(segment: string): Readonly<{
     return { normalized, settledRawCut, settledNormalizedCut };
 }
 
+const wrappedContinuationCandidatePattern = /\n {2,}\S/;
+const listItemLinePattern = /^\s*(?:[-*+]|\d+[.)])\s/;
+
+/** An indented line that carries on the list item above it, rather than starting a block of its own. */
+function isListItemContinuationLine(line: string): boolean {
+    if (readLeadingSpaceCount(line) < 2 || isBlankLine(line)) return false;
+    if (listItemLinePattern.test(line)) return false;
+    const first = line.trimStart().charAt(0);
+    return first !== '`' && first !== '~' && first !== '>' && first !== '|' && first !== '<' && first !== '#';
+}
+
+/**
+ * The enriched renderer draws every source newline as a line break. A list item wrapped over several
+ * indented source lines is one paragraph, so its continuation lines join onto the line above.
+ * A trailing backslash or two trailing spaces is the author's own hard break and stays.
+ */
+function joinListItemSoftWraps(markdown: string): string {
+    if (!wrappedContinuationCandidatePattern.test(markdown)) return markdown;
+    const lines = markdown.split('\n');
+    const out: string[] = [];
+    let inItem = false;
+    let fence: CodeFenceMarker | null = null;
+    let changed = false;
+    for (const line of lines) {
+        const leadingSpaces = readLeadingSpaceCount(line);
+        if (fence) {
+            if (isClosingCodeFence(line, fence)) fence = null;
+            out.push(line);
+            continue;
+        }
+        const opening = parseOpeningCodeFence(line, leadingSpaces);
+        if (opening) {
+            fence = opening;
+            out.push(line);
+            continue;
+        }
+        const previous = out.length > 0 ? out[out.length - 1]! : '';
+        if (inItem && !isBlankLine(previous) && isListItemContinuationLine(line)
+            && !previous.endsWith('  ') && !previous.endsWith('\\')) {
+            out[out.length - 1] = `${previous} ${line.trim()}`;
+            changed = true;
+            continue;
+        }
+        if (listItemLinePattern.test(line)) inItem = true;
+        else if (!isBlankLine(line) && leadingSpaces < 2) inItem = false;
+        out.push(line);
+    }
+    return changed ? out.join('\n') : markdown;
+}
+
 /**
  * LLMs often emit "outline" markdown as:
  *
@@ -290,7 +340,7 @@ function normalizeSegment(segment: string): Readonly<{
  * it is indented. Normalize only clear ordered-list outline continuations so the
  * transcript renders the intended structure without changing unrelated prose.
  */
-export function normalizeLooseListContinuations(markdown: string): string {
+function normalizeLooseListOutline(markdown: string): string {
     if (markdown.length < 3) {
         return markdown;
     }
@@ -323,4 +373,8 @@ export function normalizeLooseListContinuations(markdown: string): string {
         };
     }
     return normalized;
+}
+
+export function normalizeLooseListContinuations(markdown: string): string {
+    return joinListItemSoftWraps(normalizeLooseListOutline(markdown));
 }
