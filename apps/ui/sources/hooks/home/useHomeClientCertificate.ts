@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 
 import { resolveHomeCertificateRemedy, type HomeCertificateAvailability, type HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import { randomUUID } from '@/platform/randomUUID';
+import { subscribeToHomeCertificatePolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -79,6 +80,7 @@ export function useHomeClientCertificate(input: Readonly<{
         const next = createHomeClientCertificateSelection({
             origin, native, mode, nextAttemptId: randomUUID,
             readBinding: readHomeClientCertificateBinding, isLocked: isManagedHomeClientCertificateLocked,
+            observePolicy: subscribeToHomeCertificatePolicy,
         });
         owner?.set(origin, next);
         return next;
@@ -137,7 +139,8 @@ export function useHomeClientCertificate(input: Readonly<{
     }, [enabled, observeBinding, mode, origin, selection]);
     const availability = !origin ? 'unavailable' : native?.managedOnly ? 'managed' : native ? 'native'
         : Platform.OS === 'web' ? 'browser' : 'unavailable';
-    const locked = state.binding?.locked === true || (origin !== null && isManagedHomeClientCertificateLocked(origin));
+    const locked = state.binding?.locked === true || state.policyLocked
+        || (origin !== null && isManagedHomeClientCertificateLocked(origin));
     const remedy = useMemo(
         () => resolveHomeCertificateRemedy(state.failure, availability, locked),
         [state.failure, availability, locked],

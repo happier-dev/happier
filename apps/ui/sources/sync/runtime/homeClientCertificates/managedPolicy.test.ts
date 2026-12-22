@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({
     readManagedOrganizationPolicy: vi.fn(),
+    readBinding: vi.fn(async (_origin: string) => null),
+    readManagedBinding: vi.fn(),
     prepareManagedBinding: vi.fn(),
     prepareBinding: vi.fn(async () => ({ status: 'unbound' })),
     startEndpoint: vi.fn(async (_origin: string, bindingId: string) => ({ handle: bindingId, port: 49_151, capability: 'local-header' })),
     stopEndpoint: vi.fn(async () => {}),
     isEndpointListening: vi.fn(async () => true),
-    addListener: vi.fn(() => ({ remove() {} })),
+    addListener: vi.fn((_event: string, _listener: () => void) => ({ remove() {} })),
 }));
 const platform = vi.hoisted((): { os: 'android' | 'ios'; isDevice: boolean } => ({
     os: 'android',
@@ -43,6 +45,7 @@ beforeEach(() => {
     platform.os = 'android';
     platform.isDevice = true;
     boundary.readManagedOrganizationPolicy.mockResolvedValue(raw);
+    boundary.readManagedBinding.mockResolvedValue(null);
     boundary.prepareManagedBinding.mockImplementation(async (_origin, reference, _locked, policy, scope) => (
         policy === raw && (scope === 'home' ? reference === 'home-grant' : scope === 'accountService' && reference === 'service-grant')
             ? { status: 'ready', bindingId: reference }
@@ -53,6 +56,65 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('managed phone Home certificate admission', () => {
+    it('updates the visible certificate lock on the native policy event before a grant is returned', async () => {
+        const { act } = await import('react-test-renderer');
+        const { renderHook } = await import('@/dev/testkit');
+        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        const { useHomeClientCertificate } = await import('@/hooks/home/useHomeClientCertificate');
+        boundary.readManagedOrganizationPolicy.mockResolvedValue(null);
+        await initializeMobileOrganizationPolicy();
+        const selected = await renderHook(() => useHomeClientCertificate({ address: home, mode: 'saved', enabled: true }));
+        const other = await renderHook(() => useHomeClientCertificate({ address: alternate, mode: 'saved', enabled: true }));
+        const otherBefore = other.getCurrent();
+        const grant = { status: 'available', label: 'Managed grant', issuer: 'Fixture CA', expiresAt: null, managed: true, locked: true };
+        let settleGrant!: (value: unknown) => void;
+        boundary.readManagedBinding.mockImplementationOnce(() => new Promise(resolve => { settleGrant = resolve; }));
+        const nativePolicyChanged = boundary.addListener.mock.calls.find(([event]) => event === 'managedOrganizationPolicyChanged')?.[1];
+        if (!nativePolicyChanged) throw new Error('Managed policy event listener was not registered');
+        async function publishPolicy(value: string | null) {
+            boundary.readManagedOrganizationPolicy.mockResolvedValue(value);
+            await act(async () => {
+                nativePolicyChanged?.();
+                await initializeMobileOrganizationPolicy();
+            });
+        }
+
+        try {
+            expect(selected.getCurrent()).toMatchObject({ locked: false, binding: null });
+            await publishPolicy(raw);
+            expect(selected.getCurrent()).toMatchObject({ locked: true, binding: null });
+            expect(other.getCurrent()).toBe(otherBefore);
+            const locked = selected.getCurrent();
+            await publishPolicy(raw);
+            expect(selected.getCurrent()).toBe(locked);
+
+            await publishPolicy(null);
+            expect(selected.getCurrent()).toMatchObject({ locked: false, binding: null });
+            const withdrawn = selected.getCurrent();
+            await act(async () => {
+                settleGrant(grant);
+            });
+            expect(selected.getCurrent()).toBe(withdrawn);
+
+            boundary.readManagedBinding.mockResolvedValue(grant);
+            await publishPolicy(raw);
+            expect(selected.getCurrent()).toMatchObject({ locked: true, binding: grant });
+            const available = selected.getCurrent();
+            await publishPolicy(raw + '\n');
+            expect(selected.getCurrent()).toBe(available);
+
+            boundary.readManagedBinding.mockResolvedValue({ status: 'failed', code: 'client_certificate_revoked' });
+            await publishPolicy(raw + '\n\n');
+            expect(selected.getCurrent()).toMatchObject({
+                locked: true, binding: null, failure: { code: 'client_certificate_revoked' },
+            });
+            expect(other.getCurrent()).toBe(otherBefore);
+        } finally {
+            await selected.unmount();
+            await other.unmount();
+        }
+    });
+
     it('uses the app grant before discovery and keeps other ports and credential purposes separate', async () => {
         const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
         const boundHome = await prepareHomeClientCertificateEndpoint(home, null);

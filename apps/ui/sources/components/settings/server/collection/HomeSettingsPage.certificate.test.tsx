@@ -7,6 +7,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import type { HomeClientCertificateDisplay, NativeCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 
 const routes = createExpoRouterMock();
 vi.mock('expo-router', () => routes.module);
@@ -36,17 +37,19 @@ vi.mock('@/modal', async () => {
 // removing it. Everything above it (selection, the saved-change owner, the page) runs for real.
 const device = vi.hoisted(() => ({
     bindings: new Map<string, unknown>(),
+    managedBinding: null as HomeClientCertificateDisplay | NativeCertificateFailure | null,
     managedPolicy: null as string | null,
     readsAndroidPolicy: false,
     removed: [] as string[],
     listeners: new Set<(event: { origin: string }) => void>(),
+    policyListeners: new Set<(event: Record<string, never>) => void>(),
 }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     HomeClientCertificatePasswordInput: null,
     homeClientCertificateNative: {
         async readBinding(origin: string) { return device.bindings.get(origin) ?? null; },
         async readManagedOrganizationPolicy() { return device.managedPolicy; },
-        async readManagedBinding() { return { status: 'failed', code: 'client_certificate_unavailable' }; },
+        async readManagedBinding() { return device.managedBinding ?? { status: 'failed', code: 'client_certificate_unavailable' }; },
         async choose() { return { status: 'cancelled' }; },
         async cancel() {},
         async removeBinding(origin: string) {
@@ -60,7 +63,11 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         async startEndpoint() { return { handle: 'fixture', capability: 'local-only', port: 49152 }; },
         async stopEndpoint() {},
         async isEndpointListening() { return true; },
-        addListener(event: string, listener: (event: { origin: string }) => void) {
+        addListener(event: string, listener: (event: { origin?: string }) => void) {
+            if (event === 'managedOrganizationPolicyChanged') {
+                device.policyListeners.add(listener);
+                return { remove() { device.policyListeners.delete(listener); } };
+            }
             if (event !== 'bindingChanged') return { remove() {} };
             device.listeners.add(listener);
             return { remove() { device.listeners.delete(listener); } };
@@ -84,6 +91,7 @@ beforeEach(async () => {
     await home.reset();
     routes.resetParams();
     device.bindings.clear();
+    device.managedBinding = null;
     device.removed.length = 0;
     device.managedPolicy = null;
     await home.addHome({ name: 'Harbor', serverUrl: ORIGIN, accountId: null, active: true });
@@ -177,28 +185,68 @@ describe('A saved Home’s certificate on this device', () => {
         expect(screen.findByTestId(CARD)).toBeNull();
     });
 
-    it('shows IT recovery and withholds personal certificate actions when a locked grant is absent', async () => {
-        device.managedPolicy = JSON.stringify({
-            schemaVersion: 4,
-            organization: 'Harbor',
-            home: { url: ORIGIN, locked: true, clientCertificate: { reference: 'harbor-managed', locked: true } },
-        });
+    it('updates the mounted Home through managed policy, grant renewal and withdrawal', async () => {
         device.bindings.set(ORIGIN, {
             label: 'Personal certificate', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false,
         });
-        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
-        // Observe native configuration as startup does while retaining the mounted harness's storage boundary.
+        const { initializeMobileOrganizationPolicy, readOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        // Start native configuration observation while retaining the mounted harness's web storage boundary.
         device.readsAndroidPolicy = true;
         try {
-            await initializeMobileOrganizationPolicy?.();
+            await initializeMobileOrganizationPolicy();
         } finally {
             device.readsAndroidPolicy = false;
         }
         const screen = await renderHome();
+        await vi.waitFor(() => expect(screen.findByTestId(CARD)).not.toBeNull());
+        expect(cardAction(screen, 'remove')).toBeTruthy();
 
-        expect(screen.findByTestId(CARD)).toBeNull();
-        expect(screen.findByTestId('settings.homes.home.certificate.failure')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('homesJourneys.certificate.managedUnavailableBody');
-        expect(screen.findByTestId('settings.homes.home.certificate.choose-another')).toBeNull();
+        async function publishGrant(binding: typeof device.managedBinding) {
+            await act(async () => {
+                device.managedBinding = binding;
+                for (const listener of device.listeners) listener({ origin: ORIGIN });
+            });
+        }
+
+        try {
+            await act(async () => {
+                device.managedPolicy = JSON.stringify({
+                    schemaVersion: 4,
+                    organization: 'Harbor',
+                    home: { url: ORIGIN, locked: true, clientCertificate: { reference: 'harbor-managed', locked: true } },
+                });
+                for (const listener of device.policyListeners) listener({});
+                await initializeMobileOrganizationPolicy();
+            });
+            expect(readOrganizationPolicy()).toMatchObject({ status: 'loaded' });
+            await vi.waitFor(() => expect(screen.findByTestId(`${CERTIFICATE}.failure`)).not.toBeNull());
+            expect(screen.findByTestId(CARD)).toBeNull();
+            expect(screen.getTextContent()).toContain('homesJourneys.certificate.managedUnavailableBody');
+            expect(screen.findByTestId(`${CERTIFICATE}.choose-another`)).toBeNull();
+
+            const managed: HomeClientCertificateDisplay = {
+                label: 'Managed certificate A', issuer: null, expiresAt: null, status: 'available', managed: true, locked: true,
+            };
+            await publishGrant(managed);
+            expect(screen.getTextContent()).toContain('Managed certificate A');
+            expect(cardAction(screen, 'remove')).toBeUndefined();
+
+            await publishGrant({ ...managed, label: 'Managed certificate B' });
+            expect(screen.getTextContent()).toContain('Managed certificate B');
+            expect(screen.getTextContent()).not.toContain('Managed certificate A');
+
+            await publishGrant({ status: 'failed', code: 'client_certificate_revoked' });
+            expect(screen.findByTestId(CARD)).toBeNull();
+            expect(screen.findByTestId(`${CERTIFICATE}.failure`)).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain('Personal certificate');
+        } finally {
+            await act(async () => {
+                device.managedPolicy = null;
+                for (const listener of device.policyListeners) listener({});
+                await initializeMobileOrganizationPolicy();
+            });
+        }
+        expect(screen.getTextContent()).toContain('Personal certificate');
+        expect(cardAction(screen, 'remove')).toBeTruthy();
     });
 });

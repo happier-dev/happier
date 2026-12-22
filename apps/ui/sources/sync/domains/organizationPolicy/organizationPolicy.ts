@@ -21,6 +21,27 @@ let loadedFeatureLock: OrganizationPolicyLock | null = null;
 
 let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
 let mobileRead: Promise<void> | undefined;
+const mobileCertificatePolicyListeners = new Set<(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult) => void>();
+
+/** A policy change can replace the grant even when its reference stays the same. */
+export function subscribeToHomeCertificatePolicy(origin: string, listener: (referenceChanged: boolean) => void): () => void {
+    function onPolicyChange(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult): void {
+        const before = getOrganizationPolicyClientCertificateSelector(previous, 'home', origin);
+        const after = getOrganizationPolicyClientCertificateSelector(next, 'home', origin);
+        if (before || after) listener(before?.reference !== after?.reference);
+    }
+    mobileCertificatePolicyListeners.add(onPolicyChange);
+    return () => { mobileCertificatePolicyListeners.delete(onPolicyChange); };
+}
+
+function commitMobilePolicy(raw: string | null, result: OrganizationPolicyLoadResult): void {
+    const previous = mobilePolicy;
+    mobilePolicy = { raw, result };
+    // Initial consumers already await this observation before reading a grant.
+    if (previous) {
+        for (const listener of mobileCertificatePolicyListeners) listener(previous.result, result);
+    }
+}
 
 /** Managed authority is resolved by Home selection and protected requests. */
 export function initializeMobileOrganizationPolicy(): Promise<void> | undefined {
@@ -38,19 +59,19 @@ export function initializeMobileOrganizationPolicy(): Promise<void> | undefined 
             raw => {
                 if (observed !== mobileRead) return mobileRead;
                 if (mobilePolicy && mobilePolicy.raw === raw && (raw !== null || mobilePolicy.result.status === 'absent')) return;
-                mobilePolicy = { raw, result: resolveInstalledOrganizationPolicy({
+                commitMobilePolicy(raw, resolveInstalledOrganizationPolicy({
                     file: { status: 'absent' },
                     mobileManaged: { kind, content: raw === null ? { status: 'absent' } : { status: 'present', raw } },
-                }) };
+                }));
             },
             () => {
                 if (observed !== mobileRead) return mobileRead;
-                mobilePolicy = { raw: null, result: resolveInstalledOrganizationPolicy({
+                commitMobilePolicy(null, resolveInstalledOrganizationPolicy({
                     file: { status: 'absent' },
                     mobileManaged: { kind, content: {
                         status: 'invalid', error: { path: '$', code: 'managed_policy_unavailable' },
                     } },
-                }) };
+                }));
             },
         );
         mobileRead = observed;
