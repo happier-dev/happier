@@ -25,6 +25,8 @@ import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -77,7 +79,7 @@ it.each([0, 1, 2])('presents the observed agent turn count in quiet History (%s)
     expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(`Nothing to do · ${count} agent ${count === 1 ? 'turn' : 'turns'}`);
 });
 
-it.each(['discussion.invite', 'plugin:external/check'])('FIX250 presents each retained %s approval once, leaving publication custody in F2', actionId => {
+it.each(['discussion.invite', formatQualifiedPluginActionId({ pluginId: 'external.check', localId: 'check' })])('FIX250 presents each retained %s approval once, leaving publication custody in F2', actionId => {
     const waiting = ['first', 'second'].map(id => createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_approval' }));
     const requests = ['approval-a', 'approval-b', 'publication'].map(artifactId => ({ artifactId,
         href: buildApprovalHref(artifactId, 'server-a', createWorkflowRunRoute('run-1', 'server-a')) }));
@@ -86,7 +88,7 @@ it.each(['discussion.invite', 'plugin:external/check'])('FIX250 presents each re
             logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'analyze', scope: [] },
             execution: { kind: 'action', actionId, actionRequestId: `request-${index}`, localInputId: `input-${index}`, input: {},
                 output: ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created',
-                    artifactId: requests[index]!.artifactId, actionId: actionId === 'discussion.invite' ? actionId : 'action.invoke' }) },
+                    artifactId: requests[index]!.artifactId, actionId: actionId === 'discussion.invite' ? actionId : ACTION_INVOKE_ACTION_ID_V1 }) },
         })]));
     const selected = selectWorkflowRunApprovalPresentation({ requests, waitingInvocations: waiting, progressByInvocationId });
     expect([...selected.byInvocationId]).toEqual([[waiting[0]!.id, requests[0]], [waiting[1]!.id, requests[1]]]);

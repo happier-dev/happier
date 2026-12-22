@@ -12,7 +12,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
@@ -886,7 +887,9 @@ export function classifyWorkflowHoldV1(row: Readonly<{
 export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgressEnvelopeV1['execution']) {
   if (execution?.kind !== 'action') return null;
   const published = ActionApprovalRequestCreatedResultSchema.safeParse(execution.output);
-  if (published.success && published.data.actionId === execution.actionId) return published.data;
+  if (published.success && (published.data.actionId === execution.actionId
+    || (published.data.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && parseQualifiedPluginActionId(execution.actionId) !== null))) return published.data;
   if (execution.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
   const address = execution.awaitedOperations?.find(operation => operation.key === 'startup');
   const snapshot = ActionOperationSnapshotV1Schema.safeParse(readRecord(execution.output).operation);

@@ -744,8 +744,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             if (invocation.id === permissionHold?.invocationId) continue;
             const nodeId = derivedStructure.get(invocation.id)?.nodeId ?? null;
             const repeated = occurrenceOf(invocation).some((coordinate) => coordinate.kind === 'item' || coordinate.kind === 'iteration');
-            // Distinct approval decisions each keep their exact Open request entry.
-            const repeatedNodeId = nodeId !== null && repeated && !approvalPresentation.byInvocationId.has(invocation.id) ? nodeId : null;
+            // Each held approval has its own decision, even while the request is loading.
+            const repeatedNodeId = repeated && invocation.lifecycle !== 'waiting_for_approval' ? nodeId : null;
             const existing = repeatedNodeId === null ? undefined : byNode.get(repeatedNodeId);
             if (existing) {
                 existing.members.push(invocation);
@@ -761,7 +761,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             row.invocation = row.members[0] ?? row.invocation;
         }
         return rows;
-    }, [attentionRows, derivedStructure, approvalPresentation.byInvocationId, permissionHold?.invocationId]);
+    }, [attentionRows, derivedStructure, permissionHold?.invocationId]);
     const [waitKindSelection, setWaitKindSelection] = React.useState<{ runId: string; kind: string | null } | null>(null);
     const attentionByKind = React.useMemo(() => {
         const counts = new Map<string, number>();
@@ -1774,17 +1774,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             ) : null}
                             {activeAttentionIndexRows.map(({ invocation, members, waitKind }) => {
                                 const request = approvalPresentation.byInvocationId.get(invocation.id);
-                                if (request && props.onOpenPublicationRequest) return (
-                                    <WorkflowRunPublicationRequestRow
-                                        key={invocation.id}
-                                        testID={`${testIDPrefix}-needs-you-request-${request.artifactId}`}
-                                        artifactId={request.artifactId}
-                                        serverId={props.serverId}
-                                        // Two invitations share one Action title; the item each belongs to tells them apart.
-                                        context={formatMapOccurrence(derivedStructure.get(invocation.id)?.occurrence ?? [])}
-                                        onOpen={() => props.onOpenPublicationRequest?.(request.href)}
-                                    />
-                                );
                                 const step = invocationLabel(invocation) ?? t('workflows.contentUnavailable');
                                 const reviewing = members.some((member) => member.id === props.selectedInvocationId);
                                 const entry = derivedStructure.get(invocation.id);
@@ -1797,6 +1786,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                 return (
                                     <Item
                                         key={invocation.id}
+                                        testID={`${testIDPrefix}-needs-you-step-${invocation.id}`}
                                         // Under "Needs you" a Wait for you is named by its step: the heading already says it waits for
                                         // the person (U8 R4 A1). A held result still says it waits for a review.
                                         title={invocation.lifecycle !== 'waiting_for_review' || attentionWaitsForYou(invocation) ? step
@@ -1806,7 +1796,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                         icon={<Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />}
                                         showChevron={false}
                                         selected={reviewing}
-                                        rightElement={reviewing
+                                        rightElement={request && props.onOpenPublicationRequest ? (
+                                            <ToolbarButton
+                                                testID={`${testIDPrefix}-needs-you-${invocation.id}`}
+                                                onPress={() => props.onOpenPublicationRequest?.(request.href)}
+                                                label={t('inbox.work.detail.openApproval')}
+                                                accessibilityLabel={`${t('inbox.work.detail.openApproval')}: ${step}`}
+                                                size="md"
+                                            />
+                                        ) : reviewing
                                             // The open review is a state of the selected row, not a second button (lab 1105 R1).
                                             ? <Text testID={`${testIDPrefix}-needs-you-${invocation.id}`} variant="body"
                                                 style={{ color: theme.colors.text.secondary }}>{t('workflows.run.reviewing')}</Text>
@@ -2344,6 +2342,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     }), [hideWorkflowLabel, showWorkflowLabel, runMarkColor, runName, runPaneState]);
 
     const dockStep = activeAttentionIndexRows[0]?.invocation;
+    const dockRequest = dockStep && approvalPresentation.byInvocationId.get(dockStep.id);
     const opensPermissionSession = visiblePermissionHold !== null && props.onOpenSession !== undefined;
     const dockProgress = phoneDock && !opensPermissionSession && dockStep?.lifecycle === 'waiting_for_review'
         ? structureProgressById?.get(dockStep.id) : undefined;
@@ -2357,6 +2356,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
             onReview={(event) => {
                 if (visiblePermissionHold !== null && props.onOpenSession) props.onOpenSession(visiblePermissionHold.sessionId);
+                else if (dockRequest && props.onOpenPublicationRequest) props.onOpenPublicationRequest(dockRequest.href);
                 else if (dockStep) selectInvocation(dockStep.id, event);
             }} onHeight={setDockHeightPx} primary={primaryAction === null} /> : null}
     </View>;

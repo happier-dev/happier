@@ -41,7 +41,8 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { type RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { Modal, ModalProvider } from '@/modal';
@@ -793,10 +794,11 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
         progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: index.attempt,
             logicalInvocationRecordId: index.id, invocationPath: { blockId: 'analyze',
                 scope: [{ kind: 'iteration', blockId: 'opinions', index: ordinal }] },
-            execution: { kind: 'action', actionId: requestKind === 'invitation' ? 'discussion.invite' : 'plugin:external/check',
+            execution: { kind: 'action', actionId: requestKind === 'invitation' ? 'discussion.invite'
+                : TargetActionApprovalRequestV1Schema.parse(JSON.parse(requests[ordinal]!.body)).qualifiedActionId,
                 actionRequestId: `request-${ordinal}`, localInputId: `input-${ordinal}`, input: {},
                 output: ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created',
-                    artifactId: requests[ordinal]!.id, actionId: requestKind === 'invitation' ? 'discussion.invite' : 'action.invoke' }) },
+                    artifactId: requests[ordinal]!.id, actionId: requestKind === 'invitation' ? 'discussion.invite' : ACTION_INVOKE_ACTION_ID_V1 }) },
         }) }));
     const definition = createWorkflowDefinitionFixture({
         inputs: [{ name: 'participants', valueType: 'json', required: true }],
@@ -808,22 +810,37 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
     getStorage().setState({ isDataReady: true, artifacts: {} });
     const screen = await renderRunScreen({ run, definition, invocations: indices, invocationDetails,
         acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { participants: ['first', 'second'] } } });
-    await vi.waitFor(() => expect(readContentProps()?.publicationRequests).toHaveLength(3));
+    await vi.waitFor(() => {
+        const content = readContentProps();
+        expect(content?.publicationRequests).toHaveLength(3);
+        for (const [ordinal, index] of indices.entries()) {
+            const artifactId = requests[ordinal]!.id;
+            const execution = content?.invocationProgressById?.get(index.id)?.execution;
+            expect(execution).toMatchObject({
+                kind: 'action', output: { kind: 'approval_request_created', artifactId },
+            });
+            const evidence = {
+                invocation: content?.invocations.find(candidate => candidate.id === index.id)?.lifecycle,
+                coverage: content?.invocationStructure?.get(index.id)?.coverageKind,
+                requests: content?.publicationRequests?.map(request => request.artifactId),
+                execution,
+            };
+            expect(screen.findByTestId(`workflow-run-publication-request-${artifactId}`) === null, JSON.stringify(evidence)).toBe(true);
+            expect(screen.findByTestId(`workflow-run-needs-you-step-${index.id}`) !== null, JSON.stringify(evidence)).toBe(true);
+        }
+    });
     expect(readContentProps()?.invocationStructure?.get(indices[0]!.id)?.nodeId)
         .toBe(readContentProps()?.invocationStructure?.get(indices[1]!.id)?.nodeId);
     expect(readContentProps()?.invocationStructure?.get(indices[1]!.id)?.occurrence).toMatchObject([{ kind: 'item', index: 1 }]);
     for (const [index, request] of requests.entries()) {
-        expect(screen.findByTestId(`workflow-run-needs-you-request-${request.id}`)).not.toBeNull();
-        expect(screen.findByTestId(`workflow-run-publication-request-${request.id}`)).toBeNull();
-        expect(screen.findByTestId(`workflow-run-needs-you-${indices[index]!.id}`)).toBeNull();
         routerSpy.push.mockClear();
-        await screen.pressByTestIdAsync(`workflow-run-needs-you-request-${request.id}.open`);
+        await screen.pressByTestIdAsync(`workflow-run-needs-you-${indices[index]!.id}`);
         expect(routerSpy.push).toHaveBeenCalledExactlyOnceWith(buildApprovalHref(request.id, scope.serverId, createWorkflowRunRoute(run.id, scope.serverId)));
     }
     // Two requests from one Action share its title; each row also names the item it belongs to, so they read apart.
     const textOf = (node: unknown): string => typeof node === 'string' ? node
         : node && typeof node === 'object' && 'children' in node ? ((node as { children: unknown[] }).children ?? []).map(textOf).join('') : '';
-    const rowTexts = requests.map(request => textOf(screen.findByTestId(`workflow-run-needs-you-request-${request.id}`)));
+    const rowTexts = indices.map(index => textOf(screen.findByTestId(`workflow-run-needs-you-step-${index.id}`)));
     expect(new Set(rowTexts).size).toBe(requests.length);
     expect(screen.findByTestId(`workflow-run-publication-request-${publication.id}`)).not.toBeNull();
     expect(approvalArtifacts.list()).toEqual(beforeRows);
@@ -837,7 +854,7 @@ it.each(['invitation', 'external'] as const)('FIX250 carries %s approval custody
                     output: ActionApprovalRequestCreatedResultSchema.parse({ kind: 'approval_request_created', artifactId: 'absent', actionId: 'discussion.invite' }) } },
             })), parentRevision: run.revision, nextCursor: null });
     });
-    expect(screen.findByTestId(`workflow-run-needs-you-request-${requests[0]!.id}`)).toBeNull();
+    expect(screen.findByTestId(`workflow-run-needs-you-step-${indices[0]!.id}`)).not.toBeNull();
     expect(screen.findByTestId(`workflow-run-publication-request-${requests[0]!.id}`)).not.toBeNull();
 });
 

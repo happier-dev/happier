@@ -816,6 +816,37 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).not.toContain('inbox.work.detail.openApproval');
     expect(screen.findByTestId('workflow-run-publication-request-first')).toBeNull();
   });
+  it.each([1440, 390])('opens the exact held step request after loading at width %s', async (width) => {
+    viewport.window = { width, height: 900 };
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_approval' });
+    const request = { artifactId: 'invitation', href: '/inbox/approvals/invitation?serverId=home' as const };
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({
+      ...openedLeafProgress(invocation.id).get(invocation.id),
+      execution: { kind: 'action', actionId: 'discussion.invite', actionRequestId: 'request-1', localInputId: 'input-1', input: {},
+        output: { kind: 'approval_request_created', artifactId: request.artifactId, actionId: 'discussion.invite' } },
+    });
+    const open = vi.fn();
+    const screen = await renderContent({
+      invocations: [invocation], invocationProgressById: new Map([[invocation.id, progress]]),
+      selectedInvocationId: invocation.id, onOpenPublicationRequest: open,
+    });
+    const readStep = () => screen.findAllByType(Item)
+      .find(item => item.props.rightElement?.props.testID === 'workflow-run-needs-you-held')?.props;
+    const before = readStep();
+    if (width === 1440) {
+      expect(before).toMatchObject({ title: expect.any(String), subtitle: expect.any(String), selected: true });
+      expect(screen.getTextContent()).toContain('workflows.run.reviewing');
+    }
+    await screen.updateContent({ publicationRequests: [request] });
+    if (width === 1440) {
+      expect(readStep()).toMatchObject({ title: before?.title, subtitle: before?.subtitle, selected: true });
+      expect(screen.getTextContent()).toContain('inbox.work.detail.openApproval');
+      await screen.pressByTestIdAsync('workflow-run-needs-you-held');
+    } else {
+      await screen.pressByTestIdAsync('workflow-run-needs-you-dock-review');
+    }
+    expect(open).toHaveBeenCalledExactlyOnceWith(request.href);
+  });
   it.each([1200, 390])(
     'places source actions in the phone menu and on the wide tab row at width %s',
     async (width) => {
