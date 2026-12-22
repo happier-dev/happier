@@ -95,11 +95,9 @@ export async function readTeamIdentityCurrentnessInputsInTx(
         runtimeCurrentness?: ReadonlyMap<string, IdentityProviderRuntimeCurrentness>;
     }>,
 ): Promise<TeamIdentityCurrentnessInputs> {
-    const [team, home, teamsUsingHomeMethods] = await Promise.all([
-        input.teamId === null ? Promise.resolve(null) : tx.team.findUnique({ where: { id: input.teamId }, select: { authenticationPolicy: true } }),
-        input.home ?? readHomeGovernancePolicyInTx(tx),
-        readTeamsUsingHomeIdentityMethodsInTx(tx, input.teamId === null ? input.homeProviderInstanceIds ?? [] : []),
-    ]);
+    const team = input.teamId === null ? null : await tx.team.findUnique({ where: { id: input.teamId }, select: { authenticationPolicy: true } });
+    const home = input.home ?? await readHomeGovernancePolicyInTx(tx);
+    const teamsUsingHomeMethods = await readTeamsUsingHomeIdentityMethodsInTx(tx, input.teamId === null ? input.homeProviderInstanceIds ?? [] : []);
     const policy = team && input.teamId !== null
         ? await resolveTeamAuthenticationPolicyInTx(tx, {
             env: input.env,

@@ -988,16 +988,14 @@ export async function setTeamMemberManagementForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const [current, currentIdentityConnectionManagement] = await Promise.all([
-        tx.teamProvisionedIdentity.findUnique({
-            where: { teamMembershipId: target.id },
-            select: { id: true, directorySourceId: true, state: true },
-        }),
-        tx.teamMembershipIdentityConnectionManagement.findUnique({
-            where: { teamMembershipId: target.id },
-            select: { teamMembershipId: true },
-        }),
-    ]);
+    const current = await tx.teamProvisionedIdentity.findUnique({
+        where: { teamMembershipId: target.id },
+        select: { id: true, directorySourceId: true, state: true },
+    });
+    const currentIdentityConnectionManagement = await tx.teamMembershipIdentityConnectionManagement.findUnique({
+        where: { teamMembershipId: target.id },
+        select: { teamMembershipId: true },
+    });
 
     let nextIdentityId: string | null = null;
     let changesManagement = current !== null || currentIdentityConnectionManagement !== null;

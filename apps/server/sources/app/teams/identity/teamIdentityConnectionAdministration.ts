@@ -125,13 +125,11 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
         return { ok: false, error: "identity_connection_conflict" };
     }
 
-    const [team, loginImpact, directorySources, externalGroupBindings, managedMemberships] = await Promise.all([
-        input.teamId === null ? Promise.resolve(null) : tx.team.findUnique({ where: { id: input.teamId }, select: { authenticationPolicy: true } }),
-        readIdentityProviderLoginImpactInTx(tx, { env: input.env, providerInstanceId: resolved.connection.providerInstanceId }),
-        tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.connectionId } }),
-        tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.connectionId } }),
-        tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.connectionId } }),
-    ]);
+    const team = input.teamId === null ? null : await tx.team.findUnique({ where: { id: input.teamId }, select: { authenticationPolicy: true } });
+    const loginImpact = await readIdentityProviderLoginImpactInTx(tx, { env: input.env, providerInstanceId: resolved.connection.providerInstanceId });
+    const directorySources = await tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.connectionId } });
+    const externalGroupBindings = await tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.connectionId } });
+    const managedMemberships = await tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.connectionId } });
     if (input.teamId !== null && !team) return { ok: false, error: "team_not_found" };
 
     const policy = input.teamId !== null && team ? await resolveTeamAuthenticationPolicyInTx(tx, {
@@ -285,10 +283,8 @@ export async function listTeamIdentityConnectionsForActor(
             return { ok: true, value: await projectListInTx(tx, { ...input, teamId: null }, authority.canMutate) };
         }
         const admitted = await readIdentityConnectionAdministrationSnapshotInTx(tx, { env: input.env, teamId: input.teamId });
-        const [projection, admissionModeApplicability] = await Promise.all([
-            projectListInTx(tx, { ...input, teamId: input.teamId }, authority.canMutate, admitted),
-            resolveTeamAdmissionModeApplicabilityInTx({ tx, env: input.env, teamId: input.teamId, admitted }),
-        ]);
+        const projection = await projectListInTx(tx, { ...input, teamId: input.teamId }, authority.canMutate, admitted);
+        const admissionModeApplicability = await resolveTeamAdmissionModeApplicabilityInTx({ tx, env: input.env, teamId: input.teamId, admitted });
         return { ok: true, value: { ...projection, admissionModeApplicability } };
     });
 }
@@ -307,12 +303,15 @@ async function projectListInTx<TeamId extends string | null>(
         home: snapshot.home,
         runtimeCurrentness: snapshot.runtimeCurrentness,
     });
-    const projectedItems = await Promise.all(connections.map((connection) => projectCurrentTeamIdentityConnectionV1InTx(tx, {
-        env: input.env,
-        teamId: input.teamId,
-        connection,
-        inputs,
-    })));
+    const projectedItems: IdentityConnectionV1<TeamId>[] = [];
+    for (const connection of connections) {
+        projectedItems.push(await projectCurrentTeamIdentityConnectionV1InTx(tx, {
+            env: input.env,
+            teamId: input.teamId,
+            connection,
+            inputs,
+        }));
+    }
     const items = canMutate ? projectedItems : projectedItems.map((item) => ({ ...item, allowedActions: [] }));
     const eligibleProviders = canMutate ? await listEligibleTeamIdentityProvidersInTx(tx, {
         env: input.env,
@@ -651,11 +650,11 @@ export async function removeTeamIdentityConnectionForActor(
             && current.connection.externalReference.kind === "workos_sso"
             && current.connection.externalReference.connectionId === null
         ) {
-            const retainedConsumers = await Promise.all([
-                tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.connectionId } }),
-                tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.connectionId } }),
-            ]);
-            if (retainedConsumers.some((count) => count > 0)) {
+            const retainedDirectorySources = await tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.connectionId } });
+            const retainedExternalGroupBindings = retainedDirectorySources > 0
+                ? 0
+                : await tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.connectionId } });
+            if (retainedDirectorySources > 0 || retainedExternalGroupBindings > 0) {
                 return {
                     ok: true,
                     kind: "complete",

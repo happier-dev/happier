@@ -167,11 +167,18 @@ async function findConflictingWorkosProviderIdsInTx(
     capture?: TeamAuthenticationReadCapture,
 ): Promise<ReadonlySet<string>> {
     if (input.providerInstanceIds.length === 0) return new Set();
-    const rows = capture ? capture.connections.filter(row => input.providerInstanceIds.includes(row.providerInstanceId))
-        : (await Promise.all(portableQueryChunks({ values: [...new Set(input.providerInstanceIds)], bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamIdentityConnection.findMany({
-        where: { providerInstanceId: { in: [...ids] } },
-        select: { id: true, providerInstanceId: true, externalReference: true },
-    })))).flat();
+    let rows: Array<{ id: string; providerInstanceId: string; externalReference: unknown }>;
+    if (capture) {
+        rows = capture.connections.filter(row => input.providerInstanceIds.includes(row.providerInstanceId));
+    } else {
+        rows = [];
+        for (const ids of portableQueryChunks({ values: [...new Set(input.providerInstanceIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await tx.teamIdentityConnection.findMany({
+                where: { providerInstanceId: { in: [...ids] } },
+                select: { id: true, providerInstanceId: true, externalReference: true },
+            }));
+        }
+    }
     const references = rows.filter((row) => row.id !== input.proposed?.id);
     const candidates = input.proposed ? [...references, input.proposed] : references;
     const firstByProvider = new Map<string, Extract<TeamIdentityConnectionExternalReference, { kind: "workos_sso" }>>();
@@ -275,14 +282,21 @@ export async function readTeamIdentityConnectionsByIdInTx<TeamId extends string 
     ])).values()];
     if (references.length === 0) return new Map();
     const wantedKeys = new Set(references.map(teamIdentityConnectionReferenceKey));
-    const rows = capture ? capture.connections.filter(row => wantedKeys.has(teamIdentityConnectionReferenceKey(row)))
-        : (await Promise.all(portableQueryChunks({ values: references, bindingsPerValue: 3, fixedBindings: 1 }).map(references => tx.teamIdentityConnection.findMany({
-        where: {
-            id: { in: [...new Set(references.map((reference) => reference.id))] },
-            OR: references.map((reference) => ({ id: reference.id, teamId: reference.teamId })),
-        },
-        select: connectionSelect,
-    })))).flat();
+    let rows: ConnectionRow<string | null>[];
+    if (capture) {
+        rows = capture.connections.filter(row => wantedKeys.has(teamIdentityConnectionReferenceKey(row)));
+    } else {
+        rows = [];
+        for (const chunkReferences of portableQueryChunks({ values: references, bindingsPerValue: 3, fixedBindings: 1 })) {
+            rows.push(...await tx.teamIdentityConnection.findMany({
+                where: {
+                    id: { in: [...new Set(chunkReferences.map((reference) => reference.id))] },
+                    OR: chunkReferences.map((reference) => ({ id: reference.id, teamId: reference.teamId })),
+                },
+                select: connectionSelect,
+            }));
+        }
+    }
     const providerReads = input.providers ?? await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
         ids: rows.map((row) => row.providerInstanceId),
     }, capture);
@@ -327,14 +341,18 @@ export async function readTeamIdentityConnectionsByProviderIdsInTx<TeamId extend
     const uniqueIds = [...new Set(input.providerInstanceIds)];
     if (uniqueIds.length === 0) return { rows: [], reads: new Map() };
     const wantedProviders = new Set(uniqueIds);
-    const rows = capture
-        ? capture.connections.filter((row) => row.teamId === input.teamId && wantedProviders.has(row.providerInstanceId))
-        : (await Promise.all(portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 2 }).map((ids) =>
-            tx.teamIdentityConnection.findMany({
+    let rows: ConnectionRow<string | null>[];
+    if (capture) {
+        rows = capture.connections.filter((row) => row.teamId === input.teamId && wantedProviders.has(row.providerInstanceId));
+    } else {
+        rows = [];
+        for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            rows.push(...await tx.teamIdentityConnection.findMany({
                 where: { teamId: input.teamId, providerInstanceId: { in: [...ids] } },
                 select: connectionSelect,
-            }),
-        ))).flat();
+            }));
+        }
+    }
     if (rows.length === 0) return { rows: [], reads: new Map() };
     const providerReads = input.providers ?? await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
         ids: rows.map((row) => row.providerInstanceId),
@@ -392,7 +410,10 @@ export async function listTeamIdentityConnectionsForTeamsInTx(
     input: Readonly<{ teamIds: readonly string[] }>,
 ): Promise<ReadonlyMap<string, readonly TeamIdentityConnectionView[]>> {
     const chunks = portableQueryChunks({ values: [...new Set(input.teamIds)], bindingsPerValue: 1, fixedBindings: 1 });
-    const rows = (await Promise.all(chunks.map((teamIds) => readConnectionRowsForScopesInTx(tx, { in: [...teamIds] })))).flat();
+    const rows: ConnectionRow<string | null>[] = [];
+    for (const teamIds of chunks) {
+        rows.push(...await readConnectionRowsForScopesInTx(tx, { in: [...teamIds] }));
+    }
     const teamRows = rows.filter((row): row is typeof row & { teamId: string } => row.teamId !== null);
     const connections = await projectListedConnectionsInTx(tx, teamRows, (row) => row.teamId);
     const byTeam = new Map<string, TeamIdentityConnectionView[]>();
@@ -768,11 +789,9 @@ export async function deleteTeamIdentityConnectionInTx<TeamId extends string | n
     }
     const policyUse = await resolveTeamAuthenticationPolicyUseInTx(tx, input);
     if (policyUse !== "not_in_use") return { status: policyUse };
-    const [directorySources, externalGroupBindings, managedMemberships] = await Promise.all([
-        tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.id } }),
-        tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.id } }),
-        tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.id } }),
-    ]);
+    const directorySources = await tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.id } });
+    const externalGroupBindings = await tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.id } });
+    const managedMemberships = await tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.id } });
     if (directorySources > 0 || externalGroupBindings > 0 || managedMemberships > 0) {
         return { status: "blocked", blockers: { directorySources, externalGroupBindings, managedMemberships } };
     }
@@ -822,11 +841,13 @@ export async function removeTeamWorkosSsoConfigurationInTx<TeamId extends string
     const policyUse = await resolveTeamAuthenticationPolicyUseInTx(tx, input);
     if (policyUse !== "not_in_use") return { status: policyUse };
 
-    const [directorySources, externalGroupBindings, managedMemberships] = await Promise.all([
-        tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.id } }),
-        tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.id } }),
-        tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.id } }),
-    ]);
+    const directorySources = await tx.teamDirectorySource.count({ where: { teamIdentityConnectionId: input.id } });
+    const externalGroupBindings = directorySources > 0
+        ? 0
+        : await tx.teamExternalGroupBinding.count({ where: { teamIdentityConnectionId: input.id } });
+    const managedMemberships = directorySources > 0 || externalGroupBindings > 0
+        ? 0
+        : await tx.teamMembershipIdentityConnectionManagement.count({ where: { teamIdentityConnectionId: input.id } });
     const retainedCarrier = directorySources > 0 || externalGroupBindings > 0 || managedMemberships > 0;
     if (retainedCarrier) {
         const updated = await tx.teamIdentityConnection.updateMany({

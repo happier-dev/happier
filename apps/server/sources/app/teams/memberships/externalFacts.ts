@@ -385,22 +385,20 @@ export async function withdrawIneligibleDirectoryGroupContributionsInTx(
     // Only suspension eligibility depends on owning the Team lifetime. Active
     // people still contribute; partial roster evidence cannot revoke them here.
     if (input.releasedIdentityState !== "suspended") return;
-    const [projectedMembers, contributions] = await Promise.all([
-        tx.teamDirectoryGroupMember.findMany({
-            where: {
-                directorySourceId: input.directorySourceId,
-                identity: { ...directoryGroupContributorIdentityWhere(), boundAccountId: input.accountId },
-            },
-            select: { externalGroupId: true },
-        }),
-        tx.teamGroupMembershipExternalContribution.findMany({
-            where: {
-                teamMembershipId: input.teamMembershipId,
-                binding: { teamId: input.teamId, directorySourceId: input.directorySourceId },
-            },
-            select: { teamGroupId: true, externalGroupBindingId: true, binding: { select: { externalGroupId: true } } },
-        }),
-    ]);
+    const projectedMembers = await tx.teamDirectoryGroupMember.findMany({
+        where: {
+            directorySourceId: input.directorySourceId,
+            identity: { ...directoryGroupContributorIdentityWhere(), boundAccountId: input.accountId },
+        },
+        select: { externalGroupId: true },
+    });
+    const contributions = await tx.teamGroupMembershipExternalContribution.findMany({
+        where: {
+            teamMembershipId: input.teamMembershipId,
+            binding: { teamId: input.teamId, directorySourceId: input.directorySourceId },
+        },
+        select: { teamGroupId: true, externalGroupBindingId: true, binding: { select: { externalGroupId: true } } },
+    });
     const eligibleGroupIds = new Set(projectedMembers.map((member) => member.externalGroupId));
     const ineligible = contributions.filter(
         (contribution) => !eligibleGroupIds.has(contribution.binding.externalGroupId),

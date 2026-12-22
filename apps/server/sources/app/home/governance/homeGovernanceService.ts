@@ -348,11 +348,9 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     if (!table.ok) return { status: "rejected", code: "home_billing_quota_unavailable" } as const;
     const [account] = await readAccountEntitlementSqlRowsInTx(tx, { table, now: input.now, accountId: input.accountId, take: 1 });
     if (!account) return { status: "rejected", code: "home_account_not_found" } as const;
-    const [provider, manualGrant, quota] = await Promise.all([
-        readProviderPlanCandidatesInTx(tx, account.accountId, input.now, account),
-        readActivePlanGrantInTx(tx, account.accountId, table.planOrder, input.now),
-        readAccountQuotaSnapshotInTx(tx, { accountId: account.accountId, env: input.env, now: input.now }),
-    ]);
+    const provider = await readProviderPlanCandidatesInTx(tx, account.accountId, input.now, account);
+    const manualGrant = await readActivePlanGrantInTx(tx, account.accountId, table.planOrder, input.now);
+    const quota = await readAccountQuotaSnapshotInTx(tx, { accountId: account.accountId, env: input.env, now: input.now });
     const providerAfterGrant = manualGrant && provider.verified
         ? pickActiveProviderBillingPlan(provider.candidates, table.planOrder, input.now)
         : null;
@@ -366,11 +364,10 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
             return readProjectedEffectiveAccountPlanIdInTx(tx, { table, accountId: account.accountId, now, personal });
         };
         const periodEnd = activePolar.endsAt;
-        const [now, atPeriodEnd] = await Promise.all([
-            project(input.now, manualGrant),
-            periodEnd ? readActivePlanGrantInTx(tx, account.accountId, table.planOrder, periodEnd)
-                .then(grant => project(periodEnd, grant)) : undefined,
-        ]);
+        const now = await project(input.now, manualGrant);
+        const atPeriodEnd = periodEnd
+            ? await project(periodEnd, await readActivePlanGrantInTx(tx, account.accountId, table.planOrder, periodEnd))
+            : undefined;
         return { now, ...(atPeriodEnd !== undefined ? { periodEnd: atPeriodEnd } : {}) };
     })() : undefined;
     return { status: "ok", result: {
@@ -1251,26 +1248,28 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
         env: input.env,
         emailDeliveryReady: input.emailDeliveryReady,
     });
+    const items: HomeAccountRowV1[] = [];
+    for (const row of page) {
+        const projected = await projectHomeAccountRowForViewerInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            actor,
+            activeOwnerCount,
+            supporterEnabled,
+            teamOwnershipAllowsErasure: teamOwnership?.get(row.id)?.status === "ok",
+            authentication: authenticationByAccountId.get(row.id)
+                ?? { signInEmail: null, usableMethodIds: [], linkedProviderIds: [] },
+            env: input.env,
+            emailDeliveryReady: input.emailDeliveryReady,
+            row,
+        });
+        if (!projected) throw new Error("home_governance_actor_disappeared_in_transaction");
+        items.push(projected);
+    }
     return {
         status: "ok",
         result: {
             total,
-            items: await Promise.all(page.map(async (row) => {
-                const projected = await projectHomeAccountRowForViewerInTx(tx, {
-                    actorAccountId: input.actorAccountId,
-                    actor,
-                    activeOwnerCount,
-                    supporterEnabled,
-                    teamOwnershipAllowsErasure: teamOwnership?.get(row.id)?.status === "ok",
-                    authentication: authenticationByAccountId.get(row.id)
-                        ?? { signInEmail: null, usableMethodIds: [], linkedProviderIds: [] },
-                    env: input.env,
-                    emailDeliveryReady: input.emailDeliveryReady,
-                    row,
-                });
-                if (!projected) throw new Error("home_governance_actor_disappeared_in_transaction");
-                return projected;
-            })),
+            items,
             nextCursor: last
                 ? encodeHomeAccountCursor({
                     roleRank: Number(last.roleRank), unnamedFlag: Number(last.unnamedFlag),

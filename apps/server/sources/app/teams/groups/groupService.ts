@@ -239,15 +239,13 @@ async function projectGroupInTx(
     tx: Tx,
     input: Readonly<{ context: TeamActorContext; row: TeamGroupRow }>,
 ): Promise<TeamGroupV1> {
-    const [memberCount, bindings] = await Promise.all([
-        tx.teamGroupMembership.count({
-            where: {
-                teamGroupId: input.row.id,
-                ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
-            },
-        }),
-        readTeamGroupBindingsInTx(tx, { teamGroupId: input.row.id }),
-    ]);
+    const memberCount = await tx.teamGroupMembership.count({
+        where: {
+            teamGroupId: input.row.id,
+            ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+        },
+    });
+    const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: input.row.id });
     return projectTeamGroupV1({
         row: input.row,
         recipientAccountId: input.context.actorAccountId,
@@ -394,10 +392,8 @@ async function projectGroupPageInTx(
 ): Promise<TeamGroupV1[]> {
     const groupIds = input.rows.map((row) => row.id);
     if (groupIds.length === 0) return [];
-    const [countByGroup, bindingsByGroup] = await Promise.all([
-        readTeamGroupMemberCountsInTx(tx, groupIds),
-        readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: groupIds }),
-    ]);
+    const countByGroup = await readTeamGroupMemberCountsInTx(tx, groupIds);
+    const bindingsByGroup = await readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: groupIds });
     return input.rows.map((row) => projectTeamGroupV1({
         row,
         recipientAccountId: input.context.actorAccountId,

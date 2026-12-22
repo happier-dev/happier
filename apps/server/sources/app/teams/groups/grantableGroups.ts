@@ -18,10 +18,13 @@ export async function resolveGrantableTeamGroupsForActorInTx(
     });
     const groupIds = [...new Set(input.groups.filter(group => grantableTeamIds.has(group.teamId)).map(group => group.groupId))];
     if (groupIds.length === 0) return new Map();
-    const groups = (await Promise.all(portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamGroup.findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, teamId: true, name: true, archivedAt: true },
-    })))).flat();
+    const groups = [];
+    for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        groups.push(...await tx.teamGroup.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, teamId: true, name: true, archivedAt: true },
+        }));
+    }
     return new Map(groups.filter(group => group.archivedAt === null && grantableTeamIds.has(group.teamId))
         .map(group => [group.id, { teamId: group.teamId, groupId: group.id, name: group.name }]));
 }

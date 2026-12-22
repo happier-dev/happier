@@ -83,14 +83,17 @@ export async function resolveGrantableTeamsForActorInTx(
         return false;
     });
     if (teamIds.length === 0) return grantableTeamIds;
-    const memberships = (await Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 }).map(ids => tx.teamMembership.findMany({
-        where: { accountId: input.actorAccountId, teamId: { in: [...ids] } },
-        select: {
-            status: true,
-            account: { select: { status: true } },
-            team: { select: { id: true, archivedAt: true } },
-        },
-    })))).flat();
+    const memberships = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        memberships.push(...await tx.teamMembership.findMany({
+            where: { accountId: input.actorAccountId, teamId: { in: [...ids] } },
+            select: {
+                status: true,
+                account: { select: { status: true } },
+                team: { select: { id: true, archivedAt: true } },
+            },
+        }));
+    }
     for (const membership of memberships) {
         if (isEffectiveTeamMembership({
             accountStatus: membership.account.status,
@@ -237,14 +240,12 @@ export async function listTeamsForActorInTx(
     const visibleContexts = contexts.filter(context => toTeamViewer(context) !== null);
     const items: TeamsPageV1["items"] = [];
     if (visibleContexts.length > 0) {
-        const [qualifications, counts, sources, homePolicy] = await Promise.all([
-            qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts: visibleContexts, ...input.authentication }),
-            readTeamSummaryCountsInTx(tx, visibleContexts.map(context => context.team.id)),
-            readScopedTeamProjectSourcePresenceInTx(tx, {
-                actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
-            }),
-            readHomeGovernancePolicyInTx(tx),
-        ]);
+        const qualifications = await qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts: visibleContexts, ...input.authentication });
+        const counts = await readTeamSummaryCountsInTx(tx, visibleContexts.map(context => context.team.id));
+        const sources = await readScopedTeamProjectSourcePresenceInTx(tx, {
+            actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
+        });
+        const homePolicy = await readHomeGovernancePolicyInTx(tx);
         const homeDefaults = homePolicy.sessionDefaults ?? null;
         const managedDefaultsGroupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
             accountId: input.actorAccountId,
