@@ -13503,7 +13503,7 @@ no Task resource list contract.
 
 In unreleased 0.3, the original-input reply read accepts `?wait=settled` and
 answers the new `SessionMessageReplyWaitResultV1` (`settled: 'reply' |
-'session_archived' | 'server_shutdown'`). Only an API-token invocation's
+'delivery_blocked' | 'session_archived' | 'server_shutdown'`). Only an API-token invocation's
 executor sends it. An earlier Home ignores the query and returns its immediate
 read; the executor parses that explicitly and settles an unsettled read once as
 `result_read_failed` with cause `reply_wait_unsupported`. The read without the

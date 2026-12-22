@@ -210,11 +210,14 @@ export const SessionMessageReplyReadResultV1Schema = lazyZodSchema(() => z.discr
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema), sidechainId: z.optional(z.string().check(z.minLength(1))) }),
 ]));
 export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReplyReadResultV1Schema>;
-/** `?wait=settled` on the original-input reply read: the read settled, or the wait ended with its Session or Home. */
+/**
+ * `?wait=settled` on the original-input reply read: the read settled, Pending blocked the still-queued
+ * input (it stays retryable, its custody open), or the wait ended with its Session or Home.
+ */
 export const SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1 = 'settled' as const;
 export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  settled: z.enum(['reply', 'session_archived', 'server_shutdown']),
+  settled: z.enum(['reply', 'delivery_blocked', 'session_archived', 'server_shutdown']),
   reply: SessionMessageReplyReadResultV1Schema,
 }));
 export type SessionMessageReplyWaitResultV1 = z.infer<typeof SessionMessageReplyWaitResultV1Schema>;

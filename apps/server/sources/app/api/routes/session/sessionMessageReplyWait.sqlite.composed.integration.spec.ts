@@ -11,6 +11,7 @@ import { readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessa
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { sessionPendingRoutes } from './pendingRoutes';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -120,6 +121,43 @@ describe('held settled reply wait', () => {
         left.abort();
         expect(await waiting).toBe('left');
         await vi.waitFor(() => expect(open()).toBe(0));
+    });
+
+    it('settles when Pending blocks the unclaimed input, as it does for a block before the read', async () => {
+        const open = openWaits();
+        const routes = (app: Parameters<typeof registerSessionMessageRoutes>[0]) => {
+            registerSessionMessageRoutes(app);
+            sessionPendingRoutes(app);
+        };
+        const parked = await waitingInput('held-then-blocked');
+        const early = await waitingInput('blocked-then-read');
+        await withAuthenticatedTestApp(routes, async app => {
+            // The daemon's real refusal when it cannot claim an input for an unavailable target.
+            const block = (input: typeof parked, localId: string) => app.inject({ method: 'POST',
+                url: `/v2/sessions/${input.session.id}/pending/${localId}/delivery/block`,
+                headers: { 'x-test-user-id': input.account.id }, payload: { reason: 'session_input_target_unavailable' } });
+            const hold = (input: typeof parked) => app.inject({ method: 'GET', url: `${input.url}?wait=settled`,
+                headers: { 'x-test-user-id': input.account.id } });
+
+            expect((await block(early, 'blocked-then-read')).statusCode).toBe(200);
+            const before = (await hold(early)).json();
+            expect(open()).toBe(0);
+
+            const held = hold(parked);
+            await expectHeld(held, open);
+            expect((await block(parked, 'held-then-blocked')).statusCode).toBe(200);
+            const after = (await held).json();
+            expect(after).toMatchObject({ v: 1, settled: 'delivery_blocked', reply: { status: 'available', progress: { mode: 'wait' } } });
+            expect(after.reply.progress).not.toHaveProperty('outcome');
+            expect(before).toEqual(after);
+            expect(open()).toBe(0);
+        });
+        // The block leaves the input queued for a retry; its reply custody stays open.
+        for (const [input, localId] of [[parked, 'held-then-blocked'], [early, 'blocked-then-read']] as const) {
+            expect(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: input.session.id, localId } },
+                select: { status: true, deliveryState: true, deliveryBlockedReason: true } }))
+                .toEqual({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
+        }
     });
 
     it('answers another Account at once with its unavailable read', async () => {

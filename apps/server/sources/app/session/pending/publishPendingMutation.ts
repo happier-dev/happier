@@ -109,6 +109,8 @@ export async function emitPendingChanged(params: {
     resetStartWakeTarget?: PendingResetStartWakeTarget;
 }): Promise<void> {
     if (typeof params.sessionId !== 'string' || !params.sessionId) return;
+    // Held reply waits re-read their input's committed Pending delivery, e.g. a block.
+    eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId });
     if (params.pendingCount > 0) {
         for (const listener of committedPendingListeners) listener(params.sessionId);
     }

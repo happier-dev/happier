@@ -23,6 +23,8 @@ export async function publishSessionPublisherReachability(params: Readonly<{
     const { sessionId, publisherAccountId, result, skipSenderConnection } = params;
     // Active-to-active heartbeat has no recipient work. Only its persisted deadline moves.
     if (result.status === "touched" && result.recipientCursors.length === 0) return;
+    // A held reply wait re-reads when this recovery blocked its uncertain input.
+    if (result.status === "registered" && result.pendingState) eventRouter.announceSessionInputReplyChange({ sessionId });
     const session = await loadSessionTranscriptPublicationRecipientProjection(sessionId);
     if (session) await Promise.all(
         result.recipientCursors.map(async ({ accountId, cursor }) => {

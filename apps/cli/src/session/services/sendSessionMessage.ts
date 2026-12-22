@@ -1326,6 +1326,11 @@ function openHomeReplyWaitEventSource(params: Readonly<{
         throw error;
       }
       if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
+      // Pending blocked the queued input: the readers re-read its delivery and decide. It stays retryable.
+      if (held.settled === 'delivery_blocked') {
+        revision += 1;
+        return true;
+      }
       if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
       settled = true;
       if (held.reply.status === 'unavailable') params.onSessionDeleted();

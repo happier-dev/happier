@@ -465,11 +465,15 @@ observes the input through Home instead:
 `GET /v2/sessions/:sessionId/messages/by-local-id/:localId/reply?wait=settled`
 holds the reply read until the original custody has an outcome or is no longer
 `available`, then answers `SessionMessageReplyWaitResultV1` with
-`settled: 'reply'`. The held read also ends with `session_archived` when the
+`settled: 'reply'`. It answers `delivery_blocked` when Pending blocks the
+still-queued input: the input stays retryable and its custody stays open, and
+the executor's Pending reader returns the same blocked result as for a block
+before the read. The held read also ends with `session_archived` when the
 Session is archived and `server_shutdown` when Home closes; a caller that leaves
 gets no answer. Access is admitted once when the read is held. The custody
-writer's outcome change, Session archive and delete announce
-`happier:session-input-reply-changed:v1` on the node and its cluster peers, and
+writer's outcome change, every committed Pending publication, Session archive
+and delete announce `happier:session-input-reply-changed:v1` on the node and its
+cluster peers, and
 the cluster reconcile after a possibly lost push wakes every held read to
 re-read. The executor's existing readers still decide the result from the
 re-read custody and transcript; Home never decrypts content. Without

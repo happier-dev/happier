@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { Server } from 'socket.io';
 
-/** Server-side (cluster) notice that an original input's reply custody, or its Session's lifecycle, changed. */
+/** Server-side (cluster) notice that an original input's reply custody or Pending delivery, or its Session's lifecycle, changed. */
 export const SESSION_INPUT_REPLY_CHANGED_EVENT = 'happier:session-input-reply-changed:v1';
 
-/** A Session-wide change (archive, delete, a possibly lost cluster push) omits the localId. */
+/** A Session-wide change (archive, delete, a committed Pending change, a possibly lost cluster push) omits the localId. */
 export type SessionInputReplyChange = Readonly<{ sessionId: string; localId?: string }>;
 
 const changeSchema = z.object({ sessionId: z.string().min(1), localId: z.string().min(1).optional() }).strict();

@@ -7,9 +7,10 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { admitSessionMessageReplyReadInTx } from './sessionMessageReply';
 
 /**
- * Holds an original input's reply read until its custody settles, its Session is archived or
- * removed, Home shuts down, or the caller leaves (`null`). Access is admitted once; each wake
- * re-reads custody with that admission. The wake is the custody owner's own change notice.
+ * Holds an original input's reply read until its custody settles, Pending blocks the queued input,
+ * its Session is archived or removed, Home shuts down, or the caller leaves (`null`). Access is
+ * admitted once; each wake re-reads custody with that admission. The wake is the custody owner's
+ * change notice or the Pending owner's committed-change publication.
  */
 export async function waitForSessionMessageReplySettlement(params: Readonly<{
     accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
@@ -29,16 +30,22 @@ export async function waitForSessionMessageReplySettlement(params: Readonly<{
         let reread: ((tx: Tx) => Promise<SessionMessageReplyReadResultV1>) | null = null;
         for (;;) {
             changed = false;
-            const { reply, archived } = await captureReadSnapshot(async tx => {
+            const { reply, archived, blocked } = await captureReadSnapshot(async tx => {
                 const reply = reread ? await reread(tx) : await admitSessionMessageReplyReadInTx(tx, params).then(admitted => {
                     reread = admitted.reread;
                     return admitted.reply;
                 });
                 const session = await tx.session.findUnique({ where: { id: params.sessionId }, select: { archivedAt: true } });
-                return { reply, archived: session?.archivedAt != null };
+                const pending = await tx.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
+                    select: { status: true, deliveryState: true },
+                });
+                return { reply, archived: session?.archivedAt != null,
+                    blocked: pending?.status === 'queued' && pending.deliveryState === 'blocked' };
             });
             if (isSessionMessageReplyReadSettledV1(reply)) return { v: 1, settled: 'reply', reply };
             if (archived) return { v: 1, settled: 'session_archived', reply };
+            if (blocked) return { v: 1, settled: 'delivery_blocked', reply };
             if (params.signal.aborted) return null;
             if (params.shutdown.aborted) return { v: 1, settled: 'server_shutdown', reply };
             if (!changed) await new Promise<void>(resolve => { wake = resolve; });

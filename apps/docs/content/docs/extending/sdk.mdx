@@ -833,7 +833,9 @@ send if support is absent; the fluent SDK performs this check for you.
 lifetime. Inspect the typed result before
 assuming the turn completed; a lost response does not justify a fresh message ID.
 With an API token, the reply arrives when the Session's turn ends, including
-a stopped or failed turn. If the Session is archived or Home shuts down
+a stopped or failed turn. If Home blocks the queued message, for example
+because the target machine is unavailable, you get the same blocked result as
+without a token. If the Session is archived or Home shuts down
 while you wait, the result is `ok: false` with `errorCode: 'result_read_failed'`.
 Check `failureCause.errorCode` for `session_archived` or `server_shutdown`.
 Use the accepted `localId` in `details.admission` to read the result later

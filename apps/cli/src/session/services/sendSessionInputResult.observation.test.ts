@@ -823,6 +823,42 @@ it('reads settled exact input evidence once even when resolving transport passes
     .toMatchObject({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'Done' } });
 });
 
+it('returns the same blocked result when Pending blocks an API-token input after Home holds its reply read', async () => {
+  const sessionId = 'c' + 'e'.repeat(24);
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  let blocked = false;
+  const heldReads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (url.endsWith('/reply?wait=settled')) {
+      heldReads.push(url);
+      // Home answers the held read once Pending blocks the queued input; its custody stays open.
+      blocked = true;
+      return { status: 200, data: { v: 1, settled: 'delivery_blocked', reply: { v: 1, status: 'available', progress: waiting } } };
+    }
+    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: waiting } };
+    if (/\/by-local-id\/[^/]+$/.test(url)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (url.includes('/pending')) return { status: 200, data: { pending: blocked ? ['token-early', 'token-late'].map(localId => ({
+      localId, status: 'queued', requestedAction: { v: 1, kind: 'enqueue' },
+      deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' })) : [] } };
+    if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
+      createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+    throw new Error(`unexpected_token_reply_read:${url}`);
+  });
+  const observe = (localId: string) => waitForSessionInputResult({ credentials: { token: 'execution-token', encryption: null },
+    idOrPrefix: sessionId, localId, observeReply: true, observeThroughHomeReplyWait: true, observation: { kind: 'no_deadline' } });
+  const late = await observe('token-late');
+  expect(heldReads).toHaveLength(1);
+  const early = await observe('token-early');
+  expect(heldReads).toHaveLength(1);
+  expect(late).toMatchObject({ ok: true, localId: 'token-late', blockedReason: 'session_input_target_unavailable' });
+  expect({ ...late, localId: 'token-early' }).toEqual(early);
+});
+
 it.each([
   { home: 'current', held: (progress: object) => ({ v: 1, settled: 'reply', reply: { v: 1, status: 'available', progress } }) },
   { home: 'older', held: (progress: object) => ({ v: 1, status: 'available', progress }) },
