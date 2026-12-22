@@ -102,7 +102,7 @@ import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
-import { DesignFill, type DesignFillControls } from './DesignFill.js';
+import { createDesignFillDraft, DesignFill, type DesignFillControls } from './DesignFill.js';
 import { DESIGN_INSERT_CSS, DesignInsertPanel, type DesignInsertCategory, type DesignInsertCommands, type DesignInsertReplace, type DesignInsertSources, designInsertDockWidth, designReplaceCategories } from './DesignInsertPanel.js';
 import { DesignParameterAuthoring } from './DesignParameterAuthoring.js';
 import { Segmented } from './designEffectControls.js';
@@ -584,6 +584,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // Fill | Design: only on a Work that declares parameters, where the page can create from it (Studio and phone).
   const fillable = Boolean(props.fill && work.parameters?.length) && (chrome === 'studio' || chrome === 'touch');
   const [surface, setSurface] = useState<'fill' | 'design'>('design');
+  const [fillDraft] = useState(createDesignFillDraft);
   const filling = fillable && surface === 'fill';
   const pickSurface = (next: 'fill' | 'design') => {
     // Fill has no canvas selection: nothing selected can be moved or deleted from behind the form.
@@ -1669,7 +1670,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} style={touchHeaderInset}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
+        <DesignFill draft={fillDraft} work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       </div>
@@ -1994,7 +1995,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         <DesignProposalBanner proposal={reviewing} mode={review!.mode} onMode={(mode) => setReview((current) => (current ? { ...current, mode } : current))} onClose={() => setReview(null)} />
       ) : null}
       {filling ? (
-        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
+        <DesignFill draft={fillDraft} work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId} sourceFrameId={activeFrameId ?? undefined}
           {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       ) : (

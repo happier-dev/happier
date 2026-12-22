@@ -1784,7 +1784,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
 
   /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
-  async function createFromTemplate(request: DesignFillCreateRequest, retry = false) {
+  async function createFromTemplate(request: DesignFillCreateRequest) {
     if (repo) {
       try {
         await enqueue(async (_snapshot, refuse) => {
@@ -1810,31 +1810,37 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     const { ref, revision } = artifactBasis();
-    try {
-      const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
-        ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
-        ...(request.output ? { output: request.output } : {}),
-        ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
-        ...(projectKey ? { projectKey } : {}),
-      }, options);
-      if (awaitingApproval(result, 'design')) return;
-      if (request.output === 'per-row' && isRecord(result) && 'outcomes' in result) {
-        const outcomes = DesignBulkRowOutcomesSchema.parse(result.outcomes);
-        if (retry || outcomes.some(outcome => outcome.status !== 'created')) return outcomes;
-      }
-      const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
-      const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
-      if (typeof created !== 'string') throw new Error('The new design could not be opened.');
-      if (request.output === 'per-row' && works.length > 1) {
-        if (root && !input.signal.aborted) input.onStatus(`Created ${works.length} designs.`);
-      } else if (input.onCreatedWork) await input.onCreatedWork(created);
-      else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
-    } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
-      if (retry) {
-        return request.rows.map((row, rowIndex) => settleDesignBulkWriteFailure(rowIndex, row.title ?? request.title, error));
+    const sourceProjectKey = projectKey;
+    // The failed rows belong to the Work revision that produced the successful rows.
+    async function apply(request: DesignFillCreateRequest, retry = false) {
+      try {
+        const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
+          ref, revision, title: request.title, rows: request.rows as unknown as JsonValue,
+          ...(request.output ? { output: request.output } : {}),
+          ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
+          ...(sourceProjectKey ? { projectKey: sourceProjectKey } : {}),
+        }, options);
+        if (awaitingApproval(result, 'design')) return;
+        if (request.output === 'per-row' && isRecord(result) && 'outcomes' in result) {
+          const outcomes = DesignBulkRowOutcomesSchema.parse(result.outcomes);
+          if (retry || outcomes.some(outcome => outcome.status !== 'created')) return outcomes;
+        }
+        const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
+        const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
+        if (typeof created !== 'string') throw new Error('The new design could not be opened.');
+        if (request.output === 'per-row' && works.length > 1) {
+          if (root && !input.signal.aborted) input.onStatus(`Created ${works.length} designs.`);
+        } else if (input.onCreatedWork) await input.onCreatedWork(created);
+        else if (root && !input.signal.aborted) input.onStatus(`Created ${request.title}.`);
+      } catch (error) {
+        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The design could not be created.'));
+        if (retry) {
+          return request.rows.map((row, rowIndex) => settleDesignBulkWriteFailure(rowIndex, row.title ?? request.title, error));
+        }
       }
     }
+    const outcomes = await apply(request);
+    if (outcomes) return { outcomes, retry: (rows: DesignFillCreateRequest) => apply(rows, true) };
   }
   async function addFillFormat(sourceFrameId: string, viewport: DesignWorkV1['viewports'][number]) {
     await enqueue(async (snapshot, refuse) => {

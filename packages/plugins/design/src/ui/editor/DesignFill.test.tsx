@@ -7,7 +7,7 @@ import { ArtifactActionInputSchemasV1, openZipEntriesV1 } from '@happier-dev/plu
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { designActions } from '../../actions/designActions.js';
+import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
 import {
@@ -27,7 +27,8 @@ const revision = { headerVersion: 1, bodyVersion: 4 };
 
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
 async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
-  actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean; templateApply?: boolean }) {
+  actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean; templateApply?: boolean;
+    initialSelection?: { frameId: string; layerId: string } }) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -72,6 +73,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       signal: lifetime.signal,
       serverId: 'home',
       chrome,
+      ...(actions?.initialSelection ? { editorOptions: { initialSelection: actions.initialSelection } } : {}),
       canEdit: true,
       hostApi: { openSideChat, ...(actions?.social ? { openSurface } : {}), publishCurrentUiContext() {} },
       opened: {
@@ -415,6 +417,102 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('2 designs created');
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
     expect(kit.onCreatedWork).not.toHaveBeenCalled();
+  });
+
+  it('retries only the failed Bulk row after editing its template and preserves the edit through Undo and Redo', async () => {
+    const work = createFillTemplate();
+    work.assets = [];
+    work.parameters = (work.parameters ?? []).filter(parameter => parameter.kind === 'text');
+    const frameId = 'og';
+    const logo = Object.entries(work.frames[frameId]!.layerTree.nodes)
+      .find(([, node]) => node.kind === 'element' && node.attributes['data-name'] === 'Logo')!;
+    const snapshots = new Map([[revision.bodyVersion, work]]);
+    const outputs = new Map<string, ReturnType<typeof createFillTemplate>>();
+    let current = revision;
+    let refuse = true;
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { actions: { async execute(id: string, input: unknown) {
+        if (id === 'artifact.get') {
+          const request = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
+          const selected = request.revision ?? current;
+          const snapshot = snapshots.get(selected.bodyVersion);
+          if (!snapshot) throw new Error('Artifact revision missing');
+          return { artifact: { artifactId: 'kit', access: 'owner', revision: selected,
+            header: { kind: work.kind, title: 'Launch kit' }, body: JSON.stringify(snapshot) } };
+        }
+        if (id === 'artifact.update') {
+          const update = ArtifactActionInputSchemasV1['artifact.update'].parse(input);
+          expect(update.expectedRevision).toEqual(current);
+          current = { ...current, bodyVersion: current.bodyVersion + 1 };
+          if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected a Design snapshot write');
+          snapshots.set(current.bodyVersion, DesignWorkV1Schema.parse(JSON.parse(update.body)));
+          return { artifactId: 'kit', revision: current };
+        }
+        if (id === 'artifact.create') {
+          const created = ArtifactActionInputSchemasV1['artifact.create'].parse(input);
+          if (created.header.title === 'Retry' && refuse) {
+            refuse = false;
+            throw new PluginError({ code: 'artifact_blob_stage_unavailable', message: 'Upload expired.', effectAttempted: false });
+          }
+          expect(outputs.has(created.header.title)).toBe(false);
+          if (!('body' in created)) throw new Error('Expected a Design snapshot create');
+          outputs.set(created.header.title, DesignWorkV1Schema.parse(JSON.parse(created.body)));
+          return { artifactId: created.header.title, revision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', draft => Object.assign(draft, work), {
+      templateApply: true,
+      initialSelection: { frameId, layerId: logo[0] },
+      async dispatch(id, input) {
+        if (id !== DESIGN_ACTION_IDS.templateApply && id !== DESIGN_ACTION_IDS.edit && id !== DESIGN_ACTION_IDS.read) throw new Error(id);
+        return designActions[id].run(input, context) as Promise<JsonValue>;
+      },
+    });
+    const logoCount = (snapshot: ReturnType<typeof createFillTemplate>) => Object.values(snapshot.frames)
+      .flatMap(frame => Object.values(frame.layerTree.nodes))
+      .filter(node => node.kind === 'text' && node.text === 'Acme').length;
+
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nSaved\nRetry');
+    await kit.press('Use rows');
+    await kit.press('One Work per row');
+    await kit.press('Create 2 designs');
+    expect([...outputs.keys()]).toEqual(['Saved']);
+    expect(kit.host.textContent).toContain('Upload expired.');
+
+    await kit.press('Design');
+    const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(row => row.querySelector('.t')?.textContent === name);
+    if (!layer('Logo')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
+    await act(async () => layer('Logo')!.click());
+    const key = (name: string, shiftKey = false) => act(async () => {
+      kit.host.querySelector('.dce')!.dispatchEvent(new KeyboardEvent('keydown', {
+        key: name, ctrlKey: true, shiftKey, bubbles: true, cancelable: true,
+      }));
+    });
+    const initialLogoCount = logoCount(work);
+    await key('d');
+    expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 1);
+
+    await kit.press('Fill');
+    await kit.press('Retry 1 failed row');
+    expect([...outputs.keys()]).toEqual(['Saved', 'Retry']);
+    expect(kit.host.textContent).toContain('2 designs created');
+    expect(logoCount(outputs.get('Retry')!)).toBe(logoCount(outputs.get('Saved')!));
+    expect(logoCount(snapshots.get(current.bodyVersion)!)).toBe(initialLogoCount + 1);
+
+    const readSavedWork = async () => (await openDesignWorkRevision(context, { serverId: 'home', artifactId: 'kit' }, undefined)).work;
+    await kit.press('Design');
+    await key('z');
+    expect(logoCount(await readSavedWork())).toBe(initialLogoCount);
+    await key('z', true);
+    expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 1);
   });
 
   it('starts a manual Bulk draft and hands its parameter keys to Side Chat', async () => {
