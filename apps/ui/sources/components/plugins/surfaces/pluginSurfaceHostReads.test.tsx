@@ -2,6 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { createActionOperationRunner } from '../../../../../cli/src/daemon/actionOperations/actionOperationRunner';
@@ -1182,6 +1185,55 @@ describe('mounted native and hosted host reads', () => {
                 actionId: buildQualifiedPluginContributionKey({ pluginId: 'other.plugin', localId: 'run' }) } } }))
                 .rejects.toMatchObject({ code: 'plugin_action_caller_forbidden' });
         } finally { frame.dispose(); native.dispose(); }
+    });
+
+    it('reopens an interrupted mounted approval read and receives the exact pushed decline', async () => {
+        const artifactId = 'draw-ask';
+        const actionId = SESSION_INPUT_HANDOFF_ACTION_ID_V1;
+        const resource = { hostRead: 'approval.result', input: { artifactId, actionId } } as const;
+        const firstRead = createDeferred<void>();
+        const reopenedRead = createDeferred<void>();
+        let reads = 0;
+        let request: ApprovalRequestV2;
+        const { controller, lifetime, native, mountAnotherController } = await mount(http => {
+            if (http.url.pathname !== `/v1/artifacts/${artifactId}`) return undefined;
+            const version = request.status === 'open' ? 1 : 2;
+            const artifact = createPlainArtifactHttpFixture({ id: artifactId, title: 'Send design markup', isDecrypted: true,
+                headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
+                rawHeader: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }, 'account-a');
+            if (++reads === 1) firstRead.resolve();
+            if (reads === 2) reopenedRead.resolve();
+            return Response.json(artifact);
+        }, true, reference, undefined, 'happier.design');
+        request = { v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' },
+            requestedSurface: 'plugin', actionId, actionArgs: {}, summary: 'Send design markup', executionOriginV1: {
+                v: 1, authority: 'present_user', surface: 'plugin', caller: { kind: 'plugin', pluginId: 'happier.design',
+                    contributionLocalId: 'summary', sourceCustody: { kind: 'development', registeredRootId: 'development-root' } },
+                serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId, actionId, requestId: 'original-draw',
+            } };
+        const interrupt = new AbortController();
+        try {
+            const first = native.api.readResource(resource, { signal: interrupt.signal }).then(
+                () => 'settled', (error: unknown) => error);
+            expect(await Promise.race([firstRead.promise.then(() => 'reading'), first])).toBe('reading');
+            interrupt.abort();
+            expect(await first).toMatchObject({ code: 'unavailable', diagnostics: [{ code: 'aborted', severity: 'error' }] });
+            controller.dispose();
+            const frame = hosted(mountAnotherController());
+            try {
+                await frame.send({ kind: 'negotiate', apiRange: '*' });
+                const read = frame.dispatch({ kind: 'request', method: 'readResource', requestId: 'reopened-draw', payload: { resource } });
+                expect(await Promise.race([reopenedRead.promise.then(() => 'reading'), read])).toBe('reading');
+                request = { ...request, status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } };
+                publishHomeAccountChange(lifetime.scope.serverId, [artifactId], { changeKinds: ['artifact'] });
+                const response = await read;
+                expect(response.payload).toMatchObject({ kind: 'result', result: { bytesBase64: expect.any(String) } });
+                const content = response.payload as { result: { bytesBase64: string } };
+                expect(JSON.parse(new TextDecoder().decode(decodeBase64(content.result.bytesBase64)))).toEqual({
+                    settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' },
+                });
+            } finally { frame.dispose(); }
+        } finally { interrupt.abort(); native.dispose(); }
     });
 
     it('observes authoritative Artifact revisions without disclosing inaccessible Artifacts', async () => {

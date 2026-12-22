@@ -6,7 +6,7 @@ import { prepareMix } from '../actions/designMixActions.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
-import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
@@ -201,9 +201,18 @@ export async function mountDesignPage(context: RenderContext) {
             });
             return session?.agentTarget ? { engine: { agentTarget: session.agentTarget }, label: session.agent?.displayName } : undefined;
         } : undefined;
+    const waitForMarkupApproval: NonNullable<DesignEditorMountInput['waitForMarkupApproval']> = async (receipt, signal) => {
+        if (receipt.actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+            throw new PluginError({ code: 'approval_binding_mismatch' });
+        }
+        const { bytes } = await hostApi.readResource({
+            hostRead: 'approval.result', input: { artifactId: receipt.artifactId, actionId: receipt.actionId },
+        }, { signal });
+        return JSON.parse(new TextDecoder().decode(bytes));
+    };
     const baseEditor = {
         readSessionEngine,
-        executeAction, watchDiscussion, watchLibrary, watchBackgroundRemoval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        executeAction, watchDiscussion, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         libraryPresentation: { hostApi, surface: context.surface },
         presentFailure: failureWords,
         expressionHost, fetchPublicReviewDiscussions,

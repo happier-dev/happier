@@ -101,8 +101,8 @@ export function normalizeActionApprovalRegistration(
 }
 
 export type DeferredActionApprovalBinding =
-    | Readonly<{ actionId: ActionId; targetAction?: never }>
-    | Readonly<{ actionId: typeof ACTION_INVOKE_ACTION_ID_V1;
+    | Readonly<{ actionId: ActionId; targetAction?: never; pluginId?: string }>
+    | Readonly<{ actionId: typeof ACTION_INVOKE_ACTION_ID_V1; pluginId?: never;
         targetAction: Readonly<{ qualifiedActionId: string; callerSessionId: string }> }>;
 
 /** Join an already-admitted Action to the same typed continuation used by mounted authors. */
@@ -113,10 +113,12 @@ export async function resumeActionExecutionResult(input: Readonly<{
     /** Cancels only this caller's interest; the Artifact retains its own lifecycle. */
     aborted?: () => ActionExecuteResult;
     onApprovalPending?(registration: ActionApprovalContinuation): void;
+    onObservedSettlement?(): void;
 }> & DeferredActionApprovalBinding & (
-    | { actionInput: unknown; requestId?: string }
-    | { requestId: string; actionInput?: never }
-    | { targetAction: NonNullable<DeferredActionApprovalBinding['targetAction']>; requestId?: string; actionInput?: never }
+    | { actionInput: unknown; requestId?: string; pluginId?: never }
+    | { requestId: string; actionInput?: never; pluginId?: never }
+    | { targetAction: NonNullable<DeferredActionApprovalBinding['targetAction']>; requestId?: string; actionInput?: never; pluginId?: never }
+    | { pluginId: string; requestId?: never; actionInput?: never }
 )): Promise<ActionExecuteResult> {
     if (!input.result.ok) return input.result;
     const pending = ActionApprovalRequestCreatedResultSchema.safeParse(input.result.result);
@@ -130,7 +132,8 @@ export async function resumeActionExecutionResult(input: Readonly<{
         signal: input.signal,
         execute: async callbacks => {
             const settlement = { artifactId: pending.data.artifactId, scope: input.scope, signal: input.signal,
-                expectedRequestId: input.requestId, onSucceeded: callbacks.onApprovalSucceeded, onFailed: callbacks.onApprovalFailed };
+                expectedRequestId: input.requestId,
+                onSucceeded: callbacks.onApprovalSucceeded, onFailed: callbacks.onApprovalFailed };
             if (input.targetAction) {
                 if (pending.data.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
                     callbacks.onApprovalFailed('approval_binding_mismatch');
@@ -139,6 +142,7 @@ export async function resumeActionExecutionResult(input: Readonly<{
                 }
             } else {
                 onApprovalPending(createActionApprovalContinuation({ ...settlement, actionId: input.actionId,
+                    expectedPluginId: input.pluginId, onObservedSettlement: input.onObservedSettlement,
                     ...(Object.prototype.hasOwnProperty.call(input, 'actionInput') ? { expectedInput: input.actionInput } : {}),
                 }));
             }
@@ -356,6 +360,7 @@ function inspectActionApprovalRequest(input: Readonly<{
     expectedInputCanonical?: string | null;
     expectedInputDigest?: string;
     expectedRequestId?: string;
+    expectedPluginId?: string;
     expectedExecutionOriginCanonical?: string | null;
 }>): ApprovalRequestInspection {
     if (input.artifact.id !== input.artifactId) return { kind: 'different_artifact' };
@@ -375,7 +380,8 @@ function inspectActionApprovalRequest(input: Readonly<{
     // A directly returned receipt already names the admitted request. Its exact
     // Artifact, Action, Account and Home identify the execution independently of
     // renderer input that admission may have normalized.
-    const requestBoundReceipt = input.expectedRequestId !== undefined && input.expectedInputCanonical === undefined;
+    const requestBoundReceipt = (input.expectedRequestId !== undefined || input.expectedPluginId !== undefined)
+        && input.expectedInputCanonical === undefined;
     if (
         (input.expectedExecutionOriginCanonical === undefined && !requestBoundReceipt && (
             (origin.authority !== 'present_user' && !signedAccountUiOrigin)
@@ -387,6 +393,8 @@ function inspectActionApprovalRequest(input: Readonly<{
             input.expectedExecutionOriginCanonical === null
             || canonicalApprovalInputIdentity(request.executionOriginV1) !== input.expectedExecutionOriginCanonical
         ))
+        || (input.expectedPluginId !== undefined
+            && (origin.caller.kind !== 'plugin' || origin.caller.pluginId !== input.expectedPluginId))
         || !approvalOriginMatchesScope(origin, input.scope)
         || (
             input.expectedRequestId !== undefined
@@ -428,6 +436,8 @@ type CreateActionApprovalContinuationInput<TValue, TActionId extends ActionId> =
     signal?: AbortSignal;
     /** Bind settlement to the originating invocation when its caller received that identity. */
     expectedRequestId?: string;
+    /** Host-stamped plugin identity for a receipt resumed by a later mount. */
+    expectedPluginId?: string;
     /** Exact immutable origin obtained from an already validated Artifact, never reconstructed from a renderer caller. */
     expectedExecutionOrigin?: ApprovalExecutionOriginV1;
     /**
@@ -439,6 +449,8 @@ type CreateActionApprovalContinuationInput<TValue, TActionId extends ActionId> =
      * operand that projection deliberately drops.
      */
     expectedInput?: unknown;
+    /** Runs after this continuation verifies the terminal Artifact and its binding. */
+    onObservedSettlement?(): void;
     onSucceeded: (value: TValue) => void | Promise<void>;
     onFailed: (code: string, failure?: ActionExecuteFailure) => void;
 }>;
@@ -466,6 +478,7 @@ export function createActionApprovalContinuation(
         artifact, artifactId: input.artifactId, actionId: input.actionId, scope: input.scope,
         ...binding,
         ...(input.expectedRequestId !== undefined ? { expectedRequestId: input.expectedRequestId } : {}),
+        ...(input.expectedPluginId !== undefined ? { expectedPluginId: input.expectedPluginId } : {}),
         ...(expectedExecutionOriginCanonical !== undefined ? { expectedExecutionOriginCanonical } : {}),
     });
     return Object.freeze({
@@ -485,6 +498,7 @@ export function createActionApprovalContinuation(
                 return 'consumed';
             }
 
+            input.onObservedSettlement?.();
             const execution = inspection.request.execution;
             const nativeOptions = input.actionId === 'machines.provisioners.options' && execution?.ok === true
                 ? readManagedMachineActionOutputV1(input.actionId, execution.result) : null;
@@ -540,6 +554,7 @@ export function createActionApprovalContinuation(
                 input.onFailed('approval_binding_mismatch');
                 return;
             }
+            input.onObservedSettlement?.();
             const failure = status === 'failed' || status === 'outcome_unknown'
                 ? readApprovalExecutionFailure(inspection.request)
                 : null;

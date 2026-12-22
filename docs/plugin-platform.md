@@ -9346,6 +9346,14 @@ JSON projection includes canonical controller availability, observed through the
 existing keyed Machine presence owner; a controller pause or reconnect changes the
 Resource digest independently of receipt readiness. An exact repository and pull
 request query may include deleted children to retain cleanup and publication history.
+For a deferred Action, a mounted plugin can use
+`readResource({ hostRead: 'approval.result', input: { artifactId, actionId } })`
+with the returned Ask receipt. The App binds the receipt to the originating plugin,
+Home, and Account and returns JSON with `settled` and the Action owner's typed
+`result`. The existing approval observer sets `settled` only after verifying the
+receipt's terminal Artifact. An interrupted or unconfirmed read leaves the Ask in
+Inbox. Canceling the read releases the observer without canceling the Ask.
+
 The operation read is qualified by Home, custodian Machine and operation id.
 A mounted plugin can also watch its own Action with
 `{ hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } }`.

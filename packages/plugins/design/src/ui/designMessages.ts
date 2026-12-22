@@ -1,5 +1,5 @@
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -19,8 +19,11 @@ export type PresentDesignFailure = (error: PluginError, signal: AbortSignal) => 
 
 type DesignActionFailure = PluginError | Parameters<typeof presentActionFailure>[1];
 
+type HandoffFailure = Extract<ActionExecuteResult, { ok: false }>;
+type FailureHost = Partial<Parameters<typeof presentActionFailure>[0]>;
+
 export function presentDesignActionFailure(
-    hostApi: Partial<Parameters<typeof presentActionFailure>[0]>, cause: DesignActionFailure, signal: AbortSignal,
+    hostApi: FailureHost, cause: DesignActionFailure, signal: AbortSignal,
 ) {
     if (typeof hostApi.presentActionFailure !== 'function' || typeof hostApi.version !== 'function') return;
     let failure: Parameters<typeof presentActionFailure>[1];
@@ -45,7 +48,7 @@ export function presentDesignActionFailure(
 }
 
 /** The host's reason and next step for a refused Design Action. */
-export async function designActionFailureWords(hostApi: PluginUiHostApi, error: DesignActionFailure, signal: AbortSignal) {
+export async function designActionFailureWords(hostApi: FailureHost, error: DesignActionFailure, signal: AbortSignal) {
     const result = await presentDesignActionFailure(hostApi, error, signal);
     if (!result) return undefined;
     const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
@@ -66,13 +69,13 @@ export async function designFailureWords(cause: Readonly<{ code: string; message
 
 /** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */
 export type DesignHandoff = Readonly<{ outcome: string; delivered: boolean; session?: ActionSessionAddressV1;
-    newDraftOpened?: true; approvalPending?: true;
+    newDraftOpened?: true; approvalPending?: ActionApprovalRequestCreatedResult;
     failure?: Extract<SessionInputHandoffResultV1, { kind: 'failed' }>['failure'];
     sendResult?: Extract<SessionInputHandoffResultV1, { kind: 'sendResult' }>['result'] }>;
 
 /** Reads the handoff's typed result once; a shape the schema refuses is reported as not sent, never guessed. */
 export function readDesignHandoff(result: unknown): DesignHandoff {
-    if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: true, outcome: 'Waiting for approval before it is sent.' };
+    if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: result, outcome: 'Waiting for approval before it is sent.' };
     const parsed = SessionInputHandoffResultV1Schema.safeParse(result);
     if (!parsed.success) return { delivered: false, outcome: 'The request could not be sent.' };
     const handoff = parsed.data;
@@ -103,13 +106,59 @@ export function readDesignHandoff(result: unknown): DesignHandoff {
                 ? { delivered: true, newDraftOpened: true, outcome: 'Opened for you to finish and send.' }
                 : { delivered: handoff.result.kind === 'browser_tab_handoff_opened', outcome: handoff.result.kind === 'browser_tab_handoff_opened'
                     ? 'Opened in your browser.' : 'A new Session could not be opened for this request.' };
-        case 'approvalPending': return { delivered: false, approvalPending: true, outcome: 'Waiting for approval before it is sent.' };
+        case 'approvalPending': return { delivered: false, approvalPending: handoff.result, outcome: 'Waiting for approval before it is sent.' };
         case 'selectionRequired': return { delivered: false, outcome: 'Choose where to send it.' };
         case 'cancelled': return { delivered: false, outcome: 'Not sent.' };
         case 'unavailable': return { delivered: false, outcome: 'No Session can take this request right now.' };
-        case 'failed': return { delivered: false, failure: handoff.failure,
-            outcome: handoff.failure.errorCode === 'attachment_too_large'
-                ? 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.'
-                : readableDesignMessage(handoff.failure.error) ?? 'The request could not be sent.' };
+        case 'failed': return refusedDesignHandoff(handoff.failure);
     }
+}
+
+function refusedDesignHandoff(failure: HandoffFailure): DesignHandoff {
+    const outcome = failure.errorCode === 'attachment_too_large'
+        ? 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.'
+        : failure.errorCode === 'approval_rejected' ? 'Approval was declined.'
+        : failure.errorCode === 'approval_canceled' ? 'The approval request was canceled.'
+        : readableDesignMessage(failure.error) ?? 'The request could not be sent.';
+    return { delivered: false, failure, outcome };
+}
+
+/** Keep the owner's refusal alongside its mounted presentation. */
+export async function presentDesignHandoff(host: FailureHost | undefined, handoff: DesignHandoff, signal: AbortSignal): Promise<DesignHandoff> {
+    if (!host || !handoff.failure || handoff.failure.errorCode === 'attachment_too_large') return handoff;
+    const words = await designActionFailureWords(host, handoff.failure, signal).catch(() => undefined);
+    return words ? { ...handoff, outcome: words } : handoff;
+}
+
+/** Present the exact thrown Action refusal alongside the draft feedback. */
+export async function presentDesignMarkupFailure(host: FailureHost | undefined, error: unknown, fallback: string,
+    signal: AbortSignal, presentFailure?: PresentDesignFailure): Promise<DesignHandoff> {
+    if (!isPluginError(error)) return { delivered: false, outcome: errorMessage(error, fallback) };
+    const requestId = readPluginErrorRequestIdV1(error);
+    const failure: HandoffFailure = { ok: false, errorCode: error.code, error: error.message,
+        ...(requestId ? { requestId } : {}),
+        ...(error.details === undefined ? {} : { details: error.details }),
+        ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }),
+        ...(error.data.effectAttempted === undefined ? {} : { effectAttempted: error.data.effectAttempted }),
+    };
+    const words = host ? await designActionFailureWords(host, error, signal).catch(() => undefined) : undefined;
+    const handoff = refusedDesignHandoff(failure);
+    return failure.errorCode === 'attachment_too_large' ? handoff
+        : { ...handoff, outcome: words ?? await failureText(error, fallback, presentFailure, signal) };
+}
+
+export type DesignMarkupApprovalObservation = Readonly<{ settled: boolean; handoff: DesignHandoff }>;
+
+export const DESIGN_MARKUP_APPROVAL_INBOX = 'Check Inbox for the pending request.';
+
+export function readDesignMarkupApproval(observation: unknown): DesignMarkupApprovalObservation {
+    if (typeof observation !== 'object' || observation === null || !('settled' in observation)
+        || typeof observation.settled !== 'boolean' || !('result' in observation)) {
+        return { settled: false, handoff: { delivered: false, outcome: DESIGN_MARKUP_APPROVAL_INBOX } };
+    }
+    const { settled, result } = observation;
+    if (typeof result === 'object' && result !== null && 'ok' in result && result.ok === true && 'result' in result) {
+        return { settled, handoff: readDesignHandoff(result.result) };
+    }
+    return { settled, handoff: readDesignHandoff({ kind: 'failed', phase: 'compose', failure: result }) };
 }

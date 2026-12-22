@@ -16,7 +16,8 @@ import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.j
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import type { ActionId } from '../../actions/actionIds.js';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '../../actions/actionIds.js';
 export { PluginUiMachineServiceLogsReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
 
 /** Closed, invocation-qualified authority observation; it never returns credential material. */
@@ -35,6 +36,13 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
 }), z.strictObject({
   hostRead: z.literal('artifact.get'),
   input: z.strictObject({ artifactId: ArtifactActionInputSchemasV1['artifact.get'].shape.artifactId }),
+}), z.strictObject({
+  // The App observes this exact receipt in the originating plugin's Home and Account.
+  hostRead: z.literal('approval.result'),
+  input: z.strictObject({
+    artifactId: ActionApprovalRequestCreatedResultSchema.shape.artifactId,
+    actionId: ActionIdSchema,
+  }),
 }), z.strictObject({
   hostRead: z.literal('review.get'),
   input: z.extend(ReviewGetRequestV1Schema, {
@@ -64,6 +72,7 @@ export function resolvePluginUiHostReadActionIdV1(hostRead: PluginUiHostReadRefe
     case 'database.connection':
     case 'database.insightSource':
     case 'telemetry.capture': return ACTION_INVOKE_ACTION_ID_V1;
+    case 'approval.result': return APPROVAL_REQUEST_GET_ACTION_ID_V1;
     case 'machines.services.logs': return 'machines.services.logs.read';
     case 'deployments.logs': return 'deployments.logs.read';
     case 'deployments.health.edge': return 'deployments.health.current';

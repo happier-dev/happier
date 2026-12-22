@@ -50,9 +50,13 @@ export async function waitForDeferredActionResult(input: Readonly<{
     result: ActionExecuteResult;
     lifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
+    onObservedSettlement?(): void;
     fetchArtifact(artifactId: string, signal: AbortSignal): Promise<DecryptedArtifact | null>;
-}> & DeferredActionApprovalBinding & ({ requestId: string }
-    | { targetAction: NonNullable<DeferredActionApprovalBinding['targetAction']>; requestId?: string })): Promise<ActionExecuteResult> {
+}> & DeferredActionApprovalBinding & (
+    | { requestId: string; pluginId?: never }
+    | { targetAction: NonNullable<DeferredActionApprovalBinding['targetAction']>; requestId?: string; pluginId?: never }
+    | { pluginId: string; requestId?: never }
+)): Promise<ActionExecuteResult> {
     const { lifetime } = input;
     const ended = new AbortController();
     const retirement = lifetime.onRetire(() => ended.abort());

@@ -7,13 +7,14 @@ import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesignEditor.js';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { designFramePlacements } from './editor/designWorkProjection.js';
+import type { ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readDesignHandoff } from './designMessages.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 
 // Action transport and the browser's image decoder/encoder are genuine boundaries.
 // Real Work parsing, page placement, SVG compilation and Draw interaction remain live.
 describe('Draw → Send', () => {
-  it('keeps the drawing and note until Clear across a refused send, Studio reopen and either Session composer', async () => {
+  it.each(['handoff', 'rejected', 'canceled', 'executed', 'legacy'] as const)('keeps Draw until Clear through Studio reopen and %s', async decision => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const host = document.createElement('div');
     document.body.append(host);
@@ -38,6 +39,16 @@ describe('Draw → Send', () => {
     let redesignSessionId: string | undefined;
     let answer: unknown = { kind: 'failed', phase: 'compose', failure: { ok: false, errorCode: 'permission_denied', error: 'Choose a writable Session.' } };
     let detach: (() => void) | undefined;
+    type ApprovalObservation = { settled: boolean; result: ActionExecuteResult };
+    const pendingResults = new Map<string, {
+      signal: AbortSignal;
+      settle: (result: ApprovalObservation) => void;
+      refuse: (error: Error) => void;
+    }>();
+    const waitForMarkupApproval = (approval: { artifactId: string }, signal: AbortSignal) =>
+      new Promise<ApprovalObservation>((settle, refuse) => {
+        pendingResults.set(approval.artifactId, { signal, settle, refuse });
+      });
     const button = (name: string) => Array.from(host.querySelectorAll('button')).find(
       item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name,
     );
@@ -61,7 +72,7 @@ describe('Draw → Send', () => {
     };
     const mount = async () => {
       await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
-        opened, reopen: async () => opened, onStatus,
+        opened, reopen: async () => opened, onStatus, waitForMarkupApproval,
         hostApi: { deviceState, openSideChat: async () => { throw new Error('Unexpected Side Chat'); },
           publishCurrentUiContext() {},
           watchCurrentUiAction: async () => ({ dispose() {} }) },
@@ -99,127 +110,179 @@ describe('Draw → Send', () => {
       const transform = svg.querySelector('g')!.getAttribute('transform')!;
       const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(transform)!;
       const [tx, ty, zoom] = camera.slice(1).map(Number) as [number, number, number];
-      await act(async () => {
-        for (const [type, wx, wy] of [['pointerdown', first.x + 10, first.y + 20],
-          ['pointermove', second.x + 80, second.y + 60], ['pointerup', second.x + 80, second.y + 60]] as const) {
-          const x = tx + wx * zoom;
-          const y = ty + wy * zoom;
-          const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
-          Object.defineProperty(event, 'pointerId', { value: 1 });
-          svg.dispatchEvent(event);
-        }
-      });
-      const note = host.querySelector<HTMLInputElement>('.dce-markbar input')!;
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, 'Give this more room');
-        note.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      // The same coordinates on another page/variant must never inherit these marks or their note.
-      const page = (name: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('.dce-pg')).find(b => b.querySelector('.t')?.textContent === name)!;
-      await act(async () => page('Onboarding').click());
-      expect(host.querySelector('.dce-markbar')).toBeNull();
-      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
-      await act(async () => page('Pricing').click());
-      expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
-      await act(async () => drawHandoff()!.click());
-      await vi.waitFor(() => expect(requests).toHaveLength(1));
-      expect(SessionInputHandoffInputV1Schema.safeParse(requests[0]).success).toBe(true);
-      expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'new', seed: {} }, delivery: 'compose' },
-        input: { text: expect.stringContaining('work-markup'), mediaSource: { kind: 'suppliedImage', pngBase64, name: expect.stringContaining('Pricing review') } } });
-      expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining('7') } });
-      expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
-      expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
-      expect(host.querySelector('[role="alert"]')?.textContent).toContain('Choose a writable Session.');
-      expect(drawn).toHaveLength(1);
-      const compiled = decodeURIComponent(drawn[0]!.src);
-      expect(compiled.match(/foreignObject/g)?.length).toBeGreaterThanOrEqual(4);
-      expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining(first.frameId) } });
-      expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining(second.frameId) } });
-      expect(compiled).toContain('stroke-linecap="round"');
-      expect(compiled).not.toContain('Connect a machine');
-      const captured = new DOMParser().parseFromString(compiled.slice(compiled.indexOf(',') + 1), 'image/svg+xml').documentElement;
-      const crop = captured.getAttribute('viewBox')!.split(' ').map(Number);
-      expect(crop[0]).toBeLessThan(first.x + 10);
-      expect(crop[0]! + crop[2]!).toBeGreaterThan(second.x + 80);
-      expect(crop[2]).toBeLessThan(second.x + second.viewport.width);
-
-      for (const refused of [
-        { kind: 'unavailable', reason: 'configuredDestinationUnavailable' },
-        { kind: 'selectionRequired', fields: ['delivery'] },
-        { kind: 'cancelled' },
-        { kind: 'sendResult', session: existing, result: { status: 'rejected', code: 'session_input_target_unavailable' } },
-        { kind: 'sendResult', session: existing, result: { status: 'outcomeUnknown', localId: 'uncertain-markup', code: 'session_input_target_unavailable' } },
-        { kind: 'failed', phase: 'compose', failure: { ok: false, errorCode: 'attachment_too_large', error: 'attachment_too_large' } },
-      ]) {
-        answer = refused;
-        await act(async () => button('Retry')!.click());
-        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
-        expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
-        if (refused.kind === 'failed') {
-          expect(host.querySelector('[role="alert"]')?.textContent).toContain('attachment size limit');
-          expect(readDesignHandoff(refused)).toMatchObject({ delivered: false, failure: { errorCode: 'attachment_too_large' } });
-        }
-      }
-      await remount();
-      expect(host.querySelector<HTMLInputElement>('.dce-markbar input')?.value).toBe('Give this more room');
-      expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
-      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
-      expect(host.querySelector('[role="alert"]')?.textContent).toContain('attachment size limit');
-      expect(button('Retry')).toBeDefined();
-      answer = undefined;
-      await act(async () => button('Retry')!.click());
-      expect(onStatus).toHaveBeenLastCalledWith('Opened for you to finish and send.');
-      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
-      expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
-
-      redesignSessionId = existing.sessionId;
-      await act(async () => drawHandoff()!.click());
-      expect(requests.at(-1)).toMatchObject({
-        defaults: { destination: { kind: 'existing', session: redesignSessionId }, delivery: 'compose' },
-        input: { text: expect.stringContaining('Give this more room') },
-      });
-      expect(onStatus).toHaveBeenLastCalledWith('Ready in the composer; send it when you are.');
-      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
-      expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
-
-      await act(async () => button('Clear')!.click());
-      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
-      expect(host.querySelector('.dce-markbar')).toBeNull();
-      await remount();
-      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
-      expect(host.querySelector('.dce-markbar')).toBeNull();
-      // Both published approval envelopes are waiting, not a second retryable request.
-      const approval = { kind: 'approval_request_created', artifactId: 'markup-approval', actionId: 'session.input.handoff' };
-      for (const pending of [approval, { kind: 'approvalPending', phase: 'compose', result: approval }]) {
-        await act(async () => button('Draw')!.click());
-        const layer = host.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      if (decision === 'handoff') {
         await act(async () => {
-          for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
-            const event = new MouseEvent(type, { bubbles: true, clientX: tx + (first.x + 30) * zoom,
-              clientY: ty + (first.y + 40) * zoom, button: 0 });
-            Object.defineProperty(event, 'pointerId', { value: 9 }); layer.dispatchEvent(event);
+          for (const [type, wx, wy] of [['pointerdown', first.x + 10, first.y + 20],
+            ['pointermove', second.x + 80, second.y + 60], ['pointerup', second.x + 80, second.y + 60]] as const) {
+            const x = tx + wx * zoom;
+            const y = ty + wy * zoom;
+            const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
+            Object.defineProperty(event, 'pointerId', { value: 1 });
+            svg.dispatchEvent(event);
           }
         });
-        answer = pending;
+        const note = host.querySelector<HTMLInputElement>('.dce-markbar input')!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, 'Give this more room');
+          note.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        // The same coordinates on another page/variant must never inherit these marks or their note.
+        const page = (name: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('.dce-pg')).find(b => b.querySelector('.t')?.textContent === name)!;
+        await act(async () => page('Onboarding').click());
+        expect(host.querySelector('.dce-markbar')).toBeNull();
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+        await act(async () => page('Pricing').click());
+        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
         await act(async () => drawHandoff()!.click());
-        const count = requests.length;
-        expect(host.querySelector('.dce-markbar [role="status"]')?.textContent).toContain('Waiting for approval');
-        expect(host.querySelector('.dce-markbar [role="alert"]')).toBeNull();
-        expect(button('Retry')).toBeUndefined();
+        await vi.waitFor(() => expect(requests).toHaveLength(1));
+        expect(SessionInputHandoffInputV1Schema.safeParse(requests[0]).success).toBe(true);
+        expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'new', seed: {} }, delivery: 'compose' },
+          input: { text: expect.stringContaining('work-markup'), mediaSource: { kind: 'suppliedImage', pngBase64, name: expect.stringContaining('Pricing review') } } });
+        expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining('7') } });
+        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
         expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
-        const waiting = button('Waiting for approval')!;
-        expect(waiting.disabled).toBe(true);
-        await act(async () => waiting.click());
-        expect(requests).toHaveLength(count);
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('Choose a writable Session.');
+        expect(drawn).toHaveLength(1);
+        const compiled = decodeURIComponent(drawn[0]!.src);
+        expect(compiled.match(/foreignObject/g)?.length).toBeGreaterThanOrEqual(4);
+        expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining(first.frameId) } });
+        expect(requests[0]).toMatchObject({ input: { text: expect.stringContaining(second.frameId) } });
+        expect(compiled).toContain('stroke-linecap="round"');
+        expect(compiled).not.toContain('Connect a machine');
+        const captured = new DOMParser().parseFromString(compiled.slice(compiled.indexOf(',') + 1), 'image/svg+xml').documentElement;
+        const crop = captured.getAttribute('viewBox')!.split(' ').map(Number);
+        expect(crop[0]).toBeLessThan(first.x + 10);
+        expect(crop[0]! + crop[2]!).toBeGreaterThan(second.x + 80);
+        expect(crop[2]).toBeLessThan(second.x + second.viewport.width);
+
+        for (const refused of [
+          { kind: 'unavailable', reason: 'configuredDestinationUnavailable' },
+          { kind: 'selectionRequired', fields: ['delivery'] },
+          { kind: 'cancelled' },
+          { kind: 'sendResult', session: existing, result: { status: 'rejected', code: 'session_input_target_unavailable' } },
+          { kind: 'sendResult', session: existing, result: { status: 'outcomeUnknown', localId: 'uncertain-markup', code: 'session_input_target_unavailable' } },
+          { kind: 'failed', phase: 'compose', failure: { ok: false, errorCode: 'attachment_too_large', error: 'attachment_too_large' } },
+        ]) {
+          answer = refused;
+          await act(async () => button('Retry')!.click());
+          expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+          expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
+          if (refused.kind === 'failed') {
+            expect(host.querySelector('[role="alert"]')?.textContent).toContain('attachment size limit');
+            expect(readDesignHandoff(refused)).toMatchObject({ delivered: false, failure: { errorCode: 'attachment_too_large' } });
+          }
+        }
+        await remount();
+        expect(host.querySelector<HTMLInputElement>('.dce-markbar input')?.value).toBe('Give this more room');
+        expect(host.querySelector('.dce-markbar')?.textContent).toContain('1 mark');
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain('attachment size limit');
+        expect(button('Retry')).toBeDefined();
+        answer = undefined;
+        await act(async () => button('Retry')!.click());
+        expect(onStatus).toHaveBeenLastCalledWith('Opened for you to finish and send.');
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+
+        redesignSessionId = existing.sessionId;
+        await act(async () => drawHandoff()!.click());
+        expect(requests.at(-1)).toMatchObject({
+          defaults: { destination: { kind: 'existing', session: redesignSessionId }, delivery: 'compose' },
+          input: { text: expect.stringContaining('Give this more room') },
+        });
+        expect(onStatus).toHaveBeenLastCalledWith('Ready in the composer; send it when you are.');
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
+
         await act(async () => button('Clear')!.click());
-        // Clear is explicit cancellation of this local drawing, not cancellation of the owner's approval.
-        if (button('Draw')?.getAttribute('aria-pressed') === 'true') await act(async () => button('Select')!.click());
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+        expect(host.querySelector('.dce-markbar')).toBeNull();
+        await remount();
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+        expect(host.querySelector('.dce-markbar')).toBeNull();
+        return;
       }
+      const approval = { kind: 'approval_request_created', artifactId: `markup-${decision}`, actionId: 'session.input.handoff' };
+      const pending = decision === 'rejected' ? approval : { kind: 'approvalPending', phase: 'compose', result: approval };
+      await act(async () => {
+        for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: tx + (first.x + 30) * zoom,
+            clientY: ty + (first.y + 40) * zoom, button: 0 });
+          Object.defineProperty(event, 'pointerId', { value: 9 }); svg.dispatchEvent(event);
+        }
+      });
+      await act(async () => {
+        const field = host.querySelector<HTMLInputElement>('.dce-markbar input')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Keep this decision note');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      answer = pending;
+      await act(async () => drawHandoff()!.click());
+      const count = requests.length;
+      expect(host.querySelector('.dce-markbar [role="status"]')?.textContent ?? '').toContain('Waiting for approval');
+      const waiting = button('Waiting for approval')!;
+      expect(waiting.disabled).toBe(true);
+      await act(async () => waiting.click());
+      expect(requests).toHaveLength(count);
+      if (decision === 'legacy') {
+        // Old devices wrote only a boolean; the exact approval cannot be recovered from it.
+        for (const [key, draft] of stored) {
+          if (draft && typeof draft === 'object' && !Array.isArray(draft) && draft.approvalPending) {
+            stored.set(key, { ...draft, approvalPending: true });
+          }
+        }
+        await remount();
+        expect(button('Waiting for approval')).toBeUndefined();
+        expect(host.querySelector('.dce-markbar [role="alert"]')?.textContent).toContain('Inbox');
+        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Keep this decision note');
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+        expect(requests).toHaveLength(count);
+        return;
+      }
+      const firstMount = pendingResults.get(approval.artifactId);
+      await remount();
+      expect(button('Waiting for approval')?.disabled).toBe(true);
+      if (decision !== 'executed') {
+        const observation = pendingResults.get(approval.artifactId);
+        expect(observation).toBeDefined();
+        await act(async () => {
+          if (decision === 'rejected') observation!.refuse(new Error('Read interrupted'));
+          else observation!.settle({ settled: false, result: { ok: false, errorCode: 'approval_binding_mismatch', error: 'Binding mismatch' } });
+        });
+        expect(host.querySelector('.dce-markbar [role="alert"]')?.textContent ?? '').toContain('Inbox');
+        expect(button('Waiting for approval')?.disabled).toBe(true);
+        expect(button('Retry')).toBeUndefined();
+        expect(requests).toHaveLength(count);
+        expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Keep this decision note');
+        expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+        await remount();
+      }
+      const reopened = pendingResults.get(approval.artifactId);
+      await act(async () => reopened?.settle({ settled: true, result: decision === 'executed'
+        ? { ok: true, result: { kind: 'composed', destination: { kind: 'existing', session: existing } } }
+        : { ok: false, errorCode: `approval_${decision}`, error: `approval_${decision}` } }));
+      expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Keep this decision note');
+      expect(host.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+      if (decision === 'executed') {
+        expect(button('Tell the agent')?.disabled).toBe(false);
+        expect(button('Retry')).toBeUndefined();
+      } else {
+        expect(button('Retry')?.disabled).toBe(false);
+        answer = undefined;
+        await act(async () => button('Retry')!.click());
+        expect(requests.at(-1)).toMatchObject({ input: {
+          text: expect.stringContaining('Keep this decision note'), mediaSource: { pngBase64 },
+        } });
+      }
+      expect(firstMount?.signal.aborted).toBe(true);
+      expect(reopened).toBeDefined();
+      await act(async () => button('Clear')!.click());
+      expect(host.querySelector('.dce-markbar')).toBeNull();
     } finally {
       await act(async () => detach?.());
       lifetime.abort(); host.remove();
       if (previousDecode) image.decode = previousDecode; else delete image.decode;
       context.mockRestore(); encode.mockRestore(); vi.unstubAllGlobals();
     }
-  });
+  }, 60_000);
 });

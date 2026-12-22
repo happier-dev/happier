@@ -30,7 +30,7 @@ import {
 } from 'react';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { DesignMarkupImage } from '../designWorkIntents.js';
-import type { DesignHandoff } from '../designMessages.js';
+import type { DesignHandoff, DesignMarkupApprovalObservation } from '../designMessages.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { FloatingWindowResizeEdges, useFloatingWindowPointerGesture, usePublishCurrentUiContext, type FloatingWindowResizeEdge } from '@happier-dev/plugin-ui';
@@ -241,6 +241,7 @@ export type DesignCanvasEditorProps = Readonly<{
   initialFeedback?: Readonly<{ frameId: string; layerId: string; audience: 'agent' | 'discussion' }>;
   /** Markup drawn on the design, in design pixels, with the person's note. */
   markupDraftDevice?: DesignDraftDevice;
+  onSettleMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
   onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string, image: DesignMarkupImage) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
@@ -701,6 +702,20 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
   const { strokes, note: markNote, failure: markupFailure, approvalPending: markupApprovalPending } =
     useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
+  const settleMarkupApproval = props.onSettleMarkupApproval;
+  useEffect(() => {
+    if (!markupApprovalPending || !settleMarkupApproval) return;
+    const observer = new AbortController();
+    void settleMarkupApproval(markupApprovalPending, observer.signal).then(result => {
+      if (observer.signal.aborted || markupDrafts.get(markupScene).approvalPending !== markupApprovalPending) return;
+      if (result.settled) markupDrafts.recordHandoff(markupScene, result.handoff);
+      else markupDrafts.recordObservationFailure(markupScene, result.handoff.failure, result.handoff.outcome);
+    }, () => {
+      if (observer.signal.aborted || markupDrafts.get(markupScene).approvalPending !== markupApprovalPending) return;
+      markupDrafts.recordObservationFailure(markupScene);
+    });
+    return () => observer.abort();
+  }, [markupApprovalPending, markupDrafts, markupScene, settleMarkupApproval]);
   const addStroke = useCallback((stroke: DesignMarkupStroke) => markupDrafts.edit(markupScene, { stroke }), [markupDrafts, markupScene]);
   const viewPage = useCallback((nextPageId: string) => {
     setPageId(nextPageId);
@@ -1596,8 +1611,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       count={strokes.length}
       note={markNote}
       pending={markupSending}
-      failure={markupSending ? null : markupFailure}
-      waitingForApproval={markupApprovalPending}
+      failure={markupSending ? null : typeof markupFailure === 'string' ? markupFailure : markupFailure?.message ?? null}
+      waitingForApproval={Boolean(markupApprovalPending)}
       onNote={note => markupDrafts.edit(markupScene, { set: { note } })}
       onClear={() => markupDrafts.edit(markupScene, 'clear')}
       onSend={sendMarkup && (async () => {
@@ -1612,8 +1627,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
           const result = await sendMarkup(strokes, markNote, { frames: captured.frames, title: props.title, revision: exportRevision,
             pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') });
-          markupDrafts.edit(markupScene, { set: { approvalPending: result.approvalPending === true,
-            failure: result.delivered || result.approvalPending ? null : result.outcome } });
+          markupDrafts.recordHandoff(markupScene, result);
         } catch (error) {
           markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, 'The markup could not be sent.') } });
         }

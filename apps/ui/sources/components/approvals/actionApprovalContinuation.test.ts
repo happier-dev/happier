@@ -238,6 +238,34 @@ describe('exact deferred Action settlement', () => {
             [artifact.id, expect.any(AbortSignal)], [artifact.id, expect.any(AbortSignal)],
         ]);
     });
+    it.each(['rejected', 'canceled', 'executed', 'foreign'] as const)(
+        'settles a reopened mounted approval from its original plugin and Account (%s)', async status => {
+            const caller = { kind: 'plugin' as const, pluginId: status === 'foreign' ? 'other.plugin' : 'happier.design',
+                contributionLocalId: 'design-studio', sourceCustody: { kind: 'development' as const, registeredRootId: 'development-root' } };
+            const artifact = executedArtifact({ actionId: 'session.input.handoff', actionArgs: {}, result: {
+                kind: 'composed', destination: { kind: 'existing', session: { serverId: 'home-1', sessionId: 'session-1' } },
+            }, requestedSurface: 'plugin', executionOrigin: { v: 1, authority: 'present_user', surface: 'plugin', caller,
+                serverId: 'home-1', accountId: 'account-1', actionId: 'session.input.handoff', requestId: 'closed-mount:request-1' },
+            });
+            let recorded = artifact;
+            if (status === 'rejected' || status === 'canceled') {
+                const previous = JSON.parse(artifact.body) as ApprovalRequestV2;
+                const { execution: _execution, decision: _decision, ...open } = previous;
+                const request = { ...open, status,
+                    ...(status === 'rejected' ? { decision: { kind: 'reject' as const, decidedAtMs: 2 } } : {}) };
+                recorded = { ...artifact, body: JSON.stringify(request), header: buildApprovalRequestArtifactHeaderV1(request) };
+            }
+            const lifetime = { scope: { serverId: 'home-1', accountId: 'account-1' }, isCurrent: () => true,
+                onRetire: () => ({ dispose() {} }) };
+            const settled = await waitForDeferredActionResult({
+                result: { ok: true, result: { kind: 'approval_request_created', artifactId: artifact.id, actionId: 'session.input.handoff' } },
+                actionId: 'session.input.handoff', pluginId: 'happier.design', lifetime, fetchArtifact: async () => recorded,
+            });
+            expect(settled).toMatchObject(status === 'executed'
+                ? { ok: true, result: { kind: 'composed' } }
+                : { ok: false, errorCode: status === 'foreign' ? 'approval_binding_mismatch' : `approval_${status}` });
+        });
+
 });
 
 function failedArtifact(overrides?: Readonly<{

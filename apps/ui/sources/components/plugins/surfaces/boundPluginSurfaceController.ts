@@ -26,6 +26,7 @@ import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happie
 import { createPluginDeclaredResourceStore, resolveMountedPluginResourceContext } from './PluginContextualResourceStoreProvider';
 import { createPluginSurfaceHostReadStore } from './pluginSurfaceHostReadStore';
 import { getAccountPluginHostReadEntry, awaitAccountPluginOperationRequestSnapshot } from './accountPluginHostReadResources';
+import { createPluginSurfaceApprovalResultStore } from './pluginSurfaceApprovalResultStore';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
@@ -1559,6 +1560,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 return () => isInteractionCurrent() && authorityKey === readMachineAuthorityKey(readActionInputFacts());
             },
         }) : undefined;
+    let approvalResultStore: ReturnType<typeof createPluginSurfaceApprovalResultStore> | undefined;
     const hostReadResourceStore = accountLifetime && homeFamilyScope && callerBinding && hostAction.execute.prepare && !isOpenableContentViewer
         ? createPluginSurfaceHostReadStore({
             isCurrent: isInteractionCurrent,
@@ -1569,6 +1571,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // Machine-backed declaration facade is admitted in place.
             get declaredStore() { return declaredResourceStore ?? (ordinaryResourceStore ??= createOrdinaryResourceStore()); },
             nativeEntry(reference, signal) {
+                if (reference.hostRead === 'approval.result') {
+                    approvalResultStore ??= createPluginSurfaceApprovalResultStore(accountLifetime, surfaceContext.pluginId);
+                    return approvalResultStore.getEntry(reference);
+                }
                 if (reference.hostRead !== 'telemetry.capture') return;
                 if (surfaceContext.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId) {
                     const trend = projectTelemetryCaptureTrendDemandV1(reference);
@@ -1970,6 +1976,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         parentRetirement?.dispose();
         hostApi.dispose?.();
         resourceStore?.dispose();
+        approvalResultStore?.dispose();
         resourceInvalidationListeners.clear();
     };
     accountRetirement = accountLifetime?.onRetire(dispose);
