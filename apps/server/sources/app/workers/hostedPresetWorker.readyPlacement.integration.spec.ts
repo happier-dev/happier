@@ -1378,13 +1378,13 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(0);
             const firstEnrollment = await enroll();
             expect(firstEnrollment).toMatchObject({ enrolledMachineId: machineId, installationId,
-                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, token: expect.any(String) } });
+                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, privateProvisionTrust: { accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk }, token: expect.any(String) } });
             const retryEnrollment = await enroll();
             expect(retryEnrollment).toMatchObject({ enrolledMachineId: machineId, alreadyEnrolled: true,
-                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, token: expect.any(String) } });
+                nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, privateProvisionTrust: { accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk }, token: expect.any(String) } });
             const exactPacket = retryEnrollment.nativeRegistration;
             if (!exactPacket || !firstEnrollment.nativeRegistration) throw new Error('Expected the native sign-in packet');
-            expect(Object.keys(exactPacket).sort()).toEqual(['installationBinding', 'kind', 'token']);
+            expect(Object.keys(exactPacket).sort()).toEqual(['installationBinding', 'kind', 'privateProvisionTrust', 'token']);
             expect(exactPacket.installationBinding).toEqual(firstEnrollment.nativeRegistration.installationBinding);
             expect(await db.automationRunAssignment.count({ where: { runId: queued.run.id } })).toBe(0);
             const installationProof = signMachineInstallationProof({

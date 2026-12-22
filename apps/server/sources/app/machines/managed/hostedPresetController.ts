@@ -534,7 +534,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             installationId: existingGuest.installationId,
             alreadyEnrolled: true,
             ...(hostedBinding && credential ? {
-                nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, token: credential.token },
+                nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, ...(verifiedRestricted ? { privateProvisionTrust: { accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk } } : {}), token: credential.token },
                 nativeRegistrationIntentRevision: row.intentRevision,
             } : {}),
         };
@@ -689,7 +689,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         enrolledMachineId: machineId,
         installationId,
         ...(hostedBinding && hostedCredential ? {
-            nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, token: hostedCredential.token },
+            nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, ...(verifiedRestricted ? { privateProvisionTrust: { accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk } } : {}), token: hostedCredential.token },
             nativeRegistrationIntentRevision: refreshed.intentRevision,
         } : {}),
     };

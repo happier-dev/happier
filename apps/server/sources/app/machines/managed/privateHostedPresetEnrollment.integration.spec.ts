@@ -68,6 +68,7 @@ describe('Private hosted preset enrollment', () => {
                 capability: 'restrictedEnrollmentAndFirstRun', delegate: { kind: 'home', keyId: armingGrantId,
                     mlDsa65Pk: base64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed)) } },
                 accountMlDsa65Pk: base64(await deriveAccountMlDsa65PublicKey(signingSeed)), recoverySecret, randomBytes });
+            const expectedAccountMlDsa65Pk = base64(await deriveAccountMlDsa65PublicKey(signingSeed));
             if (!delegation) throw new Error('Expected the signed Account standing delegation');
             const scheduledAt = Date.now();
             const occurrence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: scheduledAt };
@@ -219,7 +220,7 @@ describe('Private hosted preset enrollment', () => {
                 .toMatchObject({ status: 'running', expiresAt: new Date(expiresAt), providerResourceId: nativeResource.sandboxId });
             const registration = await enroll();
             expect(registration).toMatchObject({ managedId, enrolledMachineId: machineId, installationId,
-                nativeRegistration: { kind: 'hosted', installationBinding, token: expect.any(String) } });
+                nativeRegistration: { kind: 'hosted', installationBinding, privateProvisionTrust: { accountMlDsa65Pk: expectedAccountMlDsa65Pk }, token: expect.any(String) } });
             const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, runId, managedId, operationId: arm.operationId };
             expect(readBrokerRequests()).toEqual([
                 ...(guestState === 'stopped' ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
@@ -229,7 +230,7 @@ describe('Private hosted preset enrollment', () => {
                 { ...brokerCorrelation, operation: 'managed.provision.complete', token: expect.any(String),
                     intentRevision: registration.nativeRegistrationIntentRevision },
             ]);
-            await expect(enroll()).resolves.toMatchObject({ alreadyEnrolled: true, enrolledMachineId: machineId,
+            await expect(enroll()).resolves.toMatchObject({ alreadyEnrolled: true, enrolledMachineId: machineId, nativeRegistration: { kind: 'hosted', installationBinding, privateProvisionTrust: { accountMlDsa65Pk: expectedAccountMlDsa65Pk }, token: expect.any(String) },
                 nativeRegistrationIntentRevision: registration.nativeRegistrationIntentRevision });
             expect(await db.managedMachine.findUnique({ where: { id: managedId }, select: { admittedInput: true } })).toMatchObject({
                 admittedInput: { privateProvisionBroker: { arm, receipt } },

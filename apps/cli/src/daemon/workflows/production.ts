@@ -2218,7 +2218,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     if (restricted && (restricted.runId !== claim.runId
       || restricted.automationRunId !== claim.runId || restricted.automationId !== claim.automationId
-      || restricted.accountId !== params.accountId || !sameStrictJsonValue(restricted.accountCurrentness, claim.accountCurrentness)
+      || restricted.accountId !== params.accountId || !sameAutomationAccountContentIdentityV1(restricted.accountCurrentness, claim.accountCurrentness)
       || claim.scopeSessionId != null
       || claim.definitionEnvelope === undefined || claim.workflowResumeRequestedRevision !== undefined
       || claim.acceptedEnvelope !== undefined || claim.workflowSnapshot !== undefined)) {

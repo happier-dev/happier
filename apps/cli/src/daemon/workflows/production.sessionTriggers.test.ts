@@ -432,7 +432,7 @@ describe('scoped workflow claim admission', () => {
       await import('./runInstalledRestrictedWorkflowFirstStart');
     const loadInstallationXWingSeed = vi.fn(async () => seed.slice());
     const readGrant = vi.fn(async () => grant);
-    const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, accountCurrentness: witness,
+    const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, accountCurrentness: { ...witness, version: witness.version + 1 },
       run: { id: runId, automationId: scope.automationId, attempt: 1, revision: 7, recipeKind: 'workflow-v2' as const,
         leaseExpiresAt: Date.now() + 30_000, triggerId, causeWorkDepth: 0, cause,
         executionInputEnvelope: '{"t":"encrypted","c":"admitted-definition"}', resultDelivery: { kind: 'none' as const } },
