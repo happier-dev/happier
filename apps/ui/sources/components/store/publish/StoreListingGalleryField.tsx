@@ -12,7 +12,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { nativePickImages } from '@/utils/files/nativePickImages';
 
-import { appendStoreGalleryUploads, storeGalleryUpload, type StoreListingGallery } from './storeListingGallery';
+import { appendStoreGalleryUploads, storeGalleryImageUri, storeGalleryUpload, type StoreListingGallery } from './storeListingGallery';
 
 export function StoreListingGalleryField(props: Readonly<{
   gallery: StoreListingGallery;
@@ -61,9 +61,7 @@ export function StoreListingGalleryField(props: Readonly<{
     <HappierField label={t('capabilities.store.community.publish.galleryLabel')} theme={pluginTheme}>
       <View style={styles.gallery}>
         {gallery.items.map((item, index) => {
-          const uri = item.upload
-            ? `data:${item.upload.mediaType};base64,${item.upload.contentBase64}`
-            : storedImageUrl?.(item.key);
+          const uri = storeGalleryImageUri(item, storedImageUrl);
           const coverImage = cover === item.key;
           return (
             <View key={item.key} style={styles.frame}>

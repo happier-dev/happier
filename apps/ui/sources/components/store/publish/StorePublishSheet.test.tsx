@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { createHash } from 'node:crypto';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
@@ -149,17 +150,30 @@ describe('Publish to Store', () => {
     );
     try {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+      const layOutCard = async () => {
+        const stage = screen.findByTestId('store.publish.preview:stage');
+        if (stage) await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 360, height: 300 } } }));
+      };
+      await layOutCard();
       expect(screen.findByTestId('store.gallery.add')).not.toBeNull();
       await screen.pressByTestIdAsync('store.gallery.add');
       await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.cover.${key(sand)}`)).not.toBeNull());
       await screen.pressByTestIdAsync(`store.gallery.move-earlier.${key(sand)}`);
       await screen.pressByTestIdAsync(`store.gallery.cover.${key(png)}`);
+      expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
+        uri: `data:image/png;base64,${png.toString('base64')}`,
+      });
       await screen.pressByTestIdAsync('store.publish.consent');
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect(posts[0]?.body).toMatchObject({ galleryKeys: [key(sand), key(png)], cover: key(png),
         galleryMedia: expect.arrayContaining([png, sand].map(bytes => ({ key: key(bytes), mediaType: 'image/png',
           contentBase64: bytes.toString('base64') }))),
+      });
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      await layOutCard();
+      expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
+        uri: `data:image/png;base64,${png.toString('base64')}`,
       });
     } finally {
       await screen.unmount();
@@ -215,6 +229,9 @@ describe('Publish to Store', () => {
       );
       try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
+        expect(screen.findByTestId('store.payload.preview')).toBeNull();
+        await screen.pressByTestIdAsync('store.payload.exact');
+        await vi.waitFor(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
         await screen.pressByTestIdAsync('store.publish.consent');
         await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('store.publish.primary');
@@ -473,6 +490,8 @@ describe('Publish to Store', () => {
     try {
       if (republish) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original Byline'));
+        const stage = screen.findByTestId('store.publish.preview:stage');
+        if (stage) await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 360, height: 300 } } }));
         expect(screen.getTextContent()).toContain('The original Store listing');
         expect(screen.findByTestId('store.publish.byline')).toBeNull();
         expect(screen.findByTestId('store.publish.title')).toBeNull();

@@ -248,19 +248,28 @@ describe('Store → My listings', () => {
     const { screen, writes } = await open('warm-paper', remote);
     try {
       await vi.waitFor(() =>
-        expect(screen.findByTestId('store.mine.details.title')).not.toBeNull(),
+        expect(screen.findByTestId('store.mine.details.save')).not.toBeNull(),
       );
+      expect(screen.getTextContent()).toContain('A calm, editorial system.');
+      expect(screen.findByTestId('store.mine.details.summary')).toBeNull();
+      expect(screen.findByTestId('store.mine.details.tags')).toBeNull();
+      // Tags read as chips at rest; the field opens only for an edit.
+      expect(screen.findByTestId('store.mine.details.tagChips')).not.toBeNull();
+      expect(screen.getTextContent()).not.toContain('editorial, paper');
       expect(
         screen.findByTestId('store.mine.details.save')?.props.disabled,
       ).toBe(true);
+      await screen.pressByTestIdAsync('store.mine.details.edit.summary');
       screen.changeTextByTestId(
         'store.mine.details.summary',
         'Cream paper, ink type, one coral accent.',
       );
+      await screen.pressByTestIdAsync('store.mine.details.edit.tags');
       screen.changeTextByTestId(
         'store.mine.details.tags',
         'Editorial, paper, serif, paper',
       );
+      await screen.pressByTestIdAsync('store.mine.details.edit.licence');
       await screen.pressByTestIdAsync('store.mine.details.licence:cc0');
       await screen.pressByTestIdAsync('store.mine.details.save');
 
@@ -275,6 +284,10 @@ describe('Store → My listings', () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull(),
       );
+      expect(screen.getTextContent()).toContain('Cream paper, ink type, one coral accent.');
+      expect(screen.findByTestId('store.mine.details.summary')).toBeNull();
+      expect(screen.findByTestId('store.mine.details.tags')).toBeNull();
+      expect(screen.getTextContent()).toContain('serif');
       // Saved details are the listing now: nothing left to save.
       expect(
         screen.findByTestId('store.mine.details.save')?.props.disabled,
@@ -300,6 +313,7 @@ describe('Store → My listings', () => {
       expect(
         screen.findByTestId('store.mine.details.save')?.props.disabled,
       ).toBe(true);
+      expect(screen.findByTestId('store.mine.details.edit.title')).toBeNull();
       await screen.pressByTestIdAsync('store.mine.appeal');
       await vi.waitFor(() =>
         expect(screen.findByTestId('store.appeal.details')).not.toBeNull(),
@@ -411,6 +425,7 @@ describe('Store → My listings', () => {
         const { screen } = await open('warm-paper', false, undefined, LISTINGS, index);
         try {
           await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.image.${first}`)).not.toBeNull());
+          await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
           await screen.pressByTestIdAsync('store.gallery.add');
           await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.move-earlier.${second}`)).not.toBeNull());
           await screen.pressByTestIdAsync(`store.gallery.move-earlier.${second}`);
@@ -426,7 +441,7 @@ describe('Store → My listings', () => {
         try {
           const secondImageId = `store.gallery.image.${second}`;
           await vi.waitFor(() => expect(reopened.findByTestId(secondImageId)).not.toBeNull());
-          expect(reopened.findByTestId(`store.gallery.move-earlier.${first}`)).not.toBeNull();
+          expect(reopened.findByTestId(`store.gallery.move-earlier.${first}`)).toBeNull();
           expect(reopened.findByTestId(`store.gallery.cover.${second}`)).toBeNull();
           expect(reopened.findByTestId('store.mine.version.5')).not.toBeNull();
           expect(reopened.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
@@ -456,10 +471,12 @@ describe('Store → My listings', () => {
     const { screen, writes } = await open('warm-paper', false, undefined, publisherListings);
     try {
       await vi.waitFor(
-        () => expect(screen.findByTestId('store.mine.details.category')).not.toBeNull(),
+        () => expect(screen.findByTestId('store.mine.details.edit.category')).not.toBeNull(),
         { timeout: 10_000 },
       );
+      await screen.pressByTestIdAsync('store.mine.details.edit.category');
       screen.changeTextByTestId('store.mine.details.category', 'editorial-systems');
+      await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
       expect(screen.findByTestId(`store.gallery.move-earlier.${second}`)).not.toBeNull();
       await screen.pressByTestIdAsync(`store.gallery.move-earlier.${second}`);
       await screen.pressByTestIdAsync(`store.gallery.cover.${second}`);
@@ -501,7 +518,7 @@ describe('Store → My listings', () => {
       expect(image(second)).toEqual(expect.objectContaining({ uri: `https://home.example.test/v1/community-index/listings/warm-paper/assets/${second}` }));
       expect(image(first)).toEqual(expect.objectContaining({ uri: `https://home.example.test/v1/community-index/listings/warm-paper/assets/${first}` }));
       expect(reopened.findByTestId(`store.gallery.cover.${second}`)).toBeNull();
-      expect(reopened.findByTestId(`store.gallery.move-earlier.${first}`)).not.toBeNull();
+      expect(reopened.findByTestId(`store.gallery.move-earlier.${first}`)).toBeNull();
       expect(reopened.findByTestId('store.mine.version.5')).not.toBeNull();
       expect(reopened.findByTestId('store.mine.version.6')).not.toBeNull();
       expect(reopenWrites).toEqual([]);

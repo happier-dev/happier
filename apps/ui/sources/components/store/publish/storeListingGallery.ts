@@ -16,6 +16,10 @@ export type StoreListingGallery = Readonly<{
 
 export const EMPTY_STORE_LISTING_GALLERY: StoreListingGallery = { items: [], cover: null };
 
+export function storeGalleryImageUri(item: StoreGalleryItem, storedImageUrl?: (key: string) => string | undefined): string | undefined {
+  return item.upload ? `data:${item.upload.mediaType};base64,${item.upload.contentBase64}` : storedImageUrl?.(item.key);
+}
+
 export function storeGalleryUpload(bytes: Uint8Array, mediaType: CommunityIndexGalleryMediaV1['mediaType']): CommunityIndexGalleryMediaV1 {
   return { key: encodeHex(sha256(bytes)).toLowerCase(), mediaType, contentBase64: encodeBase64(bytes) };
 }

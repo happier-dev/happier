@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { List } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type {
   CommunityIndexMetadataPatchV1,
   RegistryKindV1,
@@ -22,6 +23,7 @@ import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -513,6 +515,42 @@ type SavePhase =
   | Readonly<{ kind: 'saved' }>
   | Readonly<{ kind: 'failed'; failure: CommunityIndexPublisherFailure }>;
 
+type ListingDetailEdit = keyof DetailsDraft;
+
+function ListingDetailField({ field, title, summary, editable, expanded, toggle, children }: Readonly<{
+  field: ListingDetailEdit;
+  title: string;
+  /** The saved value at rest (a chip line for Tags); the open editor replaces it. */
+  summary?: React.ReactNode;
+  editable: boolean;
+  expanded: boolean;
+  toggle: (field: ListingDetailEdit) => void;
+  children?: React.ReactNode;
+}>) {
+  const action = expanded ? t('common.done') : t('common.edit');
+  return (
+    <>
+      <Item
+        title={title}
+        subtitle={expanded ? undefined : summary || undefined}
+        subtitleLines={2}
+        showChevron={false}
+        rightElement={editable ? (
+          <RoundButton
+            size="mini"
+            display="ghost"
+            title={action}
+            accessibilityLabel={`${action} · ${title}`}
+            testID={`store.mine.details.edit.${field}`}
+            onPress={() => toggle(field)}
+          />
+        ) : undefined}
+      />
+      {children}
+    </>
+  );
+}
+
 /**
  * A phone's Back from a listing, to My listings when nothing is behind it. A listing shares the Store's own path, which
  * counts as a main screen, so `usePhoneDestinationBack` would give it none.
@@ -547,6 +585,8 @@ function ListingDetail(
     draftOf(listing),
   );
   const [save, setSave] = React.useState<SavePhase>({ kind: 'idle' });
+  const [edit, setEdit] = React.useState<ListingDetailEdit | null>(null);
+  const toggleEdit = (field: ListingDetailEdit) => setEdit(current => current === field ? null : field);
   const [withdrawFailure, setWithdrawFailure] =
     React.useState<CommunityIndexPublisherFailure | null>(null);
   const update = React.useCallback(
@@ -567,6 +607,35 @@ function ListingDetail(
   const editable = listing.status === 'live' && save.kind !== 'saving';
   const patch = patchOf(listing, draft);
   const current = currentVersion(listing);
+  const live = listing.status === 'live';
+  const storedImageUrl = live ? (key: string) => storeListingGalleryImageUrl(destination, listing.slug, key) : undefined;
+  const coverUri = listing.cover ? storedImageUrl?.(listing.cover) : undefined;
+  const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
+  const draftTags = readStoreListingTags(draft.tags);
+  const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
+    const title = t(`capabilities.store.community.publish.${field}Label`);
+    return <ListingDetailField key={field} {...rowEditProps(field)} title={title} summary={summary ?? draft[field] ?? undefined}>
+      {edit === field ? (
+        <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+          <FieldTextInput
+            testID={`store.mine.details.${field}`}
+            value={draft[field] ?? ''}
+            multiline={field === 'summary'}
+            growWithText={field === 'summary'}
+            autoCapitalize={field === 'tags' || field === 'category' ? 'none' : undefined}
+            editable={editable}
+            accessibilityLabel={title}
+            onChangeText={value => update(field, value)}
+          />
+        } />
+      ) : null}
+    </ListingDetailField>;
+  };
+  const tagChips = draftTags.length === 0 ? undefined : (
+    <View style={styles.tags} testID="store.mine.details.tagChips">
+      {draftTags.map(tag => <StatusPill key={tag} variant="neutral" hideDot labelVariant="phrase" label={tag} />)}
+    </View>
+  );
   const versions = [...listing.versions].sort(
     (a, b) => b.createdAt - a.createdAt,
   );
@@ -603,6 +672,7 @@ function ListingDetail(
       ...current,
       gallery: { cover: patch.cover ?? null, items: (patch.galleryKeys ?? listing.galleryKeys).map(key => ({ key })) },
     }));
+    setEdit(null);
     setSave({ kind: 'saved' });
   };
 
@@ -645,15 +715,19 @@ function ListingDetail(
           <PageHeader
             testID="store.mine.detail.header"
             title={listing.title}
+            kicker={t('capabilities.store.community.mine.title')}
             alwaysShowTitle
             alwaysShowBack
             leading={
               <PageHeaderMarkSlot>
-                <ListingMark listing={listing} size={HEADER_MARK_PX} />
+                {coverUri ? <SafeExpoImage source={{ uri: coverUri }} contentFit="cover"
+                  style={styles.detailCover} testID="store.mine.detail.cover" />
+                  : <ListingMark listing={listing} size={HEADER_MARK_PX} />}
               </PageHeaderMarkSlot>
             }
             meta={[
               { key: 'status', text: status },
+              ...(live ? [{ key: 'destination', text: destination.label }] : []),
               ...(current
                 ? [
                     {
@@ -679,157 +753,77 @@ function ListingDetail(
             title={t('capabilities.store.community.mine.detailsTitle')}
             description={t('capabilities.store.community.mine.detailsHint')}
           >
-            <Item
-              title={t('capabilities.store.community.publish.titleLabel')}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.title"
-                  value={draft.title}
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.titleLabel',
-                  )}
-                  onChangeText={(value) => update('title', value)}
-                />
-              }
-            />
-            <Item
-              title={t('capabilities.store.community.publish.summaryLabel')}
-              subtitle={t('capabilities.store.community.publish.summaryHint')}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.summary"
-                  value={draft.summary}
-                  multiline
-                  growWithText
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.summaryLabel',
-                  )}
-                  onChangeText={(value) => update('summary', value)}
-                />
-              }
-            />
-            <Item
-              title={t('capabilities.store.community.publish.tagsLabel')}
-              subtitle={t('capabilities.store.community.publish.tagsHint')}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.tags"
-                  value={draft.tags}
-                  autoCapitalize="none"
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.tagsLabel',
-                  )}
-                  onChangeText={(value) => update('tags', value)}
-                />
-              }
-            />
-            <Item
-              title={t('capabilities.store.community.publish.categoryLabel')}
-              subtitle={t('capabilities.store.community.publish.categoryHint')}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.category"
-                  value={draft.category ?? ''}
-                  autoCapitalize="none"
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.categoryLabel',
-                  )}
-                  onChangeText={(value) => update('category', value)}
-                />
-              }
-            />
-            <Item
-              title={null}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <StoreListingGalleryField
-                  gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
-                  disabled={!editable}
-                  storedImageUrl={listing.status === 'live' ? key => storeListingGalleryImageUrl(destination, listing.slug, key) : undefined}
-                  onChange={updateGallery}
-                />
-              }
-            />
-            <Item
-              title={t('capabilities.store.community.publish.descriptionLabel')}
-              subtitle={t(
-                'capabilities.store.community.publish.descriptionHint',
-              )}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <MarkdownCodeEditorField
-                  value={draft.description}
-                  onChange={(value) => update('description', value)}
-                  resetKey={`store-mine:${listing.slug}`}
-                  language="markdown"
-                  readOnly={!editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.descriptionLabel',
-                  )}
-                />
-              }
-            />
-            <SegmentedChoiceItem<StorePublishLicence>
-              testIDPrefix="store.mine.details.licence"
-              title={t('capabilities.store.community.publish.licenceLabel')}
-              accessoryLayout="adaptive"
-              value={draft.licence}
-              options={licenceOptions.map((option) =>
-                editable ? option : { ...option, disabled: true },
-              )}
-              onChange={(value) => update('licence', value)}
-            />
-            {draft.licence === 'custom' ? (
-              <Item
-                title={t(
-                  'capabilities.store.community.publish.customLicenceLabel',
-                )}
-                showChevron={false}
-                accessoryLayout="stacked"
-                rightElement={
-                  <FieldTextInput
-                    testID="store.mine.details.customLicence"
-                    value={draft.customLicence}
-                    editable={editable}
-                    accessibilityLabel={t(
-                      'capabilities.store.community.publish.customLicenceLabel',
-                    )}
-                    onChangeText={(value) => update('customLicence', value)}
+            {textField('title')}
+            {textField('summary')}
+            {textField('tags', tagChips)}
+            <ListingDetailField {...rowEditProps('description')}
+              title={t('capabilities.store.community.publish.descriptionLabel')} summary={stripMarkdown(draft.description)}>
+              {edit === 'description' ? (
+                <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+                  <MarkdownCodeEditorField
+                    value={draft.description}
+                    onChange={value => update('description', value)}
+                    resetKey={`store-mine:${listing.slug}`}
+                    language="markdown"
+                    readOnly={!editable}
+                    accessibilityLabel={t('capabilities.store.community.publish.descriptionLabel')}
                   />
-                }
-              />
-            ) : null}
-            <Item
-              title={t('capabilities.store.community.publish.bylineLabel')}
-              subtitle={t('capabilities.store.community.publish.bylineHint')}
-              showChevron={false}
-              accessoryLayout="stacked"
-              rightElement={
-                <FieldTextInput
-                  testID="store.mine.details.byline"
-                  value={draft.byline}
-                  editable={editable}
-                  accessibilityLabel={t(
-                    'capabilities.store.community.publish.bylineLabel',
-                  )}
-                  onChangeText={(value) => update('byline', value)}
-                />
-              }
-            />
+                } />
+              ) : null}
+            </ListingDetailField>
+            <ListingDetailField {...rowEditProps('gallery')} title={t('capabilities.store.community.publish.galleryLabel')}>
+              {(edit === 'gallery' || draft.gallery?.items.length) ? (
+                <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+                  <StoreListingGalleryField
+                    gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
+                    disabled={!editable || edit !== 'gallery'}
+                    storedImageUrl={storedImageUrl}
+                    onChange={updateGallery}
+                  />
+                } />
+              ) : null}
+            </ListingDetailField>
+            {textField('category')}
+            <ListingDetailField {...rowEditProps('licence')}
+              title={t('capabilities.store.community.publish.licenceLabel')} summary={storePublishLicenceName(draft)}>
+              {edit === 'licence' ? (
+                <>
+                  <SegmentedChoiceItem<StorePublishLicence>
+                    testIDPrefix="store.mine.details.licence"
+                    title={t('capabilities.store.community.publish.licenceLabel')}
+                    accessoryLayout="adaptive"
+                    value={draft.licence}
+                    options={licenceOptions.map(option => editable ? option : { ...option, disabled: true })}
+                    onChange={value => update('licence', value)}
+                  />
+                  {draft.licence === 'custom' ? (
+                    <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+                      <FieldTextInput
+                        testID="store.mine.details.customLicence"
+                        value={draft.customLicence}
+                        editable={editable}
+                        accessibilityLabel={t('capabilities.store.community.publish.customLicenceLabel')}
+                        onChangeText={value => update('customLicence', value)}
+                      />
+                    } />
+                  ) : null}
+                </>
+              ) : null}
+            </ListingDetailField>
+            <ListingDetailField {...rowEditProps('byline')}
+              title={t('capabilities.store.community.publish.bylineLabel')} summary={draft.byline}>
+              {edit === 'byline' ? (
+                <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+                  <FieldTextInput
+                    testID="store.mine.details.byline"
+                    value={draft.byline}
+                    editable={editable}
+                    accessibilityLabel={t('capabilities.store.community.publish.bylineLabel')}
+                    onChangeText={value => update('byline', value)}
+                  />
+                } />
+              ) : null}
+            </ListingDetailField>
             <Item
               testID="store.mine.details.kind"
               title={t('capabilities.store.community.mine.kindLabel')}
@@ -925,6 +919,8 @@ function ListingDetail(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  tags: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s4, paddingTop: theme.space.s2 },
+  detailCover: { width: HEADER_MARK_PX, height: HEADER_MARK_PX, borderRadius: theme.borderRadius.md },
   inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
   rowFacts: { alignItems: 'flex-end', gap: theme.space.s2 },
   quiet: { color: theme.colors.text.secondary },

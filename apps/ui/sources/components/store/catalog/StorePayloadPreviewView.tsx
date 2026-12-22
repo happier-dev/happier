@@ -33,6 +33,8 @@ export function StorePayloadPreview(
     payload: Parameters<typeof openStorePayloadPreview>[0] | RegistryAssetPackPayloadV1;
     title: string;
     exact?: boolean;
+    /** Publish's catalogue preview has its own cover; the visual payload opens with the exact contents. */
+    collapseVisual?: boolean;
     /** Inside a sheet's aside the viewer gets a fixed frame; on a page it takes its natural height. */
     bounded?: boolean;
   }>,
@@ -45,6 +47,7 @@ export function StorePayloadPreview(
       title={title}
       exact={props.exact === true}
       bounded={props.bounded === true}
+      collapseVisual={props.collapseVisual === true}
     />
   );
 }
@@ -54,11 +57,13 @@ function ArtifactPayloadPreview({
   title,
   exact,
   bounded,
+  collapseVisual,
 }: Readonly<{
   payload: Parameters<typeof openStorePayloadPreview>[0];
   title: string;
   exact: boolean;
   bounded: boolean;
+  collapseVisual: boolean;
 }>) {
   const [opened, setOpened] = React.useState<Opened>({ state: 'opening' });
   React.useEffect(() => {
@@ -89,7 +94,7 @@ function ArtifactPayloadPreview({
   );
   const preview = opened.state === 'ready' ? opened.preview : null;
   if (isStoreExactDocumentPayload(payload)) return preview && exact ? <ExactContent text={preview.exactText} /> : null;
-  return (
+  const frame = (
     <View style={styles.root} testID="store.payload.preview">
       <View
         style={[styles.frame, bounded ? styles.bounded : null]}
@@ -106,12 +111,35 @@ function ArtifactPayloadPreview({
           unavailable
         )}
       </View>
+    </View>
+  );
+  if (collapseVisual) {
+    return <ExactContentDisclosure>
+      {frame}
+      {exact && preview ? <ExactContentText text={preview.exactText} /> : null}
+    </ExactContentDisclosure>;
+  }
+  return (
+    <View style={styles.root}>
+      {frame}
       {exact && preview ? <ExactContent text={preview.exactText} /> : null}
     </View>
   );
 }
 
 function ExactContent(props: Readonly<{ text: string }>) {
+  return <ExactContentDisclosure><ExactContentText text={props.text} /></ExactContentDisclosure>;
+}
+
+function ExactContentText(props: Readonly<{ text: string }>) {
+  return (
+    <ScrollView style={styles.exactBody} nestedScrollEnabled>
+      <DisclosedCodeText testID="store.payload.exact.text">{props.text}</DisclosedCodeText>
+    </ScrollView>
+  );
+}
+
+function ExactContentDisclosure(props: Readonly<{ children: React.ReactNode }>) {
   const disclosure = useCoreDisclosureToggleBinding();
   const [open, setOpen] = React.useState(false);
   return (
@@ -125,13 +153,7 @@ function ExactContent(props: Readonly<{ text: string }>) {
         renderLabel={disclosure.renderLabel}
         focusColor={disclosure.focusColor}
       />
-      {open ? (
-        <ScrollView style={styles.exactBody} nestedScrollEnabled>
-          <DisclosedCodeText testID="store.payload.exact.text">
-            {props.text}
-          </DisclosedCodeText>
-        </ScrollView>
-      ) : null}
+      {open ? props.children : null}
     </View>
   );
 }
