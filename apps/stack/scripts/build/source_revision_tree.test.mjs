@@ -304,7 +304,7 @@ import { resolveInstalledRuntimePackage } from ${JSON.stringify(new URL('../../.
 import { existsSync } from 'node:fs';
 import { appendFile, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, dependencyRootDir }) {
+export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, dependencyRootDir, env }) {
   if (existsSync(join(repoDir, 'node_modules/fixture-dep/package.json'))) {
     resolveInstalledRuntimePackage({ packageName: 'fixture-dep', resolveFromPackageJsonPath: join(repoDir, 'apps/cli/package.json'), dereferenceRootDir: dependencyRootDir });
   }
@@ -314,6 +314,10 @@ export async function ensureDaemonSupportArtifact({ stackBaseDir, repoDir, depen
     await mkdir(join(payloadDir, 'tools/unpacked'), { recursive: true });
     await writeFile(join(payloadDir, 'tools/unpacked/happier-cliproxyapi-managed'), '#!/bin/sh\\n# ' + fingerprint + '\\n');
     await chmod(join(payloadDir, 'tools/unpacked/happier-cliproxyapi-managed'), 0o755);
+    if (env.FIXTURE_MISSING_PROCESS_CUSTODY !== '1') {
+      const custody = join(payloadDir, 'tools/unpacked/happier-process-custody');
+      await writeFile(custody, '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });
+    }
     await mkdir(join(payloadDir, 'node_modules/@happier-dev/iroh-native/native'), { recursive: true });
     await writeFile(join(payloadDir, 'node_modules/@happier-dev/iroh-native/native/happier-session-holder'), fingerprint);
     await appendFile(join(stackBaseDir, 'builds.log'), fingerprint + '\\n');
@@ -1284,6 +1288,21 @@ test('managed QA reloads share authored bases and the producer keeps its compile
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_QA_DAEMON_TARGETS: 'worker', HAPPIER_STACK_SOURCE_TREES: '0' }), false);
   assert.equal(select('agent-qa-sample', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);
   assert.equal(select('repo-producer', { HAPPIER_STACK_SOURCE_TREES: '1' }), true);
+});
+
+test('a source daemon tree without its process custody executable cannot be published', { skip: process.platform !== 'linux' }, async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t);
+  const stackBaseDir = fixture.path('stacks/qa');
+  const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
+    outputDir: fixture.path('descriptors') });
+  await assert.rejects(prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath: revision.descriptorPath,
+    components: [{ component: 'daemon' }], logger: { error() {} },
+    env: { ...process.env, FIXTURE_MISSING_PROCESS_CUSTODY: '1' },
+  }), { code: 'source_tree_native_support_incomplete' });
+  const stackSourceDir = join(stackBaseDir, 'source-runtime');
+  for (const name of (await readdir(stackSourceDir)).filter(name => name.startsWith('tree-daemon-'))) {
+    assert.equal(fs.existsSync(join(stackSourceDir, name, 'source-bundle.json')), false);
+  }
 });
 
 // r1116b: the source daemon's canonical Voice loader found no packaged runtime
