@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { createApprovalRequestArtifact } from '../approvals/creation.js';
+import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '../storage/artifactStoredContent.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { createMcpServerActionExecuteV1 } from '../mcp/servers/serverActionsV1.js';
 import { commitMcpServerCatalogMutationV1, loadMcpServerCatalogV1 } from '../mcp/servers/serverCatalogV1.js';
@@ -21,14 +24,16 @@ const server = (id: string) => ({ id, name: id, transport: 'stdio' as const, std
 const rule = (id: string, serverId: string) => ({ id, serverId, target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 20 });
 
 /** Real evaluation, remedy building, rules reducer and approval replay; only storage and the session spawn are substituted.
- * Storage keeps what a real Artifact keeps: the request's JSON. */
+ * The request goes through the real approval writer, transition owner and stored-content codec, so a field they drop is gone here too. */
 function createCoachHost() {
     let catalog: McpServerCatalogV1 = { v: 1, servers: [server('alpha'), server('beta'), server('other')],
         bindings: [rule('rule-alpha', 'alpha'), rule('rule-beta', 'beta')] };
     let revision = 40;
-    let stored: ApprovalRequest | undefined;
+    let stored: Readonly<{ id: string; header: unknown; body: string }> | undefined;
+    const open = () => stored && ApprovalRequestV2Schema.parse(JSON.parse(decodePlainArtifactStoredContent(stored.body) as string));
+    const write = (id: string, header: unknown, body: string) => { stored = { id, header, body: encodePlainArtifactStoredContent(body) }; };
     const state = { alwaysInclude: ['beta'] as string[], offered: undefined as UsageCoachRemedy | undefined, found: true, queries: 0,
-        spawned: [] as unknown[] };
+        spawned: [] as unknown[], deleted: [] as unknown[] };
     const usage = UsageMcpBindingUsageSchema.parse({ v: 2, evidenceId: 'window', sessionId: 'session', turnId: 'turn', observedAtMs: 150,
         window: { startMs: 100, endMs: 150 }, coverage: 'complete', bindings: ['alpha', 'beta'].map(id => ({ serverId: id,
             bindingId: `rule-${id}`, serverRevision: 10, bindingRevision: 20, catalogRevision: 40, toolCallCount: 0, schemaBytes: null })) });
@@ -54,12 +59,19 @@ function createCoachHost() {
     const executor = createActionExecutor({
         mcpServerAction: mcp, usageActions: { query: async () => { state.queries += 1; return evaluate(); } },
         sessionSpawnNew: async (input: unknown) => { state.spawned.push(input); return { type: 'error', errorCode: 'fixture_stop' }; },
-        approvalsCreate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'approval' }; },
-        approvalsGet: async () => stored, isApprovalExecutionOriginCurrent: async () => true,
-        approvalsUpdate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
+        approvalsCreate: ({ request }: { request: ApprovalRequest }) => createApprovalRequestArtifact({ request, accountId: 'owner', serverId: 'home',
+            newId: () => 'approval', read: async id => stored?.id === id ? { access: 'owner', header: stored.header as Record<string, unknown>, body: decodePlainArtifactStoredContent(stored.body) } : null,
+            create: async (id, header, body) => write(id, header, body) }),
+        approvalsGet: async () => open(), isApprovalExecutionOriginCurrent: async () => true,
+        approvalsUpdate: async ({ request, expectedStatus }: { request: ApprovalRequest; expectedStatus?: ApprovalRequest['status'] }) => {
+            const transition = decideApprovalRequestTransition(open()!, request, { expectedStatus });
+            if (transition.ok) write(stored!.id, stored!.header, JSON.stringify(request));
+            return transition;
+        },
+        usageSourceAction: async (request: { actionId: string; input: unknown }) => { state.deleted.push(request.input); return { success: true, deletedEventCount: 3 }; },
     } as unknown as ActionExecutorDeps);
-    return { state, executor, request: () => stored!, edit: (change: (request: Record<string, any>) => void) => {
-        const next = structuredClone(stored) as Record<string, any>; change(next); stored = ApprovalRequestV2Schema.parse(next);
+    return { state, executor, request: () => open()!, artifactId: () => stored!.id, edit: (change: (request: Record<string, any>) => void) => {
+        const next = open() as Record<string, any>; change(next); write(stored!.id, stored!.header, JSON.stringify(next));
     }, enabled: (id: string) => catalog.bindings.find(row => row.serverId === id)?.enabled,
         rules: (serverId: string, on: boolean) => mcp({ actionId: 'mcp.rules.set', context: person, input: { items: [{ serverId }],
             change: { kind: 'write', write: { place: { t: 'allMachines' }, state: on ? 'on' : 'off' } } } }),
@@ -67,7 +79,7 @@ function createCoachHost() {
 }
 type Host = ReturnType<typeof createCoachHost>;
 const propose = async (host: Host) => host.executor.execute('usage.coach.apply', { query, evidenceKey: await host.evidenceKey() }, agent);
-const approve = (host: Host) => host.executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'approve' }, person);
+const approve = (host: Host) => host.executor.execute('approval.request.decide', { artifactId: host.artifactId(), decision: 'approve' }, person);
 const readable = (request: ApprovalRequest) => describeApprovalRequestFields(request).rows.flatMap(row =>
     row.kind === 'value' && !row.technical ? [[row.title, row.value]] : []);
 const review = (over: Readonly<{ machineId?: string; path?: string; localId?: string }> = {}): UsageCoachRemedy => ({ kind: 'prepared_session', input: {
@@ -140,5 +152,46 @@ describe('Coach Apply approved from an agent request', () => {
         expect(await host.executor.execute('usage.coach.apply', { query, evidenceKey: await host.evidenceKey() }, person)).toMatchObject({ ok: true, result: { kind: 'applied' } });
         expect([host.state.queries, host.enabled('alpha')]).toEqual([1, false]);
         expect(host.request()).toBeUndefined();
+    });
+});
+
+describe('usage approvals through real storage', () => {
+    it('restores exactly what the stored Undo named', async () => {
+        const host = createCoachHost();
+        await propose(host);
+        await approve(host);
+        const applied = (host.request().execution as { result: { evidenceKey: string; reversal: unknown } }).result;
+        expect(host.enabled('alpha')).toBe(false);
+        expect(await host.executor.execute('usage.coach.undo', { query, evidenceKey: applied.evidenceKey, reversal: applied.reversal },
+            { ...agent, actionRequestId: 'undo' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        const named = readable(host.request());
+        expect(named[0]).toEqual(['MCP server', 'alpha']);
+        await approve(host);
+        expect(host.request()).toMatchObject({ status: 'executed' });
+        expect(host.enabled('alpha')).toBe(true);
+        expect(readable(host.request())).toEqual(named);
+    });
+
+    it.each([
+        ['everything', {}, ['Deletes', 'Everything collected from this source']],
+        ['dates with an absent end', { dateRange: { startMs: 1_797_000_000_000, endMs: undefined } }, ['Deletes', 'Only usage from these dates']],
+    ] as const)('deletes what the stored request named: %s', async (_name, range, says) => {
+        const host = createCoachHost();
+        const input = { serverId: 'home', machineId: 'machine-1', sourceId: 'source-1', ...range };
+        expect(await host.executor.execute('usage.sources.history.delete', input, agent)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        const named = readable(host.request());
+        expect(named).toContainEqual(says);
+        await approve(host);
+        expect(host.request()).toMatchObject({ status: 'executed' });
+        expect(host.state.deleted).toEqual([JSON.parse(JSON.stringify(input))]);
+        expect(readable(host.request())).toEqual(named);
+    });
+
+    it('describes a stored reset request whose optional credit and Session are absent', async () => {
+        const host = createCoachHost();
+        const input = { machineId: 'machine-1', serviceId: 'claude-subscription', profileId: 'work', providerCreditId: undefined, sessionId: undefined };
+        expect(await host.executor.execute('connectedServices.quota.reset', input, agent)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(readable(host.request())).toEqual([['Account', 'work'], ['Uses', 'One usage reset. It cannot be returned.'],
+            ['Limit', 'Uses the first available reset; the limits it clears depend on that reset'], ['Machine', 'machine-1']]);
     });
 });
