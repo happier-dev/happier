@@ -10,6 +10,7 @@ import { actionAutomationTriggerKeyV1, type ApprovalAutomaticChecksV1 } from '@h
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
+import { readAccountSettingsHistoryRestoreApprovalConflict } from '@/components/settings/account/accountSettingsHistoryRestorePresentation';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
@@ -683,7 +684,9 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const statusFollowsFacts = (deploymentDecision !== null || confidentialApproval !== null || confidentialInputs !== null)
     && parsed.request.status === 'open';
   const open = parsed.request.status === 'open' && !answeredWhileOpen;
-  const requestNotice = Boolean(fillOutcome || deliveryFailure || executionFailure || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable);
+  const settingsRestoreConflict = parsed.kind === 'built_in' ? readAccountSettingsHistoryRestoreApprovalConflict(parsed.request) : undefined;
+  const requestNotice = Boolean(fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
+    || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable);
   const previewShown = parsed.kind === 'built_in' && Boolean(previewSummary) && !deploymentDecision && !computerAction;
   // A request with nothing else to say reads its status as one header fact, not a section of one row, while it waits and
   // after it settles, so Executed or Declined replaces Pending in place (DESIGN-ACCEPT-7 NF-24). A settled request whose
@@ -724,7 +727,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         // One failure statement: why it failed (or, for an unknown outcome, what to do) is the Status row's own line,
         // before where its result went. A before check's refusal says its reason in the checks block, once
         // (lab wait-v-arefused); the page title already names what failed, so no "Couldn't finish" row repeats it.
-        subtitle={failureStatement}
+        subtitle={failureStatement ?? settingsRestoreConflict}
         subtitleLines={0}
         // A failed request reads in the failure role; every other status stays quiet.
         detailStyle={displayStatus === 'failed' ? { color: theme.colors.state.danger.textForeground } : undefined}

@@ -19,6 +19,7 @@ import {
 import {
   type HandoffTargetApprovalConsequenceV1} from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
@@ -3846,6 +3847,21 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.computer-action')).not.toBeNull();
     expect(screen.tree.root.findAll((node) => typeof node.props?.testID === 'string'
       && node.props.testID.startsWith('approvals.computer-action-crop')).length).toBeGreaterThan(0);
+  });
+
+  it('shows why an executed Settings restore did not change the current settings', async () => {
+    const anchor = ACCOUNT_SETTINGS.settings.settingsHistory.anchor;
+    currentArtifact = await createBuiltInApprovalArtifact({
+      actionId: 'settings.invoke',
+      actionArgs: {
+        anchor,
+        input: { kind: 'account_settings_history_restore', historyVersion: 2, expectedSettingsVersion: 3 },
+      },
+      summary: 'Restore Account Settings',
+      executedResult: { anchor, status: 'completed', value: { status: 'conflict', currentSettingsVersion: 4 } },
+    });
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    expect(readRenderedText(screen)).toContain(t('settingsAccount.history.conflictBody', { currentVersion: '4' }));
   });
 
   it('keeps a settled Computer ask to its card, without a second facts list of raw operands', async () => {

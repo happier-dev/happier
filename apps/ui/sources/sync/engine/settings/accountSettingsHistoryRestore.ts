@@ -33,6 +33,7 @@ import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { syncSettings } from './syncSettings';
 import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnapshot';
 import { readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
+import type { AccountSettingsHistoryRestoreResult } from './accountSettingsHistoryRestoreResult';
 
 /**
  * Client-side classification-aware Account Settings history restore (SET-07).
@@ -50,15 +51,6 @@ import { readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial
  * against the freshest server baseline inside `syncSettings`' CAS callback, so
  * a version move is a typed conflict rather than a rewritten history.
  */
-
-const SettingsVersionSchema = z.number().check(z.int(), z.nonnegative());
-export const AccountSettingsHistoryRestoreResultSchema = z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('applied'), settingsVersion: SettingsVersionSchema }),
-    z.strictObject({ status: z.literal('unchanged'), settingsVersion: SettingsVersionSchema }),
-    z.strictObject({ status: z.literal('conflict'), currentSettingsVersion: SettingsVersionSchema }),
-    z.strictObject({ status: z.literal('outcomeUnknown'), lastKnownSettingsVersion: SettingsVersionSchema }),
-]);
-export type AccountSettingsHistoryRestoreResult = Readonly<z.infer<typeof AccountSettingsHistoryRestoreResultSchema>>;
 
 /** The historical snapshot exists but cannot serve a valid restore. */
 export class AccountSettingsHistoryRestoreUnavailableError extends Error {

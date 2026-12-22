@@ -1,14 +1,14 @@
 import React from 'react';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountSettingsHistory } from '@/sync/api/account/apiAccountSettingsHistory';
-import {
-    AccountSettingsHistoryRestoreResultSchema,
-} from '@/sync/engine/settings/accountSettingsHistoryRestore';
+import { AccountSettingsHistoryRestoreResultSchema } from '@/sync/engine/settings/accountSettingsHistoryRestoreResult';
+import { SETTINGS_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ACCOUNT_SETTINGS } from './accountSettings';
+import { formatAccountSettingsHistoryRestoreConflict } from './accountSettingsHistoryRestorePresentation';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -130,7 +130,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
             setRestoringVersion(historyVersion);
             let refreshHistory = true;
             try {
-                const invocation = await action.execute('settings.invoke', {
+                const invocation = await action.execute(SETTINGS_INVOKE_ACTION_ID_V1, {
                     anchor: ACCOUNT_SETTINGS.settings.settingsHistory.anchor,
                     input: { kind: 'account_settings_history_restore', historyVersion, expectedSettingsVersion },
                 });
@@ -145,7 +145,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                     ));
                     return;
                 }
-                const outcome = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(invocation.result);
+                const outcome = SettingsDeclarationActionOutputSchemasV1[SETTINGS_INVOKE_ACTION_ID_V1].parse(invocation.result);
                 if (outcome.status === 'cancelled') return;
                 if (outcome.status === 'unavailable') {
                     const messageKey = outcome.reason === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
@@ -160,7 +160,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                 if (result.status === 'conflict') {
                     await Modal.alert(
                         t('settingsAccount.history.conflictTitle'),
-                        t('settingsAccount.history.conflictBody', { currentVersion: String(result.currentSettingsVersion) }),
+                        formatAccountSettingsHistoryRestoreConflict(result.currentSettingsVersion),
                     );
                     return;
                 }

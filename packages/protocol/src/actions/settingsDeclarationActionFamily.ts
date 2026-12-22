@@ -1,4 +1,4 @@
-import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from './settingsDeclarationActionIdsV1.js';
+import { SETTINGS_DECLARATION_ACTION_IDS_V1, SETTINGS_INVOKE_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 export { SETTINGS_DECLARATION_ACTION_IDS_V1 } from './settingsDeclarationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -87,7 +87,7 @@ export const SettingsDeclarationDescriptorV1Schema = lazyZodSchema(() => z.stric
   targetKinds: z.optional(z.array(SettingsDeclarationTargetKindV1Schema)),
   targetRequired: z.optional(z.boolean()),
   allowedValues: z.optional(z.array(SettingsDeclarationScalarChoiceV1Schema)),
-  operation: z.optional(z.strictObject({ actionId: z.literal('settings.invoke'), requiresHumanInteraction: z.boolean(), requiresApproval: z.optional(z.boolean()) })),
+  operation: z.optional(z.strictObject({ actionId: z.literal(SETTINGS_INVOKE_ACTION_ID_V1), requiresHumanInteraction: z.boolean(), requiresApproval: z.optional(z.boolean()) })),
   unavailableReason: z.optional(z.enum(['not_bound', 'sensitive', 'read_only', 'unsupported_host', 'feature_disabled', 'client_unavailable'])),
 }));
 const ValueResultSchema = lazyZodSchema(() => z.strictObject({ anchor: AnchorSchema, value: SettingsDeclarationValueV1Schema }));
@@ -140,7 +140,7 @@ export const SettingsDeclarationActionInputSchemasV1 = {
     expectedSettingsVersion: z.optional(SettingsVersionSchema), reversal: z.optional(SettingReversalInputSchema) }),
   'settings.reset': z.strictObject({ anchor: AnchorSchema, key: z.optional(SettingKeySchema), target: z.optional(SettingsDeclarationTargetV1Schema),
     expected: z.optional(SettingsDeclarationResetExpectedV1Schema) }),
-  'settings.invoke': z.strictObject({ anchor: AnchorSchema, input: z.optional(SettingsDeclarationOperationInputV1Schema), target: z.optional(SettingsDeclarationTargetV1Schema) }),
+  [SETTINGS_INVOKE_ACTION_ID_V1]: z.strictObject({ anchor: AnchorSchema, input: z.optional(SettingsDeclarationOperationInputV1Schema), target: z.optional(SettingsDeclarationTargetV1Schema) }),
 } as const;
 export const SettingsDeclarationActionOutputSchemasV1 = {
   'settings.list': z.strictObject({ items: z.array(SettingsDeclarationDescriptorV1Schema),
@@ -155,7 +155,7 @@ export const SettingsDeclarationActionOutputSchemasV1 = {
       reversal: z.optional(SettingsDeclarationMutationReversalV1Schema), reversalUnavailableReason: z.optional(z.literal('no_change')) })),
   ]),
   'settings.reset': z.union([ValueResultSchema, UnsetResultSchema]),
-  'settings.invoke': z.strictObject({
+  [SETTINGS_INVOKE_ACTION_ID_V1]: z.strictObject({
     anchor: AnchorSchema,
     status: z.enum(['completed', 'cancelled', 'unavailable', 'interaction_opened']),
     reason: z.optional(z.string().check(z.minLength(1))),
