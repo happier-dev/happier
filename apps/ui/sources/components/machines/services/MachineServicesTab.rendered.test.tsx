@@ -1454,7 +1454,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.getTextContent()).not.toContain('foreign diagnostic prose');
     });
 
-    it.each([false, true])('watches the services the person picks from what the Machine discovers, once each (initially empty: %s)', async (initiallyEmpty) => {
+    it.each([false, true])('watches the reviewed selection in one Action (initially empty: %s)', async (initiallyEmpty) => {
         const adapter = { pluginId: 'happier.machine.services', localId: 'systemd' };
         const watched = service('Postgres', { nativeInstance: { adapter, nativeResourceId: 'postgresql.service' } });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: initiallyEmpty ? [] : [watched] }));
@@ -1468,7 +1468,8 @@ describe('MachineServicesTab rendered production wiring', () => {
                 candidate('unpicked', 'unpicked.service'), candidate('postgres', 'postgresql.service')] }));
         answerAction('machines.services.watch', envelope => {
             watches.push(envelope.input);
-            return { kind: 'applied', revision: 'next' };
+            return { kind: 'selection', outcomes: ['fail2ban', 'redis'].map(name => ({ candidateId: `candidate-${name}`,
+                result: { kind: 'applied', revision: 'next' } })) };
         });
         const discoveryReads = () => homes.requestsFor('/v1/actions/machines.services.discovery');
         const { screen } = await mount();
@@ -1488,12 +1489,12 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync('machine-services-watch-candidate:candidate-redis');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineServices.watch.confirm', { count: 2 })));
         await screen.pressByTestIdAsync('machine-services-watch-confirm');
-        await vi.waitFor(() => expect(watches).toHaveLength(2));
+        await vi.waitFor(() => expect(watches).toHaveLength(1));
         expect(discoveryReads()).toHaveLength(1);
-        expect(watches).toEqual(expect.arrayContaining([
-            expect.objectContaining({ machineId, candidateId: 'candidate-fail2ban', expectedRevision: 'revision-fail2ban', lifecyclePurpose: 'development' }),
-            expect.objectContaining({ machineId, candidateId: 'candidate-redis', expectedRevision: 'revision-redis', lifecyclePurpose: 'development' }),
-        ]));
+        expect(watches).toEqual([expect.objectContaining({ machineId, lifecyclePurpose: 'development', selection: [
+            { candidateId: 'candidate-fail2ban', expectedRevision: 'revision-fail2ban' },
+            { candidateId: 'candidate-redis', expectedRevision: 'revision-redis' },
+        ] })]);
     });
 
     it('lines Port, Memory and Up up as columns on a wide page and says them in the byline on a phone', async () => {

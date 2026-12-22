@@ -5,7 +5,8 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExe
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS, MachineServiceDiscoveryCandidateV1Schema, MachineServiceAccountingV1Schema, type MachineServiceRowV1, type MachineServiceActionOutput, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1, type MachineServiceAccountingV1, type MachineServicesListInputV1, type MachineServicesListResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { MachineServiceWatchV1Schema, MachineServiceWatchesFieldV1, getMachineServiceWatchesV1, readMachineServiceWatchesV1, mutateMachineServiceWatchesV1, machineServiceNativeIdentityKeyV1, type MachineServiceWatchV1, type MachineServiceWatchesV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -21,11 +22,13 @@ import { createMachineServiceRowProjection, projectMachineServiceName } from './
 import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow, readMachineServicePreflightNativeMatches } from './machineServicePreflightSelection';
 import { isMachineServiceCustodian, selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
+import { watchMachineServices } from './machineServiceWatch';
 
 type Invocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & MachineServiceDisclosureRequest;
 type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle
     | import('@/plugins/runtime/invocation/services/infrastructureManagedServices').InfrastructureManagedServiceHandle;
 type ServiceSelection = Pick<MachineServicesListInputV1, 'environmentId' | 'composeService' | 'preflight'>;
+type WatchDiscovery = Readonly<{ registry: ResolvedExecutablePluginRuntimeRegistry; observations: ReadonlyMap<string, ManagedServiceNativeObservationV1> }>;
 function matchesServiceSelection(handle: Pick<ServiceHandle, 'kind'> & { environmentId?: string; composeService?: string }, selection: ServiceSelection): boolean {
     return !selection.environmentId || handle.kind === 'environment' && handle.environmentId === selection.environmentId
         && (!selection.composeService || handle.composeService === selection.composeService);
@@ -125,7 +128,7 @@ export function createMachineServicesRuntime(input: Readonly<{
         return current !== undefined && (current === watch || sameWatch(current, watch));
     };
     const exact = (handle: MachineManagedServiceHandle) => handle.serverId === target.serverId && handle.machineId === target.machineId;
-    async function reconcileCurrent(serviceId?: string): Promise<void> {
+    async function reconcileCurrent(serviceId?: string, discovery?: WatchDiscovery): Promise<void> {
         if (disposed) return;
         const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) return;
@@ -190,7 +193,10 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (captured.kind !== 'ready') continue;
                 // The semantic owner takes release custody, including failed/pending establishment.
                 try {
+                    const initialObservation = discovery?.registry === lease.registry
+                        ? discovery.observations.get(machineServiceNativeIdentityKeyV1(watch)) : undefined;
                     const established = await owner.superviseMachine({ ...target, watch, lifecycle: captured.lifecycle, signal: lifetime.signal,
+                        ...(initialObservation ? { initialObservation } : {}),
                         isCurrent: () => watchCurrent(watch) && selected.lease.isCurrent(), releaseObservation: captured.release,
                         ...(captured.launchServiceExec ? { launchServiceExec: captured.launchServiceExec } : {}) });
                     adoptedHandles.set(watch.watchId, established);
@@ -208,9 +214,9 @@ export function createMachineServicesRuntime(input: Readonly<{
             observeSummary(owner);
         } finally { await lease.release(); }
     }
-    async function reconcile(serviceId?: string): Promise<void> {
-        if (reconciliation) { await reconciliation; return reconcile(serviceId); }
-        const pending = reconcileCurrent(serviceId);
+    async function reconcile(serviceId?: string, discovery?: WatchDiscovery): Promise<void> {
+        if (reconciliation) { await reconciliation; return reconcile(serviceId, discovery); }
+        const pending = reconcileCurrent(serviceId, discovery);
         reconciliation = pending;
         try { await pending; }
         finally { if (reconciliation === pending) reconciliation = undefined; }
@@ -295,11 +301,11 @@ export function createMachineServicesRuntime(input: Readonly<{
             return { rows: projectedRows, handles };
         } finally { await lease.release(); }
     }
-    async function discover(registry: ResolvedExecutablePluginRuntimeRegistry, adapter?: PluginContributionIdentityV1,
-        signal?: AbortSignal): Promise<Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>> {
+    async function discover(registry: ResolvedExecutablePluginRuntimeRegistry, adapters?: readonly PluginContributionIdentityV1[],
+        signal?: AbortSignal, observe?: (instance: ManagedServiceNativeInstanceV1, observation: ManagedServiceNativeObservationV1) => void): Promise<Extract<MachineServicesDiscoveryResultV1, { kind: 'snapshot' }>> {
         // Join the same restored Environment ownership used by list/detail before offering watches.
         await ensureEnvironmentServices();
-        const references = adapter ? [adapter] : registry.contributes.activationTargets.flatMap(target =>
+        const references = adapters ?? registry.contributes.activationTargets.flatMap(target =>
             target.manifest.contributes.projectNativeAdapters.filter(declaration => declaration.roles.includes('nativeServiceLifecycle'))
                 .map(declaration => ({ pluginId: target.pluginId, localId: declaration.id })));
         const admittedRows = new Map((readIntent()?.watches.watches ?? [])
@@ -323,11 +329,14 @@ export function createMachineServicesRuntime(input: Readonly<{
                         const incumbent = registry.projectManagedServices.resolveNativeService(candidate.instance, target);
                         if (incumbent && incumbent.authority !== 'machine') continue;
                         const admittedRow = admittedRows.get(machineServiceNativeIdentityKeyV1(candidate.instance));
+                        observe?.(candidate.instance, candidate.observation);
+                        const { phase, readiness, endpoint, displayName, composeServices } = candidate.observation;
                         candidates.push(MachineServiceDiscoveryCandidateV1Schema.parse({
                             candidateId: machineServiceNativeIdentityKeyV1(candidate.instance),
                             revision: revision([machineServiceNativeIdentityKeyV1(candidate.instance), candidate.name]),
                             ...projectMachineServiceName({ name: candidate.name, adapter: candidate.instance.adapter }, admittedRow),
-                            ...candidate.instance, observation: candidate.observation,
+                            ...candidate.instance, observation: { phase, readiness, endpoint,
+                                ...(displayName ? { displayName } : {}), ...(composeServices ? { composeServices } : {}) },
                         }));
                     }
                     failures.push(...result.failures.map(failure => ({ adapter: reference, code: failure.code })));
@@ -581,50 +590,21 @@ export function createMachineServicesRuntime(input: Readonly<{
             } else {
                 const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
                 if (!lease) return machineServiceAdmissionFailure('service.registry');
+                const observations = new Map<string, ManagedServiceNativeObservationV1>();
                 try {
                     if (request.actionId === 'machines.services.discovery') result = await discover(lease.registry,
-                        'adapter' in parsed.data ? parsed.data.adapter : undefined, request.signal);
-                    else if ('candidateId' in parsed.data) {
-                        const watchInput = parsed.data;
-                        let identity: unknown;
-                        try { identity = JSON.parse(watchInput.candidateId); } catch (error) {
-                            logger.warnLocalFile('[Machine service] Watch candidate parse failed', projectActionFailureCauseV1(error, 'machine_service.watch.parse', { allowUnknownErrorCode: false }));
-                            return unavailable('unavailable');
-                        }
-                        if (!Array.isArray(identity) || identity.length !== 3) return unavailable('unavailable');
-                        const adapter = MachineServiceWatchV1Schema.shape.adapter.safeParse({ pluginId: identity[0], localId: identity[1] });
-                        const nativeResourceId = MachineServiceWatchV1Schema.shape.nativeResourceId.safeParse(identity[2]);
-                        if (!adapter.success || !nativeResourceId.success) return unavailable('unavailable');
-                        const instance = { adapter: adapter.data, nativeResourceId: nativeResourceId.data };
-                        if (machineServiceNativeIdentityKeyV1(instance) !== watchInput.candidateId) return unavailable('unavailable');
-                        const discovery = await discover(lease.registry, adapter.data, request.signal);
-                        const candidate = discovery.candidates.find(candidate => candidate.candidateId === watchInput.candidateId);
-                        if (!candidate) return unavailable('unavailable');
-                        if (candidate.revision !== watchInput.expectedRevision) return { kind: 'conflict', revision: candidate.revision };
-                        const port = metadataPort;
-                        if (!port) return machineServiceAdmissionFailure('service.metadata.port');
-                        const current = await getMachineServiceWatchesV1(port);
-                        if (current.status !== 'ready') return machineServiceAdmissionFailure('service.metadata.read');
-                        const incumbent = lease.registry.projectManagedServices.resolveNativeService(instance, target);
-                        if (incumbent && incumbent.authority !== 'machine') return unavailable('denied');
-                        const existing = current.policy.watches.find(watch => machineServiceNativeIdentityKeyV1(watch) === candidate.candidateId);
-                        if (existing) {
-                            await reconcile().catch(reportObservationCleanupFailure);
-                            return { kind: 'unchanged', revision: revision(existing), watch: existing };
-                        }
-                        if (incumbent) return unavailable('denied');
-                        const watch = MachineServiceWatchV1Schema.parse({ v: 1, watchId: randomUUID(), name: candidate.name,
-                            ...instance, lifecyclePurpose: watchInput.lifecyclePurpose });
-                        const mutation = await mutateMachineServiceWatchesV1({ expectedMetadataVersion: current.metadataVersion,
-                            expectedWatches: current.policy, watches: { v: 1, watches: [...current.policy.watches, watch] } }, port,
-                        request.signal ? { signal: request.signal } : undefined);
-                        if (!('policy' in mutation)) return mutation.status === 'cancelled' ? unavailable('cancelled') : machineServiceAdmissionFailure('service.metadata.write');
-                        const actual = mutation.policy.watches.find(candidate => machineServiceNativeIdentityKeyV1(candidate) === watchInput.candidateId);
-                        result = { kind: mutation.status === 'conflict' ? 'conflict' : mutation.status === 'applied' ? 'applied' : 'unchanged',
-                            revision: actual ? revision(actual) : revision(mutation.policy), ...(actual ? { watch: actual } : {}) };
+                        'adapter' in parsed.data && parsed.data.adapter ? [parsed.data.adapter] : undefined, request.signal);
+                    else if ('candidateId' in parsed.data || 'selection' in parsed.data) {
+                        const watched = await watchMachineServices({ selection: parsed.data, target, registry: lease.registry,
+                            port: metadataPort, signal: request.signal, revision,
+                            discover: adapters => discover(lease.registry, adapters, request.signal,
+                                (instance, observation) => observations.set(machineServiceNativeIdentityKeyV1(instance), observation)),
+                        });
+                        if ('ok' in watched) return watched;
+                        result = watched;
                     } else return unavailable('denied');
                 } finally { await lease.release().catch(reportObservationCleanupFailure); }
-                if (request.actionId === 'machines.services.watch') await reconcile().catch(reportObservationCleanupFailure);
+                if (request.actionId === 'machines.services.watch') await reconcile(undefined, { registry: lease.registry, observations }).catch(reportObservationCleanupFailure);
             }
             // Validate without replacing the canonical in-process row identities.
             MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS[request.actionId].parse(result);

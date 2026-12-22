@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MachineServiceWatchMutationResultV1Schema, MachineServicesDiscoveryResultV1Schema, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
+import { MachineServiceWatchResultV1Schema, MachineServicesDiscoveryResultV1Schema, type MachineServiceDiscoveryCandidateV1, type MachineServicesDiscoveryResultV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -21,7 +21,7 @@ export type MachineServiceWatchOutcome = Readonly<{ kind: 'approval' }> | Readon
 
 /**
  * Watch a service (lab `services/watch`): `machines.services.discovery` runs only when the person opens the picker,
- * then one `machines.services.watch` per picked candidate at the revision they saw. A watched service is what
+ * then one `machines.services.watch` for the picked selection at the revisions they saw. A watched service is what
  * `Watched` lists (development purpose). Success says nothing of its own: the list Resource shows the new rows.
  */
 export function useMachineServiceWatch({ serverId, machineId, active }: Readonly<{
@@ -62,21 +62,25 @@ export function useMachineServiceWatch({ serverId, machineId, active }: Readonly
     setOutcome(null);
     let failed = 0;
     let firstFailure: ActionExecuteFailure | undefined;
-    let approval = false;
-    for (const choice of choices) {
-      const result = await settle(execute('machines.services.watch', {
-        serverId, machineId, candidateId: choice.candidateId,
-        expectedRevision: choice.revision, lifecyclePurpose: 'development',
-      }, { serverId, surface: 'ui', expectedAccountId: lifetime.scope.accountId }), 'machines.services.watch');
-      const parsed = result.ok ? MachineServiceWatchMutationResultV1Schema.safeParse(result.result) : null;
-      if (parsed?.success && (parsed.data.kind === 'applied' || parsed.data.kind === 'unchanged')) continue;
-      if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) { approval = true; continue; }
+    const result = await settle(execute('machines.services.watch', {
+      serverId, machineId, selection: choices.map(choice => ({ candidateId: choice.candidateId, expectedRevision: choice.revision })),
+      lifecyclePurpose: 'development',
+    }, { serverId, surface: 'ui', expectedAccountId: lifetime.scope.accountId }), 'machines.services.watch');
+    const approval = result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
+    const parsed = result.ok ? MachineServiceWatchResultV1Schema.safeParse(result.result) : null;
+    const outcomes = parsed?.success && parsed.data.kind === 'selection'
+      && parsed.data.outcomes.length === choices.length
+      && parsed.data.outcomes.every((outcome, index) => outcome.candidateId === choices[index]!.candidateId)
+      ? parsed.data.outcomes.map(outcome => outcome.result)
+      : choices.map(() => parsed?.success && parsed.data.kind === 'unavailable' ? parsed.data : null);
+    for (const outcome of approval ? [] : outcomes) {
+      if (outcome?.kind === 'applied' || outcome?.kind === 'unchanged') continue;
       failed++;
       firstFailure ??= !result.ok ? result : { ok: false,
-        errorCode: parsed?.success && parsed.data.kind === 'unavailable' ? parsed.data.reason
-          : parsed?.success && parsed.data.kind === 'conflict' ? 'revision_conflict' : 'action_invalid_output',
-        error: parsed?.success && parsed.data.kind === 'unavailable' ? parsed.data.reason
-          : parsed?.success && parsed.data.kind === 'conflict' ? 'revision_conflict' : 'action_invalid_output' };
+        errorCode: outcome?.kind === 'unavailable' ? outcome.reason
+          : outcome?.kind === 'conflict' ? 'revision_conflict' : 'action_invalid_output',
+        error: outcome?.kind === 'unavailable' ? outcome.reason
+          : outcome?.kind === 'conflict' ? 'revision_conflict' : 'action_invalid_output' };
     }
     setPending(false);
     setOutcome(firstFailure ? { kind: 'failed', count: failed, failure: firstFailure } : approval ? { kind: 'approval' } : null);

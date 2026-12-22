@@ -104,9 +104,12 @@ export const MachineServicesListInputV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export const MachineServicesDiscoveryInputV1Schema = lazyZodSchema(() => z.strictObject({ ...machineTarget(), adapter: z.optional(MachineServiceWatchV1Schema.shape.adapter) }));
 export const MachineServicesDetailInputV1Schema = lazyZodSchema(() => z.strictObject({ ...machineTarget(), serviceId: id(), expectedGeneration: z.optional(id()) }));
-export const MachineServiceWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineServiceWatchInputV1Schema = lazyZodSchema(() => z.union([z.strictObject({
   ...machineTarget(), candidateId: id(), expectedRevision: id(), lifecyclePurpose: MachineServiceWatchV1Schema.shape.lifecyclePurpose,
-}));
+}), z.strictObject({
+  ...machineTarget(), selection: z.array(z.strictObject({ candidateId: id(), expectedRevision: id() })).check(z.minLength(1)),
+  lifecyclePurpose: MachineServiceWatchV1Schema.shape.lifecyclePurpose,
+})]));
 export const MachineServiceUnwatchInputV1Schema = lazyZodSchema(() => z.strictObject({ ...machineTarget(), watchId: id(), expectedRevision: id() }));
 export type MachineServicesListInputV1 = z.infer<typeof MachineServicesListInputV1Schema>;
 export type MachineServicesDiscoveryInputV1 = z.infer<typeof MachineServicesDiscoveryInputV1Schema>;
@@ -143,10 +146,15 @@ export const MachineServicesDetailResultV1Schema = lazyZodSchema(() => z.discrim
 export const MachineServiceWatchMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['applied', 'unchanged', 'conflict']), revision: id(), watch: z.optional(MachineServiceWatchV1Schema) }), unavailable,
 ]));
+/** One reviewed selection, preserving the exact mutation result for every picked row. */
+export const MachineServiceWatchResultV1Schema = lazyZodSchema(() => z.union([MachineServiceWatchMutationResultV1Schema, z.strictObject({
+  kind: z.literal('selection'), outcomes: z.array(z.strictObject({ candidateId: id(), result: MachineServiceWatchMutationResultV1Schema })),
+})]));
 export type MachineServicesListResultV1 = z.infer<typeof MachineServicesListResultV1Schema>;
 export type MachineServicesDiscoveryResultV1 = z.infer<typeof MachineServicesDiscoveryResultV1Schema>;
 export type MachineServicesDetailResultV1 = z.infer<typeof MachineServicesDetailResultV1Schema>;
 export type MachineServiceWatchMutationResultV1 = z.infer<typeof MachineServiceWatchMutationResultV1Schema>;
+export type MachineServiceWatchResultV1 = z.infer<typeof MachineServiceWatchResultV1Schema>;
 export const MACHINE_SERVICE_ACTION_INPUT_SCHEMAS = {
   'machines.services.list': MachineServicesListInputV1Schema,
   'machines.services.discovery': MachineServicesDiscoveryInputV1Schema,
@@ -159,7 +167,7 @@ export const MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS = {
   'machines.services.list': MachineServicesListResultV1Schema,
   'machines.services.discovery': MachineServicesDiscoveryResultV1Schema,
   'machines.services.detail': MachineServicesDetailResultV1Schema,
-  'machines.services.watch': MachineServiceWatchMutationResultV1Schema,
+  'machines.services.watch': MachineServiceWatchResultV1Schema,
   'machines.services.unwatch': MachineServiceWatchMutationResultV1Schema,
   get 'machines.services.adopt'() { return MachineServiceAdoptResultV1Schema; },
 } as const;
@@ -193,10 +201,11 @@ function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: str
       ...(id === 'machines.services.discovery' ? [{ path: 'adapter', title: 'Native adapter', widget: 'json' as const }] : []),
       ...(id === 'machines.services.detail' ? [{ path: 'serviceId', title: 'Service ID', widget: 'text' as const, required: true },
         { path: 'expectedGeneration', title: 'Service generation', widget: 'text' as const }] : []),
-      ...(id === 'machines.services.watch' ? [{ path: 'candidateId', title: 'Candidate ID', widget: 'text' as const, required: true },
+      ...(id === 'machines.services.watch' ? [{ path: 'candidateId', title: 'Candidate ID', widget: 'text' as const },
+        { path: 'selection', title: 'Reviewed selection', widget: 'json' as const },
         { path: 'lifecyclePurpose', title: 'Purpose', widget: 'text' as const, required: true }] : []),
       ...(id === 'machines.services.unwatch' ? [{ path: 'watchId', title: 'Watch ID', widget: 'text' as const, required: true }] : []),
-      ...(write ? [{ path: 'expectedRevision', title: 'Reviewed revision', widget: 'text' as const, required: true }] : []),
+      ...(write ? [{ path: 'expectedRevision', title: 'Reviewed revision', widget: 'text' as const, required: id === 'machines.services.unwatch' }] : []),
     ] },
   };
 }

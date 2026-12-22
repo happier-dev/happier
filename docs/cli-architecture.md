@@ -5997,6 +5997,16 @@ owner places adopted observations in its existing semantic entries. Unwatch and
 daemon observation disposal detach without stopping the native resource; an
 unsettled admitted control retains custody until it settles.
 
+In unreleased 0.3, Watch accepts one reviewed `selection` of candidate ids and
+their expected revisions. Singular inputs retain their existing result shape;
+a selection returns an ordered per-candidate mutation result. The Watch owner
+discovers each selected adapter once and saves accepted watches with one
+metadata-field mutation. Stale or refused rows keep their own outcomes. Initial
+supervision consumes those admitted native observations once; later inspections
+use the native lifecycle normally. Systemd reads property sets in one query per
+manager rather than one query per watch. Matching App, daemon and Protocol builds
+carry the new closed selection contract; persisted watch declarations do not change.
+
 In development source, native Compose observations share an event connection
 per resolved Docker endpoint and reconcile changed container ids in batches.
 Disconnect makes observations unknown; recovery uses the existing health

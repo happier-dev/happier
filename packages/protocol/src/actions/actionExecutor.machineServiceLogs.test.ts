@@ -268,19 +268,21 @@ describe('Machine service log Action', () => {
       { surface: 'agent', serverId: 'home' })).toEqual({ ok: true, result });
   });
 
-  it('allows safe watch intent by default and honors the exact Machine approval preference', async () => {
+  it.each([false, true])('allows safe watch intent and honors the exact Machine approval preference (selection: %s)', async selection => {
     const requests: unknown[] = [];
     const executor = createActionExecutor(Object.assign({}, {
       // The daemon transport is the boundary; spec parsing and approval stay real.
       machineServiceAction: async (request: { input: unknown }) => {
         requests.push(request.input);
-        return { kind: 'applied', revision: 'watch-revision-1' };
+        return selection ? { kind: 'selection', outcomes: [{ candidateId: 'candidate', result: { kind: 'applied', revision: 'watch-revision-1' } }] }
+          : { kind: 'applied', revision: 'watch-revision-1' };
       },
     }));
     const actionId = 'machines.services.watch' as never;
-    const input = { serverId: 'home', machineId: 'machine', candidateId: 'candidate', expectedRevision: 'native-1', lifecyclePurpose: 'deployment' };
+    const choice = { candidateId: 'candidate', expectedRevision: 'native-1' };
+    const input = { serverId: 'home', machineId: 'machine', ...(selection ? { selection: [choice] } : choice), lifecyclePurpose: 'deployment' };
     const context = { surface: 'agent' as const, serverId: 'home' };
-    expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: true, result: { kind: 'applied' } });
+    expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: true, result: { kind: selection ? 'selection' : 'applied' } });
     const settings = setScopedActionApprovalPreference({ actionId, scope: { kind: 'machine', machineId: 'machine' },
       surface: 'agent', mode: 'required', settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }) });
     expect(await executor.prepare(actionId, input, { ...context, actionsSettings: settings }))

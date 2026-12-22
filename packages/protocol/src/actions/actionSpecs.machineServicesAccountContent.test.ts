@@ -9,6 +9,7 @@ describe('machine services and projects.services.pin requester Account content d
 
   const demandingCases = [
     ['machines.services.watch', { ...base, candidateId: 'cand-1', expectedRevision: 'rev-1', lifecyclePurpose: 'development' }],
+    ['machines.services.watch', { ...base, selection: [{ candidateId: 'cand-1', expectedRevision: 'rev-1' }], lifecyclePurpose: 'development' }],
     ['machines.services.unwatch', { ...base, watchId: 'watch-1', expectedRevision: 'rev-1' }],
     ['machines.services.control', { ...base, serviceId: 'svc-1', expectedGeneration: 'gen-1', operation: 'restart' }],
     ['machines.services.logs.read', { ...base, serviceId: 'svc-1' }],
