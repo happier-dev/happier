@@ -4,6 +4,7 @@ import type { serveAccountHomes } from './actionHomesHttpHarness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { expect, vi } from 'vitest';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 type ElevenLabsVoiceRuntimeScope = Readonly<{
     adapter: VoiceAdapterController;
@@ -47,8 +48,8 @@ export async function answerElevenLabsProviderApi(input: RequestInfo | URL, init
 }
 
 /**
- * Account Settings selecting the saved ElevenLabs API key (through the canonical Account
- * credential owner) and the agent id, on the supported bring-your-own path.
+ * Retained Account Settings selecting the saved ElevenLabs API key and agent id
+ * after the person acknowledged processing by the selected provider.
  */
 export async function createElevenLabsByoSettings(input: Readonly<{
     hydrated: import('@/sync/domains/settings/settings').Settings; settingsVersion: number;
@@ -67,12 +68,13 @@ export async function createElevenLabsByoSettings(input: Readonly<{
     const credentialSlot = entry?.declaration.credentials?.slot;
     if (!entry || !credentialSlot) throw new Error('Missing generated ElevenLabs credential contribution');
     const { hydrated } = input;
-    const byoSettings = applySettings(hydrated, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
+    const voice = voiceSettingsParse({
         ...writeVoiceProviderSettingsConfig(hydrated.voice, entry.providerId, {
             ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'byo', agentId: ELEVENLABS_QA_AGENT_ID,
         }),
         providerId: entry.providerId,
-    }) }, hydrated));
+    });
+    const byoSettings = applySettings(hydrated, normalizeVoiceSettingsLocalDelta({ voice: acceptHostedVoiceProcessing(voice) }, hydrated));
     // The Account stores that one saved key; a later fixture over the same persisted Account keeps it rather than saving it again.
     if (byoSettings.secrets.some(secret => secret.id === ELEVENLABS_QA_SECRET_ID)) return byoSettings;
     return saveAndUseAccountVoiceCredential({
