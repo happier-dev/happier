@@ -40,4 +40,20 @@ describe('MachineEnrollTextField', () => {
         expect(screen.findByProps({ nativeID: input.props.accessibilityDescribedBy }).props.children)
             .toBe('Enter one per line');
     });
+
+    it('announces a refusal as the shared field alert and keeps the help line where it was', async () => {
+        const { MachineEnrollTextField } = await import('./MachineEnrollTextField');
+        const screen = await renderScreen(<MachineEnrollTextField
+            testID="endpoint"
+            label="Endpoint"
+            value="invalid"
+            supportText="Where the host listens"
+            errorText="Enter a valid endpoint"
+            onChangeText={() => {}}
+        />);
+
+        expect(screen.findByTestId('endpoint.error')!.props.accessibilityRole).toBe('alert');
+        expect(screen.findByTestId('endpoint.error')!.props.children).toBe('Enter a valid endpoint');
+        expect(screen.findAll(node => node.props?.children === 'Where the host listens').length).toBeGreaterThan(0);
+    });
 });

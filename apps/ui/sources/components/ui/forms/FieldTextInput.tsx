@@ -293,9 +293,9 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
 ));
 
 /** A field's refusal: beneath its box, or (a row's field) beneath the row. One look and one live-region announcement. */
-export function FieldErrorText(props: Readonly<{ testID?: string; children: React.ReactNode }>) {
+export function FieldErrorText(props: Readonly<{ testID?: string; nativeID?: string; children: React.ReactNode }>) {
     return (
-        <Text testID={props.testID} accessibilityRole="alert" accessibilityLiveRegion="polite" style={stylesheet.error}>
+        <Text testID={props.testID} nativeID={props.nativeID} accessibilityRole="alert" accessibilityLiveRegion="polite" style={stylesheet.error}>
             {props.children}
         </Text>
     );
