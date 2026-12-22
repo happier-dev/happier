@@ -21,6 +21,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getActiveServerAccountScope, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -323,6 +324,8 @@ async function serve(limit: number | null, options: Readonly<{
   let first = initial;
   let rows = [...ROWS, ...MANY];
   let summary = options.summary ?? { ...inventory(limit), ...(options.counts ? { kinds: COUNTED_KINDS } : {}) };
+  const publishArtifactMutation = (artifactId: string) => publishHomeAccountChange(served.homes.owner.id,
+    [artifactId], { changeKinds: ['artifact'], feedPageConsumed: true });
   const served = await serveActionHomes({
     homes: [
       {
@@ -436,7 +439,11 @@ async function serve(limit: number | null, options: Readonly<{
           first = first.filter(row => (row as { id: string }).id !== LARGE);
           rows = rows.filter(row => row.id !== LARGE);
         }
-        return options.deleteSettlement?.then(() => Response.json({ success: true })) ?? Response.json({ success: true });
+        const settle = () => {
+          publishArtifactMutation(request.path.split('/')[3]!);
+          return Response.json({ success: true });
+        };
+        return options.deleteSettlement?.then(settle) ?? settle();
       }
       if (request.method === 'GET' && request.path === `/v1/artifacts/${SMALL}/revisions`)
         return Response.json({ revisions: [1, 2, 3].map((bodyVersion) => ({ bodyVersion, createdAt: bodyVersion, sizeBytes: 4_000_000 })),
@@ -448,6 +455,7 @@ async function serve(limit: number | null, options: Readonly<{
           summary = { ...summary, totalBytes: summary.totalBytes - 8_000_000,
             kinds: { ...summary.kinds, artifactOldVersions: { storedSizeBytes: 0, itemCount: 0 } } };
         }
+        publishArtifactMutation(SMALL);
         return Response.json({ artifactId: SMALL, freedBytes: 8_000_000,
           storageUsage: { usedBytes: 192_000_000, limitBytes: limit, documentLimitBytes: null, revisionRetentionCount: 10 } });
       }

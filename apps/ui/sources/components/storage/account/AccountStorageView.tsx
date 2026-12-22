@@ -159,8 +159,8 @@ async function readArtifactHeaders(
 export function AccountStorageView(props: Readonly<{ initialFilter: AccountStorageItemFilter }>): React.ReactElement {
   const [filter, setFilter] = React.useState<AccountStorageItemFilter>(props.initialFilter);
   // The kind filter is the read's own selection: the owner pages that kind, largest first.
-  // It refreshes after its own deletions (`onChanged`), not on the header reads its page triggers.
-  const selection = React.useMemo(() => ({ followStorageRevision: false, ...(filter === 'all' ? {} : { kinds: [filter] }) }), [filter]);
+  // The inventory follows committed Home changes independently of the header reads for this page.
+  const selection = React.useMemo(() => (filter === 'all' ? undefined : { kinds: [filter] }), [filter]);
   const read = useStorageInventoryRead(selection);
   const availableFilter = filter !== 'all' && read.inventory !== null
     && !listAccountStorageItemKinds(read.inventory).some(kind => kind.id === filter) ? 'all' : filter;
@@ -715,9 +715,9 @@ function StorageItemCommandsProvider({ children, limit, onChanged }: React.Props
   const router = useRouter();
   const scope = useActiveServerAccountScope();
   const serverId = scope?.serverId ?? null;
-  const artifactOperations = useArtifactOperations(null, () => { onChanged?.(); });
+  const artifactOperations = useArtifactOperations(null);
   const removeFile = useRemoveDiscussionFile(scope, onChanged);
-  const trim = useTrimOldVersions(limit, onChanged);
+  const trim = useTrimOldVersions(limit);
   const open = React.useCallback((item: AccountStorageItem) => {
     const route = itemRoute(item, serverId);
     if (route) router.push(route as never);
@@ -1081,7 +1081,7 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
     onSecondaryAction: (id) => {
       if (id === 'open') commands?.open(item);
       else if (id === 'history') history.invoke();
-      else if (id === 'delete') return commands?.deleteArtifact(artifact);
+      else if (id === 'delete') return commands?.deleteArtifact(artifact, true, false);
     },
   };
 }
@@ -1122,7 +1122,7 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
     });
     const targets = verb === 'delete'
       ? artifacts.map(({ item, artifact }) => target(item, () => commands.deleteArtifact(artifact, false, false, 'bulk')))
-      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim(item, false, false, 'bulk')))
+      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim(item, false, 'bulk')))
         : files.map(({ item, location }) => target(item, () => commands.removeFile({
           discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
           name: itemTitle(item), bytes: item.bytes ?? 0, discussionTitle: item.discussionFile?.discussionTitle ?? null,
@@ -1142,7 +1142,7 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       })) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
       await executeCatalogActionTargets(targets);
-      if (changedCount > 0) props.onChanged?.();
+      if (verb === 'remove' && changedCount > 0) props.onChanged?.();
     } catch (error) {
       alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
     } finally { setRunning(false); }
@@ -1163,13 +1163,13 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
 }
 
 /** Clear an Artifact's retained versions through the mounted `artifact.revisions.trim`, after its confirmation. */
-function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () => void) {
+function useTrimOldVersions(limit: ArtifactLimitStanding | null) {
   const scope = useActiveServerAccountScope();
   const mounted = useMountedActionExecution(scope, { retainInvocation: true });
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
   const [pendingRow, setPendingRow] = React.useState<string | null>(null);
-  const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true, notifyChanged = true,
+  const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true,
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
     if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || pendingRow !== null) return null;
@@ -1187,10 +1187,9 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () 
         if (presentFailure) alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError')));
         return { ...outcome.failure, ok: false, error: outcome.failure.error ?? outcome.failure.code, errorCode: outcome.failure.code };
       }
-      if (notifyChanged) onChanged?.();
       return { ok: true, result: outcome.value };
     } finally { setPendingRow(null); }
-  }, [pendingRow, client, limit, onChanged]);
+  }, [pendingRow, client, limit]);
   return { pendingRow, run };
 }
 

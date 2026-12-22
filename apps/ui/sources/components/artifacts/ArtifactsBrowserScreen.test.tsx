@@ -13,6 +13,7 @@ import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getStorage } from '@/sync/domains/state/storage';
 import { useStorageInventoryRead } from './artifactActionsClient';
 import { useArtifactOperations } from './useArtifactOperations';
@@ -629,8 +630,9 @@ describe('Artifacts browser recovery', () => {
                 await vi.waitFor(() => expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull());
                 expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
                 expect(inventoryReads).toBe(2);
-                const row = getStorage().getState().artifacts[document.id]!;
-                await act(async () => { getStorage().getState().updateArtifact({ ...row, headerVersion: row.headerVersion + 1 }); });
+                await act(async () => {
+                    publishHomeAccountChange(served.homes.owner!.id, [document.id], { feedPageConsumed: true, changeKinds: ['artifact'] });
+                });
                 await vi.waitFor(() => expect(inventoryReads).toBe(3));
                 await flushHookEffects();
                 expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull();
@@ -1087,6 +1089,7 @@ describe('Artifacts browser recovery', () => {
                     return Response.json({ error: 'quota_exceeded', budget: 'account', limitBytes: 1000, usedBytes }, { status: 413 });
                 if (request.path === '/v1/artifacts/document' && request.method === 'DELETE') {
                     usedBytes = 100;
+                    publishHomeAccountChange(served.homes.owner!.id, ['document'], { feedPageConsumed: true, changeKinds: ['artifact'] });
                     return Response.json({ success: true });
                 }
                 return undefined;

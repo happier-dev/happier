@@ -5,6 +5,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useArtifacts } from '@/sync/store/hooks';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStorageInventoryRead } from './artifactActionsClient';
@@ -25,6 +26,9 @@ afterEach(async () => {
     });
     vi.restoreAllMocks();
 });
+
+const publishArtifactChange = (serverId: string, artifactId: string) =>
+    publishHomeAccountChange(serverId, [artifactId], { feedPageConsumed: true, changeKinds: ['artifact'] });
 
 const inventory = (bytes: number, limit: number | null) => ({ totalBytes: bytes, artifactLimitBytes: limit, unmeasuredKinds: [],
     byKind: { artifacts: bytes, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0 } });
@@ -54,10 +58,10 @@ describe('Artifacts storage meter', () => {
         presented = false;
         await hook.rerender();
         bytes = 200;
-        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 2 }); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, artifact.id); });
         await flushHookEffects();
         bytes = 300;
-        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 3 }); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, artifact.id); });
         await flushHookEffects();
         const countWhileHidden = countReads() - countAtOpen;
 
@@ -106,12 +110,9 @@ describe('Artifacts storage meter', () => {
         await flushHookEffects();
         expect(countReads()).toBe(1);
         await act(async () => { getStorage().getState().updateArtifact({ ...opened, headerVersion: 2 }); });
-        await vi.waitFor(() => expect(countReads()).toBe(2));
-        await act(async () => { getStorage().getState().updateArtifact({ ...opened, headerVersion: 2, storageMode: 'e2ee' }); });
-        await vi.waitFor(() => expect(countReads()).toBe(3));
-        await act(async () => { getStorage().setState({ artifactsLoaded: true }); });
+        await act(async () => { getStorage().getState().applyArtifacts([{ ...header, id: 'later-page-header' }]); });
         await flushHookEffects();
-        expect(countReads()).toBe(3);
+        expect(countReads()).toBe(1);
         await hook.unmount();
     });
 
@@ -126,35 +127,71 @@ describe('Artifacts storage meter', () => {
                 : undefined,
         });
         disposeHome = served.dispose;
-        const artifact: DecryptedArtifact = { id: 'document', title: 'Notes', isDecrypted: true,
-            header: { title: 'Notes' }, headerVersion: 1, bodyVersion: 1, seq: 1,
-            body: 'Notes', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain' };
+        const documentId = 'document';
         const hook = await renderHook(() => useStorageInventoryRead({ kinds: [] }));
         await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(100));
 
         usedBytes = 300;
-        await act(async () => { getStorage().getState().addArtifact(artifact); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, documentId); });
         await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(300));
 
         usedBytes = 550;
-        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, body: 'Updated', bodyVersion: 2 }); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, documentId); });
         await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(550));
 
         usageUnavailable = true;
-        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 3 }); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, documentId); });
         await flushHookEffects();
         expect(hook.getCurrent().inventory?.totalBytes).toBe(550);
 
-        // Revision restore uses the same canonical updateArtifact writer as an ordinary update.
         usedBytes = 800;
         usageUnavailable = false;
-        await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 4 }); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, documentId); });
         await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(800));
 
         usedBytes = 0;
-        await act(async () => { getStorage().getState().deleteArtifact(artifact.id); });
+        await act(async () => { publishArtifactChange(served.homes.owner!.id, documentId); });
         await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(0));
         await hook.unmount();
+    });
+
+    it('refreshes Account Storage once for a Home feed page containing two peer deletions', async () => {
+        const ids = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555'];
+        const items = ids.map((artifactId, index) => ({
+            id: artifactId, kind: 'artifacts', storedSizeBytes: 120 - index * 40, createdAt: 1,
+            location: { kind: 'artifact', artifactId },
+        }));
+        let deleted = false;
+        const served = await serveActionHomes({
+            homes: [{ key: 'owner', serverUrl: 'https://storage-peer-change.test', accountId: 'owner' }],
+            route: request => request.path === '/v1/artifacts/storage/usage'
+                ? Response.json({ ...inventory(deleted ? 0 : 200, null), page: { items: deleted ? [] : items } })
+                : undefined,
+        });
+        disposeHome = served.dispose;
+        const home = served.homes.owner!.id;
+        const countReads = () => served.requests.filter(request => request.path === '/v1/artifacts/storage/usage').length;
+        const hook = await renderHook(() => useStorageInventoryRead());
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().items).toEqual(items));
+            expect(countReads()).toBe(1);
+
+            deleted = true;
+            for (const id of ids) {
+                await act(async () => {
+                    publishHomeAccountChange(home, [id], { source: 'socket', changesCatchUp: true, changeKinds: ['artifact'] });
+                });
+                await flushHookEffects();
+                expect(countReads()).toBe(1);
+            }
+
+            await act(async () => {
+                publishHomeAccountChange(home, ids, { feedPageConsumed: true, changeKinds: ['artifact'] });
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().items).toEqual([]));
+            expect(hook.getCurrent().inventory?.totalBytes).toBe(0);
+            expect(countReads()).toBe(2);
+        } finally { await hook.unmount(); }
     });
 
     it('never carries another Home\'s budget into the active Account when its usage read fails', async () => {
@@ -200,7 +237,7 @@ describe('Artifacts storage meter', () => {
         });
         disposeHome = served.dispose;
         const scope = { serverId: served.homes.owner!.id, accountId: 'owner' };
-        const selection = { home: scope, followStorageRevision: false, scope: { kind: 'discussion' as const, discussionId: 'gone' } };
+        const selection = { home: scope, scope: { kind: 'discussion' as const, discussionId: 'gone' } };
         const hook = await renderHook(() => useStorageInventoryRead(selection));
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('failed'));
         expect(hook.getCurrent().failure?.code).toBe('discussion_not_found');

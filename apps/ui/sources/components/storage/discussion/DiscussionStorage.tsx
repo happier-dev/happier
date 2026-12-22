@@ -54,7 +54,7 @@ export function useDiscussionStorageRead(
     scope: ServerAccountScope, discussionId: string, view: 'items' | 'summary' = 'items',
 ): StorageInventoryRead {
     const selection = React.useMemo(() => ({
-        home: scope, followStorageRevision: false,
+        home: scope,
         scope: { kind: 'discussion', discussionId } satisfies NonNullable<StorageInventoryInputV1['scope']>,
         kinds: view === 'summary' ? [] : undefined,
     }), [discussionId, scope, view]);
@@ -115,7 +115,7 @@ export function DiscussionStoragePane(props: Readonly<{ source: DiscussionStorag
 }
 
 function OwnedDiscussionStoragePane(props: Readonly<{ source: DiscussionStorageSource; read: StorageInventoryRead }>): React.ReactElement {
-    const accountSelection = React.useMemo(() => ({ home: props.source.scope, followStorageRevision: false, kinds: [] }), [props.source.scope]);
+    const accountSelection = React.useMemo(() => ({ home: props.source.scope, kinds: [] }), [props.source.scope]);
     const account = useStorageInventoryRead(accountSelection);
     const retryAccount = account.retry;
     const retryScope = props.read.retry;

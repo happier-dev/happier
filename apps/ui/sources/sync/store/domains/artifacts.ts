@@ -3,7 +3,7 @@ import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBo
 import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/widgetAreaLayoutSelection';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
 import type { ArtifactInventoryPublication, ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
-import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection, isArtifactInventoryLoaded } from '../../domains/artifacts/artifactInventory';
+import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection } from '../../domains/artifacts/artifactInventory';
 import { patchInboxArtifactOrder, readInboxArtifactEntry, type InboxArtifactEntry, type InboxArtifactOrderChange } from '../../domains/artifacts/inboxArtifacts';
 import type { ListedOpenApproval, OpenApprovalInboxEntry } from '../../domains/artifacts/approvalArtifactAdmission';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -123,10 +123,8 @@ function retainOpenedContent(
 function reconcileArtifacts(
   previous: Record<string, DecryptedArtifact>,
   incoming: readonly DecryptedArtifact[],
-  newArtifactsChangeStorage = true,
-): Readonly<{ artifacts: Record<string, DecryptedArtifact>; storageChanged: boolean; changedIds: readonly string[] }> {
+): Readonly<{ artifacts: Record<string, DecryptedArtifact>; changedIds: readonly string[] }> {
   let next = previous;
-  let storageChanged = false;
   const changedIds = new Set<string>();
   for (const incomingArtifact of incoming) {
     const before = next[incomingArtifact.id];
@@ -155,13 +153,11 @@ function reconcileArtifacts(
       ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess);
     const artifact = retainArtifactSlices(before, opened.artifact, opened.sameRawHeader);
     if (sameStrictJsonValue(before, artifact)) continue;
-    if (before ? before.headerVersion !== artifact.headerVersion || before.bodyVersion !== artifact.bodyVersion
-      || before.storageMode !== artifact.storageMode : newArtifactsChangeStorage) storageChanged = true;
     if (next === previous) next = { ...previous };
     next[artifact.id] = artifact;
     changedIds.add(artifact.id);
   }
-  return { artifacts: next, storageChanged, changedIds: [...changedIds] };
+  return { artifacts: next, changedIds: [...changedIds] };
 }
 
 function skillRevision(artifact: DecryptedArtifact | undefined): string | undefined {
@@ -420,8 +416,6 @@ export type ArtifactsDomain = {
   artifactInventoryKindsLoaded: readonly string[];
   /** Exhausted scoped reads with locked structural rows: renderable, never complete classification. */
   artifactInventoryKindsPartial: readonly string[];
-  /** Invalidates the storage projection, not local hydration or grant-only changes. */
-  artifactsStorageRevision: number;
   applyArtifacts: (artifacts: DecryptedArtifact[], inventoryReadStartedWith?: Readonly<Record<string, DecryptedArtifact>>,
     inventorySelection?: ArtifactInventorySelection, publication?: ArtifactInventoryPublication) => void;
   addArtifact: (artifact: DecryptedArtifact) => void;
@@ -464,7 +458,6 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
     artifactInboxPartial: false,
     artifactInventoryKindsLoaded: [],
     artifactInventoryKindsPartial: [],
-    artifactsStorageRevision: 0,
     applyArtifacts: (artifacts, inventoryReadStartedWith, inventorySelection, publication = 'inventory') =>
       set((state) => {
         const inventoryKinds = typeof inventorySelection === 'string' || isApprovalSessionInventorySelection(inventorySelection)
@@ -473,12 +466,8 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         // inventory member from a socket/create/update that raced that read.
         const admitted = inventoryReadStartedWith ? artifacts.filter(artifact =>
           !(inventoryReadStartedWith[artifact.id] && !state.artifacts[artifact.id])) : artifacts;
-        // First inventory discovery hydrates existing storage; the mounted meter already reads its total.
-        // Later membership changes and live creates still invalidate it, as do changed known revisions.
-        const merged = reconcileArtifacts(state.artifacts, admitted,
-          inventoryReadStartedWith === undefined || isArtifactInventoryLoaded(state, inventorySelection));
+        const merged = reconcileArtifacts(state.artifacts, admitted);
         let reconciled = merged.artifacts;
-        let removed = false;
         const retiredIds: string[] = [];
         const changedIds = new Set(merged.changedIds);
         const complete = inventoryReadStartedWith !== undefined && publication === 'inventory';
@@ -493,7 +482,6 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
               delete reconciled[id];
               retiredIds.push(id);
               changedIds.add(id);
-              removed = true;
             }
           }
           // Unknown retained rows may be browser members without being selected
@@ -543,7 +531,6 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           artifactInboxPartial: inboxPartial,
           artifactInventoryKindsLoaded: classifiedKinds,
           artifactInventoryKindsPartial: partialKinds,
-          artifactsStorageRevision: state.artifactsStorageRevision + Number(merged.storageChanged || removed),
         };
       }),
     addArtifact: (artifact) =>
@@ -555,7 +542,6 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           ...state,
           artifacts: updated.artifacts,
           ...projectArtifactInventory(state, updated.artifacts, updated.changedIds),
-          artifactsStorageRevision: state.artifactsStorageRevision + Number(updated.storageChanged),
         };
       }),
     updateArtifact: (artifact) =>
@@ -567,7 +553,6 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           ...state,
           artifacts: updated.artifacts,
           ...projectArtifactInventory(state, updated.artifacts, updated.changedIds),
-          artifactsStorageRevision: state.artifactsStorageRevision + Number(updated.storageChanged),
         };
       }),
     evictArtifactContent: ids =>
@@ -608,7 +593,6 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           ...state,
           artifacts: remainingArtifacts,
           ...projectArtifactInventory(state, remainingArtifacts, [artifactId]),
-          artifactsStorageRevision: state.artifactsStorageRevision + 1,
         };
       });
     },

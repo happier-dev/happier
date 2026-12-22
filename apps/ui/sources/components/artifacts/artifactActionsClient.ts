@@ -11,7 +11,8 @@ import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/m
 import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { writeDiscussionSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
@@ -219,12 +220,6 @@ export type StorageInventoryRead = Readonly<{
 type StorageInventorySelection = Readonly<Pick<StorageInventoryInputV1, 'scope' | 'kinds'> & {
     /** The Home and Account to read; the active Account when absent (a Discussion's scope reads its own Home). */
     home?: ServerAccountScope | null;
-    /**
-     * `false` for a reader that loads the Artifact headers its own page names: applying those first-seen headers
-     * advances the Artifacts' storage revision without any stored byte changing, so following it would read the
-     * inventory again for every page. Such a reader refreshes after its own deletions instead.
-     */
-    followStorageRevision?: boolean;
 }>;
 
 type StorageInventoryPages = readonly [StorageInventoryV1 | StorageInventoryContinuationV1, ...(StorageInventoryV1 | StorageInventoryContinuationV1)[]];
@@ -232,7 +227,6 @@ type StorageInventorySnapshot = Readonly<{
     client: ArtifactActionsClient;
     scopeKey: string;
     key: string;
-    storageRevision: number;
     attempt: number;
     summary: StorageInventoryV1;
     pages: StorageInventoryPages;
@@ -249,9 +243,16 @@ const NO_STORAGE_ITEMS: readonly StorageInventoryItemV1[] = Object.freeze([]);
 export function useStorageInventoryRead(selection?: StorageInventorySelection): StorageInventoryRead {
     const client = useArtifactActionsClient(selection?.home);
     const presentation = useLayoutPresentationSignal();
-    const follow = selection?.followStorageRevision !== false;
-    const storageRevision = useStorage((state) => (follow ? state.artifactsStorageRevision : 0));
     const [attempt, setAttempt] = React.useState(0);
+    // Account inventory follows Home mutations. Exact headers loaded to name a page do not change its bytes.
+    const accountServerId = selection?.scope?.kind === 'discussion' ? null : client?.scope.serverId ?? null;
+    React.useEffect(() => {
+        if (!accountServerId) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
+            setAttempt(value => value + 1);
+        }, { serverIds: [accountServerId], includeCatchUpPending: 'recovery' });
+    }, [accountServerId]);
     const scopeKey = JSON.stringify(selection?.scope ?? null);
     const key = JSON.stringify([scopeKey, selection?.kinds ?? null]);
     const input = React.useMemo((): StorageInventoryInputV1 => ({
@@ -263,8 +264,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
     const [loadingMorePages, setLoadingMorePages] = React.useState<StorageInventoryPages | null>(null);
     const sameScope = snapshot && snapshot.client === client && snapshot.scopeKey === scopeKey ? snapshot : null;
     const readHeldSummary = React.useEffectEvent(() =>
-        input.kinds?.length !== 0 && sameScope && sameScope.attempt === attempt
-            && sameScope.storageRevision === storageRevision && failed === null ? sameScope.summary : null);
+        input.kinds?.length !== 0 && sameScope && sameScope.attempt === attempt && failed === null ? sameScope.summary : null);
     React.useEffect(() => {
         if (!client) return;
         let current = true;
@@ -282,7 +282,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
                     setFailed({ client, key, failure: { code: 'artifact_action_failed' } });
                     return;
                 }
-                setSnapshot({ client, scopeKey, key, storageRevision, attempt, summary, pages: [outcome.value], moreFailure: null });
+                setSnapshot({ client, scopeKey, key, attempt, summary, pages: [outcome.value], moreFailure: null });
                 setFailed(null);
             }, () => { if (current) setFailed({ client, key, failure: { code: 'artifact_action_failed' } }); });
         };
@@ -290,7 +290,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
         if (presentation.get()) {
             read();
         } else {
-            // A newer revision replaces this waiting effect. A read already issued can still settle.
+            // A newer change replaces this waiting effect. A read already issued can still settle.
             stopWaiting = presentation.subscribe(() => {
                 if (!presentation.get()) return;
                 stopWaiting?.();
@@ -302,7 +302,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
             current = false;
             stopWaiting?.();
         };
-    }, [client, input, key, scopeKey, storageRevision, attempt, presentation]);
+    }, [client, input, key, scopeKey, attempt, presentation]);
     const selected = sameScope?.key === key ? sameScope : null;
     const pages = selected?.pages ?? null;
     const loadingMore = pages !== null && loadingMorePages === pages;
