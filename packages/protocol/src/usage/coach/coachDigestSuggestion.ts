@@ -2,7 +2,7 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerAct
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../../actions/notificationConfigurationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { getUsageQueryKey, normalizeUsageQuery, UsageQuerySchema, type UsageQuery } from '../../inputs/usageQuery.js';
+import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, UsageQuerySchema, type UsageQuery } from '../../inputs/usageQuery.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { agent, literal, result } from '../../workflows/builtins/definitionParts.js';
@@ -25,6 +25,8 @@ export function createUsageCoachDigestSuggestion(
     const lookbackMs = period.endMs - period.startMs;
     if (lookbackMs <= 0) return undefined;
     const query = normalizeUsageQuery(value);
+    // A recurring review replays a rolling lookback; All time has none, only the witnessed data's own extent.
+    if (resolveUsageQueryPeriod(query, period.endMs).startMs === undefined) return undefined;
     return {
         kind: 'recurring_automation', queryKey: getUsageQueryKey(query), query, lookbackMs,
         actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, requiredInputs: ['project', 'trigger'],
