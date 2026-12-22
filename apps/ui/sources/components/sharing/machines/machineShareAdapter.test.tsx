@@ -355,7 +355,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         const { adoptPersonalHomeProfileAndComplete } = await import('@/sync/domains/server/serverProfiles');
         const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
         const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
-        const homeSentence = t('machines.sharing.fallback.ownerHome', { machine: 'Devbox' });
+        const homeSentence = t('machines.sharing.fallback.ownerHome');
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             const { id: serverId, serverUrl } = home.homes.machine!;

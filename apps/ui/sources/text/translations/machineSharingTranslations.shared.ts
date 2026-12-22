@@ -92,7 +92,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             scopedStartContinue: copy.accessClass.scopedStartContinue,
         },
         fallback: {
-            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), ownerHome: machine(copy.fallback.ownerHome), detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
+            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), ownerHome: copy.fallback.ownerHome, detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
             turnOn: copy.fallback.turnOn, previewing: machine(copy.fallback.previewing), reviewUsers: machine(copy.fallback.reviewUsers),
             reviewFolders: copy.fallback.reviewFolders, reviewSessions: machine(copy.fallback.reviewSessions),
             reviewAdmin: machine(copy.fallback.reviewAdmin), confirm: copy.fallback.confirm, applying: machine(copy.fallback.applying),

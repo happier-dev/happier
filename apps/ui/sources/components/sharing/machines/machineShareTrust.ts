@@ -28,7 +28,7 @@ export function describeMachineShareTrust(
     // Isolation off (owner ruling 2026-11-23): the share step tells the owner, each time, that the people they add work as them.
     return placement === 'daemon' ? {
         lead: recipient ? t('machines.sharing.recipientTrustLead', { machine })
-            : [t('machines.sharing.fallback.ownerLead', { machine }), ...(hostsHome ? [t('machines.sharing.fallback.ownerHome', { machine })] : [])].join(' '),
+            : [t('machines.sharing.fallback.ownerLead', { machine }), ...(hostsHome ? [t('machines.sharing.fallback.ownerHome')] : [])].join(' '),
         detail: recipient
             ? `${t('machines.sharing.fallback.lead', { machine })} ${t('machines.sharing.fallback.detail', { machine })}`
             : t('machines.sharing.fallback.detail', { machine }),
