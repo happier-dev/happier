@@ -715,14 +715,21 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     assert.deepEqual(status('admitted-before-loss'), granted);
   }
 
-  first.socket.end();
-  assert.deepEqual(await admitted, { worker: 'primary', status: 255, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
-  if (!terminalWatch) assert.equal((await pinned).code, 'worker-exact-scope-ended');
-  const detached = status('admitted-before-loss');
+  if (!terminalWatch) {
+    first.socket.end();
+    assert.deepEqual(await admitted, { worker: 'primary', status: 255, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
+    assert.equal((await pinned).code, 'worker-exact-scope-ended');
+  }
 
   const fresh = submit('fresh', 1700000000004, [primary]);
   const reopened = await Promise.race([nextCarrier(), fresh]);
   assert.equal(reopened.name, 'primary', `the new arrival must open a scope: ${reopened.code ?? reopened.name}`);
+  if (terminalWatch) {
+    first.send({ kind: 'settled', attemptId: admittedAttempt, status: 0 });
+    assert.deepEqual(await admitted, { worker: 'primary', status: 0 });
+    first.socket.end();
+  }
+  const detached = status('admitted-before-loss');
   baseline(reopened, 'recovered-watch');
   const olderAttempt = await offer(reopened, 1700000000000, 'recovered-watch');
   grant(reopened, olderAttempt);
@@ -2697,7 +2704,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v7-/u);
+  assert.match(exactStatus.socketPath, /\/v8-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

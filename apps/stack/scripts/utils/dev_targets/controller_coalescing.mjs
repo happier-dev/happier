@@ -15,10 +15,10 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 // Native EOF now owns cancellation, including fallback. Previously loaded
 // producers drain their jobs; new requests reach only this lifetime owner.
-// Leave ordinary groups on v3. Existing exact callers drain on v4/v5 while
-// new offers use the resident that observes placement changes while parked.
+// Existing exact clients drain on their resident. New calls must not inherit
+// a terminal watch from a draining carrier.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v7' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v8' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -224,37 +224,42 @@ function createExactPendingQueue(onIdle) {
   async function observe(worker) {
     worker.retired = false;
     worker.terminalCause = undefined;
+    let stop;
     try {
       const { openDevTargetExactAdmission } = await import('./executor.mjs');
       while (worker.calls.size) {
-        worker.stop = new AbortController();
-        const authorized = worker.stop.signal;
+        stop = new AbortController();
+        worker.stop = stop;
+        const authorized = stop.signal;
+        const current = () => worker.stop === stop && !authorized.aborted;
         try {
           worker.session = openDevTargetExactAdmission({ worker: worker.endpoint, signal: authorized,
-            onCapacity: event => { if (!authorized.aborted) observeCapacity(worker, event); },
-            onUnavailable: event => { if (!authorized.aborted) unavailable(worker, event); },
+            onCapacity: event => { if (current()) observeCapacity(worker, event); },
+            onUnavailable: event => { if (current()) unavailable(worker, event); },
           });
           wake(worker);
           await worker.session.completion;
-          if (!authorized.aborted) unavailable(worker, { terminal: true, code: worker.terminalCause });
+          if (current()) unavailable(worker, { terminal: true, code: worker.terminalCause });
         } catch (error) {
-          if (!authorized.aborted) unavailable(worker, { terminal: true, code: error.code });
-        } finally {
-          for (const call of worker.calls) {
-            if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
-          }
-          worker.session = undefined;
-          worker.available = false;
+          if (current()) unavailable(worker, { terminal: true, code: error.code });
         }
-        // Joining callers reuse a still-retiring stream key. Only the previous
-        // scope's completion lets a new connection open for this worker.
+        // A terminal watch can still carry granted payloads. Its final
+        // settlement has no authority over the next watch or its offers.
+        if (worker.stop !== stop) return;
+        for (const call of worker.calls) {
+          if (call.capacityHead?.worker === worker) call.capacityHead = undefined;
+        }
+        worker.session = undefined;
+        worker.available = false;
         if (!authorized.aborted || worker.terminalCause) break;
       }
     } catch (error) {
       unavailable(worker, { terminal: true, code: error.code });
     } finally {
-      worker.retired = true;
-      retireWorker(worker);
+      if (!stop || worker.stop === stop) {
+        worker.retired = true;
+        retireWorker(worker);
+      }
     }
   }
 
@@ -507,7 +512,7 @@ function createExactPendingQueue(onIdle) {
         worker.calls.add(call);
         // Older calls can stay parked on a peer after this scope retires.
         // A later arrival reopens the worker once its previous scope has ended.
-        if (starts || worker.retired) void observe(worker);
+        if (starts || worker.retired || worker.terminalCause) void observe(worker);
         else wake(worker);
       }
       const result = allUnavailable(call);

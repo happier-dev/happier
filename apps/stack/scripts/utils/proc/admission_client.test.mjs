@@ -1127,6 +1127,35 @@ test('SIGTERM after an inherited command returns a result does not report queued
     assert.doesNotMatch(stderr, /while queued for admission; the command was not run/u);
   });
 
+test('a live exact watch survives a failed successor startup and receives its new baseline',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const broker = createAdmissionBroker({ root });
+    await broker.start();
+    t.after(() => broker.close());
+    const localBroker = join(dirname(fixture.native.admissionClientPath), 'admission_broker.mjs');
+    const failedStart = join(fixture.root, 'failed-succession');
+    const source = await readFile(localBroker, 'utf8');
+    await writeFile(localBroker, `import * as startupFS from 'node:fs';
+if (!startupFS.existsSync(${JSON.stringify(failedStart)})) {
+  startupFS.writeFileSync(${JSON.stringify(failedStart)}, 'started');
+  process.exit(76);
+}
+${source}`);
+    const client = await import(pathToFileURL(fixture.native.admissionClientPath));
+    const watch = client.watchAdmissionSamples(root, { signal: t.signal, capacity: true });
+    t.after(() => watch.return());
+    const first = (await watch.next()).value;
+    assert.ok(first.capacityWatchId);
+    await broker.close();
+    assert.equal((await watch.next()).value.kind, 'watch-disconnected');
+    const replacement = (await watch.next()).value;
+    assert.ok(replacement.capacityWatchId);
+    assert.notEqual(replacement.capacityWatchId, first.capacityWatchId);
+    assert.equal(await readFile(failedStart, 'utf8'), 'started');
+  });
+
 test('a queued client survives a failed successor startup and launches only once',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const fixture = await restartFixture(t);
@@ -1828,7 +1857,7 @@ test('an exact capacity carrier keeps legacy disk waits and reconnects to a repl
       connections.add(socket);
       socket.once('close', () => connections.delete(socket));
       createInterface({ input: socket }).once('line', line => {
-        assert.deepEqual(JSON.parse(line), { kind: 'watch', capacity: true });
+        assert.deepEqual(JSON.parse(line), { kind: 'watch', capacity: true, placement: true });
         watches.shift().resolve(socket);
       });
     };

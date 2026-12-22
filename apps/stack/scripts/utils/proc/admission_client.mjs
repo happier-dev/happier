@@ -204,9 +204,10 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
  * control transport. Reconnection uses the same succession owner as samples. */
 export async function* watchAdmissionSamples(root, { signal, capacity = false, placement = false, onCapacityHeadDrop } = {}) {
   const address = brokerAddress(root);
+  let established = false;
   while (!signal?.aborted) {
     const previousEndpoint = readBrokerSocketIdentity(address);
-    const socket = await connectAdmissionBroker(root);
+    const socket = await connectAdmissionBroker(root, { queuedSignal: established ? signal : undefined });
     const endpoint = previousEndpoint ?? readBrokerSocketIdentity(address);
     const abort = () => socket.destroy();
     signal?.addEventListener('abort', abort, { once: true });
@@ -217,6 +218,7 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, p
       for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}),
         ...(placement ? { placement: true } : {}) }, signal)) {
         if (response.kind === 'sample') {
+          if (capacity) established = true;
           yield response;
           continue;
         }
