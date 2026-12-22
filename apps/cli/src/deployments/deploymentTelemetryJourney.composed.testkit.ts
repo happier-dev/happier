@@ -449,10 +449,16 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                     return [readFile(new URL(`../../../../packages/plugins/deployment-templates/${path}`, import.meta.url))
                         .then(content => [path, content] as const)];
                 })));
+                const captureAssetFiles = Object.fromEntries(await Promise.all(
+                    (DATABASE_CAPTURE_PLUGIN.manifest.contributes.resources ?? [])
+                        .filter(resource => resource.kind === 'asset')
+                        .map(async resource => [resource.path,
+                            await readFile(new URL(`../../../../packages/plugins/telemetry/${resource.path}`, import.meta.url))] as const),
+                ));
                 const mounted = await runWithServerHttpBaseUrl(home.baseUrl, () => createAuthoredAdmittedPluginRuntimeFixture({
                     controller: pluginReloadController, happyHomeDir: configuration.happyHomeDir,
                     plugins: [{ manifest: DATABASE_CAPTURE_PLUGIN.manifest, replaceExisting: true,
-                        files: { [requireDaemonEntrypoint(DATABASE_CAPTURE_PLUGIN.manifest)]: 'export function activate() {}' },
+                        files: { ...captureAssetFiles, [requireDaemonEntrypoint(DATABASE_CAPTURE_PLUGIN.manifest)]: 'export function activate() {}' },
                         instantiateCommittedModule: () => ({ activate: DATABASE_CAPTURE_PLUGIN.activate,
                             daemonDatabases: DATABASE_CAPTURE_PLUGIN.daemonDatabases }) },
                     { manifest: templateManifest, replaceExisting: true,
