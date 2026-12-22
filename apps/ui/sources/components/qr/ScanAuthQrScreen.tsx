@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useNavigation, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
 
@@ -80,6 +80,8 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
     }, [router]);
     const [view, setView] = React.useState<'scanner' | 'paste'>('scanner');
     const [scannerPaused, setScannerPaused] = React.useState(false);
+    // A refused camera titles the step plainly and makes Paste its action, the same as Restore's scanner (lab No camera).
+    const [cameraRefused, setCameraRefused] = React.useState(false);
     const previewHeight = useHostedScannerPreviewHeight();
     const showScanner = React.useCallback(() => {
         setScannerPaused(false);
@@ -113,8 +115,10 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
             end={props.end}
             phase="checking"
             testID={`${props.testIDPrefix}-wizard`}
-            title={view === 'paste' ? props.pasteTitle : props.title}
-            subtitle={view === 'paste' ? undefined : props.subtitle}
+            title={view === 'paste' ? props.pasteTitle : cameraRefused ? t('connect.cameraRefusedTitle') : props.title}
+            subtitle={view === 'paste' ? undefined : cameraRefused
+                ? t(Platform.OS === 'web' ? 'connect.cameraRefusedWeb' : 'connect.cameraRefusedNative')
+                : props.subtitle}
             onBack={handleBack}
         >
             {children}
@@ -159,6 +163,8 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
                 subtitle={props.subtitle}
                 permissionRequiredMessage={props.permissionRequiredMessage}
                 caption={t('connect.pointCameraAtCode')}
+                onCameraRefusedChange={setCameraRefused}
+                refusedAction={{ testID: `${props.testIDPrefix}-paste-link`, label: t('connect.pasteTheLink'), onPress: () => setView('paste') }}
                 onScan={async (data) => {
                     if (!data.trim()) return;
                     // Pause until the person chooses a recovery action. The older-format
@@ -166,12 +172,12 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
                     setScannerPaused(true);
                     await processAuthUrl(data.trim());
                 }}
-                footer={
+                footer={cameraRefused ? undefined : (
                     // The quiet way out spans the sheet's column, under the camera or its state.
                     <View style={{ width: '100%' }}>
                         {manualEntryButton}
                     </View>
-                }
+                )}
             />
             {scannerPaused ? (
                 <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, paddingHorizontal: 24, alignItems: 'center', justifyContent: 'center' }}>

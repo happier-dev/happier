@@ -11,6 +11,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 const boundary = vi.hoisted(() => ({
     alertAsync: vi.fn<IModal['alertAsync']>(async () => undefined),
     back: vi.fn(),
+    cameraGranted: true,
 }));
 
 vi.mock('expo-router', async () => {
@@ -32,10 +33,11 @@ vi.mock('@/modal', async () => {
 vi.mock('expo-device', () => ({ isDevice: true }));
 vi.mock('expo-camera', () => ({
     CameraView: 'CameraView',
-    useCameraPermissions: () => [{ granted: true }, async () => ({ granted: true })],
+    useCameraPermissions: () => [{ granted: boundary.cameraGranted }, async () => ({ granted: boundary.cameraGranted })],
 }));
 
 const { ScanAuthQrScreen } = await import('./ScanAuthQrScreen');
+const { t } = await import('@/text');
 
 function renderScanner(credentials: AuthCredentials | null = null) {
     return renderScreen(<InjectedAuthProvider credentials={credentials}><ScanAuthQrScreen
@@ -57,6 +59,18 @@ describe('ScanAuthQrScreen recovery', () => {
         boundary.alertAsync.mockReset();
         boundary.alertAsync.mockResolvedValue(undefined);
         boundary.back.mockClear();
+        boundary.cameraGranted = true;
+    });
+
+    it('says plainly that the camera is refused and makes Paste the step’s action, as Restore does', async () => {
+        boundary.cameraGranted = false;
+        const screen = await renderScanner();
+        expect(screen.getTextContent()).toContain(t('connect.cameraRefusedTitle'));
+        expect(screen.findByTestId('auth-qr-retry-permission')).not.toBeNull();
+        expect(screen.findByTestId('auth-qr-enter-url')).toBeNull();
+
+        await screen.pressByTestIdAsync('auth-qr-paste-link');
+        expect(screen.findByTestId('pairing-link-entry-form')).not.toBeNull();
     });
 
     it('resumes live scanning when the person chooses Scan a new QR after a released V1 link', async () => {
