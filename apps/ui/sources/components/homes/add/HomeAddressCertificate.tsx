@@ -50,7 +50,7 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     certificate: HomeClientCertificateControl;
     /** Choose (again): the host decides whether Connect then carries on by itself. */
     onChoose: () => void;
-    /** Remove the certificate this device keeps for a saved Home; the host asks first. */
+    /** Remove the certificate this device keeps for a saved Home. */
     onRemove?: () => void;
     testID: string;
 }>) {

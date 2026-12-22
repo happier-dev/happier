@@ -7,6 +7,7 @@ import type { UiHomeCertificateDelivery } from '@/sync/ops/actions/machineConnec
 import { readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
+import { confirmRemoveSavedHomeCertificate } from './confirmRemoveSavedHomeCertificate';
 import { removeSavedHomeCertificate, replaceSavedHomeCertificate } from './replaceSavedHomeCertificate';
 
 const unavailable: HomeClientCertificateFailure = { code: 'client_certificate_unavailable' };
@@ -18,14 +19,18 @@ export async function executeSavedHomeCertificateChange(
     const active = getActiveServerSnapshot();
     const account = await resolveServerCredentialAccountScope(active.serverId);
     throwIfAborted(signal);
-    const current = getActiveServerSnapshot();
-    if (active.serverId !== current.serverId || active.serverUrl !== current.serverUrl || active.generation !== current.generation) {
-        return unavailable;
-    }
+    const isCurrent = () => {
+        const current = getActiveServerSnapshot();
+        return active.serverId === current.serverId && active.serverUrl === current.serverUrl && active.generation === current.generation;
+    };
+    if (!isCurrent()) return unavailable;
     if (account.kind === 'signed_out') {
-        return change.operation === 'replace'
-            ? replaceSavedHomeCertificate(change.address, change.attempt, signal)
-            : removeSavedHomeCertificate(change.address);
+        if (change.operation === 'replace') return replaceSavedHomeCertificate(change.address, change.attempt, signal);
+        if (!(await confirmRemoveSavedHomeCertificate(change.address, signal))) return null;
+        throwIfAborted(signal);
+        const currentAccount = await resolveServerCredentialAccountScope(active.serverId);
+        throwIfAborted(signal);
+        return isCurrent() && currentAccount.kind === 'signed_out' ? removeSavedHomeCertificate(change.address) : unavailable;
     }
     if (account.kind !== 'bound') return unavailable;
 
@@ -39,6 +44,9 @@ export async function executeSavedHomeCertificateChange(
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal: actionSignal,
     });
-    if (!receipt.ok) return readHomeClientCertificateFailureCode(receipt.errorCode) ?? unavailable;
+    if (!receipt.ok) {
+        if (change.operation === 'remove' && (receipt.errorCode === 'approval_canceled' || receipt.errorCode === 'cancelled')) return null;
+        return readHomeClientCertificateFailureCode(receipt.errorCode) ?? unavailable;
+    }
     return HomeClientCertificateChangeOutputSchema.safeParse(receipt.result).success ? null : unavailable;
 }

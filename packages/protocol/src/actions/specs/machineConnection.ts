@@ -518,6 +518,7 @@ function createMachineConnectionActionSpecs() {
     ...HOME_DEVICE_CERTIFICATE_ACTIONS.delivery,
     id: HOME_DEVICE_CERTIFICATE_ACTIONS.ids.remove, approval: { result: 'required' }, title: 'Remove Home client certificate',
     description: 'Remove this device’s certificate association for the saved Home’s HTTPS origin.',
+    approvalPolicy: { uiConfirmation: 'policy' },
     safety: 'danger', sideEffectClass: 'write', placements: [],
     inputSchema: HomeClientCertificateChangeInputSchema, outputSchema: HomeClientCertificateChangeOutputSchema,
     inputHints: { description: 'Remove the certificate association for the saved Home address.', fields: [

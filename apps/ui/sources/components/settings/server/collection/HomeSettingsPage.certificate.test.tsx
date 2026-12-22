@@ -80,6 +80,8 @@ installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { HomeSettingsPage } = await import('./HomeSettingsPage');
+const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
+const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { HomesCollectionProvider } = await import('./HomesCollection');
 const { t } = await import('@/text');
 
@@ -90,6 +92,7 @@ const CARD = `${CERTIFICATE}.card`;
 beforeEach(async () => {
     await home.reset();
     routes.resetParams();
+    vi.mocked(modal.confirm!).mockReset().mockResolvedValue(true);
     device.bindings.clear();
     device.managedBinding = null;
     device.removed.length = 0;
@@ -102,10 +105,10 @@ afterEach(async () => {
     await home.reset();
 });
 
-async function renderHome() {
+async function renderHome(credentials: Awaited<ReturnType<typeof createSecretSettingsTestHarness>>['credentials'] | null = null) {
     const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
     const profile = listServerProfiles().find((candidate) => candidate.serverUrl === ORIGIN);
-    return renderScreen(<AuthProvider initialCredentials={null}>
+    return renderScreen(<AuthProvider initialCredentials={credentials}>
         <HomesCollectionProvider><HomeSettingsPage homeId={profile?.id ?? ''} /></HomesCollectionProvider>
     </AuthProvider>);
 }
@@ -144,9 +147,54 @@ describe('A saved Home’s certificate on this device', () => {
         await vi.waitFor(() => expect(screen.findByTestId(CARD)).not.toBeNull());
 
         await act(async () => { cardAction(screen, 'remove')?.onPress(); });
-        expect(modal.confirm).toHaveBeenCalled();
+        await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(cardAction(screen, 'remove')).toBeTruthy());
         expect(device.removed).toEqual([]);
         expect(screen.findByTestId(CARD)).not.toBeNull();
+    });
+
+    it.each([
+        { mode: 'default', confirm: true, prompts: 1, removed: true },
+        { mode: 'ask_first', confirm: true, prompts: 1, removed: true },
+        { mode: 'ask_first', confirm: false, prompts: 1, removed: false },
+        { mode: 'allowed', confirm: true, prompts: 0, removed: true },
+        { mode: 'off', confirm: true, prompts: 0, removed: false },
+    ] as const)('uses the signed-in Action policy for Remove ($mode, confirm $confirm)', async scenario => {
+        const account = await createSecretSettingsTestHarness({ serverUrl: ORIGIN, serverIdentityId: 'srv_certificate_remove' });
+        device.bindings.set(ORIGIN, {
+            label: 'Maya Chen', issuer: 'Harbor CA', expiresAt: null, status: 'available', managed: false, locked: false,
+        });
+        try {
+            if (scenario.mode !== 'default') {
+                const execute = createFrontDoorActionExecute();
+                await expect(execute('actions.policy.set', {
+                    actionId: 'homes.clientCertificate.remove', audience: 'ui', mode: scenario.mode,
+                }, { surface: 'ui', ...account.scope, expectedAccountId: account.scope.accountId }))
+                    .resolves.toMatchObject({ ok: true, result: { mode: scenario.mode } });
+            }
+            const screen = await renderHome(account.credentials);
+            await vi.waitFor(() => expect(cardAction(screen, 'remove')).toBeTruthy());
+            const confirm = vi.mocked(modal.confirm!);
+            confirm.mockClear().mockResolvedValue(scenario.confirm);
+
+            await act(async () => { cardAction(screen, 'remove')?.onPress(); });
+            if (scenario.prompts > 0) await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            if (scenario.removed) {
+                await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
+            } else {
+                await vi.waitFor(() => expect(cardAction(screen, 'remove')).toBeTruthy());
+            }
+            expect(device.removed).toEqual(scenario.removed ? [ORIGIN] : []);
+            expect(confirm).toHaveBeenCalledTimes(scenario.prompts);
+            if (scenario.prompts) expect(confirm).toHaveBeenCalledWith(
+                t('homesJourneys.certificate.removeTitle'),
+                t('homesJourneys.certificate.removeBody', { host: 'harbor.example.test:8443' }),
+                expect.objectContaining({ destructive: true }),
+            );
+            if (!scenario.confirm) expect(screen.findByTestId(`${CERTIFICATE}.failure`)).toBeNull();
+        } finally {
+            await account.dispose();
+        }
     });
 
     it('shows current Homes sharing the exact certificate origin when opening its details', async () => {

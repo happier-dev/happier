@@ -11,7 +11,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useHomeClientCertificate, type HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
-import { Modal } from '@/modal';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
@@ -20,8 +19,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * This device's certificate for a saved Home (Plan 1, lab "Coming back"): the card the address step uses, for the
- * Home's exact address, with Replace (`homes.clientCertificate.replace`) and Remove after asking
- * (`homes.clientCertificate.remove`), both through the saved certificate control. Signed in or out alike.
+ * Home's exact address, with Replace (`homes.clientCertificate.replace`) and Remove
+ * (`homes.clientCertificate.remove`) through the saved certificate control.
  * Nothing shows on a device that cannot hold one, or for a Home it keeps none for.
  */
 export function HomeDeviceCertificateSection(props: Readonly<{
@@ -35,16 +34,8 @@ export function HomeDeviceCertificateSection(props: Readonly<{
         fireAndForget(choose(), { tag: 'HomeDeviceCertificateSection.replace' });
     }, [choose]);
     const onRemove = React.useCallback(() => {
-        fireAndForget((async () => {
-            const host = origin ? new URL(origin).host : address;
-            const confirmed = await Modal.confirm(
-                t('homesJourneys.certificate.removeTitle'),
-                t('homesJourneys.certificate.removeBody', { host }),
-                { confirmText: t('homesJourneys.certificate.remove'), destructive: true },
-            );
-            if (confirmed) await remove();
-        })(), { tag: 'HomeDeviceCertificateSection.remove' });
-    }, [address, origin, remove]);
+        fireAndForget(remove(), { tag: 'HomeDeviceCertificateSection.remove' });
+    }, [remove]);
 
     const inPlay = certificate.binding !== null || certificate.candidate !== null
         || certificate.phase !== 'idle' || certificate.failure !== null;

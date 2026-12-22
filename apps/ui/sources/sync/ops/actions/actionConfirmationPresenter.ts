@@ -2,6 +2,7 @@ import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/prot
 import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
 import { readDetectedProviderConfirmation } from '@/components/approvals/providerConnectionApprovalPresentation';
@@ -40,6 +41,14 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       const confirmed = await opts.presentUserActionConfirmation({ actionId, input, context, ...(preview === undefined ? {} : { preview }),
         ...(nativeConfirmationSubject === undefined ? {} : { nativeConfirmationSubject }),
         ...(reviewRecovery ? { reviewRecovery } : {}) });
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
+    if (actionId === 'homes.clientCertificate.remove') {
+      const parsed = getActionSpec(actionId).inputSchema.safeParse(input);
+      if (!parsed.success) return false;
+      const confirmed = await confirmRemoveSavedHomeCertificate(parsed.data.address, context.signal);
       if (context.signal?.aborted) return false;
       accountContext.assertCurrent();
       return confirmed;
