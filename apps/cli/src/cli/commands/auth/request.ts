@@ -72,7 +72,7 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
     ? selectedTarget
     : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl });
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target.descriptor ?? target, target.preferredTransport, signal,
+    target, target.preferredTransport, signal,
   );
   if (!acquired.ok) throw Object.assign(new Error('Unable to acquire the selected Home enrollment carrier', { cause: acquired.error }),
     { code: 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', carrierFailure: acquired.carrierFailure });

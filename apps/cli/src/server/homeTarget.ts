@@ -3,6 +3,7 @@ import {
   type HomeTargetInput,
   type ResolvedHomeTarget,
 } from '@happier-dev/cli-common/homeTarget';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
@@ -37,26 +38,42 @@ export async function resolveCliHomeTarget(input: HomeTargetInput): Promise<Reso
   return await resolveHomeTarget({ input, readSavedProfile: readSavedCliHomeProfile });
 }
 
-export async function resolveCurrentCliHomeTargetWithProfile(): Promise<Readonly<{
+type CliHomeTargetWithProfile = Readonly<{
   target: ResolvedHomeTarget;
   profile: ServerProfile | null;
   applicationUrl: string;
-}>> {
-  const saved = await readSavedCliHomeProfile(configuration.activeServerId);
+}>;
+
+async function resolveCliHomeTargetWithProfile(
+  saved: ServerProfile | null,
+  retainedDescriptor: HomeConnectionDescriptorV1 | null,
+): Promise<CliHomeTargetWithProfile> {
   const profile = saved ? withCliInvocationHomeEndpoints(saved) : null;
-  const target = profile
-    ? await resolveHomeTarget({
-      input: { kind: 'saved_profile', profileRef: profile.id },
-      readSavedProfile: async () => profile,
-    })
-    : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.serverUrl });
-  const applicationUrl = profile ? resolveServerProfileApiUrl(profile, target) : configuration.apiServerUrl;
+  const input: HomeTargetInput = retainedDescriptor
+    ? { kind: 'descriptor', descriptor: retainedDescriptor, authority: 'trusted_enrollment' }
+    : profile ? { kind: 'saved_profile', profileRef: profile.id }
+      : { kind: 'https_url', url: configuration.serverUrl };
+  const target = await resolveHomeTarget({ input, readSavedProfile: async () => profile });
+  const applicationUrl = profile ? resolveServerProfileApiUrl(profile, target)
+    : retainedDescriptor ? target.applicationUrl : configuration.apiServerUrl;
   // A local daemon forward is a routing hint. A credential-bearing enrollment
   // still needs the assertion-bound HTTPS audience from the retained Home.
   const enrollmentTarget = !target.credentialDestination || isHomeCredentialDestinationAllowedV1(
     target.credentialDestination, { kind: 'https', applicationUrl },
   ) ? { ...target, applicationUrl } : target;
   return { target: enrollmentTarget, profile, applicationUrl };
+}
+
+export async function resolveCurrentCliHomeTargetWithProfile(): Promise<CliHomeTargetWithProfile> {
+  return await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), null);
+}
+
+export async function resolveSavedCliHomeEnrollmentTarget(profile: ServerProfile): Promise<ResolvedHomeTarget> {
+  return (await resolveCliHomeTargetWithProfile(profile, null)).target;
+}
+
+export async function resolveRetainedCliHomeEnrollmentTarget(descriptor: HomeConnectionDescriptorV1): Promise<ResolvedHomeTarget> {
+  return (await resolveCliHomeTargetWithProfile(await readSavedCliHomeProfile(configuration.activeServerId), descriptor)).target;
 }
 
 export async function resolveCurrentCliHomeTarget(): Promise<ResolvedHomeTarget> {

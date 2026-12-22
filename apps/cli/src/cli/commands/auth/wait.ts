@@ -26,7 +26,7 @@ import {
   readProtectedLocalStateFile,
   removeProtectedLocalStateFile,
 } from '@/utils/fs/protectedLocalState';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveRetainedCliHomeEnrollmentTarget } from '@/server/homeTarget';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   claimTerminalAuthRequest,
@@ -272,17 +272,13 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     expiresAtMs: state.pairingExpiresAtMs,
   };
   const selectedTarget = state.homeConnectionDescriptor
-    ? await resolveCliHomeTarget({
-        kind: 'descriptor',
-        descriptor: state.homeConnectionDescriptor,
-        authority: 'trusted_enrollment',
-      })
+    ? await resolveRetainedCliHomeEnrollmentTarget(state.homeConnectionDescriptor)
     : await resolveCurrentCliHomeTarget();
   const target = selectedTarget.descriptor
     ? selectedTarget
     : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl });
   const acquired = await acquireTerminalAuthEnrollmentRuntime(
-    target.descriptor ?? target, target.preferredTransport, signal,
+    target, target.preferredTransport, signal,
   );
   if (!acquired.ok) throw Object.assign(new AuthWaitError('AUTH_WAIT_TRANSPORT_UNAVAILABLE', 'Unable to acquire the selected Home enrollment carrier'),
     { cause: acquired.error, carrierFailure: acquired.carrierFailure });

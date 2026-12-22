@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import { Writable } from 'node:stream';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
@@ -314,13 +315,20 @@ describe('runWithRunnerHomeTransport', () => {
     }
   });
 
-  it('validates stored sign-in through the configured authorized application route', async () => {
+  it('validates stored sign-in and requests enrollment through the configured authorized application route', async () => {
     const authenticatedRoutes: string[] = [];
+    const enrollmentRoutes: string[] = [];
     let descriptor: ReturnType<typeof HomeConnectionDescriptorV1Schema.parse>;
     const listen = async (label: string, homeId: string) => {
       const server = createServer((request, response) => {
         if (request.headers.authorization) authenticatedRoutes.push(label);
         response.setHeader('content-type', 'application/json');
+        if (request.method === 'POST' && request.url === '/v1/auth/request') {
+          enrollmentRoutes.push(label);
+          request.resume();
+          response.end('{}');
+          return;
+        }
         if (request.url?.startsWith('/v1/account/profile')) {
           response.end(JSON.stringify({ id: 'configured-account' }));
           return;
@@ -351,6 +359,17 @@ describe('runWithRunnerHomeTransport', () => {
         state: 'valid', accountId: 'configured-account',
       });
       expect(authenticatedRoutes).toEqual(['configured', 'configured']);
+
+      const { handleAuthRequest } = await import('@/cli/commands/auth/request');
+      const discardOutput = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      const output = vi.spyOn(process.stdout, 'write').mockImplementation(discardOutput.write.bind(discardOutput));
+      try {
+        await handleAuthRequest(['--json']);
+      } finally {
+        output.mockRestore();
+        discardOutput.end();
+      }
+      expect(enrollmentRoutes).toEqual(['configured']);
     } finally {
       for (const { server } of [advertised, configured]) {
         server.closeAllConnections();

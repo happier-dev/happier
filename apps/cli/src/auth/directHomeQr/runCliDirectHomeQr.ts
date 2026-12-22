@@ -36,7 +36,7 @@ import {
 } from '@/server/serverProfiles';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 import { configuration } from '@/configuration';
-import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { readSavedCliHomeProfile, resolveCurrentCliHomeTarget, resolveSavedCliHomeEnrollmentTarget } from '@/server/homeTarget';
 import { printTerminalQRCode, renderTerminalQRCode } from '@/ui/qrcode';
 
 export type CliDirectHomeQrResult =
@@ -149,15 +149,15 @@ async function acquireCliHomeQrTarget(
   const credentials = await readStoredCredentialsForServerId(profile?.id ?? configuration.activeServerId);
   if (!credentials?.token) return { kind: 'failed' as const, status: 401 };
 
-  let target: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
+  let target: Awaited<ReturnType<typeof resolveCurrentCliHomeTarget>>;
   try {
     target = profile
-      ? await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id })
+      ? await resolveSavedCliHomeEnrollmentTarget(profile)
       : await resolveCurrentCliHomeTarget();
   } catch {
     return { kind: 'failed' as const, status: 412 };
   }
-  const acquired = await acquireTerminalAuthEnrollmentRuntime(storedDescriptor ?? target, undefined, signal);
+  const acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
   if (!acquired.ok) return signal?.aborted
     ? { kind: 'cancelled' as const }
     : { kind: 'failed' as const, status: 503 };

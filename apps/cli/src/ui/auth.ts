@@ -249,7 +249,7 @@ export async function doAuth(options: Readonly<{
     }
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
     const acquiredRuntime = await acquireTerminalAuthEnrollmentRuntime(
-        target.descriptor ?? target, target.preferredTransport, options.signal,
+        target, target.preferredTransport, options.signal,
     );
     if (!acquiredRuntime.ok) {
         if (!authMethod && options.signal?.aborted) return cancelAuthentication();
@@ -1103,7 +1103,7 @@ async function authAndPrepareMachineIfNeeded(
             ? await resolveCurrentCliHomeTarget()
             : await resolveCurrentCliHomeTarget().catch(() => null);
         const acquired = target?.descriptor
-            ? await acquireTerminalAuthEnrollmentRuntime(target.descriptor, target.preferredTransport, opts.signal)
+            ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, opts.signal)
             : null;
         if (acquired && !acquired.ok) {
             throw new Error('Unable to reach the selected Home through an authenticated enrollment carrier');
