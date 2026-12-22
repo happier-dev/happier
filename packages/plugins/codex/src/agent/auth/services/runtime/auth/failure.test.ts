@@ -520,18 +520,24 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
     });
   });
 
-  it.each(['code', 'codexErrorInfo'] as const)(
+  const unauthorized = 'unexpected status 401 Unauthorized: Encountered invalidated oauth token for user, failing request';
+
+  it.each([
+    ['code', { message: unauthorized, code: 'token_revoked' }],
+    ['codexErrorInfo', { message: unauthorized, codexErrorInfo: 'token_revoked' }],
+    // What codex-cli 0.177.3 sends: its TurnError has no code, and the formatted message ends with it.
+    ['the native message', {
+      message: `${unauthorized}, url: https://chatgpt.com/backend-api/codex/responses, request id: req-1, auth error code: token_revoked`,
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+    }],
+  ] as const)(
     'retains a compact OAuth withdrawal reported in %s',
-    (field) => {
+    (_field, error) => {
       const result = classifyCodexConnectedServiceAuthFailure({
         providerErrorPath: true,
         error: {
           turn: {
-            error: {
-              message:
-                'unexpected status 401 Unauthorized: Encountered invalidated oauth token for user, failing request',
-              [field]: 'token_revoked',
-            },
+            error,
           },
         },
         serviceId: 'openai-codex',

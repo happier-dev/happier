@@ -129,6 +129,11 @@ function readStructuredAuthExpiry(value: string | null): 'withdrawn' | 'expired'
   return expired ? 'expired' : null;
 }
 
+/** Codex's native errors have no code field: it ends the formatted message with the code OpenAI returned. */
+function readNativeAuthErrorCode(message: unknown): string | null {
+  return typeof message === 'string' ? /, auth error code: ([a-z0-9_]+)$/iu.exec(message.trim())?.[1] ?? null : null;
+}
+
 function isStructuredRefreshFailureCode(value: string | null): boolean {
   return value === 'refresh_token_invalidated'
     || value === 'refresh_token_reused'
@@ -329,7 +334,7 @@ export function classifyCodexConnectedServiceAuthFailure(
 ): CodexConnectedServiceRuntimeFailureClassification | null {
   const record = readErrorRecord(input.error);
   const codexErrorInfo = readString(record?.codexErrorInfo ?? record?.codex_error_info);
-  const structuredCode = readString(record?.code ?? record?.type ?? record?.reason);
+  const structuredCode = readString(record?.code ?? record?.type ?? record?.reason) ?? readNativeAuthErrorCode(record?.message);
   if (isStructuredUsageLimitCode(codexErrorInfo) || isStructuredUsageLimitCode(structuredCode)) {
     const text = readErrorText(input.error);
     return buildClassification(input, {

@@ -1710,7 +1710,7 @@ describe('native Codex attachment preparation', () => {
 
   it.each([
     { code: 'token_revoked', withdrawal: true },
-    { code: 'unauthenticated', withdrawal: undefined },
+    { code: 'token_invalidated', withdrawal: undefined },
   ] as const)('carries signed-out provider evidence to the native Session for $code', async ({ code, withdrawal }) => {
     await withFixture(async ({ openConfiguredSession, emitNotification }) => {
       const session = await openConfiguredSession();
@@ -1728,9 +1728,9 @@ describe('native Codex attachment preparation', () => {
           id: 'provider-turn-1',
           status: 'failed',
           error: {
-            codexErrorInfo: 'Unauthorized',
-            code,
-            message: 'unexpected status 401 Unauthorized: PRIVATE_AUTH_DETAIL',
+            // codex-cli 0.177.3 puts OpenAI's code at the end of the message, not in a field.
+            codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+            message: `unexpected status 401 Unauthorized: PRIVATE_AUTH_DETAIL, request id: req-1, auth error code: ${code}`,
           },
         },
       });
