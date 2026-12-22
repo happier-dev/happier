@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createElement } from 'react';
+import { Linking } from 'react-native';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
@@ -9,8 +10,14 @@ import {
     HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
 } from '@happier-dev/protocol/changes';
+import {
+    HomeIdentityConnectionListResultV1Schema,
+    HomeIdentityWorkosAdminPortalLinkCreateResultV1Schema,
+    HomeIdentityWorkosConnectionCreateResultV1Schema,
+} from '@happier-dev/protocol/home';
 import { TeamExternalGroupBindingV1Schema } from '@happier-dev/protocol/teams';
-import { createDeferred, createRootLayoutFeaturesResponse, findTestInstanceByTypeContainingText, renderHook, renderScreen, standardCleanup, teamGroupFixture } from '@/dev/testkit';
+import { createDeferred, findTestInstanceByTypeContainingText, renderHook, renderScreen, standardCleanup, teamGroupFixture } from '@/dev/testkit';
+import type { createServerFetchAtEndpoint, ServerFetchOptions } from '@/sync/http/client';
 import type { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { useManagedIdentityProviders } from '@/components/settings/home/identity/useManagedIdentityProviders';
 import { useManagedGitHubApps } from '@/components/settings/home/githubApps/useManagedGitHubApps';
@@ -35,40 +42,70 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 });
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
-vi.mock('@/sync/http/client', async () => {
+vi.mock('@/sync/http/client', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/http/client')>();
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { createPlainAccountActionAdmissionHttpResponse } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-1', encryptionMode: 'plain' });
     return {
+        ...actual,
         serverFetch: serverFetchMock,
-        createServerFetchAtEndpoint: () => async (path: string, init?: RequestInit) => {
-            if (path.startsWith('/v1/account/encryption')) {
-                return new Response(JSON.stringify({ mode: 'plain', updatedAt: 0 }), { status: 200 });
-            }
-            if (path.startsWith('/v2/account/settings')) {
-                return new Response(JSON.stringify({ content: null, version: 0 }), { status: 200 });
-            }
-            if (path === '/v1/features') {
-                return new Response(JSON.stringify({
-                    features: {},
-                    capabilities: {
-                        accountStoredContentCompatibility: {
-                            v: 1,
-                            minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-                            currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-                            declarationTransport: 'http-header-and-socket-auth-v1',
+        createServerFetchAtEndpoint: (target: Parameters<typeof createServerFetchAtEndpoint>[0]) => async <T>(
+            path: string, init?: RequestInit, options?: ServerFetchOptions,
+            consumeResponse?: (response: Response) => Promise<T>,
+        ) => {
+            const readResponse = async (): Promise<Response> => {
+                if ((init?.method ?? 'GET').toUpperCase() === 'GET') {
+                    const admission = createPlainAccountActionAdmissionHttpResponse(path);
+                    if (admission) return admission;
+                }
+                if (path.startsWith('/v2/account/settings')) return Response.json({ content: null, version: 0 });
+                if (path === '/v1/features') {
+                    return Response.json({
+                        features: {},
+                        capabilities: {
+                            accountStoredContentCompatibility: {
+                                v: 1,
+                                minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                                declarationTransport: 'http-header-and-socket-auth-v1',
+                            },
                         },
-                    },
-                }), { status: 200 });
-            }
-            const artifactResponse = artifacts.handle(path, init);
-            if (artifactResponse) return artifactResponse;
-            return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+                    });
+                }
+                const artifactResponse = artifacts.handle(path, init);
+                if (artifactResponse) return artifactResponse;
+                const token = target.credentials?.token ?? null;
+                const headers = new Headers(init?.headers);
+                if (token && options?.includeAuth !== false && !headers.has('Authorization')) {
+                    headers.set('Authorization', `Bearer ${token}`);
+                }
+                return await readIdentityHomeResponse({
+                    serverUrl: target.endpointUrl,
+                    url: new URL(path, target.runtimeOrigin ?? target.endpointUrl).toString(),
+                    token,
+                    init: { ...init, method: init?.method ?? 'GET', headers },
+                });
+            };
+            options?.onIssued?.();
+            const response = await readResponse();
+            return consumeResponse ? await consumeResponse(response) : response;
         },
     };
 });
-vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
-    runtimeFetchWithServerReachability: runtimeFetchMock,
-}));
+vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', async () => {
+    const { createPlainAccountActionAdmissionHttpResponse } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    return {
+        runtimeFetchWithServerReachability: async <T>(
+            request: RuntimeRequest, consumeResponse?: (response: Response) => Promise<T>,
+        ) => {
+            const admission = (request.init.method ?? 'GET').toUpperCase() === 'GET'
+                ? createPlainAccountActionAdmissionHttpResponse(new URL(request.url).pathname) : null;
+            const response = admission ?? await readIdentityHomeResponse(request);
+            return consumeResponse ? await consumeResponse(response) : response;
+        },
+    };
+});
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
     return createTokenStorageModuleMock({
@@ -88,6 +125,9 @@ import { storage } from '@/sync/domains/state/storage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
+// Settle the executor's module graph before a mounted reader starts an Action.
+await import('@/sync/ops/actions/defaultActionExecutor');
+
 function tokenForSub(sub: string): string {
     const payload = globalThis.btoa(JSON.stringify({ sub }))
         .replaceAll('+', '-')
@@ -98,12 +138,15 @@ function tokenForSub(sub: string): string {
 
 type RuntimeRequest = Parameters<typeof runtimeFetchWithServerReachability>[0];
 
+async function readIdentityHomeResponse(request: RuntimeRequest): Promise<Response> {
+    const response: Response | undefined = await runtimeFetchMock(request);
+    // mockResolvedValue can provide a reusable response template for repeated reads.
+    return response?.clone() ?? Response.json({ error: 'not_found' }, { status: 404 });
+}
+
 function respondToIdentityRequests(responses: Readonly<Record<string, unknown>>) {
     runtimeFetchMock.mockImplementation(async ({ url, init }: RuntimeRequest) => {
         const route = `${init.method} ${new URL(url).pathname}`;
-        if (route === 'GET /v1/features') {
-            return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }));
-        }
         if (route in responses) return Response.json(responses[route]);
         return Response.json({ error: 'not_found' }, { status: 404 });
     });
@@ -182,6 +225,7 @@ beforeEach(async () => {
 afterEach(() => {
     standardCleanup();
     resetScopedHomeActionExecutorsForTests();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
 });
 
@@ -211,22 +255,55 @@ describe('createIdentityAdministrationClient', () => {
     });
 
     it('creates a named Home WorkOS draft through the shared setup with the captured Home scope', async () => {
-        const serverId = (await upsertServerProfile({ serverUrl: 'https://home-company-create.example', name: 'Company Home' })).id;
+        const home = 'https://home-company-create.example';
+        const serverId = (await upsertServerProfile({ serverUrl: home, name: 'Company Home' })).id;
         const scope = createServerAccountScope(serverId, 'account-1')!;
-        const item = { ...connection(false), teamId: null, provider: { id: 'company-provider', kind: 'workos_sso', displayName: 'Acme' }, settings: { v: 1, kind: 'workos_sso' }, externalReference: { v: 1, kind: 'workos_sso', organizationId: null, connectionId: null }, lastObservation: null, allowedActions: ['home.identity.workos.adminPortalLink.create'] };
-        runtimeFetchMock.mockImplementation(async (input) => new Response(JSON.stringify(new URL(input.url).pathname.endsWith('/list')
-            ? { items: [], eligibleProviders: [{ v: 1, providerKind: 'workos_sso', providerId: null, displayName: null, owner: 'home', availability: { status: 'available', setupChoice: { kind: 'create_managed', actionId: 'home.identity.workos.connection.create' } } }] }
-            : { connection: item }), { status: 200 }));
+        const connectionId = 'workos-draft-1';
+        const createPath = '/v1/home/identity/workos/connection/create';
+        const portalPath = '/v1/home/identity/workos/admin-portal-link/create';
+        const portalUrl = 'https://workos.example/company-setup';
+        respondToIdentityRequests({
+            'POST /v1/home/identity/connections/list': HomeIdentityConnectionListResultV1Schema.parse({
+                items: [],
+                eligibleProviders: [{
+                    v: 1, providerKind: 'workos_sso', providerId: null, displayName: null, owner: 'home',
+                    availability: { status: 'available', setupChoice: { kind: 'create_managed', actionId: 'home.identity.workos.connection.create' } },
+                }],
+            }),
+            [`POST ${createPath}`]: HomeIdentityWorkosConnectionCreateResultV1Schema.parse({
+                connection: {
+                    ...connection(false),
+                    id: connectionId,
+                    teamId: null,
+                    provider: { id: 'company-provider', kind: 'workos_sso', displayName: 'Acme' },
+                    settings: { v: 1, kind: 'workos_sso' },
+                    externalReference: { v: 1, kind: 'workos_sso', organizationId: null, connectionId: null },
+                    state: 'setting_up',
+                    lastObservation: null,
+                    allowedActions: ['home.identity.workos.adminPortalLink.create'],
+                },
+            }),
+            [`POST ${portalPath}`]: HomeIdentityWorkosAdminPortalLinkCreateResultV1Schema.parse({ url: portalUrl }),
+        });
+        const openUrl = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
         const created = vi.fn();
         const screen = await renderScreen(createElement(IdentityWorkosSetupContent, { scope, teamId: null, mutationsAvailable: true, onCreated: created }));
-        await act(async () => {});
+        await vi.waitFor(() => expect(screen.findByTestId('identity-workos-company-name')?.props.editable).toBe(true));
         await act(async () => { screen.changeTextByTestId('identity-workos-company-name', 'Acme'); });
         await screen.pressByTestIdAsync('identity-workos-create');
-        expect(created).toHaveBeenCalledWith('connection-1');
-        const request = runtimeFetchMock.mock.calls.find(([input]) => new URL(input.url).pathname === '/v1/home/identity/workos/connection/create')?.[0];
-        expect(request).toBeDefined();
-        expect(JSON.parse(request.init.body)).toEqual({ v: 1, displayName: 'Acme' });
-        expect(new URL(request.url).origin).toBe('https://home-company-create.example');
+        await vi.waitFor(() => expect(created).toHaveBeenCalledWith(connectionId));
+        expect(openUrl).toHaveBeenCalledWith(portalUrl);
+        const setupRequests = runtimeFetchMock.mock.calls
+            .map(([input]): RuntimeRequest => input)
+            .filter(({ url }) => {
+                const { pathname } = new URL(url);
+                return pathname === createPath || pathname === portalPath;
+            })
+            .map(({ url, init }) => ({ url, method: init.method, body: JSON.parse(String(init.body)) }));
+        expect(setupRequests).toEqual([
+            { url: home + createPath, method: 'POST', body: { v: 1, displayName: 'Acme' } },
+            { url: home + portalPath, method: 'POST', body: { v: 1, connectionId, intent: 'sso' } },
+        ]);
     });
     it('consumes a Home Test return and refreshes its captured Home while another Home is focused', async () => {
         const serverId = (await upsertServerProfile({ serverUrl: 'https://home-company-test.example', name: 'Company Home' })).id;
@@ -475,7 +552,14 @@ describe('createIdentityAdministrationClient', () => {
             { kind: 'team', teamId: 'team-1' },
         ));
         const directory = await renderHook(() => useDirectoryAdministration(scope, 'team-1'));
-        await vi.waitFor(() => expect(runtimeFetchMock).toHaveBeenCalledTimes(4));
+        const expectReady = () => {
+            expect(connections.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
+            expect(providers.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
+            expect(githubApps.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
+            expect(directory.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
+        };
+        await vi.waitFor(expectReady);
+        expect(runtimeFetchMock).toHaveBeenCalledTimes(4);
 
         await act(async () => {
             publishHomeAccountChange('another-home', [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
@@ -487,10 +571,7 @@ describe('createIdentityAdministrationClient', () => {
             publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
         });
         await vi.waitFor(() => expect(runtimeFetchMock).toHaveBeenCalledTimes(8));
-        expect(connections.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
-        expect(providers.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
-        expect(githubApps.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
-        expect(directory.getCurrent().state).toMatchObject({ kind: 'ready', stale: false });
+        await vi.waitFor(expectReady);
 
         await act(async () => {
             publishHomeAccountChange(serverId);
@@ -761,7 +842,6 @@ describe('createIdentityAdministrationClient', () => {
 
         expect(result).toEqual({ ok: true, value: { connection: connection(false) } });
         expect(identityRequests()).toEqual([
-            { url: 'https://home-a.example/v1/features', method: 'GET' },
             { url: 'https://home-a.example/v1/teams/identity/connections/disable', method: 'POST' },
         ]);
         const request = runtimeFetchMock.mock.calls.at(-1)?.[0];
@@ -843,10 +923,9 @@ describe('createIdentityAdministrationClient', () => {
             },
         });
         const { Modal } = await import('@/modal');
+        let requestsBeforeApproval: ReturnType<typeof identityRequests> | undefined;
         vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
-            expect(identityRequests()).toEqual([
-                { url: 'https://home-approval.example/v1/features', method: 'GET' },
-            ]);
+            requestsBeforeApproval = identityRequests();
             return true;
         });
         respondToIdentityRequests({
@@ -860,8 +939,8 @@ describe('createIdentityAdministrationClient', () => {
 
         expect(result).toEqual({ ok: true, value: { connection: connection(false) } });
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(requestsBeforeApproval).toEqual([]);
         expect(identityRequests()).toEqual([
-            { url: 'https://home-approval.example/v1/features', method: 'GET' },
             { url: 'https://home-approval.example/v1/teams/identity/connections/disable', method: 'POST' },
         ]);
         expect(onApprovalPending).not.toHaveBeenCalled();
@@ -924,7 +1003,6 @@ describe('createIdentityAdministrationClient', () => {
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
         expect(onApprovalPending).not.toHaveBeenCalled();
         expect(identityRequests()).toEqual([
-            { url: 'https://home-directory-approval.example/v1/features', method: 'GET' },
             { url: 'https://home-directory-approval.example/v1/session-access/principals/resolve', method: 'POST' },
         ]);
         const principalRead = runtimeFetchMock.mock.calls.at(-1)?.[0];
@@ -1000,7 +1078,6 @@ describe('createIdentityAdministrationClient', () => {
 
         expect(result).toEqual({ ok: true, value: binding });
         expect(identityRequests()).toEqual([
-            { url: 'https://home-group-mapping.example/v1/features', method: 'GET' },
             { url: 'https://home-group-mapping.example/v1/teams/team-1/external-group-bindings', method: 'PUT' },
         ]);
         const request = runtimeFetchMock.mock.calls.at(-1)?.[0];
