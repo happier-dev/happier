@@ -248,6 +248,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, ProjectSourcePublicationPatchV1Schema,
     ProjectSourcesDeleteInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_STARTER_CHILD_ACTION_IDS_V1, PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
@@ -2316,6 +2317,22 @@ function isReviewedReviewTeamVisibilityPurpose(binding: ExternalActionExecutionA
         && proof.reviewedChild.inputDigest === computeActionInputApprovalDigestV1(effectActionId, grant.data);
 }
 
+/** Carry the Starter's reviewed Source save to its canonical Account route. */
+function isReviewedProjectStarterSourceSave(
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+    effectActionId: string,
+    proof: ExternalActionExecutionRequestProof,
+): boolean {
+    const actionId = PROJECT_STARTER_CHILD_ACTION_IDS_V1.saveSource;
+    const child = proof.reviewedChild;
+    if (binding.actionId !== PROJECT_STARTER_CREATE_ACTION_ID_V1 || effectActionId !== actionId
+        || child?.actionId !== actionId || child.role !== actionId || isTargetRestrictedTokenBinding(binding)) return false;
+    const source = ProjectSourcesCreateInputV1Schema.safeParse(proof.body);
+    return source.success && source.data.serverId === binding.serverIdentityId
+        && child.inputDigest === computeActionInputApprovalDigestV1(actionId, source.data)
+        && isAccountActionHttpOperation(actionId, proof);
+}
+
 /** One signed binding decides sibling eligibility and the credential ceiling together. */
 async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, target: ExternalActionTargetV1, proof: ExternalActionExecutionRequestProof, signerAccountId: string,
@@ -2375,6 +2392,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const sourceSetupRead = isSourceSetupRequirementsHttpPurpose(binding, effectActionId, proof);
     const sibling = {
         sourceSetupRead,
+        projectStarterSourceSave: isReviewedProjectStarterSourceSave(binding, effectActionId, proof),
         declaredEffect: findActionSpec(binding.actionId)?.executionChildEffects?.some(actionId => actionId === effectActionId) === true,
         docDecision: isDocDecisionPreparationEffect(binding.actionId, effectActionId),
         docDiscussion: isDocDiscussionEffect(binding.actionId, effectActionId),
@@ -6738,6 +6756,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         // The Machine Pool route still enforces the original requester's own pool ACL.
     } else if (verified.binding.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) {
         if (!verified.signedChildPurpose.sibling.sourceSetupRead) return refuse('verification_purpose');
+    } else if (verified.signedChildPurpose.sibling.projectStarterSourceSave) {
+        // The signed child already bound the Source write; the route owns its audience and receipt.
     } else if (isProjectAccountMetadataHttpPurpose(verified, proof)) {
         // The installed signature spends the unchanged root as its original
         // requester, not the daemon's ambient bearer or a new Account grant.

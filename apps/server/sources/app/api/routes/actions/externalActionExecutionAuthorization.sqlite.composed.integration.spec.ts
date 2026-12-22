@@ -1,3 +1,16 @@
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
+import { createSnapshotActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
+import { createCliActionExecutorHarness } from '../../../../../../cli/src/session/actions/createCliActionExecutorHarness';
+import { prepareProjectOpenReceiptPersistence } from '../../../../../../cli/src/daemon/actionOperations/projectOpenReceiptPersistence';
+import { executeConfiguredFilesystemEffect } from '../../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation';
+import { createScmBackendRegistry } from '../../../../../../cli/src/scm/registry';
+import { createRegisteredScmBackendAdapter } from '../../../../../../cli/src/scm/pluginBackends/registeredScmBackendAdapter';
+import { executeScmActionOperation } from '../../../../../../cli/src/scm/actions/executeScmActionOperation';
+import { createGithubForgeHttpFixture } from '../../../../../../cli/src/testkit/scm/githubForgeHttp';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../../../packages/plugins/scm-git/src/backend';
 import { SessionFolderActionProjectionV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -21,7 +34,7 @@ import { z } from 'zod/mini';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { maxHeaderSize } from 'node:http';
-import { chmod, cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Server as SocketServer } from 'socket.io';
@@ -1120,6 +1133,152 @@ describe("external Action execution authorization", () => {
                 select: { cloudJobKind: true, assignments: { select: { machineId: true } } } }))
                 .toMatchObject({ cloudJobKind: 'social_publish', assignments: [] });
         } finally { await app.close(); }
+    });
+
+    it('carries an actual partial Starter into a signed Source retry on the original Home', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { account, machine, keyPair } = fixture;
+        const actionId = PROJECT_STARTER_CREATE_ACTION_ID_V1;
+        const homeId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+        const target = { kind: 'machine' as const, machineId: machine.id };
+        const installationId = machine.installationId!;
+        const name = `recovered-starter-${crypto.randomUUID()}`;
+        const repositoryUrl = `https://github.com/requester/${name}`;
+        const directory = await mkdtemp(join(tmpdir(), 'signed-starter-source-'));
+        const runtimeStorage = { directory: join(directory, 'action-receipts'), keyPath: join(directory, 'receipt-key'),
+            accountId: account.id, machineId: machine.id };
+        const openOperationRuntime = async () => createHostActionOperationRuntime({
+            serverId: homeId, machineId: machine.id, resolveAccountId: async () => account.id,
+            projectOpenReceiptPersistence: await prepareProjectOpenReceiptPersistence(runtimeStorage),
+        });
+        const initialInput = ProjectStarterCreateInputV1Schema.parse({ serverId: homeId, machineId: machine.id,
+            requestKey: crypto.randomUUID(), source: { kind: 'scratch' }, description: 'Build this app',
+            destinationParentPath: directory, destinationDirectoryName: name,
+            repository: { owner: 'requester', name, visibility: 'private' } });
+        const forge = createGithubForgeHttpFixture({ nameWithOwner: `requester/${name}`,
+            cloneUrl: `${repositoryUrl}.git`, repositoryExists: false });
+        const git = createGitScmBackendRuntimeRegistration();
+        if (!git.runtime) throw new Error('Registered Git runtime unavailable');
+        const scm = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: git.id, kind: 'git' },
+            qualifiedId: `happier.scm.backend.git/${git.id}`, executableDefinition: git.runtime,
+            registration: git, hostingProviderRuntimeServices: { resolveScmHostingProviderRegistry: async () => forge.hosting },
+        })]);
+        const repositoryCreates = () => forge.httpRequests.filter(request => request.method === 'POST' && request.path === '/user/repos');
+        let sourceUnavailable = true;
+        const sourceWrites: Array<{ status: number; requester: string | null; effect: string | null }> = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            artifactsRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+            routes.addHook('preHandler', async (request, reply) => {
+                if (sourceUnavailable && request.method === 'POST' && request.url === '/v1/projects/sources') {
+                    await reply.code(503).send({ ok: false, error: 'source_backend_unavailable' });
+                }
+            });
+            routes.addHook('onResponse', async (request, reply) => {
+                if (request.method === 'POST' && request.url === '/v1/projects/sources') {
+                    sourceWrites.push({ status: reply.statusCode, requester: request.userId ?? null,
+                        effect: request.externalActionEffectActionId ?? null });
+                }
+            });
+        });
+        const channel = await createRequesterCurrentnessSocketHarness();
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            let operationRuntime = await openOperationRuntime();
+            const executeSigned = async (input: ReturnType<typeof ProjectStarterCreateInputV1Schema.parse>) => {
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target, input });
+                const authorization = await mint(app, fixture, actionId, envelope, token);
+                expect(authorization.binding).toMatchObject({ accountId: account.id, requestId: envelope.requestId });
+                const confirmed = bindPresentUserActionConfirmationV1(actionId, input, { surface: 'ui', authority: 'present_user',
+                    actionCaller: { kind: 'host' }, serverId: homeId, runtimeAccountId: account.id,
+                    actionRequestId: envelope.requestId, externalActionTarget: target });
+                expect(confirmed.presentUserConfirmation).toBeDefined();
+                const sealed = sealExternalActionRequesterAccountContextV1({ authorization,
+                    credentials: cliPersistence.encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
+                    invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                        presentUserConfirmation: confirmed.presentUserConfirmation },
+                    installationPublicKey: keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+                const createExecutor = (activeCredentials: typeof credentials,
+                    savedSettings?: Parameters<typeof createSnapshotActionSettingsProvider>[1]) => createCliActionExecutorHarness({
+                    credentials: activeCredentials, token: activeCredentials.token, serverId: homeId, serverIdentityId: homeId,
+                    serverHttpBaseUrl, sessionId: 'cli-global', mode: 'plain', ctx: null, runtimeActionMachineId: machine.id,
+                    externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: installationId,
+                    ...(savedSettings ? { savedSecretOperationContext: savedSettings,
+                        actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+                            const snapshot = savedSettings.readSnapshot();
+                            if (!snapshot) throw new Error('Requester Account Settings unavailable');
+                            return snapshot;
+                        }, savedSettings) } : {}),
+                }, {
+                    runActionOperation: operationRuntime.runActionOperation,
+                    filesystemActionExecute: ({ actionId, input }) => executeConfiguredFilesystemEffect({
+                        workingDirectory: directory, accessPolicy: { kind: 'restrictedRoots', roots: [directory] },
+                    }, { actionId, input }),
+                    scmActionExecute: ({ actionId, input }) => executeScmActionOperation({
+                        actionId, input, registry: scm, workingDirectory: directory,
+                    }),
+                }).executor;
+                const result = await executeExternalAction({ actionId, envelope, executionAuthorization: sealed,
+                    principal: { accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                        authority: 'present_user' },
+                    currentMachineId: machine.id, currentInstallationId: installationId, currentAccountId: account.id,
+                    currentServerId: homeId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+                    externalActionMachineRequestPrivateKey: keyPair.secretKey,
+                    verifyExecutionAuthorization: proof => verifyExternalActionExecutionAuthorizationCurrent({ ...proof,
+                        privateKey: keyPair.secretKey, installationId, serverHttpBaseUrl }),
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+                    prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({
+                        ...request, purpose: request.purpose ?? { kind: 'external_action' },
+                        machineId: machine.id, installationId, installationPrivateKey: keyPair.secretKey,
+                        serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, ownCredentials: credentials,
+                        isCurrent: async () => true,
+                        createExecutor: admitted => createExecutor({ ...credentials, token: admitted.credentials.token },
+                            admitted.savedSecretOperationContext),
+                    }),
+                    executor: createExecutor(credentials),
+                });
+                expect(result.kind, JSON.stringify(result)).toBe('response');
+                if (result.kind !== 'response') throw new Error('Signed Starter did not produce an execution response');
+                expect(result.response.requestId).toBe(envelope.requestId);
+                return result.response.execution;
+            };
+            const first = await executeSigned(initialInput);
+            expect(first.ok, JSON.stringify(first)).toBe(true);
+            if (!first.ok) throw new Error('Signed Starter did not reach Source');
+            const partial = ProjectStarterCreateOutputV1Schema.parse(first.result);
+            expect(partial).toMatchObject({ kind: 'partial', phase: 'source', code: 'source_backend_unavailable',
+                resume: { directory: join(directory, name), repositoryUrl } });
+            if (partial.kind !== 'partial' || !partial.resume) throw new Error('Starter did not produce a continuation');
+            expect(await readdir(join(directory, name))).toEqual(['.git']);
+            expect(repositoryCreates()).toHaveLength(1);
+            // The ingress fixture settles before route authentication or a Project Source write.
+            expect(sourceWrites).toEqual([{ status: 503, requester: null, effect: null }]);
+            expect(await db.projectSource.count({ where: { name } })).toBe(0);
+
+            operationRuntime = await openOperationRuntime();
+            sourceUnavailable = false;
+            const retry = await executeSigned(ProjectStarterCreateInputV1Schema.parse({ ...initialInput, resume: partial.resume }));
+            expect(sourceWrites, JSON.stringify(retry)).toEqual([
+                { status: 503, requester: null, effect: null },
+                { status: 200, requester: account.id, effect: PROJECT_SOURCE_CREATE_ACTION_ID_V1 },
+            ]);
+            expect(repositoryCreates()).toHaveLength(1);
+            const stored = await db.projectSource.findFirst({ where: { name } });
+            expect(stored, JSON.stringify(retry)).toMatchObject({ createdByAccountId: account.id,
+                defaultRef: 'main', repository: { repository: { webUrl: repositoryUrl } } });
+        } finally {
+            const cleanup = await Promise.allSettled([channel.close(), app.close()]);
+            await rm(directory, { recursive: true, force: true }).catch(error => {
+                console.error('Signed Starter filesystem cleanup', error);
+            });
+            for (const result of cleanup) {
+                if (result.status === 'rejected') console.error('Signed Starter transport cleanup', result.reason);
+            }
+        }
     });
 
     it('admits the signed Artifact audience review query and refuses altered or undeclared query operands', async () => {
