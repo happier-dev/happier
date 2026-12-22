@@ -255,7 +255,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.teamInvitationName = readTeamInvitationName(scope, reference);
     }
     if (reference.kind === 'artifact' || reference.kind === 'skill') {
-        sources.artifact = await account.fetchArtifact(reference.id, { signal });
+        sources.artifact = await account.readArtifactHeader(reference.id, { signal });
         account.assertCurrent();
     }
     if (reference.kind === 'mcpServer') {

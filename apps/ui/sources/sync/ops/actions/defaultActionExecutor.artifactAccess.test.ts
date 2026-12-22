@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { Modal } from '@/modal';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -664,15 +665,19 @@ describe('UI Artifact sharing Action front door', () => {
             expect(await f.executor.execute('artifact.public_link.list', { artifactId: 'document' }, {
                 ...f.context, presentUserConfirmation: { actionId: 'artifact.public_link.list' },
             })).toMatchObject({ ok: true, result: { publicShares: [{ id: 'share-1' }] } });
-            expect(await f.executor.execute('artifact.public_link.revoke', { artifactId: 'document', shareId: 'share-1' }, {
-                ...f.context, presentUserConfirmation: { actionId: 'artifact.public_link.revoke' },
-            })).toMatchObject({ ok: true, result: { revoked: true } });
+            // Answer the native prompt while exercising its real subject reader.
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            expect(await createDefaultActionExecutor().execute('artifact.public_link.revoke', {
+                artifactId: 'document', shareId: 'share-1',
+            }, f.context)).toMatchObject({ ok: true, result: { revoked: true } });
+            expect(f.requests.slice(beforeManagement)).toContain('DELETE /v1/public-shares/share-1');
             const fullGets = f.requests.slice(beforeManagement).filter(request => request === 'GET /v1/artifacts/document');
             const fullBatches = f.artifactBatches.slice(beforeBatches).filter(batch => batch.projection !== 'headers');
             expect(fullGets.length + fullBatches.length).toBe(0);
             expect(f.artifactBatches.slice(beforeBatches)).toEqual([
-                { artifactIds: ['document'], projection: 'headers' },
-                { artifactIds: ['document'], projection: 'headers' },
+                { artifactIds: ['document'], projection: 'headers' }, // List
+                { artifactIds: ['document'], projection: 'headers' }, // Confirmation subject
+                { artifactIds: ['document'], projection: 'headers' }, // Revoke
             ]);
         } finally { f.account.dispose(); }
     });
