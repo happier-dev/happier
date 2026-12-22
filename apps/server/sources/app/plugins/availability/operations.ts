@@ -2381,10 +2381,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     return collectionWriterClaimFailure(claim.pluginId, error);
                 }
             };
-            if (!sqlite) return complete(await Promise.all(claims.map(settle)));
+            // Independent claims publish to the same Account. Keep recovery from
+            // filling the transaction pool with writers waiting on its lock.
             const results: ClaimBatchResult[] = [];
             for (const claim of claims) {
-                await yieldToEventLoop();
+                if (sqlite) await yieldToEventLoop();
                 results.push(await settle(claim));
             }
             return complete(results);

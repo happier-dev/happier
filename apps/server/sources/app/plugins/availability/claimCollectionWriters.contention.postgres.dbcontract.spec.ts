@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema, PluginAccountCollectionContributionV1Schema, PluginManifestV2Schema, normalizePluginAccountCollectionContractsV1 } from "@happier-dev/protocol";
+import { PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { withAuthenticatedTestApp as withAuthenticatedAppHarness } from "@/app/api/testkit/sqliteFastify";
 import type { Fastify } from "@/app/api/types";
 import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
@@ -237,6 +238,85 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
             expect(accountLocks).toBe(1);
             expect(declarationInserts).toBe(1);
         });
+    });
+
+    it("keeps an unrelated Account write moving when one plugin aborts the startup batch", async () => {
+        const { account, manifest, headers } = await fixture(false);
+        const unrelated = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        accountIds.push(unrelated.id);
+        const claims = Array.from({ length: 16 }, (_, index) => ({ manifest: {
+            ...manifest, id: `${manifest.id}-${String(index).padStart(2, "0")}`, contributes: {},
+        } }));
+        await db.accountPluginIntent.create({ data: {
+            accountId: account.id, pluginId: claims[0]!.manifest.id,
+            desiredVersion: manifest.version, enabled: true, writableCollections: [],
+        } });
+
+        const observer = await createDbMaintenanceClient("postgres");
+        const locked = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const holder = observer.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Account" WHERE id = ${account.id} FOR NO KEY UPDATE`;
+            locked.resolve();
+            await release.promise;
+        });
+        void holder.catch(locked.reject);
+        try {
+            await locked.promise;
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const firstWaiter = Promise.withResolvers<void>();
+                const competingWaiter = Promise.withResolvers<void>();
+                let claimsWaitingForAccount = 0;
+                await observeTransactions(tx => new Proxy(tx, {
+                    get(target, key, receiver) {
+                        if (key !== "$queryRawUnsafe") return Reflect.get(target, key, receiver);
+                        return (query: string, ...args: unknown[]) => {
+                            if (/FROM "Account".*FOR NO KEY UPDATE/s.test(query)) {
+                                claimsWaitingForAccount++;
+                                if (claimsWaitingForAccount === 1) firstWaiter.resolve();
+                                else competingWaiter.resolve();
+                            }
+                            return target.$queryRawUnsafe(query, ...args);
+                        };
+                    },
+                }), async () => {
+                    const batch = app.inject({
+                        method: "POST",
+                        url: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+                        headers, payload: { claims },
+                    }).then(response => response);
+                    const first = await Promise.race([
+                        firstWaiter.promise.then(() => "claim waiting"),
+                        batch.then(() => "batch settled"),
+                    ]);
+                    const write = inTx(tx => tx.account.update({
+                        where: { id: unrelated.id }, data: { seq: { increment: 1 } }, select: { seq: true },
+                    }));
+                    let winner: string;
+                    try {
+                        winner = await Promise.race([
+                            competingWaiter.promise.then(() => "competing claim"),
+                            write.then(() => "unrelated write committed"),
+                        ]);
+                    } finally {
+                        release.resolve();
+                        await holder;
+                    }
+                    const [response, updated] = await Promise.all([batch, write]);
+                    expect(first).toBe("claim waiting");
+                    expect(winner).toBe("unrelated write committed");
+                    expect(updated.seq).toBe(unrelated.seq + 1);
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toEqual({ results: claims.map(({ manifest }, index) => index === 0
+                        ? { pluginId: manifest.id, error: "plugin_intent_release_selected" }
+                        : { pluginId: manifest.id }) });
+                });
+            });
+        } finally {
+            release.resolve();
+            await holder.catch(() => undefined);
+            await observer.$disconnect();
+        }
     });
 
     it.each([false, true])("rejoins an unchanged claim without Account serialization (prepare: %s)", async prepare => {
