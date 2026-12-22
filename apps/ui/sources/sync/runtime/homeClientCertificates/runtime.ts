@@ -23,7 +23,9 @@ const startEndpoint = native?.startEndpoint?.bind(native);
 const supervisor = startEndpoint && native?.stopEndpoint && native.isEndpointListening
     ? createHomeCertificateEndpointSupervisor({
         async startEndpoint(origin, bindingId, desktopGrant) {
-            const opened = await startEndpoint(origin, bindingId, desktopGrant);
+            const opened = desktopGrant
+                ? await startEndpoint(origin, bindingId, desktopGrant)
+                : await startEndpoint(origin, bindingId);
             if ('status' in opened) throw new HomeClientCertificateTransportError(opened.code);
             return opened;
         },
