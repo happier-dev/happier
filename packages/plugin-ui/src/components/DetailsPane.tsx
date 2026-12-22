@@ -421,7 +421,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
         actionsLayout={placement === 'story' ? 'inline' : 'hang'}
         // On the header's back line (a row) the way back grows to the line's end, so its actions stand on the far edge.
         // Standing alone above the detail (a column) it already spans the width; growing there took the detail's height.
-        renderBack={backInBand || placement === 'story' ? null : (style) => back([style, backRowActions ? BACK_LINE_GROW : null])}
+        renderBack={backInBand || placement === 'story' ? null : (style) => back([style, backRowActions ? BACK_LINE_GROW : null],
+          // A named way back is text: it starts on the title's edge, not on its own padding.
+          backLabel === undefined ? null : 'start')}
       />
       {inlineSplit ? <View style={{ paddingTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>
         <Divider />
