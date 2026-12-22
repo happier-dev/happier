@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 
+import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -43,10 +44,10 @@ export function SessionDiscussionSourceLinksProvider(
     children: React.ReactNode;
   }>,
 ) {
-  const { binding: resolvedBinding } = useServerCredentialAccountScopeBinding(
-    props.serverId ?? undefined,
-  );
-  const binding = props.serverId && resolvedBinding?.isCurrent() ? resolvedBinding : null;
+  const source = useOptionalSessionTranscriptSource();
+  const homeWithNavigation = source?.navigate === null ? null : props.serverId;
+  const { binding: resolvedBinding } = useServerCredentialAccountScopeBinding(homeWithNavigation);
+  const binding = resolvedBinding?.isCurrent() ? resolvedBinding : null;
   const { sessionId } = props;
   const serverId = binding?.scope.serverId ?? null;
   const address = React.useMemo(() => serverId ? { serverId } : null, [serverId]);
