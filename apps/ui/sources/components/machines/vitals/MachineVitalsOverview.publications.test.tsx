@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
@@ -8,12 +11,26 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { CapacityBar } from '@happier-dev/plugin-ui/presentation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { MachineVitalsHistoryGetInputV1Schema, MachineVitalsWatchInputV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { MachineGuardPolicyV1Schema } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
+import type { MachineGuardEpisodeV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
+import type { MachinePublishedResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { createActivityLog } from '../../../../../cli/src/daemon/guard/activityLog';
+import { createGuardRuntime, type GuardRuntimeInput } from '../../../../../cli/src/daemon/guard/guardRuntime';
+import { createGuardStatePublication } from '../../../../../cli/src/daemon/guard/guardStatePublication';
+import { createManagedActivityInventory } from '../../../../../cli/src/daemon/lifecycle/managedActivity';
+import { createProcessOwnershipReadFixture } from '../../../../../cli/src/daemon/processes/ownership/processOwnershipFixture.testkit';
+import { resolveProcessOwnership } from '../../../../../cli/src/daemon/processes/ownership/resolveProcessOwnership';
+import { createMachineResourceSummary } from '../../../../../cli/src/daemon/resources/machineResourceSummary';
+import { createMachineVitalsSampler } from '../../../../../cli/src/daemon/vitals/createMachineVitalsSampler';
+import { createMinuteHistoryStore } from '../../../../../cli/src/daemon/vitals/history/minuteHistoryStore';
+import { createKeepAwake } from '../../../../../cli/src/integrations/keepAwake';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: boundary.push } }).module);
@@ -265,5 +282,151 @@ it('offers Review processes and then enables Memory Guard through the open Vital
         })));
         await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-step-turn_on_guard')).toBeNull());
         expect(screen.findByTestId('machine-vitals-step-review_processes')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+async function observeGuardMemoryReturn() {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-overview-guard-'));
+    const at = Math.floor(Date.now() / 60_000) * 60_000 - 120_000;
+    const lifetime = new AbortController();
+    let acceptStop!: () => void;
+    const nativeStop = new Promise<void>(resolve => { acceptStop = resolve; });
+    let browserPresent = true;
+    let availableBytes = 10;
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(at);
+    try {
+        const monitoring = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'always', intervalMs: 60_000 } });
+        const policy = MachineGuardPolicyV1Schema.parse({ memoryGuard: { enabled: true, sustainMs: 60_000 }, idleSessions: { enabled: false } });
+        const sampler = createMachineVitalsSampler({
+            nowMs: Date.now, monotonicMs: Date.now, readPolicy: () => monitoring,
+            historyStore: await createMinuteHistoryStore({ directory, nowMs: Date.now }),
+            // Native memory counters only. The sampler owns minute formation and the Guard owns the episode.
+            readers: { read: async input => ({ state: 'reporting', host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: at - 1_000_000 },
+                sample: { v: 1, sampledAt: input.sampledAt, intervalMs: input.intervalMs,
+                    cpu: { reported: true, busyPct: 12 }, memory: { reported: true, totalBytes: 100, availableBytes,
+                        usedBytes: 100 - availableBytes, pressure: { level: availableBytes === 10 ? 'critical' : 'calm', source: 'events' } },
+                    disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' },
+                }, minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
+            }) },
+        });
+        const summary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, onError(error) { throw error; } });
+        const activity = await createActivityLog({ activeServerDir: directory, resourceSummary: summary, nowMs: Date.now });
+        const root = { owner: { kind: 'browser_sidecar' }, pid: 10, start: { startTimeMs: at },
+            ownerCreatedAtMs: at, live: true, stop: async () => {} } as const;
+        const inventory = createManagedActivityInventory({ now: Date.now, producers: [{
+            // The native browser observation feeds the same inventory used by the running Guard.
+            read: () => ({ coverage: 'complete', items: browserPresent ? [{ category: 'service',
+                ownerRef: root, attribution: { kind: 'unknown' }, state: 'settled', settledAt: at }] : [] }),
+            subscribe: () => () => {},
+        }] });
+        const principal = { kind: 'uid', value: '1' } as const;
+        const readFacts: GuardRuntimeInput['readFacts'] = async () => {
+            const roots = browserPresent ? [root] : [];
+            const snapshot = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 4,
+                rows: browserPresent ? [{ pid: root.pid, ppid: null, start: root.start, principal, name: 'browser',
+                    memory: { bytes: 25, kind: 'rss' }, cpuTimeUs: 0 }] : [],
+            } as const;
+            const rows = resolveProcessOwnership({ snapshot, roots, daemonScopeKey: '123456789abc', platform: 'darwin', daemonPrincipal: principal });
+            return { ownership: createProcessOwnershipReadFixture({ snapshot, roots, rows }, { platform: 'darwin', bootTimeMs: undefined }),
+                inventory: await inventory.read(), targets: browserPresent ? [{ kind: 'browser', root, ownerRef: root,
+                    label: 'Browser', idle: true, settledAt: at,
+                    wayBack: [{ label: 'reopen', actionId: 'browser.view.open', input: { machineId: 'memory-return' } }],
+                }] : [],
+            };
+        };
+        const runtime = createGuardRuntime({ vitals: sampler, readPolicy: () => policy, subscribePolicy: () => () => {},
+            subscribe: listener => inventory.subscribe(listener), readFacts, activity,
+            stop: async () => { await nativeStop; browserPresent = false; return { status: 'stopped' }; },
+            notice: async () => true, notifyEpisode: async () => {}, onError(error) { throw error; },
+        });
+        const keepAwake = createKeepAwake({ platform: 'linux', exists: () => false });
+        const publication = createGuardStatePublication({ sampler, summary, keepAwake, episodeOwner: runtime,
+            ceilingCapability: { status: 'unavailable', reason: 'no_user_manager' } });
+        const drain = async () => {
+            // Minute storage uses real filesystem I/O. Join it before running due timers.
+            for (let turn = 0; turn < 4; turn++) {
+                await activity.list({ range: 'today' });
+                await sampler.start();
+                await vi.advanceTimersByTimeAsync(0);
+            }
+        };
+        const capture = (state: MachineGuardEpisodeV1['state'] | undefined) => {
+            const resources = summary.getSummary();
+            expect(resources?.guard, 'real Guard publication').toBeDefined();
+            expect(resources?.guard?.episode?.state, 'real published Guard state').toBe(state);
+            if (!resources) throw new Error('The sampler did not publish resources');
+            return resources;
+        };
+        let running: Promise<void> | undefined;
+        try {
+            await sampler.start();
+            running = runtime.run(lifetime.signal);
+            await drain();
+            await vi.advanceTimersByTimeAsync(policy.memoryGuard.sustainMs);
+            await drain();
+            const acting = capture('acting');
+            const sample = sampler.latest();
+            if (!sample) throw new Error('Expected the recorded memory sample');
+            acceptStop();
+            await drain();
+            const verifying = capture('verifying');
+            availableBytes = 35;
+            await vi.advanceTimersByTimeAsync(policy.memoryGuard.cooldownMs + monitoring.monitoring.intervalMs);
+            await drain();
+            const cleared = capture(undefined);
+            return { acting, verifying, cleared, sample };
+        } finally {
+            lifetime.abort();
+            acceptStop();
+            await running;
+            publication.stop();
+            summary.stop();
+            inventory.dispose();
+            await sampler.stop();
+        }
+    } finally {
+        vi.useRealTimers();
+        await rm(directory, { recursive: true, force: true });
+    }
+}
+
+it('projects Guard memory return from its real published stop and verification', async () => {
+    const { acting, verifying, cleared, sample } = await observeGuardMemoryReturn();
+    const serverId = 'srv_vitals_guard_return';
+    const accountId = 'owner';
+    await home.addHome({ name: 'Guard Return Home', serverUrl: 'https://vitals-guard-return.test', serverIdentityId: serverId, accountId, currentAccount: true });
+    const machine = createMachineFixture({ id: 'memory-return', active: true, activeAt: Date.now(), storageMode: 'plain' });
+    let daemonStateVersion = 0;
+    const publishEpisode = async (resources: MachinePublishedResourceSummaryV1) => {
+        await publishMachineInventoryForTest({ serverId, accountId }, [{ ...machine, daemonStateVersion: ++daemonStateVersion,
+            daemonState: { resources },
+        }]);
+    };
+    await publishEpisode(acting);
+    boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
+        if (method === RPC_METHODS.MACHINES_VITALS_GET) return {
+            state: 'reporting', sample,
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: acting.attention,
+        };
+        return new Promise(() => {});
+    });
+    const key = { serverId, machineId: machine.id, expectedAccountId: accountId, view: 'overview' as const };
+    await machineResourceStore.read(key);
+    expect(machineResourceStore.getState(key).status).toBe('ready');
+    const overview = (online: boolean) => <MachineVitalsOverview serverId={serverId} machine={machine} machineName="Pressured Machine" online={online} />;
+    const screen = await renderScreen(overview(true));
+    try {
+        const memoryMeters = () => screen.findByTestId('machine-vitals-memory')!.findAllByType(CapacityBar);
+        expect(memoryMeters().map(meter => meter.props)).toEqual([
+            expect.objectContaining({ value: 90, capacity: 100, projection: 'remaining', projected: 65 }),
+        ]);
+        await act(async () => screen.update(overview(false)));
+        expect(memoryMeters()).toHaveLength(0);
+        await act(async () => publishEpisode(verifying));
+        await act(async () => screen.update(overview(true)));
+        expect(memoryMeters().map(meter => meter.props.projected)).toEqual([65]);
+        await act(async () => publishEpisode(cleared));
+        expect(memoryMeters()).toHaveLength(0);
     } finally { await screen.unmount(); }
 });

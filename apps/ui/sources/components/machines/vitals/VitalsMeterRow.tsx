@@ -17,7 +17,7 @@ import { useVitalsHeld } from './VitalsSheet';
 /**
  * One labelled meter inside a tile (a volume, swap): the name at the left, "412 GB free of 994" at the
  * right in one tabular run, then the shared capacity bar filling by what is used (R9). Calm fills are ink;
- * only the metric that needs you takes its tone. An optional quieter segment (macOS purgeable space) is
+ * only the metric that needs you takes its tone. An optional quieter segment of projected return is
  * drawn hatched inside the used part and never changes the figure.
  */
 export const VitalsMeterRow = React.memo(function VitalsMeterRow(
@@ -32,7 +32,7 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
     used: number | null;
     capacity: number;
     tone: MachineResourceTone;
-    /** Used bytes the OS can give back on its own (purgeable); drawn as a quiet hatched stretch. */
+    /** Used bytes expected back (for example macOS purgeable space); drawn as a quiet hatched stretch. */
     reclaimable?: number;
     accessibilityLabel: string;
     note?: string | null;

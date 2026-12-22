@@ -196,6 +196,11 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   }
 
   const freshness = props.online === null ? { kind: 'none' as const } : resolveVitalsFreshnessChip(view, retry, overview.refreshing);
+  const guardEpisode = published?.guard?.episode;
+  const expectedMemoryReturnBytes = props.online === true &&
+    (guardEpisode?.state === 'acting' || guardEpisode?.state === 'verifying')
+    ? guardEpisode.expectedReturnBytes
+    : undefined;
   return (
     <>
       {offlineBanner}
@@ -220,6 +225,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
             <MemoryTile
               sample={view.sample}
               attention={attention}
+              expectedMemoryReturnBytes={expectedMemoryReturnBytes}
               timeline={timeline}
               nowMs={Date.now()}
               axis={axis}
