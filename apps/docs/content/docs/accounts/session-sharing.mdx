@@ -45,7 +45,8 @@ If Happier says the Machine doesn't have your Account's key yet, your Account ma
 
 While a Session created without your Account sign-in is running, you can send it
 messages through Home. If you stop the Session, **Send** explains when Happier
-can't reopen it on that Machine and keeps your draft.
+can't reopen it on that Machine and keeps your draft. An API token can't reopen
+it either: its Send is refused with that reason. Start a new Session to continue.
 
 On a shared Machine, open **Your access** and turn on **Restricted for me** to narrow your own access. Turning it off returns to the grant defaults. A Restricted Machine or any applicable Restricted grant takes precedence, including when a separate Full grant gives you a stronger Machine role. In the app, the first Full Session launch asks whether to continue with Full access and offers **Restrict for me** when the Home supports that choice for your grants.
 

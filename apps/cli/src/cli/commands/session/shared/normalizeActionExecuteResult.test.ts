@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -30,6 +31,12 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
 });
 
 describe('CLI Action failure presentation', () => {
+  it('tells a token Send to a stopped Session on someone else’s computer how to continue', () => {
+    const failure = normalizeActionExecuteResult(refuseActionOnSessionWithoutRequesterSignInV1());
+    if (failure.ok) throw new Error('Expected the refusal');
+    expect(formatCliActionFailureText(undefined, failure)).toContain(SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1);
+  });
+
   it('shows the typed seal refusal in human output without displaying unrecognized reason text', () => {
     const { failure } = normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError('encryption_inconsistent'));
     expect(formatCliActionFailureText(undefined, failure)).toContain('encryption_inconsistent');

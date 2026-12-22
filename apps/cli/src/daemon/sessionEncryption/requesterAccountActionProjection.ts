@@ -5,6 +5,7 @@ import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { ScopedRequesterSessionCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -1549,6 +1550,11 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   const scopedRequesterSession = custodyKey?.kind === 'session' && !requesterSessionBootstrap
     && 'credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)
     ? await input.resolveScopedRequesterSession?.(custodyKey.sessionId, custodyAttribution) ?? null : null;
+  // Neither exists for a guest's stopped scoped Session: this Machine has nobody to reopen it for.
+  if (custodyKey?.kind === 'session' && !requesterSessionBootstrap && !scopedRequesterSession && !input.signal?.aborted
+    && 'credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)) {
+    throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
+  }
   const runCustody = custodyKey?.kind === 'run'
     ? await input.resolveWorkflowRunRequesterCustody?.(custodyKey.runId, custodyAttribution) ?? null : null;
   if (custodyKey?.kind === 'run' && !runCustody) {

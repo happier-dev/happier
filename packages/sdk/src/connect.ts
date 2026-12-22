@@ -792,8 +792,11 @@ function createClient(
         params.requestId,
       );
       const code = transportError.code;
+      const { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } =
+        await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
       throw new HappierTransportError(
         code === 'present_user_required' ? API_TOKEN_PRESENT_USER_REFUSAL
+          : isSessionWithoutRequesterSignInCauseV1(transportError.failureCause) ? SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1
           : `The Happier API returned HTTP ${response.statusCode}${code ? ` (${code})` : ''}.`, {
         code,
         status: response.statusCode,

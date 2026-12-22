@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
@@ -52,6 +53,9 @@ import { configuration } from '../../../../../../cli/src/configuration';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { readRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext';
 import { projectInstalledAccountEncryption } from '../../../../../../cli/src/daemon/externalActions/installedAccountEncryption';
+import { readScopedRequesterSessionCustody } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { mintSessionTrackingKey, type SessionTrackingKey } from '../../../../../../cli/src/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '../../../../../../cli/src/daemon/types';
 import { prepareInstalledRequesterAccountActionContext, projectInstalledCredentialsForCall } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitRequesterSessionBootstrap, resolveRequesterSessionBootstrapFromCustody } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -234,7 +238,7 @@ it.each([
             const issued = await setup.json();
             expect(setup.status, JSON.stringify(issued)).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued);
-            // The daemon's record of a scoped start (readScopedRequesterSessionCustody owns its lookup):
+            // The daemon's record of a scoped start:
             // the Home-signed requester of this exact Session on this installation, with no sign-in.
             const { serverIdentityId: scopedHome, accountId: scopedAccount, installationId: scopedInstallation } = authorization.binding;
             const bootstrap = scoped ? null : await admitRequesterSessionBootstrap({
@@ -247,6 +251,14 @@ it.each([
                     verifyMachineAdmissionCurrent: () => verify(shared)({ authorization, effectActionId: actionId, target: setupEnvelope.target }) },
             });
             if (!scoped && !bootstrap) throw new Error('Guest Session bootstrap was refused');
+            // The daemon tracks a scoped Session only while it runs; its stop removes this record.
+            const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
+            if (scoped) {
+                const trackingKey = mintSessionTrackingKey();
+                trackedSessions.set(trackingKey, { trackingKey, startedBy: 'daemon', pid: process.pid, happySessionId: sharedSession,
+                    scopedSessionRequester: { homeServerIdentityId: scopedHome, attribution: { serverId: scopedHome,
+                        accountId: scopedAccount, machineId: shared.id, installationId: scopedInstallation } } });
+            }
             try {
                 if (bootstrap) {
                     expect(await bootstrap.admitted.bindExistingSession(sharedSession)).toBeTruthy();
@@ -399,12 +411,10 @@ it.each([
                                 });
                                 return recovered ? { ...recovered, release: recovered.dispose } : null;
                             },
-                            resolveScopedRequesterSession: async (sessionId, attribution) => scoped && sessionId === sharedSession
-                                && attribution.accountId === scopedAccount && attribution.installationId === scopedInstallation
-                                && attribution.machineId === machine.id ? {
-                                    attribution, homeServerIdentityId: scopedHome, serverHttpBaseUrl: server.baseUrl,
-                                    getBoundSessionId: () => sessionId, isCurrent: async () => true, release: async () => {},
-                                } : null,
+                            resolveScopedRequesterSession: async (sessionId, attribution) => readScopedRequesterSessionCustody({
+                                trackedSessions, sessionId, serverId: server.homeId, serverHttpBaseUrl: server.baseUrl,
+                                attribution, isCurrent: async () => true,
+                            }),
                             createApiTokenSessionExecutor,
                             createExecutor: () => { throw new Error('Scoped Session operation opened an Account sign-in'); } }),
                     });
@@ -683,6 +693,32 @@ it.each([
                             localId: 'cli-protected-ask', outcome: { kind: 'answer', text: 'Reached the CLI requester' } } });
                         expect(accepted, 'CLI Ask passed discovery: ' + JSON.stringify(cliAsked))
                             .toEqual(['protected-ask', 'sdk-protected-ask', 'cli-protected-ask']);
+                        if (scoped) {
+                            // Once this Session stops, the Machine keeps nobody to run it for, and says so with its own reason.
+                            const running = [...trackedSessions];
+                            trackedSessions.clear();
+                            const refusal = { code: 'requester_account_material_unavailable',
+                                failureCause: { phase: 'execution_authorization', nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } };
+                            const stoppedSdk = connect({ endpoint: server.baseUrl, token: await protectedCredential() });
+                            try {
+                                await expect(stoppedSdk.actions.execute(actionId, {
+                                    ...envelope(sharedSession, 'sdk-stopped-session').input, reply: 'wait',
+                                }, { target: ask.binding.target })).rejects.toMatchObject({ ...refusal, message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 });
+                            } finally {
+                                await stoppedSdk.close();
+                            }
+                            const cliStopped = await withCliApiToken(await protectedCredential(), async () => {
+                                const credentials = await readStoredCredentials();
+                                if (!credentials) throw new Error('The CLI did not read its API token');
+                                return await createCliActionExecutorFromCredentials({ credentials,
+                                    serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
+                                }).execute(actionId, { ...envelope(sharedSession, 'cli-stopped-session').input, reply: 'wait' }, { surface: 'cli' });
+                            });
+                            expect(cliStopped, JSON.stringify(cliStopped)).toMatchObject({ ok: false,
+                                errorCode: refusal.code, failureCause: refusal.failureCause });
+                            expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask', 'cli-protected-ask']);
+                            for (const [key, tracked] of running) trackedSessions.set(key, tracked);
+                        }
 
                         if (workflowsEnabled) {
                             const check = await addPrivateCheck(guest.id, actionId, sharedSession);

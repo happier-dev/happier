@@ -16,7 +16,10 @@ The App submits ordinary input for a running scoped Session to Home, including
 input that arrives while the Session starts. When the person has stopped that
 Session and the Machine has no admitted requester custody to reopen it, Send
 returns `requester_session_custody_unavailable` before Home takes new input.
-The App shows the cause and preserves the draft. An explicit Queue without a
+The App shows the cause and preserves the draft. An API token's Send to that
+stopped Session is refused by the daemon before it opens the request, with
+`requester_account_material_unavailable` and the same
+`session_runs_without_requester_sign_in` reason. An explicit Queue without a
 wake request can still leave input in Pending.
 
 A definite Machine refusal during resume-and-send settles the carried input as

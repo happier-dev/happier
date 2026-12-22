@@ -16,6 +16,9 @@ export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachin
 
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
+/** The same refusal for a CLI or SDK caller. The app words it in the person's language. */
+export const SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
+  "This Session runs on someone else's computer without your Account sign-in. If it has stopped, start a new Session to continue.";
 
 function refuseSessionWithoutRequesterSignInV1<Code extends string>(errorCode: Code) {
   return { ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause: {
@@ -35,7 +38,10 @@ export function refuseScopedSessionReopenV1() {
 }
 
 export function isActionRefusedWithoutRequesterSignInV1(result: ActionExecuteResult): boolean {
-  const cause = result.ok ? undefined : result.failureCause;
+  return !result.ok && isSessionWithoutRequesterSignInCauseV1(result.failureCause);
+}
+
+export function isSessionWithoutRequesterSignInCauseV1(cause: ActionExecuteFailure['failureCause']): boolean {
   return Boolean(cause && 'nativeErrorReason' in cause
     && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1);
 }

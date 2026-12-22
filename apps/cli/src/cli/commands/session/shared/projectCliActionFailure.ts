@@ -1,5 +1,6 @@
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import {
   projectActionExecuteFailure,
   projectActionFailureForAgentV1,
@@ -45,6 +46,7 @@ export function resolveActionFailureMessage(
   if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {
     return 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.';
   }
+  if (isSessionWithoutRequesterSignInCauseV1(failureCause)) return SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
   if (failureCause?.errorCode === 'machine_manage_required') {
     return 'This Action needs Manage on this Machine.';
   }
