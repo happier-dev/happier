@@ -39,16 +39,14 @@ export async function withWorkflowRunOwnerKeyOpenerV1<T>(
     : null;
   const openerState: {
     legacySecret: Uint8Array | null;
-    xwingSeed: Uint8Array | null;
     xwingRecipient: Awaited<ReturnType<typeof createXWingDraft11Recipient>> | null;
     xwingStatePromise: Promise<Readonly<{
       recipient: Awaited<ReturnType<typeof createXWingDraft11Recipient>>;
       kem: Awaited<ReturnType<typeof loadXWingDraft11>>;
-    }>> | undefined;
+    }> | null> | undefined;
     disposed: boolean;
   } = {
     legacySecret: null,
-    xwingSeed: null,
     xwingRecipient: null,
     xwingStatePromise: undefined,
     disposed: false,
@@ -68,18 +66,24 @@ export async function withWorkflowRunOwnerKeyOpenerV1<T>(
     if (!openerState.xwingStatePromise) {
       const contentRoot = snapshot.material.contentRoot;
       openerState.xwingStatePromise = (async () => {
+        const kem = await loadXWingDraft11();
+        if (openerState.disposed) return null;
         const seed = deriveAccountXWingSeedV1(contentRoot);
-        openerState.xwingSeed = seed;
-        const [recipient, kem] = await Promise.all([
-          createXWingDraft11Recipient(seed),
-          loadXWingDraft11(),
-        ]);
-        openerState.xwingRecipient = recipient;
-        return { recipient, kem };
+        try {
+          const recipient = await createXWingDraft11Recipient(seed);
+          openerState.xwingRecipient = recipient;
+          if (openerState.disposed) {
+            recipient.secretKey.fill(0);
+            return null;
+          }
+          return { recipient, kem };
+        } finally {
+          seed.fill(0);
+        }
       })();
     }
     const state = await openerState.xwingStatePromise;
-    if (openerState.disposed) return null;
+    if (!state || openerState.disposed) return null;
     return openEncryptedDataKeyEnvelopeV1({
       envelope,
       recipient: state.recipient,
@@ -94,7 +98,6 @@ export async function withWorkflowRunOwnerKeyOpenerV1<T>(
     openerState.disposed = true;
     await openerState.xwingStatePromise?.catch(() => undefined);
     openerState.xwingRecipient?.secretKey.fill(0);
-    openerState.xwingSeed?.fill(0);
     openerState.legacySecret?.fill(0);
   }
 }
