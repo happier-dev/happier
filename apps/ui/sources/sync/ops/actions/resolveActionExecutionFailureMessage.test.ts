@@ -7,6 +7,7 @@ import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } fro
 import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HappyError } from '@/utils/errors/errors';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -409,6 +410,14 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage(offline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
         expect(resolveActionExecutionErrorMessage(endpointOffline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
         expect(resolveActionExecutionErrorMessage(unconfirmed, 'fallback', options)).toBe(t('errors.scmOutcomeUnknown'));
+    });
+    it('explains a carrier refusal for any Action and offers question-specific recovery when requested', () => {
+        const refusal = new ServerScopedTransportUnavailableError();
+        const options = { retryIntent: 'send-question-answer' } as const;
+        expect(resolveActionExecutionErrorMessage(refusal, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage(refusal, 'fallback', options)).toBe(t('tools.askUserQuestion.offlineRetry'));
+        expect(presentActionExecutionFailure({ ok: false, errorCode: refusal.code }, 'fallback', { closedCodesOnly: true }).reason)
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
     });
     it('says the Home did not answer when a Home read fails in transport or behind its proxy, never its code', () => {
         for (const code of ['network_error', 'http_error']) {
