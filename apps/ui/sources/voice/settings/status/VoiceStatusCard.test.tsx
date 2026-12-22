@@ -204,6 +204,17 @@ describe('VoiceStatusCard', () => {
     expect(text(screen, 'voice-status-card.quiet')).toContain('Plus');
   });
 
+  it('names Free, not the ended plan, for a person whose plan only keeps its history limits', async () => {
+    const paid = plan('Plus');
+    homes.answer(serverId, '/v1/voice/balance', { body: balance({}) });
+    homes.answer(serverId, '/v1/account/plan', { body: { ...paid,
+      plan: { ...paid.plan, endsAt: Date.now() - 1000, graceEndsAt: Date.now() + 86_400_000 } } });
+    const screen = await renderScreen(<VoiceStatusCard voice={voiceIn('local')} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(text(screen, 'voice-status-card.quiet')).toContain(t('planSurface.free'));
+    expect(text(screen, 'voice-status-card.quiet')).not.toContain('Plus');
+  });
+
   it('omits the monthly meter and depletion message for renewable Voice', async () => {
     const renewable = {
       ...balance({

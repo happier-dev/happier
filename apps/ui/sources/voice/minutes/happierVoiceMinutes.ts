@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { planetLightForProgress } from '@happier-dev/brand/planet';
+import { resolveAccountPlanStandingV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 
 import {
@@ -135,9 +136,12 @@ export function useHappierVoiceMinutes(
   );
 }
 
-/** `''` = a confirmed account with no plan (Free); `null` = the plan is not known (never read, or the read failed). */
-const selectPlanName = (entry: AccountPlanEntry): string | null =>
-  entry.data ? (entry.data.plan?.name ?? '') : null;
+/** `''` = a confirmed account with no current plan (Free); `null` = the plan is not known (never read, or the read failed). */
+const selectPlanName = (entry: AccountPlanEntry): string | null => {
+  if (!entry.data) return null;
+  const standing = resolveAccountPlanStandingV1(entry.data.plan);
+  return standing.state === 'current' ? standing.plan.name : '';
+};
 /** The plan's name for minute copy. Never "Free" after a failed read: an unknown plan is `null`. */
 export function useHappierVoicePlanName(enabled = true): string | null {
   const name = useAccountPlan(selectPlanName, { enabled });

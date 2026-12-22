@@ -1,6 +1,6 @@
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
-import { normalizePlanBillingSource } from '@happier-dev/protocol/plans/accountPlanV1';
+import { normalizePlanBillingSource, resolveAccountPlanStandingV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { PLAN_FACT_LIMIT_KEY, planCompareFactIds, planPrintFactIds, planFactAllowance, type PlanFactId } from '@happier-dev/protocol/plans/planFactIds';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
@@ -351,8 +351,9 @@ export function formatPlanPeriod(
     plan: NonNullable<AccountPlanResponseV1['plan']>,
     prices: readonly PlanPriceV1[],
 ): string | null {
-    if (!plan.renews && plan.graceEndsAt !== null) {
-        return t('planSurface.planGraceEndsLine', { date: formatPlanDate(plan.graceEndsAt) });
+    const standing = resolveAccountPlanStandingV1(plan);
+    if (standing.state === 'ended') {
+        return t('planSurface.planGraceEndsLine', { plan: planShortName(plan.name), date: formatPlanDate(standing.historyLimitsUntil) });
     }
     if (plan.endsAt === null) return null;
     const date = formatPlanDate(plan.endsAt);

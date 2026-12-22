@@ -295,6 +295,9 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             const pending = await restore();
             expect(pending).toMatchObject({ ok: true, result: { restored: false } });
             expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1);
+            // The Home still says that subscription ended, so the Store's answer alone restores nothing.
+            plan = { ...monthlyStorePlan, endsAt: Date.now() - 1000, renews: false, graceEndsAt: Date.now() + 86_400_000 };
+            expect(await restore()).toMatchObject({ ok: true, result: { restored: false } });
             plan = monthlyStorePlan;
             expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
         } finally {

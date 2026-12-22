@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { AccountPlanResponseV1Schema, PlanPriceV1Schema, PlansConfigV1Schema, SupporterOfferV1Schema } from './accountPlanV1.js';
+import { AccountPlanResponseV1Schema, PlanPriceV1Schema, PlansConfigV1Schema, resolveAccountPlanStandingV1, SupporterOfferV1Schema } from './accountPlanV1.js';
 import { SupporterRecordFactsV1Schema } from './supporterV1.js';
 
 const legacyResponse = {
@@ -160,5 +160,32 @@ describe('Polar checkout product configuration', () => {
         plans: [{ id: 'bad-null', name: 'Bad Null', limits: { ...legacyResponse.limits, [key]: null }, prices: [] }],
       }).success).toBe(false);
     }
+  });
+});
+
+describe('resolveAccountPlanStandingV1', () => {
+  const endsAt = Date.UTC(2026, 11, 22);
+  const graceEndsAt = Date.UTC(2027, 2, 22);
+  const paid = { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt, renews: true, graceEndsAt: null, overdue: false } as const;
+
+  it.each([
+    { name: 'renewing', plan: paid },
+    { name: 'cancelled with paid time left', plan: { ...paid, renews: false } },
+    { name: 'granted without an end', plan: { ...paid, source: 'manual', endsAt: null, renews: false } },
+    // The subscription still renews and only its last payment is unconfirmed, so nothing has ended yet.
+    { name: 'renewing with an unconfirmed payment', plan: { ...paid, graceEndsAt, overdue: true } },
+  ])('is current while $name', ({ plan }) => {
+    expect(resolveAccountPlanStandingV1(plan)).toEqual({ state: 'current', plan });
+  });
+
+  it.each([
+    { name: 'an own plan', plan: { ...paid, renews: false, graceEndsAt } },
+    { name: 'a Team plan', plan: { ...paid, via: 'team', source: 'team', renews: false, graceEndsAt } as const },
+  ])('has ended for $name in its history grace', ({ plan }) => {
+    expect(resolveAccountPlanStandingV1(plan)).toEqual({ state: 'ended', plan, historyLimitsUntil: graceEndsAt });
+  });
+
+  it('is free without a plan', () => {
+    expect(resolveAccountPlanStandingV1(null)).toEqual({ state: 'free' });
   });
 });

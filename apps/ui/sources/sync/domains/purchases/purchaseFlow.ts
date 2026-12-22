@@ -1,5 +1,5 @@
 import { normalizePlanBillingSource, readPlanStoreProductId, type BillingCheckoutReceiptV1, type NativeReferralOfferV1,
-    type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+    resolveAccountPlanStandingV1, type AccountPlanResponseV1, type PlanDefinitionV1, type PlanPriceV1, type SupporterOfferV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { isSupporterPurchaseKind, SupporterCodeV1Schema, type SupporterCodeStatusV1 } from '@happier-dev/protocol/plans/supporterV1';
 import { HAPPIER_CLOUD_ORIGIN, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { Platform } from 'react-native';
@@ -231,7 +231,8 @@ export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV
 export function isCurrentNativeStorePlan(plan: AccountPlanResponseV1['plan']): boolean {
     const store = readNativePurchaseStore();
     const source = store === 'play_store' ? 'play' : store;
-    return source !== null && plan?.via === 'account' && normalizePlanBillingSource(plan.source) === source;
+    return source !== null && plan?.via === 'account' && resolveAccountPlanStandingV1(plan).state === 'current'
+        && normalizePlanBillingSource(plan.source) === source;
 }
 
 /** Quote the requested period from the current signed Plan projection. */

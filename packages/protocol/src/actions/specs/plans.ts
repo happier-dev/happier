@@ -328,7 +328,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   homeDomainActionRow({
     id: ACCOUNT_PLAN_GET_ACTION_ID,
     title: 'Get account plan',
-    description: 'Read the account plan, its limits and the offers available on this server.',
+    description: 'Read the account plan, its limits and the offers available on this server. A plan with graceEndsAt set and renews false has ended: only its history limits stay until graceEndsAt.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'required' },

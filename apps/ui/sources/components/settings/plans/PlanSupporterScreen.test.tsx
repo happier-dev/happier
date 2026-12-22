@@ -867,6 +867,29 @@ describe('PlanSupporterScreen', () => {
         expect(planReads).toBe(1);
     });
 
+    it.each([
+        { standing: 'renewing', renews: true, graceEndsAt: null, chip: 'Kept' },
+        { standing: 'ended', renews: false, graceEndsAt: Date.now() + 5 * 86_400_000, chip: '4 leave on' },
+    ])('says on Storage what happens next to the history of a person whose Plus is $standing', async ({ renews, graceEndsAt, chip }) => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
+        const day = 86_400_000;
+        const leavesAt = Date.now() + 5 * day;
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            limits: limits(365, 30, 500),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.now() + (renews ? 20 : -85) * day, renews, graceEndsAt, overdue: false },
+        });
+        leaving = () => Response.json({
+            rule: { retentionDays: 60, noticeDays: 30, floorAt: leavesAt }, count: 4, newestLeavesAt: leavesAt,
+            sessions: ['a', 'b', 'c', 'd'].map((id) => ({ id, leavesAt })), nextCursor: null,
+        });
+        const storage = await renderScreen(<PlanHistoryBody />);
+        await flush();
+        await flush();
+        expect(texts(storage.root.find((node) => node.props.testID === 'plan-history-stats' && node.type === 'View') as never)).toContain(chip);
+        await storage.unmount();
+    });
+
     it('describes custom history limits on Storage without branding the self-hosted server as Cloud', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         respond = () => Response.json(freeOnCloud([]));
@@ -2201,6 +2224,16 @@ describe('PlanSupporterScreen', () => {
             expect(status).toContain(formatPlanDate(Date.UTC(2027, 1, 1)));
             expect(status).not.toContain(formatPlanDate(Date.UTC(2026, 10, 1)));
             expect(screen.findAllByTestId('plan-ladder-current-plus')).toHaveLength(0);
+            // Ended, so nothing on the page still reads as a paid plan: only the history limits stay.
+            const line = texts(screen.root.find((node) => node.props.testID === 'plan-status-line' && node.type === 'View') as never);
+            expect(line).toContain('Plus ended');
+            expect(line).toContain('Your Plus history limits stay until');
+            expect(line).not.toContain('You’re on');
+            expect(screen.findAllByTestId('plan-ladder-current-free').length).toBeGreaterThan(0);
+            expect(screen.findAllByTestId('plan-member-block')).toHaveLength(0);
+            const supporterPack = texts(screen.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never);
+            expect(supporterPack).not.toContain('Included');
+            expect(supporterPack).toContain('$3');
             const resubscribe = screen.root.findAll((node) => node.props.testID === 'plan-ladder-resubscribe-plus' && node.props.title !== undefined);
             expect(resubscribe.map((node) => node.props.title)).toEqual(['Resubscribe']);
 
@@ -2217,6 +2250,8 @@ describe('PlanSupporterScreen', () => {
             await flush();
             expect(renewing.findAllByTestId('plan-ladder-resubscribe-plus')).toHaveLength(0);
             expect(renewing.findAllByTestId('plan-ladder-current-plus').length).toBeGreaterThan(0);
+            expect(renewing.findAllByTestId('plan-member-block').length).toBeGreaterThan(0);
+            expect(texts(renewing.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never)).toContain('Included');
             await renewing.unmount();
         } finally {
             await cleanup();

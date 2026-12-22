@@ -29,6 +29,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { GoldChip } from './GoldChip';
 import { usePlanSurfaceVisibility } from './usePlanSurfaceVisibility';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { resolveAccountPlanStandingV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 
 const RIBBON_INSET = 20;
@@ -173,7 +174,7 @@ export function PlanHistoryBody() {
                 {showRetention ? (
                     <>
                     <View style={styles.grow} />
-                    <HistoryChip isMember={data.plan !== null} keptForLabel={sessionsPeriod !== null
+                    <HistoryChip isMember={resolveAccountPlanStandingV1(data.plan).state === 'current'} keptForLabel={sessionsPeriod !== null
                         ? t('planSurface.keptFor', { period: formatRetentionPeriod(sessionsPeriod) })
                         : null}
                     />
@@ -267,7 +268,7 @@ function PlanHistoryRibbon(props: Readonly<{ summary: SessionRetentionSummary; n
 }
 
 /**
- * The history card's chip: a member's "Kept a year after last use" in gold; on Free, the next
+ * The history card's chip: a member's "Kept a year after last use" in gold; on Free or after a plan ended, the next
  * batch leaving ("4 leave on 31 Dec") from the same leaving read the session list uses.
  */
 function HistoryChip(props: Readonly<{ isMember: boolean; keptForLabel: string | null }>) {

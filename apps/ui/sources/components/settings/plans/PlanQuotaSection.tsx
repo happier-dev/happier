@@ -3,7 +3,7 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { UsageMeterGrid } from '@happier-dev/plugin-ui/presentation';
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { resolveAccountPlanStandingV1, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
 import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
@@ -55,7 +55,8 @@ export function PlanQuotaSection(
   );
   const quota = data.quota ?? null;
   const resets = quota?.resets ?? NO_RESETS;
-  const planName = data.plan?.name ?? null;
+  const standing = resolveAccountPlanStandingV1(data.plan);
+  const planName = standing.state === 'current' ? standing.plan.name : null;
   const openReset = React.useCallback(
     (row: PlanLimitRowModel) => {
       const meter = quota?.meters.find((entry) => entry.metric === row.metric);
