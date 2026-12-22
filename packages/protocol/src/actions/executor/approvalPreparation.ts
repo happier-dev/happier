@@ -39,6 +39,9 @@ import { DeploymentRailpackReviewV1Schema } from '../../deployments/deploymentRe
 import { WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1 } from '../../widgets/actionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import type { ActionExecuteFailure } from './types.js';
+import { USAGE_COACH_APPLY_ACTION_ID } from '../../usage/usageActionIdsV1.js';
+import type { UsageCoachRemedy } from '../../usage/coach/coachRemedy.js';
+import { resolveUsageCoachRemedy } from './usageCoachActions.js';
 import { LocalServiceStartApprovalReviewV1Schema, type DaemonLocalServiceLauncherStartRequestV1 } from '../../local/services/launcher/v1.js';
 import { admitWidgetActionSurfaceV1, readWidgetActionSurfaceAdmissionV1 } from '../../widgets/widgetActionScopeV1.js';
 import { WidgetInstanceV1Schema } from '../../widgets/widgetInstanceV1.js';
@@ -387,6 +390,16 @@ export async function prepareApprovalRequest(params: Readonly<{
       return { actionArgs: { ...review.actionArgs, installPreview: review.installPreview },
         preview: { actionId: params.actionId, summary: buildApprovalPreviewSummary(spec, proposal.data) } };
     }
+  }
+  // The person approves an effect, so the Coach owner names it before the request exists. A finding that no
+  // longer offers one creates no request.
+  let usageCoachRemedy: UsageCoachRemedy | undefined;
+  if (params.actionId === USAGE_COACH_APPLY_ACTION_ID) {
+    if (!params.executeCanonicalAction) return null;
+    const resolved = await resolveUsageCoachRemedy(params.input, (id, input) =>
+      params.executeCanonicalAction!(id, input, { ...params.context, usageQueryReadiness: 'coach_evidence' }));
+    if (!resolved.ok) return resolved.result.ok ? null : resolved.result;
+    usageCoachRemedy = resolved.remedy;
   }
   if (params.actionId === LOCAL_HISTORY_ACTION.setCleanup || params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
     const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
@@ -771,6 +784,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(setupReview ? { setupReview } : {}),
     ...(accountErasure ? { accountErasure } : {}),
+    ...(usageCoachRemedy ? { usageCoachRemedy } : {}),
     ...(machineAccessApprovalDisclosure(params.actionId, params.input)
       ? { machineAccessDisclosure: machineAccessApprovalDisclosure(params.actionId, params.input) } : {}),
   };

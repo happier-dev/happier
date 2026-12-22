@@ -1,3 +1,4 @@
+import { readUsageCoachReviewFacts } from '../usage/coach/coachRemedy.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
@@ -107,7 +108,7 @@ export function settleApprovalRequestActionArgs(request: ApprovalRequest): unkno
   if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.approvalPresentation.projectInput
     && spec.inputSchema.safeParse(request.actionArgs).success) {
-    const review = spec.approvalPresentation.projectInput(request.actionArgs);
+    const review = spec.approvalPresentation.projectInput(request.actionArgs, readUsageCoachReviewFacts(request.preview));
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
   return spec.projectObservationInput?.(request.actionArgs) ?? null;

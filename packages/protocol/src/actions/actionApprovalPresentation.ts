@@ -1,3 +1,5 @@
+import { readUsageCoachReviewFacts } from '../usage/coach/coachRemedy.js';
+import { USAGE_COACH_APPLY_ACTION_ID } from '../usage/usageActionIdsV1.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
@@ -1406,7 +1408,8 @@ export function describeApprovalActionFields(input: Readonly<{
   const presentSettledReplyDestination = settled && storedReview?.success && input.context?.discussionReplyDestination
     && isDiscussionReplyActionIdV1(input.actionId) && spec.inputSchema.safeParse(storedReview.data).success;
   const projectedInput = storedReview?.success && !presentSettledReplyDestination ? storedReview.data : review?.projectInput
-    ? review.projectInput(storedReview?.success ? storedReview.data : input.actionArgs, input.context)
+    ? review.projectInput(storedReview?.success ? storedReview.data : input.actionArgs,
+      input.actionId === USAGE_COACH_APPLY_ACTION_ID ? { ...input.context, ...readUsageCoachReviewFacts(input.preview) } : input.context)
     : resolveApprovalPresentationInput(input);
   const parsedReview = review?.inputSchema?.safeParse(projectedInput);
   if (parsedReview && !parsedReview.success) {

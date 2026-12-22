@@ -2917,6 +2917,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             machineApproval: { actionId, scope: request.approvalScope },
           } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}),
+          ...(actionId === USAGE_COACH_APPLY_ACTION_ID ? { usageCoachRemedy: readRecord(request.preview).usageCoachRemedy } : {}),
           ...(origin.data.pluginPermissionGrantCallerMaterializationV1 ? {
             pluginPermissionGrantCallerMaterializationV1: origin.data.pluginPermissionGrantCallerMaterializationV1,
           } : {}),
@@ -5989,7 +5990,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (actionId === USAGE_COACH_APPLY_ACTION_ID || actionId === USAGE_COACH_UNDO_ACTION_ID
             || actionId === USAGE_COACH_DISMISS_ACTION_ID || actionId === USAGE_COACH_SNOOZE_ACTION_ID) {
             return await executeUsageCoachAction(actionId, admittedInput, (childId, childInput) => executeHostChild(childId, childInput,
-              childId === USAGE_QUERY_ACTION_ID_V1 && actionId !== USAGE_COACH_UNDO_ACTION_ID ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx));
+              childId === USAGE_QUERY_ACTION_ID_V1 && actionId !== USAGE_COACH_UNDO_ACTION_ID ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx),
+          ctx.approvedActionReplay ? { remedy: ctx.approvedActionReplay.usageCoachRemedy } : undefined);
           }
           if ((actionId === 'settings.get' || actionId === 'settings.set') && deps.settingsDeclarationAction
             && !('reversal' in readRecord(admittedInput))) {
@@ -6062,7 +6064,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (actionId === USAGE_COACH_APPLY_ACTION_ID || actionId === USAGE_COACH_UNDO_ACTION_ID
         || actionId === USAGE_COACH_DISMISS_ACTION_ID || actionId === USAGE_COACH_SNOOZE_ACTION_ID) {
         return await executeUsageCoachAction(actionId, admittedInput, (childId, childInput) => executeHostChild(childId, childInput,
-          childId === USAGE_QUERY_ACTION_ID_V1 && actionId !== USAGE_COACH_UNDO_ACTION_ID ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx));
+          childId === USAGE_QUERY_ACTION_ID_V1 && actionId !== USAGE_COACH_UNDO_ACTION_ID ? { ...ctx, usageQueryReadiness: 'coach_evidence' } : ctx), deps.usageActions?.coachSuppressions?.(ctx),
+          ctx.approvedActionReplay ? { remedy: ctx.approvedActionReplay.usageCoachRemedy } : undefined);
       }
       if (MEMORY_DOCUMENT_ACTION_IDS_V1.some(id => id === actionId)) {
         if (!deps.memoryLibrary) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

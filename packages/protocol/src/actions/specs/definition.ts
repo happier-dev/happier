@@ -71,6 +71,8 @@ export type ApprovalPresentationContext = Readonly<{
   }>;
   /** The presenting host's catalog supplies declaration labels and units, never mutation policy. */
   readSettingDeclaration?: (anchor: string) => PortableSettingDeclarationV1 | null;
+  /** The Coach remedy the host resolved when it created this approval. */
+  usageCoachRemedy?: import('../../usage/coach/coachRemedy.js').UsageCoachRemedy;
   /** Public labels captured for the exact Team admission operands. */
   teamMemberPresentation?: TeamMemberApprovalPresentation;
   /** Recipient-safe source names captured before admission, never selected adapter facts. */

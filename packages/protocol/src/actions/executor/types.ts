@@ -1311,6 +1311,8 @@ export type ActionExecutorContext = Readonly<{
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
     /** Original compact operands for operation matching. The prepared actionArgs still drive execution. */
     deploymentRolloutIdentity?: Readonly<{ actionId: ActionId; input: unknown }>;
+    /** The Coach remedy this approval named; comparison evidence, never effect authority. */
+    usageCoachRemedy?: unknown;
     /** Admitted Environment selection from the immutable approval subject. */
     environmentApproval?: Readonly<{ actionId: ActionId;
       scope: import('../actionApprovalPolicy.js').ActionEnvironmentApprovalScopeAdmissionV1['scope'] }>;

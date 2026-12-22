@@ -7,6 +7,7 @@ import { SessionSpawnNewInitialInputV1Schema, SessionSpawnNewInputV2BaseSchema }
 import { requireSessionInputContent } from '../../sessions/messages/sessionInputAuthoringV1.js';
 import { SessionModelMutationExpectedV1Schema } from '../../sessions/control/modelTransitionV1.js';
 import { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 const identity = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 /** A Coach proposal prepares a review prompt, not an arbitrary Session birth request. */
@@ -28,3 +29,23 @@ export const UsageCoachRemedySchema = lazyZodSchema(() => z.discriminatedUnion('
         actionId: z.enum(Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1)) }),
 ]));
 export type UsageCoachRemedy = z.infer<typeof UsageCoachRemedySchema>;
+
+/**
+ * Whether two resolutions of one finding change the same thing. The owner conditions are left out: they are
+ * re-read for the owner's atomic write, and an unrelated catalog edit moves them without changing the effect.
+ */
+export function isSameUsageCoachEffect(left: UsageCoachRemedy, right: UsageCoachRemedy): boolean {
+    const effect = (remedy: UsageCoachRemedy) => {
+        if (remedy.kind === 'mcp_binding') { const { expectedRevision: _condition, ...rest } = remedy; return rest; }
+        if (remedy.kind === 'model') { const { expected: _condition, ...rest } = remedy; return rest; }
+        return remedy;
+    };
+    return sameStrictJsonValue(effect(left), effect(right));
+}
+
+/** The remedy an approval's private preview recorded when it was created. */
+export function readUsageCoachReviewFacts(preview: unknown): Readonly<{ usageCoachRemedy?: UsageCoachRemedy }> {
+    const recorded = preview !== null && typeof preview === 'object' && 'usageCoachRemedy' in preview
+        ? UsageCoachRemedySchema.safeParse(preview.usageCoachRemedy) : null;
+    return recorded?.success ? { usageCoachRemedy: recorded.data } : {};
+}

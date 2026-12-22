@@ -6,6 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResu
 import { SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { UsageCoachApplyInputSchema, UsageCoachUndoInputSchema, UsageCoachDismissInputSchema,
     UsageCoachSnoozeInputSchema, type UsageCoachReversal } from '../../usage/coach/coachActions.js';
+import { UsageCoachRemedySchema, isSameUsageCoachEffect, type UsageCoachRemedy } from '../../usage/coach/coachRemedy.js';
 import type { UsageCoachActionId } from '../specs/usageCoach.js';
 import type { UsageCoachSuppressionPort } from '../../usage/coach/coachActions.js';
 import { UsageQueryBatchResultSchema } from '../../usage/projectUsageQueryDelivery.js';
@@ -24,9 +25,35 @@ const record = (value: unknown): Readonly<Record<string, unknown>> | null =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 const paused = (result: ActionExecuteResult) => !result.ok || ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
 
+/** The one reading of what an exact finding offers now: the approval names it, and Apply does it. */
+export async function resolveUsageCoachRemedy(value: unknown, child: Child):
+    Promise<Readonly<{ ok: true; remedy: UsageCoachRemedy }> | Readonly<{ ok: false; result: ActionExecuteResult }>> {
+    const request = UsageCoachApplyInputSchema.parse(value);
+    const queried = await child(USAGE_QUERY_ACTION_ID_V1, { queries: [request.query] });
+    if (paused(queried)) return { ok: false, result: queried };
+    const batch = UsageQueryBatchResultSchema.safeParse(queried.ok ? queried.result : undefined);
+    if (!batch.success || batch.data.results.length !== 1 || batch.data.results[0]?.key !== getUsageQueryKey(request.query))
+        return { ok: false, result: failure('usage_query_result_invalid') };
+    const coach = batch.data.results[0]?.coach;
+    if (coach?.currentness !== 'current') return { ok: false, result: failure('coach_evidence_not_current') };
+    const matches = coach.findings.filter(finding => finding.evidenceKey === request.evidenceKey);
+    const finding = matches.length === 1 ? matches[0] : undefined;
+    if (!finding || finding.currentness !== 'current' || finding.queryKey !== getUsageQueryKey(request.query))
+        return { ok: false, result: failure('coach_evidence_not_current') };
+    const remedy = finding.remedy;
+    if (!remedy) return { ok: false, result: failure('coach_remedy_unavailable') };
+    if ((remedy.kind === 'model' || remedy.kind === 'recovery') && request.query.session !== null
+        && !(typeof request.query.session === 'string' ? [request.query.session] : request.query.session).includes(remedy.sessionId)) {
+        return { ok: false, result: failure('coach_remedy_target_mismatch') };
+    }
+    return { ok: true, remedy };
+}
+
 /** Query Apply evidence and delegate effects; only mutation owners capture or restore state. */
 export async function executeUsageCoachAction(actionId: UsageCoachActionId, value: unknown, child: Child,
-    suppressionsOwner?: UsageCoachSuppressionPort): Promise<ActionExecuteResult> {
+    suppressionsOwner?: UsageCoachSuppressionPort,
+    /** Present only when an approval replays: the remedy its review named, which this Apply must still be. */
+    approved?: Readonly<{ remedy: unknown }>): Promise<ActionExecuteResult> {
     const parsedRequest = actionId === USAGE_COACH_UNDO_ACTION_ID ? { actionId, request: UsageCoachUndoInputSchema.parse(value) } as const
         : actionId === USAGE_COACH_DISMISS_ACTION_ID ? { actionId, request: UsageCoachDismissInputSchema.parse(value) } as const
         : actionId === USAGE_COACH_SNOOZE_ACTION_ID ? { actionId, request: UsageCoachSnoozeInputSchema.parse(value) } as const
@@ -81,22 +108,12 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
         return { ok: true, result: { kind: 'preference_updated', evidenceKey: request.evidenceKey,
             ...('dismissed' in preferenceRequest ? { dismissed: preferenceRequest.dismissed } : {}), ...('untilMs' in preferenceRequest ? { untilMs: preferenceRequest.untilMs } : {}) } };
     }
-    const queried = await child(USAGE_QUERY_ACTION_ID_V1, { queries: [request.query] });
-    if (paused(queried)) return queried;
-    const batch = UsageQueryBatchResultSchema.safeParse(queried.ok ? queried.result : undefined);
-    if (!batch.success || batch.data.results.length !== 1 || batch.data.results[0]?.key !== getUsageQueryKey(request.query))
-        return failure('usage_query_result_invalid');
-    const coach = batch.data.results[0]?.coach;
-    if (coach?.currentness !== 'current') return failure('coach_evidence_not_current');
-    const matches = coach.findings.filter(finding => finding.evidenceKey === request.evidenceKey);
-    const finding = matches.length === 1 ? matches[0] : undefined;
-    if (!finding || finding.currentness !== 'current' || finding.queryKey !== getUsageQueryKey(request.query))
-        return failure('coach_evidence_not_current');
-    const remedy = finding.remedy;
-    if (!remedy) return failure('coach_remedy_unavailable');
-    if ((remedy.kind === 'model' || remedy.kind === 'recovery') && request.query.session !== null
-        && !(typeof request.query.session === 'string' ? [request.query.session] : request.query.session).includes(remedy.sessionId)) {
-        return failure('coach_remedy_target_mismatch');
+    const resolved = await resolveUsageCoachRemedy(request, child);
+    if (!resolved.ok) return resolved.result;
+    const { remedy } = resolved;
+    if (approved) {
+        const reviewed = UsageCoachRemedySchema.safeParse(approved.remedy);
+        if (!reviewed.success || !isSameUsageCoachEffect(reviewed.data, remedy)) return failure('coach_remedy_unavailable');
     }
     let applied: ActionExecuteResult;
     switch (remedy.kind) {
