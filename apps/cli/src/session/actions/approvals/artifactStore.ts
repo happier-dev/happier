@@ -74,6 +74,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
 }>): Readonly<{
   approvalsList: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsList']>;
   approvalsCreate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsCreate']>;
+  approvalsReadContinuation: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsReadContinuation']>;
   approvalsGet: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsGet']>;
   approvalsUpdate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsUpdate']>;
   findWorkflowDiscussionReplyApproval(subject: WorkflowDiscussionReplyApprovalSubject,

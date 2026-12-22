@@ -128,6 +128,7 @@ export function createCliActionExecutorHarness(
     const {
       approvalsList: _approvalsList,
       approvalsCreate: _approvalsCreate,
+      approvalsReadContinuation: _approvalsReadContinuation,
       approvalsGet: _approvalsGet,
       approvalsUpdate: _approvalsUpdate,
       ...scopedDeps
@@ -437,6 +438,15 @@ export function createCliActionExecutorHarness(
         },
       }) : null;
   };
+  const originalReadContinuation = rawDeps.approvalsReadContinuation;
+  if (originalReadContinuation) {
+    rawDeps.approvalsReadContinuation = async args => {
+      const { context } = args;
+      if (context.surface !== 'cli' || context.externalActionCredential
+        || context.externalActionExecutionAuthorization) return null;
+      return runOnCapturedHome(() => originalReadContinuation(args));
+    };
+  }
   if (originalApprovalsCreate) {
     rawDeps.approvalsCreate = async (args: ApprovalCreateArgs) => {
       const signedApprovalStore = signedApprovalStoreForRequest(args);

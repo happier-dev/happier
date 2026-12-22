@@ -12,6 +12,9 @@ import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { createApprovalRequestArtifact, readApprovalRequestContinuationV1 } from '../approvals/creation.js';
+import { buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
+import { derivePrivateArtifactSourceIdV1 } from '../artifacts/idScope.js';
 import { createWorkflowAccountRunActionOwner } from './executor/workflowRunActions.js';
 import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from './actionCatalog.js';
@@ -34,12 +37,20 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
   sourceText?: () => string;
   sourceReadable?: () => boolean;
   sourceMessageCount?: number;
+  useApprovalArtifactIdentity?: boolean;
   interceptActionExecution?: ActionExecutorDeps['interceptActionExecution'];
   presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
   routeHostChildAction?: ActionExecutorDeps['routeHostChildAction'] } = {}) {
   const events: string[] = [];
   const creates: unknown[] = [], posts: unknown[] = [], invites: unknown[] = [];
+  const approvalArtifacts = new Map<string, { header: Record<string, unknown>; body: string; access: 'owner' }>();
+  const approvalIds: string[] = [];
   const approvals: ApprovalRequestV2[] = [];
+  const readStoredApproval = (artifactId: string): ApprovalRequestV2 | null => {
+    if (!options.useApprovalArtifactIdentity) return approvals[Number(artifactId.split('-').at(-1)) - 1] ?? null;
+    const artifact = approvalArtifacts.get(artifactId);
+    return artifact ? ApprovalRequestV2Schema.parse(JSON.parse(artifact.body)) : null;
+  };
   const speakers = new Map<string, 'when_addressed' | 'reads_only' | 'drafts_for_approval' | 'watches_and_speaks_up'>();
   const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
   const reviewer = options.reviewer ?? request.reviewers[0];
@@ -77,20 +88,39 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
   // These are the host's HTTP/transcript transport ports. The real Action
   // executor, schemas, composition and semantic child builders remain intact.
   const deps: ActionExecutorDeps = {
-    approvalsCreate: async ({ request: approval }) => {
+    approvalsReadContinuation: options.useApprovalArtifactIdentity ? ({ accountId, actionId, occurrence }) =>
+      readApprovalRequestContinuationV1({ accountId, actionId, sourceId: derivePrivateArtifactSourceIdV1(occurrence, null),
+        read: async artifactId => approvalArtifacts.get(artifactId) ?? null }) : undefined,
+    approvalsCreate: async ({ request: approval, continuationSourceId }) => {
+      if (options.useApprovalArtifactIdentity) {
+        return await createApprovalRequestArtifact({ request: approval, accountId: 'alice', serverId: 'home', continuationSourceId,
+          newId: () => { throw new Error('Expected the captured approval identity'); },
+          read: async artifactId => approvalArtifacts.get(artifactId) ?? null,
+          create: async (artifactId, header, body) => {
+            if (approvalArtifacts.has(artifactId)) return;
+            approvalArtifacts.set(artifactId, { header, body, access: 'owner' });
+            approvalIds.push(artifactId);
+          },
+        });
+      }
       approvals.push(ApprovalRequestV2Schema.parse(approval));
       return { artifactId: `opinion-approval-${approvals.length}` };
     },
-    approvalsGet: async ({ artifactId }) => approvals[Number(artifactId.split('-').at(-1)) - 1] ?? null,
-    // Home currentness is a transport boundary; only this fixture Account and Machine serve it.
-    isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'alice' && origin.machineId === 'machine',
+    approvalsGet: async ({ artifactId }) => readStoredApproval(artifactId),
+    // Home currentness is a transport boundary. This fixture owns the Account and Home.
+    isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'alice'
+      && (options.useApprovalArtifactIdentity ? origin.serverId === 'home' : origin.machineId === 'machine'),
     approvalsUpdate: async ({ artifactId, request: next, expectedStatus }) => {
-      const index = Number(artifactId.split('-').at(-1)) - 1;
-      const stored = approvals[index];
+      const stored = readStoredApproval(artifactId);
       if (!stored) throw new Error('Missing approval');
       const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
       if (!transition.ok) return transition;
-      approvals[index] = ApprovalRequestV2Schema.parse(next);
+      const parsed = ApprovalRequestV2Schema.parse(next);
+      if (options.useApprovalArtifactIdentity) {
+        approvalArtifacts.set(artifactId, { header: buildApprovalRequestArtifactHeaderV1(parsed), body: JSON.stringify(parsed), access: 'owner' });
+      } else {
+        approvals[Number(artifactId.split('-').at(-1)) - 1] = parsed;
+      }
       return { ok: true };
     },
     discussionAction: async args => {
@@ -204,7 +234,7 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
       'discussion.second_opinion.start': ['ui'], 'discussion.create': ['ui'], 'discussion.invite': ['ui'],
       'discussion.post': ['ui'], 'session.access.grant.set': ['ui'], 'session.transcript.get': ['ui'], 'session.spawn_new': ['ui'],
     } }) };
-  return { executor, context, events, creates, posts, preview, births, invites, approvals, workflowAdmissions, sourceCost };
+  return { executor, context, events, creates, posts, preview, births, invites, approvals, approvalIds, workflowAdmissions, sourceCost };
 }
 
 describe('Second opinion canonical Action composition', () => {
@@ -407,6 +437,47 @@ describe('Second opinion canonical Action composition', () => {
       result: { status: 'pending', stage, errorCode: 'approval_required' } });
     expect(f.approvals.at(-1)).toMatchObject({ actionId: childId });
     expect(f.posts).toEqual([]);
+  });
+
+  it('continues past the original child settlement on a fresh CLI invocation of the same draft', async () => {
+    const f = fixture({ useApprovalArtifactIdentity: true });
+    const waived = ['discussion.second_opinion.start', 'discussion.invite', 'discussion.post',
+      'session.access.grant.set', 'session.transcript.get', 'session.spawn_new'];
+    const context = { ...f.context, surface: 'cli' as const, authority: 'present_user' as const,
+      bypassApprovals: false, actionCaller: { kind: 'host' as const }, runtimeAccountId: 'alice',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: Object.fromEntries(waived.map(id => [id, ['cli']])),
+        actions: { 'discussion.create': { approvalRequiredSurfaces: ['cli'] } },
+      }),
+    };
+    const ask = { ...request, intent: 'ask', confirmedPreview: f.preview() };
+    const invoke = (actionRequestId: string) => f.executor.execute('discussion.second_opinion.start',
+      ask, { ...context, actionRequestId });
+    expect(await invoke('cli-ask')).toMatchObject({ ok: true,
+      result: { status: 'pending', stage: 'create', errorCode: 'approval_required' },
+    });
+    expect(f.approvalIds).toHaveLength(1);
+    const [artifactId] = f.approvalIds;
+    expect(await f.executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+      { ...context, actionRequestId: 'cli-decide' })).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(f.creates).toHaveLength(1);
+    expect(f.posts).toHaveLength(0);
+
+    const retry = await invoke('cli-fresh-transport');
+    expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true, result: { status: 'asked' } });
+    expect(f.approvalIds).toEqual([artifactId]);
+    expect(f.creates).toHaveLength(1);
+    expect(f.posts).toEqual([expect.objectContaining({ localId: ask.retry.questionLocalId })]);
+
+    const changed = await f.executor.execute('discussion.second_opinion.start',
+      { ...ask, question: 'Does the revised question need a new review?' },
+      { ...context, actionRequestId: 'cli-changed-draft' });
+    expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true,
+      result: { status: 'pending', stage: 'create', errorCode: 'approval_required' },
+    });
+    expect(f.approvalIds).toHaveLength(2);
+    expect(f.creates).toHaveLength(1);
+    expect(f.posts).toHaveLength(1);
   });
 
   it('honors the previewed source grant for a prospective person', async () => {

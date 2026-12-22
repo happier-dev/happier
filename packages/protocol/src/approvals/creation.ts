@@ -19,6 +19,25 @@ type StoredArtifact = Readonly<{ header: Readonly<Record<string, unknown>>; body
 type CreationRequest = CurrentApprovalRequest | TargetActionApprovalRequestV1;
 type CapturedRequest = ApprovalRequestV2 | TargetActionApprovalRequestV1;
 
+/** An existing private Approval identified by the requesting composition. */
+export async function readApprovalRequestContinuationV1(input: Readonly<{
+  accountId: string;
+  sourceId: string;
+  actionId: string;
+  read: (artifactId: string) => Promise<StoredArtifact | null>;
+}>) {
+  const artifactId = deriveAccountScopedArtifactIdV1(input.accountId, input.sourceId);
+  const artifact = await readExisting(input.read, artifactId);
+  if (!artifact) return { sourceId: input.sourceId, artifactId, request: null };
+  const body = typeof artifact.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body) : null;
+  if (artifact.access !== 'owner' || body?.family !== 'built_in' || body.request.v !== 2
+      || body.request.actionId !== input.actionId || body.request.executionOriginV1.accountId !== input.accountId
+      || body.request.executionOriginV1.requestId !== input.sourceId) {
+    throw new ApprovalRequestConflict();
+  }
+  return { sourceId: input.sourceId, artifactId, request: body.request };
+}
+
 function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
   return 'kind' in request && request.kind === 'plugin_target_action';
 }
@@ -247,6 +266,7 @@ type CreationInput<Request extends ApprovalRequest | TargetActionApprovalRequest
   request: Request;
   accountId?: string | null;
   serverId?: string | null;
+  continuationSourceId?: string;
   newId: () => string;
   read: (artifactId: string) => Promise<StoredArtifact | null>;
   readMany?: (artifactIds: readonly string[]) => Promise<readonly PromiseSettledResult<StoredArtifact | null>[]>;
@@ -263,11 +283,20 @@ export async function createApprovalRequestArtifact(input: CreationInput<Approva
   const request = parsed.data;
   const identity = requestIdentity(request);
   const accountId = input.accountId ?? identity?.executionOriginV1?.accountId ?? '';
+  const continuationSourceId = input.continuationSourceId;
+  if (continuationSourceId && (isTargetActionRequest(request) || request.v !== 2
+      || request.executionOriginV1.requestId !== continuationSourceId || request.executionOriginV1.accountId !== accountId)) {
+    throw new ApprovalRequestConflict();
+  }
   const identityReads = {
     read: (artifactId: string) => readExisting(input.read, artifactId),
     readMany: input.readMany,
   };
-  let resolved = identity ? await resolveAccountScopedArtifactIdV1({
+  const continuationArtifactId = continuationSourceId ? deriveAccountScopedArtifactIdV1(accountId, continuationSourceId) : undefined;
+  let resolved = continuationArtifactId && continuationSourceId ? {
+    artifactId: continuationArtifactId, idScope: { v: 1 as const, sourceId: continuationSourceId },
+    artifact: await identityReads.read(continuationArtifactId),
+  } : identity ? await resolveAccountScopedArtifactIdV1({
     accountId, sourceId: deriveApprovalRequestSourceId(identity, input.accountId), ...identityReads,
   }) : { artifactId: input.newId(), idScope: undefined, artifact: null };
   const managedStart = isManagedStartPolicyRequest(request);

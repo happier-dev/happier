@@ -15,6 +15,7 @@ import { SessionTranscriptGetResultSchema } from '../actionSpecs.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
+import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 
 type ExecuteChild = (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 function failure(errorCode: string): ActionExecuteResult { return { ok: false, errorCode, error: errorCode }; }
@@ -118,12 +119,14 @@ function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, conf
 /** Composes existing admitted owners; it owns no grant, native turn, key, queue or retry ledger. */
 export async function executeDiscussionSecondOpinionV1(input: unknown, deps: ActionExecutorDeps,
   context: ActionExecutorContext, execute: ExecuteChild,
+  executeDraftChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext, draftDigest: string) => Promise<ActionExecuteResult>,
   isSameHome: (serverId: string) => boolean): Promise<ActionExecuteResult> {
   const authored = DiscussionSecondOpinionStartInputV1Schema.parse(input);
   const actualPublisher = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId
     : context.surface === 'agent' ? context.defaultSessionId : undefined;
   if (authored.publisherSessionId !== undefined && authored.publisherSessionId !== actualPublisher) return failure('discussion_post_denied');
   const request = { ...authored, ...(actualPublisher ? { publisherSessionId: actualPublisher } : {}) };
+  const draftDigest = request.intent === 'ask' ? computeActionInputApprovalDigestV1('discussion.second_opinion.start', request) : null;
   const multiple = request.reviewers.length > 1;
   const workflowContext = request.project ? { ...context, externalActionTarget: { kind: 'machine' as const,
     machineId: request.project.machineId, project: request.project } } : context;
@@ -142,7 +145,9 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   // Every mutating child either settles or yields to its own approval; an
   // approval request is never an output to parse or a step to skip.
   const child: ExecuteChild = async (actionId, childInput, childContext) => {
-    const result = await execute(actionId, childInput, childContext);
+    const result = draftDigest
+      ? await executeDraftChild(actionId, childInput, childContext, draftDigest)
+      : await execute(actionId, childInput, childContext);
     return result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
       ? failure('approval_required') : result;
   };

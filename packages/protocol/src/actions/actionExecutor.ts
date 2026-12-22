@@ -38,7 +38,7 @@ import { readSessionStopConfirmationFailure } from './executor/session/stopConfi
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
-import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isContributedActionRoot, isCurrentUiContextActionId, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
@@ -727,6 +727,10 @@ export type {
 // Symbol-keyed so the daemon's admission stays local to the replay and its reviewed children.
 const verifiedDaemonReplayHome = Symbol('verifiedDaemonReplayHome');
 const admittedUsageReadChild = Symbol('admittedUsageReadChild');
+const secondOpinionChildApproval = Symbol('secondOpinionChildApproval');
+type SecondOpinionChildContext = ActionExecutorContext & {
+  [secondOpinionChildApproval]?: Readonly<{ actionId: ActionId; sourceId: string }>;
+};
 function voiceTeamCatalogFailureDetails(teamCatalogFailureCause: import('./actionExecutionResult.js').ActionFailureCauseV1 | undefined) {
   return teamCatalogFailureCause ? { teamCatalogReason: 'unavailable', teamCatalogFailureCause } as const : {};
 }
@@ -1108,6 +1112,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     onEffectDispatch?: () => void;
   }>): Promise<Readonly<{ ok: true; request: StoredApprovalRequestV2; artifactId: string }> | ActionExecuteFailure> {
     const { actionId, input, context } = args;
+    const continuation = (context as SecondOpinionChildContext)[secondOpinionChildApproval];
     // Arming requires the person's current authority during the save.
     if (hasWorkflowTriggerArmingInputV1(actionId, input)) {
       return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
@@ -1192,7 +1197,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     args.onEffectDispatch?.();
     let created: Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsCreate']>>>;
     try {
-      created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null, context: ctx });
+      created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null, context: ctx,
+        ...(args.hostChild && continuation?.actionId === actionId && ctx.actionRequestId === continuation.sourceId
+          ? { continuationSourceId: continuation.sourceId } : {}) });
     } catch (error) {
       // The approval could not be sealed to its Account, so nothing was written or run. Name that step.
       if (error instanceof AccountRecipientKeyUnavailableError) {
@@ -3450,7 +3457,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }, result);
     };
     const executeChild = async (childId: ActionId, childInput: unknown, childContext: ActionExecutorContext, hostInternal: boolean,
-      execute?: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>) => {
+      execute?: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
+      continuationSourceId?: string) => {
       const inheritedCaller = hostInternal ? childContext : ordinaryChildContext(childContext);
       // A child is a new authored invocation. Only transport of the same spawn
       // retains its captured creation context.
@@ -3462,8 +3470,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         admittedProjectActionPlacement: _parentProjectActionPlacement, ...caller } = inheritedCaller;
       const childCaller = childSessionContext(childId, childInput, caller);
       const parentRequestId = normalizeId(childCaller.actionRequestId);
-      const childRequestId = parentRequestId ? nextChildRequestId(childId, parentRequestId) : undefined;
-      const derivedContext = childRequestId ? { ...childCaller, actionRequestId: childRequestId } : childCaller;
+      const childRequestId = continuationSourceId ?? (parentRequestId ? nextChildRequestId(childId, parentRequestId) : undefined);
+      const derivedContext: SecondOpinionChildContext = { ...childCaller,
+        ...(childRequestId ? { actionRequestId: childRequestId } : {}),
+        [secondOpinionChildApproval]: continuationSourceId ? { actionId: childId, sourceId: continuationSourceId } : undefined,
+      };
       childPositions.set(childId, (childPositions.get(childId) ?? 0) + 1);
       if (!hostInternal && execute) {
         return rebindDerivedChildFailure(await execute(childId, childInput, derivedContext), parentRequestId, childRequestId);
@@ -3505,6 +3516,43 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     };
     const executeHostChild = (childId: ActionId, childInput: unknown, childContext: ActionExecutorContext) =>
       executeChild(childId, childInput, childContext, true);
+    const executeSecondOpinionChild = async (childId: ActionId, childInput: unknown,
+      childContext: ActionExecutorContext, draftDigest: string): Promise<ActionExecuteResult> => {
+      const readContinuation = deps.approvalsReadContinuation;
+      const accountId = normalizeId(childContext.runtimeAccountId);
+      if (!readContinuation || !accountId) return executeHostChild(childId, childInput, childContext);
+      const caller = projectApprovalExecutionOriginCaller(childContext.actionCaller ?? { kind: 'host' });
+      if (!caller) return approvalContextUnavailable();
+      const binding = childContext.externalActionExecutionAuthorization?.binding;
+      const attribution = childContext.actionRequestAttributionV1;
+      const occurrence = JSON.stringify(['discussion.second_opinion.start',
+        binding?.serverIdentityId ?? childContext.serverIdentityId ?? childContext.serverId,
+        accountId, caller, attribution?.requester ?? attribution?.requestRef ?? null,
+        childContext.externalActionCredential?.principalId ?? null,
+        childContext.externalActionCredential?.credentialId ?? null,
+        childContext.authority ?? 'account_automation', draftDigest,
+        childId, computeActionInputApprovalDigestV1(childId, childInput)]);
+      let continuation: Awaited<ReturnType<typeof readContinuation>>;
+      try {
+        continuation = await readContinuation({ accountId, actionId: childId, occurrence, context: childContext });
+      } catch (error) {
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'approval.artifact_read'), effectAttempted: false };
+      }
+      if (!continuation) return executeHostChild(childId, childInput, childContext);
+      const { sourceId, artifactId, request } = continuation;
+      if (request) {
+        const recorded = buildActionExecuteResultFromRecordedApprovalExecution(request);
+        if (recorded) return recorded;
+        if (isApprovalRequestV2InFlightStatus(request.status)) {
+          return { ok: true, result: { kind: 'approval_request_created', artifactId, actionId: childId } };
+        }
+        const errorCode = request.status === 'rejected' ? 'approval_rejected' : request.status === 'canceled' ? 'approval_canceled' : null;
+        return errorCode ? { ok: false, errorCode, error: errorCode } : approvalContextUnavailable();
+      }
+      // The private child request has its own occurrence. The original signed
+      // parent binding remains intact for first execution and eventual consent.
+      return executeChild(childId, childInput, childContext, true, undefined, sourceId);
+    };
     // A locally issued reviewed child already carries the issuer's exact
     // policy and proof. Re-enter through the existing host route rather than
     // the ordinary-child ingress, which intentionally strips those facts.
@@ -7095,7 +7143,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const discussionActionId = isActionFamilyId(actionId, DiscussionActionIdV1Schema) ? actionId : null;
       if (discussionActionId !== null) {
         if (discussionActionId === 'discussion.second_opinion.start') {
-          return executeDiscussionSecondOpinionV1(parsed.data, deps, ctx, executeHostChild,
+          return executeDiscussionSecondOpinionV1(parsed.data, deps, ctx, executeHostChild, executeSecondOpinionChild,
             serverId => !!ctx.serverId && isSameHome(serverId, ctx.serverId, ctx));
         }
         if (!deps.discussionAction) {
