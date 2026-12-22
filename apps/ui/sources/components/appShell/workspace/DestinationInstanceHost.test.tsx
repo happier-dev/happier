@@ -234,6 +234,11 @@ describe('DestinationInstanceHost', () => {
         ['/reviews/review-a', 'Reviews', '/reviews', 'review-detail-back'],
         ['/artifacts/artifact-a', 'Documents', '/artifacts', 'artifact-detail-back'],
         ['/plugins/happier.agent.opencode', 'OpenCode', '/plugins', 'plugin-detail-back'],
+        ['/teams/team-a/setup', 'Teams', '/settings/teams', 'team-setup-back'],
+        ['/bot-template', 'Template', '/', 'bot-template-back'],
+        ['/deployments/source-a', 'Deployments', '/projects/deployments', 'deployment-back'],
+        // An older automation run link redirects here.
+        ['/workflows/runs/run-a', 'Run', '/workflows', 'workflow-run-fallback-back'],
     ] as const)('keeps the phone title and can leave %s from a cold link or a push', async (pathname, title, fallback, testID) => {
         let hasHistory = false;
         const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => hasHistory };

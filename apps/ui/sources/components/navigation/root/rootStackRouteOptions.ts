@@ -8,11 +8,12 @@ import { createFriendsStackScreenOptions, createInboxStackScreenOptions } from '
 import { resolveNewSessionPickerRoutePresentation, resolveNewSessionPickerWebModalStyle, resolveNewSessionSecretRequirementRoutePresentation } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { createSessionPageScreenOptions } from '@/components/navigation/sessionRouteScreenOptions';
 import type { Href } from '@/components/appShell/workspace/destinationRoute';
+import type { DestinationScreenOptions } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { RouteFallbackBackButton } from './sessionsFallbackBack';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
 
 export type StackScreenOptions = Exclude<NonNullable<ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>
-    & Pick<WebRouteModalOptions, 'webModalStyle'>;
+    & Pick<WebRouteModalOptions, 'webModalStyle'> & Pick<DestinationScreenOptions, 'headerFallbackLeft'>;
 const MAIN_TAB_STACK_SCREEN_OPTIONS = { animation: 'none' } as const;
 
 /**
@@ -47,6 +48,10 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         const pageWithBack = (testID: string, fallbackHref: Href): StackScreenOptions => ({
             ...visibleBlankBack,
             headerLeft: ({ tintColor }) => createElement(RouteFallbackBackButton, { testID, fallbackHref, tintColor }),
+        });
+        /** The way back while the page publishes none of its own (still loading, or its item is gone). */
+        const fallbackBack = (testID: string, fallbackHref: Href): StackScreenOptions => ({
+            headerFallbackLeft: ({ tintColor }) => createElement(RouteFallbackBackButton, { testID, fallbackHref, tintColor }),
         });
         const visibleSessionHistory: StackScreenOptions = {
             headerShown: true,
@@ -133,6 +138,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerShown: true,
                 headerTitle: t('workflows.run.title'),
                 headerBackTitle: back,
+                ...fallbackBack('workflow-run-fallback-back', '/workflows'),
             },
             workflowsEvent: {
                 headerShown: true,
@@ -215,6 +221,10 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerBackTitle: back,
             },
             userId: visibleBlankBack,
+            // An open Environment publishes its own Back, to the Environment list.
+            deployment: { ...visibleBlankBack, ...fallbackBack('deployment-back', '/projects/deployments') },
+            teamSetup: pageWithBack('team-setup-back', '/settings/teams'),
+            botTemplate: pageWithBack('bot-template-back', '/'),
             blankBack,
             // Its page header titles it; the stack bar carries Back, like the other New pickers.
             newPickSecretRequirement: {
@@ -280,14 +290,14 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'projects/[workspaceRefId]/index': options.hiddenHeader,
         ...Object.fromEntries(PROJECT_PAGE_ROUTE_NAMES.map(name => [name, options.hiddenHeader])),
         // A standalone Environment page: its Project header names it, so the native bar carries only Back.
-        'deployments/[projectSourceId]': options.visibleBlankBack,
+        'deployments/[projectSourceId]': options.deployment,
         'session/recent': options.sessionRecent,
         'session/archived': options.sessionArchived,
         ...Object.fromEntries(Object.entries(createSessionPageScreenOptions()).map(([name, options]) => [`session/[id]/${name}`, options])),
         'teams/[teamId]/sessions': options.teamSessions,
         'teams/[teamId]/sign-in': options.hiddenHeader,
         // The page heads itself with the Team's lockup; the header only carries Back.
-        'teams/[teamId]/setup': options.visibleBlankBack,
+        'teams/[teamId]/setup': options.teamSetup,
         'join/[token]': options.hiddenHeader,
         // An older account QR's answer is a signed-out step; it heads itself.
         account: options.hiddenHeader,
@@ -319,7 +329,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         // A Review's page is the same reader under Reviews.
         'reviews/[id]': options.reviewsId,
         'artifacts/new': options.artifactsNew,
-        'bot-template': options.visibleBlankBack,
+        'bot-template': options.botTemplate,
         'artifacts/edit/[id]': options.artifactsEdit,
         'friends/manage': options.friendsManage,
         'friends/search': options.friendsSearch,
