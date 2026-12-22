@@ -104,6 +104,7 @@ const DEFAULT_COMMAND_POLICY = Object.freeze({
   generator: '0', generatorCheck: '0', componentFromNative: '0',
   localCompile: '0', requiredTools: '', selfPublisher: '0', compilerLeaf: '0', controllerDispatcher: '0', workspaceLock: '',
   preparationBuildMode: 'strict', preparationScope: '',
+  payloadDiskWrites: '0',
   workspaceSync: '1',
   compilerSuite: '0',
   testRunner: '0', browserRunner: '0', sourceUpdate: '0',
@@ -176,7 +177,9 @@ const COMMAND_RULES = [
   { when: { executableVerb: ['playwright:test', 'playwright:open', 'playwright:codegen', 'playwright:show-trace'] }, set: { ...validation, testRunner: '1', browserRunner: '1' } },
   { when: { family: ['tsc', 'typecheck'] }, set: { kind: 'typecheck', workerTool: 'typescript-native' } },
   { when: { command: ['node', 'nodejs'], entry: ['runTypeScriptCli.mjs'] }, set: { ...validation, kind: 'typecheck', workerTool: 'typescript-native' } },
-  { when: { command: ['node', 'nodejs'], entryRepositoryPath: ['packages/tests/scripts/run-extended-db-docker.mjs'] }, set: { ...validation, requiredTools: 'docker' } },
+  // The coordinator still migrates databases and its test workers clone them.
+  { when: { command: ['node', 'nodejs'], entryRepositoryPath: ['packages/tests/scripts/run-extended-db-docker.mjs'] },
+    set: { ...validation, requiredTools: 'docker', payloadDiskWrites: '1' } },
   { when: { command: ['node', 'nodejs'], entry: ['buildTypeScriptPackageDist.mjs', 'build.mjs'] }, set: { ...validation, heavyClass: 'compilation' } },
   { when: { command: ['node', 'nodejs'], entryPath: ['packages/cli-common/scripts/build.mjs'] }, set: { componentOverride: 'packages/cli-common' } },
   // These finite owners acquire their declared dist leases jointly with native
@@ -760,6 +763,18 @@ function staticDirectoryCommand(sequence, options) {
   return { args, cwd, repoRoot };
 }
 
+function exactShellPlan(args, options) {
+  if (!['sh', 'bash'].includes(commandBasename(args[0])) || !['-c', '-lc'].includes(args[1])) return;
+  // The Today contract passes its file as a final positional argument. Only
+  // inspect the literal command prefix, without expanding the shell.
+  const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '') ?? '';
+  const sequence = workspaceBuildSequence(script);
+  const payload = sequence?.commands.length === 1
+    ? { args: sequence.commands[0], ...options }
+    : staticDirectoryCommand(sequence, options);
+  return { script, sequence, payload };
+}
+
 function initialCommandPolicy(facts) {
   return applyCommandRules(facts, COMMAND_RULES, { ...DEFAULT_COMMAND_POLICY });
 }
@@ -875,8 +890,10 @@ function exactCommandPolicy(args, options) {
 export function exactPayloadWrites(args, { repoRoot, cwd, resourceClass, validationKind }) {
   if (validationKind === 'typecheck' || isTypeScriptCompilationClass(resourceClass)
     || resourceClass === 'package-dist' || resourceClass === 'runtime-build') return true;
-  const { facts, policy } = exactCommandPolicy(args, { repoRoot, cwd });
-  if (policy.commandClass === 'dependency-install' || policy.commandClass === 'dependency-input-writer'
+  const options = { repoRoot, cwd };
+  const payload = exactShellPlan(args, options)?.payload ?? { args, ...options };
+  const { facts, policy } = exactCommandPolicy(payload.args, payload);
+  if (policy.payloadDiskWrites === '1' || policy.commandClass === 'dependency-install' || policy.commandClass === 'dependency-input-writer'
     || isTypeScriptCompilationClass(policy.heavyClass) || policy.heavyClass === 'package-dist') return true;
   // The external authoring fixture runs a package install inside its test.
   return facts.entryRepositoryPath === 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'
@@ -943,35 +960,29 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
     ?? 'focused-validation');
   if (!commandArgs.length) return { resourceClass: validationClass };
   let args = commandArgs;
-  if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
-    // The Today contract passes its file as a final positional argument. Only
-    // inspect the literal command prefix for placement, never expand the shell.
-    const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '') ?? '';
-    const sequence = workspaceBuildSequence(script);
-    if (sequence?.commands.length === 1) args = sequence.commands[0];
-    else {
-      const payload = staticDirectoryCommand(sequence, options);
-      if (!payload) {
-        // A redirected build can run before an opaque failure handler. Only
-        // inspect the literal first command when the full chain is unknown.
-        let commands = script.includes('#') ? undefined : sequence?.commands;
-        if (!commands) {
-          const redirect = script.indexOf('>');
-          if (redirect < 0) return { resourceClass: validationClass };
-          const prefix = script.slice(0, redirect).replace(/\s+\d+$/u, '');
-          commands = workspaceBuildSequence(prefix)?.commands;
-          if (commands?.length !== 1) return { resourceClass: validationClass };
-        }
-        if (!commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
-        const steps = commands.map(step => exactCommandPolicy(step, options));
-        return {
-          resourceClass: declaredClass ?? (largestHeavyweightClass(...steps.map(step => step.compilerClass)) || validationClass),
-          ...(sequence ? exactCompilerPreparation(steps) : {}),
-        };
+  const shell = exactShellPlan(commandArgs, options);
+  if (shell) {
+    const { script, sequence, payload } = shell;
+    if (!payload) {
+      // A redirected build can run before an opaque failure handler. Only
+      // inspect the literal first command when the full chain is unknown.
+      let commands = script.includes('#') ? undefined : sequence?.commands;
+      if (!commands) {
+        const redirect = script.indexOf('>');
+        if (redirect < 0) return { resourceClass: validationClass };
+        const prefix = script.slice(0, redirect).replace(/\s+\d+$/u, '');
+        commands = workspaceBuildSequence(prefix)?.commands;
+        if (commands?.length !== 1) return { resourceClass: validationClass };
       }
-      args = payload.args;
-      options = payload;
+      if (!commands.every(isDirectShellCommand)) return { resourceClass: validationClass };
+      const steps = commands.map(step => exactCommandPolicy(step, options));
+      return {
+        resourceClass: declaredClass ?? (largestHeavyweightClass(...steps.map(step => step.compilerClass)) || validationClass),
+        ...(sequence ? exactCompilerPreparation(steps) : {}),
+      };
     }
+    args = payload.args;
+    options = payload;
   }
   // Exact placement precedes dependency preparation. Compiler and Vitest
   // refinements belong to the judged tree, not the controller checkout.

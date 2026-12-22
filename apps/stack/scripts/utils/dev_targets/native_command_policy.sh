@@ -107,6 +107,7 @@ native_command_policy_base() {
   policy_workspaceLock=''
   policy_preparationBuildMode='strict'
   policy_preparationScope=''
+  policy_payloadDiskWrites='0'
   policy_workspaceSync='1'
   policy_compilerSuite='0'
   policy_testRunner='0'
@@ -189,6 +190,7 @@ native_command_policy_base() {
     policy_bootstrap='1'
     policy_heavyClass='validation'
     policy_requiredTools='docker'
+    policy_payloadDiskWrites='1'
   fi
   if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ]; } && { [ "$policy_entry" = 'buildTypeScriptPackageDist.mjs' ] || [ "$policy_entry" = 'build.mjs' ]; }; then
     policy_validation='1'

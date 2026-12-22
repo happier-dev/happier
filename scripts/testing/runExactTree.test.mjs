@@ -1386,6 +1386,15 @@ workerTest('a scoped pair runs isolated trees in order and preserves failed phas
 });
 
 workerTest('exact writer turns cover builds and snapshot updates but yield for prepared tests', async t => {
+  const { once } = await import('node:events');
+  const { createServer } = await import('node:net');
+  const dockerRunner = 'packages/tests/scripts/run-extended-db-docker.mjs';
+  const stage = `
+    const { connect } = await import('node:net');
+    const { once } = await import('node:events');
+    const suspension = connect(Number(process.env.EXACT_WRITER_TEST_PORT), '127.0.0.1');
+    await once(suspension, 'end');
+  `;
   const { request, green, remote, repo, env } = await workerFixture(t, {
     setupSource(root) {
       mkdirSync(join(root, 'scripts/workspaces'), { recursive: true });
@@ -1397,10 +1406,18 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
       writeFileSync(join(root, 'component', 'run-playwright-with-heartbeat.mjs'), '');
       mkdirSync(join(root, 'packages/plugin-ui/scripts'), { recursive: true });
       writeFileSync(join(root, 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'), '');
+      mkdirSync(dirname(join(root, dockerRunner)), { recursive: true });
+      // Substitute the Docker subprocess to hold a physical preparation stage
+      // inside the real exact runner and broker.
+      writeFileSync(join(root, dockerRunner), `${stage}
+        import { writeFileSync } from 'node:fs';
+        writeFileSync('prepared-database', Buffer.alloc(8192), { flush: true });
+      `);
       writeFileSync(join(root, 'component', 'pnpm'), '#!/bin/sh\nmkdir modules\n', { mode: 0o700 });
       // The process stands in for Vitest and publishes its reporter result.
       writeFileSync(join(root, 'component', 'vitest.mjs'), `
         import { writeFileSync } from 'node:fs';
+        if (!process.argv.includes('--update')) { ${stage} }
         writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
           testResults: [{ name: 'case.test.mjs', passed: 1, failed: 0, assertionFailures: 0, executed: 1 }],
         }));
@@ -1413,15 +1430,23 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
     sampleResources: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
   t.after(async () => { await broker.close(); rmSync(root, { recursive: true, force: true }); });
   await broker.start();
+  const server = createServer().listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const port = String(server.address().port);
   const vitest = [process.execPath, 'vitest.mjs', 'run'];
-  for (const [command, yieldWriter] of [
+  const docker = [process.execPath, `../${dockerRunner}`, '--db', 'postgres', '--mode', 'contract'];
+  for (const [command, yieldWriter, checkConcurrent] of [
     [[process.execPath, '--test', 'case.test.mjs'], true],
     [[process.execPath, 'run-playwright-with-heartbeat.mjs'], true],
     [['bash', '-c', 'node ../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json'], false],
     [['./pnpm', 'install'], false],
     [[process.execPath, '../packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'], false],
+    [docker, false, true],
+    [['bash', '-c', docker.join(' ')], false, true],
+    [['bash', '-lc', `cd .. && ${[docker[0], dockerRunner, ...docker.slice(2)].join(' ')}`], false, true],
     [[...vitest, '--update'], false],
-    [vitest, true],
+    [vitest, true, true],
   ]) {
     const scratch = mkdtempSync('/var/tmp/hstack-');
     t.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -1430,12 +1455,27 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
     writeFileSync(input, JSON.stringify(placement));
     const options = { root, repoDir: repo, cacheBaseDir: repo, machine: 'fixture', floorKiB: 10,
       className: request.resourceClass, noWait: true, env: { ...env, TMPDIR: scratch,
+        EXACT_WRITER_TEST_PORT: port,
         HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_GIT_WORKER_REPOSITORY: remote,
         HAPPIER_GIT_WORKER_REQUEST: input, HAPPIER_DEV_TARGET_EXECUTION: '1' } };
     await runAdmittedTask(options, async granted => {
       assert.ok(granted.HAPPIER_ADMISSION_DISK_SLOT);
-      await promisify(execFile)(process.execPath, [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)),
+      const connected = checkConcurrent && once(server, 'connection', { signal: t.signal });
+      const child = promisify(execFile)(process.execPath, [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)),
         '--admitted', 'GREEN', request.green, green, '0'], { env: granted });
+      if (connected) {
+        const [held] = await Promise.race([connected, child.then(() => assert.fail('payload exited before stage'))]);
+        try {
+          const other = runAdmittedTask({ ...options, className: 'validation' }, () => requestAdmissionSample(root));
+          if (yieldWriter) assert.equal((await other).activeCount, 2);
+          else await assert.rejects(other, { code: 'HSTACK_DISK_UNAVAILABLE', cause: 'rotational disk already has an active writer' });
+        } finally {
+          held.end();
+          await child;
+        }
+      } else {
+        await child;
+      }
       assert.equal(existsSync(join(scratch, `.admission-disk-idle-${process.pid}`)), yieldWriter, command.join(' '));
     });
   }
