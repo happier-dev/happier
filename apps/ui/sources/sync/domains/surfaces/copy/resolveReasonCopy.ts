@@ -1015,6 +1015,8 @@ export function resolveMachineAvailabilityReasonCopy(reason: string | null | und
             return machine ? t('errors.machineStoppedNamed', { machine }) : t('errors.machineStopped');
         case 'machine_suspended':
             return machine ? t('errors.machineSuspendedNamed', { machine }) : t('errors.machineSuspended');
+        case 'machine_serves_run_only':
+            return t('machines.destinations.runOnly');
         default:
             return null;
     }

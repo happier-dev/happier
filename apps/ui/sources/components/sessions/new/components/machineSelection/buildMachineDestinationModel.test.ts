@@ -11,6 +11,7 @@ import {
     resolveMachinePoolRowUnavailableReason,
     resolveMachineDestinationPurposeEligibility as resolveScopedMachineDestinationPurposeEligibility,
     describeMachineDestinationWorkerFacts,
+    describeMachineDestinationEligibility,
 } from './buildMachineDestinationModel';
 import { t } from '@/text';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
@@ -198,6 +199,21 @@ describe('buildMachineDestinationModel', () => {
         expect(model.machineRowCount).toBe(1);
         expect(model.soleSelectableDestination).toBeNull();
         expect(resolveMachineDestinationPurposeEligibility('session', undefined, shared)).toEqual({ eligible: false, reason: 'content_unavailable' });
+    });
+    it('shows Home’s Run-only decision for a person’s own hosted guest and never selects it for a Session', () => {
+        const guest = machine('hosted-guest', { accessClass: 'restricted', access: {
+            custodian: { accountId: 'account-a', displayName: 'Me' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready',
+            sessionStart: 'run_only',
+        } });
+        const model = buildMachineDestinationModel({ purpose: 'session', groups: [group({ machines: [guest] })],
+            managedMachineProjection: { state: 'unavailable', rowCount: 0 } });
+        expect(model.machineRowCount).toBe(1);
+        expect(model.soleSelectableDestination).toBeNull();
+        const eligibility = resolveMachineDestinationPurposeEligibility('session', undefined, guest);
+        expect(eligibility).toEqual({ eligible: false, reason: 'run_only' });
+        expect(describeMachineDestinationEligibility(eligibility, guest)).toBe(t('machines.destinations.runOnly'));
+        // A Run on the same guest is still placed there.
+        expect(resolveMachineDestinationPurposeEligibility('workflow', undefined, guest)).toEqual({ eligible: true });
     });
     it.each([false, true])('does not let worker admission select an offline Machine (shared=%s)', isShared => {
         const candidate = machine('offline', { active: false, activeAt: 0, isShared, access: {

@@ -320,7 +320,7 @@ function classifyMachinePluginTransportError(error: unknown): MachinePluginTrans
 
 const MACHINE_AVAILABILITY_REASONS = {
     machine_setup_requires_manage: true, machine_offline: true, machine_stopped: true, machine_suspended: true,
-    machine_installation_missing: true, machine_revoked: true, machine_replaced: true,
+    machine_installation_missing: true, machine_revoked: true, machine_replaced: true, machine_serves_run_only: true,
 } as const satisfies Record<MachineAvailabilityDiagnosticV1['reason'], true>;
 
 /** True when a projection read settled on Machine admission's own availability fact. */

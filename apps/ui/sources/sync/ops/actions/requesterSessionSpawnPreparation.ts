@@ -17,7 +17,7 @@ type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
          */
         accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableSources: readonly PrincipalRefV1[] }>;
         /** Home's decision that this start carries no sign-in, whatever the access class. */
-        sessionStart?: 'scoped' }>
+        sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
     | Readonly<{ kind: 'refused'; accessRefusal?: MachineAccessRefusalV1; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>;
 
 /** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */

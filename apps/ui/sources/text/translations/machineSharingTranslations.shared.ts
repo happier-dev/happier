@@ -14,7 +14,9 @@ export type MachineSharingCopy = Readonly<{
     unsupportedOperation: string; outcomeUnknown: string;
     effectiveLoss: string; removalWork: string; leaveLoss: string; overlap: string; custodianProtected: string; revoked: string;
     unpublished: string; custodianOnly: string; upgradeRequired: string; unpublishedTag: string; unpublishedMember: string;
-    destinations: Readonly<{ yours: string; created: string; shared: string; sharedWithoutOwner: string; owner: string; ownerOnly: string; pendingKey: string; sharedPurposeUnsupported: string }>;
+    destinations: Readonly<{ yours: string; created: string; shared: string; sharedWithoutOwner: string; owner: string; ownerOnly: string; pendingKey: string; sharedPurposeUnsupported: string;
+        /** A Restricted Machine in the person's own Account (a hosted guest) that serves only its admitted Run. */
+        runOnly: string }>;
     /** Machine grant access class: Full lets whoever controls the Machine read a recipient's Account; Restricted never sends it. */
     accessClass: Readonly<{ full: string; restricted: string; grantLabel: string; fullDetail: string; restrictedDetail: string;
         restrictedForMe: string; restrictedForMeDetail: string; reasonMachine: string; reasonSource: string; reasonDirect: string; reasonRestricted: string;
@@ -104,6 +106,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         owner: (parameters: Readonly<{ owner: string; platform: string }>) => format(copy.destinations.owner, parameters),
         ownerOnly: (parameters: Readonly<{ owner: string }>) => format(copy.destinations.ownerOnly, parameters),
         pendingKey: copy.destinations.pendingKey, sharedPurposeUnsupported: copy.destinations.sharedPurposeUnsupported,
+        runOnly: copy.destinations.runOnly,
     }, terminals: {
         projectEmpty: copy.terminals.projectEmpty, opening: copy.terminals.opening, sharedOsLead: machine(copy.terminals.sharedOsLead), sharedOsDetail: machine(copy.terminals.sharedOsDetail),
         denied: copy.terminals.denied, rootDenied: copy.terminals.rootDenied, offline: copy.terminals.offline,

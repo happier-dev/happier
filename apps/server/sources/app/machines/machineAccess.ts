@@ -192,8 +192,10 @@ export function isPostQuantumAccount(account: Prisma.AccountGetPayload<{ select:
 }
 
 /**
- * Foreign placement for the requester's direct Session Start or explicitly reviewed Workflow Start.
+ * Placement for the requester's direct Session Start or explicitly reviewed Workflow Start.
  * Direct Sessions retain the installed scoped codec. A reviewed Workflow can use signed Full placement.
+ * A Restricted installation in its custodian's own Account (a hosted guest, funded or Home-native) holds
+ * no Account content keys and serves only its admitted Run: its custodian's direct start is `run_only`.
  */
 export function readSessionStartOnMachine(input: Readonly<{
     requesterAccountId: string;
@@ -202,8 +204,10 @@ export function readSessionStartOnMachine(input: Readonly<{
     installationAccessClass: MachineAccessClassV1 | null | undefined;
     postQuantumRequester: boolean;
     reviewedWorkflow?: boolean;
-}>): 'full' | 'scoped' | undefined {
-    if (input.requesterAccountId === input.custodianAccountId) return undefined;
+}>): 'full' | 'scoped' | 'run_only' | undefined {
+    if (input.requesterAccountId === input.custodianAccountId) {
+        return input.installationAccessClass === 'restricted' ? 'run_only' : undefined;
+    }
     // A post-quantum requester's Account content can't be opened on another person's installation:
     // a reviewed Workflow falls through to 'scoped', and admission then returns the typed
     // pq_account_foreign_machine refusal before any mint.
@@ -637,7 +641,7 @@ export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActo
     return opening?.access.accessState === 'ready' ? opening.callerDataEncryptionKey : null;
 }
 type RequesterStartSelection = Readonly<{
-    placement: 'full' | 'scoped' | undefined;
+    placement: ReturnType<typeof readSessionStartOnMachine>;
     effectiveAccessClass: MachineAccessClassV1 | null;
 }>;
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
@@ -1351,6 +1355,13 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
     const start = input.requesterStart;
+    // A person's own direct start on their Restricted installation is refused here, before any credential or spawn work.
+    if (access.owned && start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined
+        && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId,
+            effectiveAccessClass: null, installationAccessClass: row.accessClass, postQuantumRequester: false }) === 'run_only') {
+        return { kind: 'denied', code: 'unsupported_operation',
+            diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
+    }
     let requesterStart: RequesterStartAdmission['requesterStart'];
     const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
         && start.installationId === row.installationId ? start : undefined;
@@ -1566,7 +1577,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     }
     return { machineId: row.id, custodian, ...(classes ? { machineAccessClass: row.accessClass } : {}), access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
         ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
-        ...(sessionStart === 'scoped' ? { sessionStart } : {}),
+        ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { sessionStart } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
         ...(currentRequesterDisplayIdentities && (!scoped || access.accessState === 'ready') ? { currentRequesterDisplayIdentities } : {}),

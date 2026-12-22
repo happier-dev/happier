@@ -107,8 +107,8 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HE
 
 type MachineCustody = Readonly<{
     sessionReceiverMachineId?: string;
-    /** The Home's word that this person starts Sessions here without handing over Account credentials. */
-    sessionStart?: 'scoped';
+    /** The Home's word on how this person starts Sessions here; `scoped` hands over no Account credentials. */
+    sessionStart?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['sessionStart'];
     accountMode: 'plain' | 'e2ee'; installationId: string; installationPublicKey?: Uint8Array;
     custodian: Readonly<{ accountId: string; displayName?: string | null }>;
 }>;

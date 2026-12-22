@@ -233,7 +233,7 @@ async function readAccessibleMachineProjectionsInTx(
         const row = {
             ...serializeAccessibleMachineRow(machine, {
                 ...opening,
-                ...(sessionStart === 'scoped' ? { access: { ...opening.access, sessionStart } } : {}),
+                ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { access: { ...opening.access, sessionStart } } : {}),
                 devcontainerChild: children?.get(machine.id) ?? null,
                 deploymentApp: apps?.get(machine.id) ?? null,
                 omitBodies: input.projection === 'actionBootstrap',

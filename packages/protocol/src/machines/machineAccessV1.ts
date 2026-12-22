@@ -63,8 +63,11 @@ export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
   custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
-  /** Home's decision that the caller's Session starts here without their Account credentials. */
-  sessionStart: z.optional(z.literal('scoped')),
+  /**
+   * Home's decision on how the caller's own Session starts here: `scoped` without their Account credentials;
+   * `run_only` never directly, because this Restricted installation serves only its admitted Run.
+   */
+  sessionStart: z.optional(z.enum(['scoped', 'run_only'])),
   /** Safe presentation cause; accessState remains the readiness authority. */
   reason: z.optional(MachineAccessRefusalCodeV1Schema),
 }));
@@ -207,6 +210,7 @@ export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union
   z.strictObject({ reason: z.literal('machine_installation_missing'), requiredFact: z.literal('machine_installation'), remedy: z.literal('register_machine') }),
   z.strictObject({ reason: z.literal('machine_revoked'), requiredFact: z.literal('machine_registration'), remedy: z.literal('register_machine') }),
   z.strictObject({ reason: z.literal('machine_replaced'), requiredFact: z.literal('current_machine'), remedy: z.literal('select_current_machine') }),
+  z.strictObject({ reason: z.literal('machine_serves_run_only'), requiredFact: z.literal('admitted_run'), remedy: z.literal('start_from_run') }),
 ]));
 export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailabilityDiagnosticV1Schema>;
 
