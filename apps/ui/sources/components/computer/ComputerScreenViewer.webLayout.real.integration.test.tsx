@@ -118,7 +118,7 @@ describe('a Computer state that is not a picture, in the floating viewer body', 
     });
 });
 
-it('keeps a retained Machine picture inside the 390 px viewer column and ends the stage at the picture edge', async () => {
+it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture in a 390 px %s column at its fitted height', async (sizing) => {
     const frame = { width: 1280, height: 1024 };
     const readSize = vi.spyOn(Image, 'getSize').mockImplementation((_uri, onSize) => onSize?.(frame.width, frame.height));
     host = document.createElement('div');
@@ -129,7 +129,7 @@ it('keeps a retained Machine picture inside the 390 px viewer column and ends th
     try {
         await act(async () => root!.render(
             <View style={{ width: 390, paddingHorizontal: 16 }}>
-                <View testID="viewer-column" style={{ width: '100%', minHeight: 480 }}>
+                <View testID="viewer-column" style={{ width: '100%', ...(sizing === 'bounded' ? { height: 480 } : { minHeight: 480 }) }}>
                     <ComputerScreenViewer
                         {...pageLayout}
                         testID="v"
@@ -163,7 +163,7 @@ it('keeps a retained Machine picture inside the 390 px viewer column and ends th
             settle: (replay) => act(replay),
         });
         const column = layout.rect('viewer-column');
-        const stage = layout.rect('v-stalled');
+        const stage = layout.rect('v-stage');
         const picture = layout.rect('v-picture');
         const scrim = layout.rect('v-paused-scrim');
         expect(stage.height).toBeCloseTo(column.width * frame.height / frame.width, 0);

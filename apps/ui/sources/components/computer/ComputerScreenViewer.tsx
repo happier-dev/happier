@@ -94,7 +94,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.inset,
     },
     inPage: {
-        flex: 0,
+        flexGrow: 0,
+        flexShrink: 0,
+        flexBasis: 'auto',
         width: '100%',
     },
     fill: {
