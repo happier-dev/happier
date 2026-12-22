@@ -10,11 +10,16 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { createMachineServiceControlAction } from '@/session/actions/cliActionDeps/machineServiceControl';
 import { readTcpHealthCheckV1 } from './finiteNetworkHealthCheck';
 import { describe, expect, it, vi } from 'vitest';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { DeploymentDomainCertificateRenewalObservationV1Schema,
+    type DeploymentDomainCertificateRenewalObservationV1 } from '@happier-dev/protocol/deployments/deploymentDomainCertificateRenewalV1';
+import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1 } from './finiteHttpHealthCheck';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
 import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, readHealthResultProjectionsForSources, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
 import { createHealthCheckSourceAdapter, runHealthCheckObserver } from '../../../../../packages/plugins/machine-services/src/healthObserver';
+import { healthTransitionCursorStoredSchema } from '../../../../../packages/plugins/machine-services/src/healthSavedTransitions';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -842,6 +847,132 @@ describe('saved health source registration and finite cycles', () => {
             signal: f.context.signal, observation: f.admissions[1]! });
         expect([...artifacts.rows.values()].map(row => decodePlainArtifactStoredContent(String(row.header))))
             .toEqual([expect.objectContaining({ healthPhase: 'recovered' })]);
+    });
+    it.each(['incumbent served', 'outside leaf unavailable at failure'] as const)(
+        'holds a native renewal failure until later matching TLS replacement and recovers only its Domain item (%s)', async failureCycle => {
+        const artifacts = createPlainAccountArtifactHttpBoundary();
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.protection = 'production';
+        environment.environment.controllerMachineId = materialization.machineId;
+        const subject = { kind: 'environment' as const, environmentId: environment.environment.id };
+        const target = { kind: 'domain' as const, environmentId: subject.environmentId, domainId: 'secured-domain',
+            targetLinkId: environment.environment.runtimeTargetLinkId!, domainRevision: 1, targetLinkRevision: 1,
+            hostname: 'secured.example.test', healthCheck: { path: '/ready', expectStatus: 204 } };
+        const configured: HealthCheckSourceConfigV1 = { ...source, subject, checks: [
+            { ...source.checks[0]!, config: {}, consecutiveFailuresBeforeAlerting: 1,
+                binding: { kind: 'domain', domainId: target.domainId, targetLinkId: target.targetLinkId, condition: 'domain_probe_failed' } },
+            { checkId: 'certificate', kind: { pluginId: materialization.pluginId, localId: 'certificate' },
+                config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1,
+                binding: { kind: 'domain', domainId: target.domainId, targetLinkId: target.targetLinkId, condition: 'certificate_renewal_failed' } },
+        ] };
+        const noticeDefinition = AutomationEventSourceDefinitionV1Schema.parse({ ...definition, sourceConfig: configured,
+            observationOnly: { kind: 'observationOnly' } });
+        const f = fixture(configured, undefined, undefined, noticeDefinition);
+        const incumbent = { fingerprint256: 'AA:BB', notBefore: 0, notAfter: 20_000 };
+        const replacement = { fingerprint256: 'CC:DD', notBefore: 2500, notAfter: 30_000 };
+        let leaf: typeof incumbent | null = incumbent;
+        let certificateRenewal: DeploymentDomainCertificateRenewalObservationV1 | undefined;
+        let vantage: 'outside' | 'sameMachine' = 'outside';
+        let httpStatus = 204;
+        let observer = f.adapter;
+        const http = createPluginHttpFixture({ async request({ url }) {
+            return { status: httpStatus, headers: {}, body: new Uint8Array(), ...(leaf ? { tlsPeer: { url, ...leaf } } : {}) };
+        }, async requestStream({ url }) {
+            return { status: httpStatus, headers: {}, finalUrl: url, chunks: (async function* () {})(), dispose: async () => {} };
+        } });
+        f.read.mockImplementation(async ({ sourceInstanceId, checkIds }) => Promise.all(checkIds.map(async checkId => {
+            const admitted = { sourceInstanceId, checkId, subject, target, vantage,
+                observer: { machineId: materialization.machineId, installationId: 'observer-installation' } } satisfies AdmittedHttpHealthCheckV1;
+            const context = { signal: f.context.signal, http, now: f.now };
+            const served = checkId === 'certificate' ? await readCertificateHealthCheckV1(admitted, context) : await readHttpHealthCheckV1(admitted, context);
+            // The producer overlay supplies the signed Domain Action's DTO at the host boundary.
+            const native = checkId === 'certificate' && certificateRenewal
+                ? DeploymentDomainCertificateRenewalObservationV1Schema.parse(certificateRenewal) : undefined;
+            return { checkId, result: HealthCheckResultV1Schema.parse(native ? { ...served, certificateRenewal: native } : served) };
+        })));
+        const publish = createConfiguredHealthCheckNotices({ credentials: artifacts.credentials,
+            serverId: environment.environment.serverId, serverHttpBaseUrl: 'https://served-cert-notices.test',
+            machineId: materialization.machineId, readService: async () => null, readEnvironment: async () => environment });
+        let delivered = 0;
+        async function cycle(time: number) {
+            f.clock(time);
+            await f.cycle(observer);
+            expect(f.errors).toEqual([]);
+            for (const observation of f.admissions.slice(delivered)) {
+                await publish({ caller: materialization, definition: noticeDefinition, admitted: true, signal: f.context.signal, observation });
+            }
+            delivered = f.admissions.length;
+        }
+        const notices = () => Array.from(artifacts.rows, ([id, row]) => ({ id, version: row.bodyVersion,
+            header: AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(String(row.header))) }));
+        const currentCertificate = () => healthTransitionCursorStoredSchema.parse(f.writes.at(-1))
+            .current?.checks.find(check => check.checkId === 'certificate')?.result;
+        const successfulAttempt = (observedAt: number, lastAttemptAt: number, currentLeaf: typeof incumbent):
+            DeploymentDomainCertificateRenewalObservationV1 => ({ kind: 'observed', observedAt, lastAttemptAt, currentLeaf, failureCode: null });
+
+        await cycle(1000);
+        expect(notices()).toEqual([]);
+        expect(currentCertificate()).toMatchObject({ status: 'up', observedAt: 1000, cause: { ...incumbent, vantage: 'outside' } });
+
+        if (failureCycle === 'outside leaf unavailable at failure') leaf = null;
+        certificateRenewal = { kind: 'observed', observedAt: 2011, lastAttemptAt: 1450,
+            failureCode: 'certificate_renewal_failed', currentLeaf: leaf };
+        httpStatus = 503;
+        await cycle(2000);
+        expect(currentCertificate()).toMatchObject({ status: leaf ? 'up' : 'unknown', observedAt: 2000,
+            cause: leaf ? { ...leaf, vantage: 'outside' } : { reason: 'certificate_unobserved', vantage: 'outside' },
+            certificateRenewal });
+        expect(f.admissions).toEqual(expect.arrayContaining([expect.objectContaining({ occurredAt: 1450,
+            payload: expect.objectContaining({ checkId: 'certificate', transition: 'failed', observedAt: 1450, vantage: 'outside' }) })]));
+        const opened = notices();
+        expect(opened).toHaveLength(2);
+        const certificate = opened.find(({ header: { source: noticeSource } }) => noticeSource.kind === 'host'
+            && noticeSource.topic === 'service_health' && noticeSource.subject.kind === 'domain'
+            && noticeSource.subject.condition === 'certificate_renewal_failed');
+        expect(certificate?.header).toMatchObject({ type: 'blocked', healthPhase: 'open' });
+        expect(opened.find(row => row.id !== certificate?.id)?.header).toMatchObject({ type: 'blocked', healthPhase: 'open',
+            source: { subject: { kind: 'domain', condition: 'domain_probe_failed' } } });
+
+        leaf = null;
+        certificateRenewal = { kind: 'unknown' };
+        await cycle(3000);
+        expect(currentCertificate()).toMatchObject({ status: 'unknown', observedAt: 3000, cause: { reason: 'certificate_unobserved' } });
+        leaf = replacement;
+        certificateRenewal = undefined;
+        await cycle(4000);
+        expect(notices()).toEqual(opened);
+
+        // A restart reloads the same open condition after both raw observations were overwritten.
+        observer = createHealthCheckSourceAdapter(f.now);
+        certificateRenewal = successfulAttempt(5011, 1450, replacement);
+        await cycle(5000);
+        expect(notices()).toEqual(opened);
+
+        certificateRenewal = successfulAttempt(6011, 5500, { ...replacement, fingerprint256: 'EE:FF' });
+        await cycle(6000);
+        expect(notices()).toEqual(opened);
+
+        leaf = incumbent;
+        certificateRenewal = successfulAttempt(7011, 6500, incumbent);
+        await cycle(7000);
+        expect(notices()).toEqual(opened);
+
+        leaf = replacement;
+        vantage = 'sameMachine';
+        certificateRenewal = successfulAttempt(8011, 7500, replacement);
+        await cycle(8000);
+        expect(notices()).toEqual(opened);
+        expect(f.admissions).toHaveLength(2);
+
+        vantage = 'outside';
+        certificateRenewal = successfulAttempt(9011, 7500, replacement);
+        await cycle(9000);
+        expect(f.admissions).toHaveLength(3);
+        expect(f.admissions.at(-1)?.payload).toMatchObject({ checkId: 'certificate', transition: 'recovered', observedAt: 9000, vantage: 'outside' });
+        expect(notices()).toEqual(opened.map(row => row.id === certificate?.id ? expect.objectContaining({
+            id: row.id, version: Number(row.version) + 1, header: expect.objectContaining({ type: 'update', healthPhase: 'recovered' }),
+        }) : row));
+        expect(f.read).toHaveBeenCalledTimes(9);
     });
     it('adopts an alert-only Environment source without probes, occurrences or a next check deadline', async () => {
         const f = fixture({ v: 1, subject: { kind: 'environment', environmentId: 'production' }, checks: [],

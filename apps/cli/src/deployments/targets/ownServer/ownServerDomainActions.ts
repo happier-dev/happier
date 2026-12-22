@@ -17,7 +17,7 @@ import {
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DeploymentDomainMutationResultV1Schema, DeploymentDomainObservationV1Schema, DeploymentDomainTransitionInputV1Schema, DeploymentDomainVerifyChildResultV1Schema,
-    type DeploymentDomainDnsComparisonV1,
+    DeploymentDomainCertificateRenewalObservationV1Schema, type DeploymentDomainCertificateRenewalObservationV1, type DeploymentDomainDnsComparisonV1,
     DeploymentDomainMachineTopologyV1Schema, type DeploymentDomainHeaderV1, type DeploymentDomainTopologyV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainReviewChildRpcV1Schema, DeploymentDomainTemporaryChildRpcV1Schema,
@@ -45,6 +45,8 @@ import { prepareCloudflareDomainForHost, disableCloudflareDomainForHost, cloudfl
     readCloudflareDomainAccount, resolveCloudflareDomainTunnelOwnership } from './cloudflareDomainPreparation';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, MACHINE_RPC_TIMEOUT_ERROR_CODE,
+    readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { isDeploymentDomainAdminAccessRefusalV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { logger } from '@/ui/logger';
@@ -720,6 +722,34 @@ export function createOwnServerDomainActions(host: Readonly<{
                 }
                 if (actionId === 'deployments.domains.verify' && domain.revision !== input.expectedDomainRevision)
                     return failure('deployment_conflict');
+                if ('projection' in input && input.projection === 'certificateRenewal') {
+                    const capture = domain.placements?.find(item => item.desired && item.listener === 'public');
+                    let certificateRenewal: DeploymentDomainCertificateRenewalObservationV1 = { kind: 'unknown' };
+                    if (capture) {
+                        try {
+                            const result = await host.dispatch({ v: 1, kind: 'domain', actionId: 'deployments.domains.verify',
+                                input: { serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId },
+                                machineId: capture.placement.machineId, installationId: capture.placement.installationId,
+                                expectedDomainRevision: domain.revision, capture, projection: input.projection }, context);
+                            if (isActionExecuteFailure(result)) {
+                                if (result.errorCode !== 'native_route_unavailable' && result.errorCode !== 'required_fact_unavailable') return result;
+                                return { ok: true, environmentId: domain.environmentId, revision: domain.revision, domain, certificateRenewal };
+                            }
+                            const observed = DeploymentDomainCertificateRenewalObservationV1Schema.safeParse(result);
+                            if (!observed.success) return failure('invalid_action_transport_output');
+                            certificateRenewal = observed.data;
+                        } catch (error) {
+                            context.signal?.throwIfAborted();
+                            const code = readRpcErrorCode(error);
+                            if (isActionExecuteFailure(error)) return error;
+                            if (code !== MACHINE_RPC_UNREACHABLE_ERROR_CODE && code !== MACHINE_RPC_TIMEOUT_ERROR_CODE
+                                && code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && code !== RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
+                                && code !== RPC_ERROR_CODES.OUTCOME_UNKNOWN && code !== RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE
+                                && code !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) throw error;
+                        }
+                    }
+                    return { ok: true, environmentId: domain.environmentId, revision: domain.revision, domain, certificateRenewal };
+                }
                 if (domain.providerPlacement?.workload) {
                     if (!privateContent) {
                         const opened = readDeploymentDomainArtifactV1(domain, await host.open(domain.contentArtifactId, context));

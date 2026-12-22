@@ -1245,6 +1245,12 @@ Custom certificates become due for replacement at two thirds of their observed
 lifetime. Known validity dates can advance the projected state when read, without
 a new timer. Automatic certificates expose observed expiry without inventing a
 Caddy renewal window. The underlying observation time remains visible.
+For a managed public Caddy Domain, the saved certificate check keeps its served
+TLS observation and reads the native renewal attempt from the captured
+listener’s Machine. A failed renewal can open the existing certificate notice
+while the served certificate is valid. An unavailable native observation leaves
+the renewal condition open. A later successful attempt closes it when the
+observed outside and listener leaves match and replace the recorded incumbent.
 
 Saved subject health checks keep their investigation choice in the existing
 source configuration. Omitting that choice leaves failures in Inbox. Explicit

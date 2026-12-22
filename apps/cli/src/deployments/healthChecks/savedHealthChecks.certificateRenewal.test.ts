@@ -300,7 +300,7 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
             status: 'up',
             observedAt: now,
             cause: { vantage: 'outside', fingerprint256: servedLeaf.fingerprint256 },
-            certificateRenewal: { kind: 'unknown' },
+            certificateRenewal: { kind: 'unknown', errorCode: 'deployment_unavailable' },
         });
 
         const [afterThrow] = await service.read({ sourceInstanceId: 'health:env-1', checkIds: ['cert-1'] });
@@ -308,7 +308,7 @@ describe('DC-11 saved certificate health-check certificateRenewal producer', () 
             status: 'up',
             observedAt: now,
             cause: { vantage: 'outside', fingerprint256: servedLeaf.fingerprint256 },
-            certificateRenewal: { kind: 'unknown' },
+            certificateRenewal: { kind: 'unknown', errorCode: 'deployment_unavailable' },
         });
     });
 

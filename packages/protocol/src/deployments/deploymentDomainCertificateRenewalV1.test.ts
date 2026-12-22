@@ -81,10 +81,12 @@ describe('DC-11 shared DeploymentDomainCertificateRenewalObservationV1 schema bi
         expect(HealthCheckResultV1ProtocolSchema.parse(failed)).toEqual(failed);
     });
 
-    it('accepts unknown with no extra fields and rejects extra fields or invalid values', () => {
+    it('accepts unknown renewal with an optional typed refusal and rejects unrelated fields', () => {
         const unknown = { ...baseResult, certificateRenewal: { kind: 'unknown' as const } };
         expect(HealthCheckResultV1Schema.parse(unknown)).toEqual(unknown);
         expect(HealthCheckResultV1ProtocolSchema.parse(unknown)).toEqual(unknown);
+        const refused = { ...unknown, certificateRenewal: { kind: 'unknown' as const, errorCode: 'deployment_access_denied' } };
+        expect(HealthCheckResultV1ProtocolSchema.parse(refused)).toEqual(refused);
 
         for (const invalid of [
             { ...baseResult, certificateRenewal: { kind: 'unknown', observedAt: 1 } },

@@ -150,8 +150,12 @@ export async function readHealthResultProjections(kv: Pick<AccountKvService, 'li
 /** Observation clocks and latency are request freshness, not a changed health condition. */
 export function healthResultProjectionIdentity(value: HealthResultProjection): string {
     return createCanonicalJsonSigningInput({ ...value, checks: value.checks.map(({ checkId, result, ...retained }) => {
-        const { observedAt: _clock, latencyMs: _latency, ...condition } = result;
-        return { ...retained, checkId, result: condition };
+        const { observedAt: _clock, latencyMs: _latency, certificateRenewal, ...condition } = result;
+        if (certificateRenewal?.kind === 'observed') {
+            const { observedAt: _renewalClock, ...renewal } = certificateRenewal;
+            return { ...retained, checkId, result: { ...condition, certificateRenewal: renewal } };
+        }
+        return { ...retained, checkId, result: { ...condition, ...(certificateRenewal ? { certificateRenewal } : {}) } };
     }) });
 }
 

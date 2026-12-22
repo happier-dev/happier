@@ -10,7 +10,7 @@ import { isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deploy
 import { matchesDeploymentDomainReviewRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1 } from '@happier-dev/deployments/contracts/v1';
 import { type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { isDeploymentDomainDnsNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
+import { isDeploymentDomainDnsNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1,
     type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -79,6 +79,15 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
         if (rolloutRecovery.rollout.targetLinkId !== routing.input.targetLinkId
             || rolloutRecovery.rollout.predecessorDeploymentId !== routing.input.deploymentId
             || routing.input.requestKey !== `${deploymentActionIds.DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${rolloutRecovery.rollout.id}`) return null;
+    }
+    const nativeAdmission = binding.deploymentNativeAdmission;
+    const renewal = isDeploymentDomainNativeAdmissionV1(nativeAdmission) ? nativeAdmission.certificateRenewal : undefined;
+    if (renewal || routing.kind === 'domain' && routing.projection === 'certificateRenewal') {
+        if (!renewal || !isDeploymentDomainNativeAdmissionV1(nativeAdmission)
+            || routing.kind !== 'domain' || routing.projection !== 'certificateRenewal'
+            || nativeAdmission.actionId !== routing.actionId || nativeAdmission.domainId !== routing.input.domainId
+            || nativeAdmission.environmentId !== routing.input.environmentId
+            || renewal.expectedDomainRevision !== routing.expectedDomainRevision) return null;
     }
     if (routing.kind === 'domain' && routing.observeTopology) {
         if (routing.actionId !== deploymentActionIds.DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1 || !routing.capture.desired

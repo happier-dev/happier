@@ -2867,6 +2867,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (isDeploymentDomainChildActionIdV1(actionId)) {
+                if (actionId === 'deployments.domains.verify' && 'projection' in input
+                    && input.projection === 'certificateRenewal') return await domainActions(actionId, input, context);
                 const provider = await prepareContributedDomain.execute(actionId, input, context);
                 const result = provider ? provider.ok ? DeploymentActionOutputSchemasV1[actionId].parse(provider.result) : provider
                     : await domainActions(actionId, input, context);

@@ -618,10 +618,12 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                             expectedDomainRevision: domain.revision, requestKey: randomUUID(), projection: 'certificateRenewal',
                                         }, { signal }));
                                     signal.throwIfAborted();
-                                    return verified.ok ? verified.certificateRenewal : { kind: 'unknown' };
+                                    if (!verified.ok) return { kind: 'unknown', errorCode: verified.error };
+                                    return verified.certificateRenewal ?? { kind: 'unknown' };
                                 } catch (error) {
                                     signal.throwIfAborted();
                                     if (error instanceof Error && error.name === 'AbortError') throw error;
+                                    if (isPluginError(error)) return { kind: 'unknown', errorCode: error.code };
                                     logger.warnLocalFile('[Deployment health] Certificate renewal observation unavailable',
                                         readUnexpectedActionErrorDiagnosticV1(error));
                                     return { kind: 'unknown' };

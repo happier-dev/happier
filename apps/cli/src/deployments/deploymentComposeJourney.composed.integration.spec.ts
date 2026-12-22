@@ -3427,7 +3427,14 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             expect(await invoke('deployments.domains.verify', { ...domainAddress,
                 expectedRevision: beforeVerify.revision, expectedDomainRevision: beforeVerify.domain.revision,
                 requestKey: randomUUID() })).toMatchObject({ ok: true, result: { ok: true } });
+            const afterVerify = await readCoverageDomain();
+            expect(await invoke('deployments.domains.verify', { ...domainAddress,
+                expectedRevision: afterVerify.revision, expectedDomainRevision: afterVerify.domain.revision,
+                requestKey: randomUUID(), projection: 'certificateRenewal' })).toMatchObject({ ok: true, result: {
+                    ok: true, certificateRenewal: { kind: expect.stringMatching(/^(unknown|observed)$/u) },
+                } });
             const beforeRemove = await readCoverageDomain();
+            expect(beforeRemove.domain.revision).toBe(afterVerify.domain.revision);
             expect(await invoke('deployments.domains.remove', { ...domainAddress,
                 expectedRevision: beforeRemove.revision, expectedDomainRevision: beforeRemove.domain.revision,
                 requestKey: randomUUID() })).toMatchObject({ ok: true, result: { ok: true } });

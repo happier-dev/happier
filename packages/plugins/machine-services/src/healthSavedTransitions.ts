@@ -12,15 +12,25 @@ import { HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT, MACHINE_SERVIC
 const ordinal = defineProtocolNumber({ integer: true, minimum: 0 });
 const status = defineProtocolUnion([defineProtocolLiteral('up'), defineProtocolLiteral('down'), defineProtocolLiteral('degraded')]);
 const transition = defineProtocolObject({ checkId: defineProtocolString(), ordinal,
-    result: HealthCheckResultV1ProtocolSchema, receivedAt: ordinal }, { policy: 'closed' });
+    result: HealthCheckResultV1ProtocolSchema, receivedAt: ordinal,
+    renewalFailureAt: ordinal.optional(),
+}, { policy: 'closed' });
+const renewalFailure = defineProtocolObject({ checkId: defineProtocolString(), attemptAt: ordinal,
+    incumbentOutsideFingerprint: defineProtocolString({ minLength: 1 }).optional(),
+}, { policy: 'closed' });
 export const healthTransitionCursorSchema = defineProtocolObject({ basis: defineProtocolString(),
     checks: defineProtocolArray(defineProtocolObject({ checkId: defineProtocolString(), status, ordinal }, { policy: 'closed' })),
     current: healthResultProjectionSchema.optional(), pending: defineProtocolArray(transition).optional(),
     source: healthResultSourceSchema.optional(),
+    renewalFailures: defineProtocolArray(renewalFailure).optional(),
     transitions: defineProtocolArray(transition).optional(),
 }, { policy: 'closed' });
 export type HealthTransitionCursor = ReturnType<typeof healthTransitionCursorSchema.parse>;
 export const healthTransitionCursorStoredSchema = createProtocolStoredReadSchema(healthTransitionCursorSchema);
+
+export function committedHealthStatus(value: ReturnType<typeof transition.parse>) {
+    return value.renewalFailureAt === undefined ? value.result.status : 'down';
+}
 
 export function projectCommittedHealthTransition(
     sourceInstanceId: string,
@@ -32,8 +42,8 @@ export function projectCommittedHealthTransition(
         sourceInstanceId,
         subject,
         checkId: value.checkId,
-        transition: value.result.status === 'up' ? 'recovered' : 'failed',
-        observedAt: value.result.observedAt,
+        transition: committedHealthStatus(value) === 'up' ? 'recovered' : 'failed',
+        observedAt: value.renewalFailureAt ?? value.result.observedAt,
         ...(value.result.status === 'degraded' ? { failureStatus: 'degraded' as const } : {}),
         ...(vantage === undefined ? {} : { vantage }),
     };
@@ -210,17 +220,19 @@ export function createSavedHealthTransitionReader(host?: BackgroundServiceContex
                 if (source.nativeSourceInstanceId && origin.sourceInstanceId !== source.nativeSourceInstanceId) continue;
                 for (const value of row.transitions ?? []) {
                     if (value.receivedAt < source.observingSince) continue;
-                    const eventId = value.result.status === 'up' ? HEALTH_CHECK_RECOVERED_EVENT : HEALTH_CHECK_FAILED_EVENT;
+                    const committedStatus = committedHealthStatus(value);
+                    const eventId = committedStatus === 'up' ? HEALTH_CHECK_RECOVERED_EVENT : HEALTH_CHECK_FAILED_EVENT;
                     if (definition.eventRef.localId !== eventId) continue;
                     const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.health.transition.v1',
-                        [origin.sourceInstanceId, row.basis, value.checkId, String(value.ordinal), value.result.status]);
+                        [origin.sourceInstanceId, row.basis, value.checkId, String(value.ordinal), committedStatus]);
                     const checkKey = `${key}:${value.checkId}`;
                     if (state.seen.get(checkKey) === occurrenceId) continue;
                     seen.set(checkKey, occurrenceId);
+                    const payload = projectCommittedHealthTransition(origin.sourceInstanceId, origin.subject, value);
                     observations.push({ eventRef: definition.eventRef, sourceInstanceId: definition.sourceInstanceId,
                         sourceContractVersion: definition.sourceContractVersion, occurrenceId,
-                        occurredAt: value.result.observedAt, observationReceivedAt: value.receivedAt, observedDelta: 1,
-                        payload: projectCommittedHealthTransition(origin.sourceInstanceId, origin.subject, value),
+                        occurredAt: payload.observedAt, observationReceivedAt: value.receivedAt, observedDelta: 1,
+                        payload,
                         subjectContexts: [{ role: 'operand', subject: { kind: 'healthCheck', serverId: source.serverId,
                             sourceInstanceId: origin.sourceInstanceId, checkId: value.checkId } },
                             { role: 'context', subject: origin.subject.kind === 'environment' ? { kind: 'environment', serverId: source.serverId, environmentId: origin.subject.environmentId }
