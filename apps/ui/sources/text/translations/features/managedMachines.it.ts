@@ -969,6 +969,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         acceptManual: "Gestirò queste risorse",
         pendingTitle: "L’eliminazione non è stata confermata",
         pendingDetail: "I costi del provider potrebbero continuare.",
+        checkAtProvider: "Verifica presso il provider.",
         manual: ({ provider }: { provider: string }) => `Dovrai gestire questa risorsa direttamente con ${provider}.`,
         archiveReview: "Sposta questa macchina in Archiviate. La risorsa resta e potrebbe essere ancora addebitata; i dettagli di recupero restano disponibili.",
         archiveEnded: "Questa macchina non esiste più. Archiviare sposta la sua riga in Archiviate.",

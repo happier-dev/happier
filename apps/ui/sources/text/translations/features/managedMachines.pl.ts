@@ -970,6 +970,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         acceptManual: "Będę zarządzać tymi zasobami",
         pendingTitle: "Usunięcie nie zostało potwierdzone",
         pendingDetail: "Opłaty u dostawcy mogą być naliczane dalej.",
+        checkAtProvider: "Sprawdź to u dostawcy.",
         manual: ({ provider }: { provider: string }) => `Musisz zarządzać tym zasobem bezpośrednio u ${provider}.`,
         archiveReview: "Przenosi tę maszynę do archiwum. Zasób zostaje i może być nadal rozliczany; jego szczegóły odzyskiwania pozostają dostępne.",
         archiveEnded: "Ta maszyna już nie istnieje. Archiwizacja przenosi jego wiersz do archiwum.",

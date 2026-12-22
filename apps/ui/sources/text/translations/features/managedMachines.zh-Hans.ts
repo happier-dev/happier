@@ -969,6 +969,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         acceptManual: "我会自行管理这些资源",
         pendingTitle: "删除尚未确认",
         pendingDetail: "提供方的费用可能会继续产生。",
+        checkAtProvider: "请在提供方处确认。",
         manual: ({ provider }: { provider: string }) => `你需要直接在 ${provider} 中管理此资源。`,
         archiveReview: "将此机器移到“已归档”。资源会保留，可能仍会计费；其恢复详情仍可查看。",
         archiveEnded: "此机器已不存在。归档会把它移到“已归档”。",

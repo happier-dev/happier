@@ -969,6 +969,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         acceptManual: "これらのリソースを自分で管理",
         pendingTitle: "削除が確認されていません",
         pendingDetail: "プロバイダーの料金が発生し続ける場合があります。",
+        checkAtProvider: "プロバイダー側で確認してください。",
         manual: ({ provider }: { provider: string }) => `このリソースは ${provider} で直接管理する必要があります。`,
         archiveReview: "このマシンをアーカイブに移動します。リソースは残り、引き続き課金される場合があります。復旧の詳細は引き続き確認できます。",
         archiveEnded: "このマシンはもう存在しません。アーカイブすると行がアーカイブに移動します。",

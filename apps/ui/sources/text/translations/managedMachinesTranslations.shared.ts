@@ -984,6 +984,7 @@ export const managedMachinesEn = {
         acceptManual: "I’ll manage these resources myself",
         pendingTitle: "Deletion hasn’t been confirmed",
         pendingDetail: "Provider charges may continue.",
+        checkAtProvider: "Check at the provider.",
         manual: ({ provider }: { provider: string }) => `You’ll need to manage this resource directly with ${provider}.`,
         archiveReview: "Moves this machine to Archived. The resource is kept and may still be billed; its recovery details stay available.",
         archiveEnded: "This machine no longer exists. Archiving moves its row to Archived.",

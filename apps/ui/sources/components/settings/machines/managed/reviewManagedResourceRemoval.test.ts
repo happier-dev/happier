@@ -105,6 +105,8 @@ describe('reviewManagedResourceRemoval', () => {
       opaquePreset: true, responsibility: 'manual',
     }]);
     expect(calls[0]?.paragraphs.join('\n')).toContain(t('common.machine'));
+    // Nobody is creating anything here: the unconfirmed resource is checked where it would still exist.
+    expect(calls[0]?.paragraphs.join('\n')).toContain(t('managedCleanup.checkAtProvider'));
   });
 
   it('returns null when the person keeps the connection', async () => {

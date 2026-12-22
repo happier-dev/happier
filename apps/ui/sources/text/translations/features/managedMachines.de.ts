@@ -969,6 +969,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         acceptManual: "Ich verwalte diese Ressourcen selbst",
         pendingTitle: "Das Löschen wurde nicht bestätigt",
         pendingDetail: "Es können weiter Anbieterkosten anfallen.",
+        checkAtProvider: "Prüfe das beim Anbieter.",
         manual: ({ provider }: { provider: string }) => `Du musst diese Ressource direkt bei ${provider} verwalten.`,
         archiveReview: "Verschiebt diesen Rechner ins Archiv. Die Ressource bleibt bestehen und wird möglicherweise weiter abgerechnet; ihre Wiederherstellungsdetails bleiben verfügbar.",
         archiveEnded: "Diese Maschine existiert nicht mehr. Archivieren verschiebt ihren Eintrag ins Archiv.",
