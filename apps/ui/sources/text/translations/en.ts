@@ -6114,7 +6114,7 @@ const enSettingsAttachments = {
       title: 'Max attachment size',
       promptTitle: 'Max attachment size (bytes)',
       promptMessage: 'Example: 26214400 for 25MB.',
-      invalidValueMessage: 'Enter a number between 1024 and 1073741824.',
+      invalidValueMessage: ({ min, max, minSize, maxSize }: { min: number; max: number; minSize: string; maxSize: string }) => `Enter a number of bytes from ${min} (${minSize}) to ${max} (${maxSize}).`,
     },
   },
 };

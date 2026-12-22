@@ -13,6 +13,7 @@ import { ATTACHMENTS_SETTINGS } from '@/components/settings/attachments/attachme
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { normalizeAttachmentsUploadsWorkspaceRelativeDir } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '@happier-dev/protocol/transfers/attachments/attachmentLimitsV1';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 const UPLOAD_LOCATION_OPTIONS: ReadonlyArray<{
     id: 'workspace' | 'os_temp';
@@ -190,9 +191,10 @@ export const AttachmentsSettingsView = React.memo(function AttachmentsSettingsVi
                             const range = { min: 1024, max: MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 };
                             const parsed = parsePositiveInt(draft, range);
                             if (parsed == null) {
-                                setMaxFileBytesError(t('errors.validationError', {
-                                    field: t(ATTACHMENTS_SETTINGS.settings.maxAttachmentSize.titleKey),
+                                setMaxFileBytesError(t('settingsAttachments.limits.maxAttachmentSize.invalidValueMessage', {
                                     ...range,
+                                    minSize: formatHappierDataBytes(range.min, { kind: 'memory' }),
+                                    maxSize: formatHappierDataBytes(range.max, { kind: 'memory' }),
                                 }));
                                 return;
                             }

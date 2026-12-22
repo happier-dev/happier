@@ -5394,7 +5394,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 title: '附件最大大小',
                 promptTitle: '附件最大大小（位元組）',
                 promptMessage: '範例：25MB 為 26214400。',
-                invalidValueMessage: '請輸入 1024 到 1073741824 之間的數字。',
+                invalidValueMessage: ({ min, max, minSize, maxSize }: { min: number; max: number; minSize: string; maxSize: string }) => `請輸入 ${min}（${minSize}）到 ${max}（${maxSize}）之間的位元組數。`,
             },
         },
     },

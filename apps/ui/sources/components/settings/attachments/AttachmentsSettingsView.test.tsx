@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '@happier-dev/protocol/transfers/attachments/attachmentLimitsV1';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { storage } from '@/sync/domains/state/storage';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -67,6 +68,12 @@ describe('AttachmentsSettingsView inline fields', () => {
                 act(() => screen.findByTestId(bytes)!.props.onBlur());
                 expect(Boolean(screen.findByTestId(`${bytes}.error`))).toBe(!schemaAccepts);
                 if (!schemaAccepts) expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(baseline.attachmentsUploadsMaxFileBytes);
+                // The message states the schema's ceiling, in bytes and as a size, not a copy of it.
+                if (!schemaAccepts) {
+                    const message = JSON.stringify(screen.findByTestId(`${bytes}.error`)!.props.children);
+                    expect(message).toContain(String(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1));
+                    expect(message).toContain(formatHappierDataBytes(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1, { kind: 'memory' }));
+                }
             }
             act(() => screen.changeTextByTestId(bytes, ' 8192 '));
             await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });

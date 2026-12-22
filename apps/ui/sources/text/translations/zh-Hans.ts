@@ -6096,7 +6096,7 @@ export const zhHans: TranslationStructure = {
         title: '附件最大大小',
         promptTitle: "附件最大大小（字节）",
         promptMessage: "示例：25MB 为 26214400。",
-        invalidValueMessage: "请输入 1024 到 1073741824 之间的数字。",
+        invalidValueMessage: ({ min, max, minSize, maxSize }: { min: number; max: number; minSize: string; maxSize: string }) => `请输入 ${min}（${minSize}）到 ${max}（${maxSize}）之间的字节数。`,
       },
     },
   },

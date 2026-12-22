@@ -6071,7 +6071,7 @@ export const ru: TranslationStructure = {
         title: 'Макс. размер вложения',
         promptTitle: "Макс. размер вложения (байт)",
         promptMessage: "Пример: 26214400 для 25MB.",
-        invalidValueMessage: "Введите число от 1024 до 1073741824.",
+        invalidValueMessage: ({ min, max, minSize, maxSize }: { min: number; max: number; minSize: string; maxSize: string }) => `Введите число байт от ${min} (${minSize}) до ${max} (${maxSize}).`,
       },
     },
   },

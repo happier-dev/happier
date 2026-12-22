@@ -6680,7 +6680,7 @@ localTailscale: {
         title: '添付の最大サイズ',
         promptTitle: "添付の最大サイズ（バイト）",
         promptMessage: "例: 25MB の場合は 26214400。",
-        invalidValueMessage: "1024 から 1073741824 の間の数値を入力してください。",
+        invalidValueMessage: ({ min, max, minSize, maxSize }: { min: number; max: number; minSize: string; maxSize: string }) => `${min}（${minSize}）から ${max}（${maxSize}）の間のバイト数を入力してください。`,
       },
     },
   },
