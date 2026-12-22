@@ -2064,6 +2064,99 @@ function committedToolingFixture(t, files = {}) {
   return { repo, git, base, commit: freeze, freeze, origin, attachOrigin, wrapperPath };
 }
 
+function queuedPluginFixture(t) {
+  allowFixtureCapture(t);
+  const selector = 'scripts/workspaces/commitTreeEntryLoads.mjs';
+  const current = readFileSync(new URL('./commitTreeEntryLoads.mjs', import.meta.url), 'utf8');
+  const supplied = ' && !publication.outputs.includes(path)';
+  const prior = current.replace(supplied, '');
+  assert.notEqual(prior, current);
+  const source = 'packages/plugins/design/src/view.ts';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const assetWithTitle = title => renderIndexedBundledDeclaration({
+    summary: { v: 1, manifest: { title }, inputHintsByActionId: {},
+      declarationDigest: title, canonicalDeclarationDigest: title },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  });
+  const { repo, git, base, freeze } = committedToolingFixture(t, {
+    [selector]: prior,
+    [source]: 'export const title = "Before";',
+    [asset]: assetWithTitle('Before'),
+    'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs': null,
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/ui/package.json': '{"name":"@fixture/ui"}',
+    'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs': readFileSync(new URL(
+      '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs', import.meta.url)),
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/design/src/manifest.ts': 'export const id = "happier.design";',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': 'export {};',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+  });
+  symlinkSync(new URL('../../node_modules', import.meta.url), join(repo, 'node_modules'), 'junction');
+  const sourceEdit = freeze(source, 'export const title = "After";');
+  const withManifest = freeze(asset, assetWithTitle('After'), sourceEdit);
+  const candidate = git('commit-tree', withManifest + '^{tree}', '-p', base,
+    '-m', 'fix: Draw source and its manifest\n\nLane: FIXTURE');
+  const successor = freeze(selector, current);
+  const unrelated = freeze('unrelated.txt', 'an ordinary concurrent change\n');
+  return { repo, git, base, candidate, successor, unrelated, source, asset, sourceAfter: 'export const title = "After";',
+    assetAfter: assetWithTitle('After').trim() };
+}
+
+for (const toolingMoves of [true, false]) {
+  const scenario = toolingMoves ? 'a new selector' : 'an unrelated parent';
+  test(`full preparation checks committed tooling before queueing after ${scenario} lands during preflight`, async t => {
+    const { repo, git, base, candidate, successor, unrelated, source, asset, sourceAfter, assetAfter } = queuedPluginFixture(t);
+    const parent = toolingMoves ? successor : unrelated;
+    const holders = [await acquireCommitPreparation({ repo, render: true }),
+      await acquireCommitPreparation({ repo, render: true })];
+    const queued = Promise.withResolvers();
+    const arrivals = [];
+    const segments = [];
+    let advanced = false;
+    t.mock.method(console, 'error', line => {
+      if (typeof line !== 'string' || !line.startsWith('HAPPIER_COMMIT_PUBLICATION_SEGMENT\t')) return;
+      const row = JSON.parse(line.slice(line.indexOf('\t') + 1));
+      if (row.candidate !== candidate) return;
+      segments.push(row);
+      if (row.check === 'authored-exports' && !advanced) {
+        git('update-ref', ref, parent, base);
+        advanced = true;
+      }
+      if (row.segment === 'preparation-queued') queued.resolve(row);
+    });
+    const attempt = withCommittedCommitGate({ repo, toolingRepo: repo }, (gate, verifyTooling, publication) => {
+      arrivals.push(publication.arrivedAt);
+      return gate.finalizeFrozenCommit({ repo, candidate, verifyTooling, publication });
+    });
+    let queuedBeforeSettlement;
+    try {
+      queuedBeforeSettlement = await Promise.race([queued.promise, attempt.then(() => undefined)]);
+    } finally {
+      holders.forEach(release => release());
+    }
+    const settled = await attempt;
+    assert.ok(advanced);
+    assert.ok(settled.commit, JSON.stringify(settled));
+    assert.equal(git('rev-parse', ref + '^'), parent);
+    assert.equal(git('show', ref + ':' + source), sourceAfter);
+    assert.equal(git('show', ref + ':' + asset), assetAfter);
+    assert.equal(segments.filter(row => row.segment === 'runtime-generated').length, 1);
+    if (toolingMoves) {
+      assert.equal(queuedBeforeSettlement, undefined, 'the current selector can use a scoped seat without joining the obsolete full queue');
+      assert.deepEqual(arrivals, [arrivals[0], arrivals[0]], 'in-place tooling reload keeps the submitted time');
+    } else {
+      assert.equal(queuedBeforeSettlement?.scoped, false, 'unrelated ref movement keeps the existing full scope');
+      assert.equal(arrivals.length, 1);
+      assert.equal(segments.filter(row => row.check === 'authored-exports').length, 1);
+    }
+  });
+}
+
 test('commit-partial uses committed tooling while the shared gate has an unpublished edit', {
   skip: process.platform === 'win32',
 }, t => {

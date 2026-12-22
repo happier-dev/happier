@@ -984,7 +984,7 @@ async function publishFrozenCommit({
     const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths, render });
     if (blocked) return blocked;
   }
-  const beforeQueue = async () => {
+  const checkAuthoredBeforeQueue = async () => {
     if (!render) return;
     // Full renders need the current producers even for disjoint edits. Only a Git tree survives
     // the wait. A different parent or retained output requires a fresh replay.
@@ -1010,7 +1010,14 @@ async function publishFrozenCommit({
       lane, subject: git(['show', '-s', '--format=%s', candidate]).trim(), paths: changedPaths, revision: `${base}:${originalTree}`,
     };
     return await withCommitPreparation({
-      repo, render, scoped, pluginEdit, queueFirst, beforeQueue, packet,
+      repo, render, scoped, pluginEdit, queueFirst, packet,
+      async beforeQueue() {
+        const refusal = await checkAuthoredBeforeQueue();
+        // Authored checks can span a tooling rollout. Reload before allocating a
+        // full ticket so the current selector can still use scoped admission.
+        if (!refusal && scope === 'full') return currentTooling('preparation-queue');
+        return refusal;
+      },
       onWait: () => reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped }),
       onRetryRank: (segment, ordinal) => reportCommitPublicationSegment(segment, { candidate, ordinal }),
     }, run, publication);
