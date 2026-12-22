@@ -1008,6 +1008,51 @@ function warmExactToolingTip(git, remote) {
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
 
+workerTest('a scoped focused worker reports its validated result through the process exit', async t => {
+  const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url);
+  const { request, remote, ref, repo, env } = await workerFixture(t, {
+    inputCommand: ['--', 'node', 'vitest.mjs', 'run', 'case.test.mjs'],
+    setupSource(root) {
+      const preparation = 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs';
+      mkdirSync(dirname(join(root, preparation)), { recursive: true });
+      writeFileSync(join(root, preparation), `export * from ${JSON.stringify(new URL(`../../${preparation}`, import.meta.url).href)};`);
+      writeFileSync(join(root, 'component/package.json'), '{"name":"fixture"}');
+      writeFileSync(join(root, 'component/vitest.config.mjs'), 'export default { test: { globals: true } };');
+      writeFileSync(join(root, 'component/case.test.mjs'), `
+        if (process.env.CASE === 'setup') throw new Error('fixture setup failed');
+        test('checks the requested test', () => {
+          console.log('[exact-tree] GREEN verdict=green');
+          expect(process.env.CASE).toBe('green');
+        });
+      `);
+      writeFileSync(join(root, 'component/vitest.mjs'), `
+        process.argv[1] = ${JSON.stringify(fileURLToPath(vitest))};
+        await import(${JSON.stringify(vitest.href)});
+      `);
+    },
+  });
+  const scratch = mkdtempSync('/var/tmp/hstack-');
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  // The committed lockfile is checked by the real gate; only the installer executable is substituted.
+  writeFileSync(join(scratch, 'pnpm'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const workerRequest = join(repo, 'focused-worker.json');
+  writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true }));
+  for (const [scenario, status, diagnostic] of [
+    ['setup', 80, /fixture setup failed/u],
+    ['assertion', 81, /expected 'assertion' to be 'green'/iu],
+    ['green', 0, /GREEN exit=0 .*verdict=green/u],
+  ]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)),
+      '--worker', `--ref=${ref}`, '--phase=GREEN'], { encoding: 'utf8', env: { ...buildNativeAdmissionFixtureEnv(env),
+      HAPPIER_GIT_WORKER_REPOSITORY: remote, HAPPIER_GIT_WORKER_REQUEST: workerRequest,
+      HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+      PATH: `${scratch}:${env.PATH}`, CASE: scenario } });
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, status, output);
+    assert.match(output, diagnostic);
+  }
+});
+
 workerTest('a scoped pair runs isolated trees in order and preserves failed phase verdicts', async t => {
   const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url).href;
   const { request, remote, git, repo, env, toolingTree } = await workerFixture(t, {

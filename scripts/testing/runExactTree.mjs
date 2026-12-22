@@ -399,6 +399,15 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
 }
 
 async function runWorker(request, options, signal) {
+  if (request.focusedWorktree && options.phase === 'GREEN') {
+    try { return await executeWorker(request, options, signal, {}); }
+    catch (error) {
+      const { focusedWorkerFailureStatus } = await import('./lib/exactTreeTelemetry.mjs');
+      console.error(`[exact-tree] ${error.message}`);
+      process.exitCode = signal.aborted ? 130 : focusedWorkerFailureStatus(error);
+      return;
+    }
+  }
   if (!request.red || options.phase !== undefined) return await executeWorker(request, options, signal, {});
   const counts = { RED: 0, GREEN: 0 };
   let valid = false;
@@ -556,6 +565,7 @@ async function main(argv, signal, focused) {
   const { repo, ...request } = focused
     ? await reportExactPreflight(focused, () => prepareExactTreeRequest(process.cwd(), argv), signal)
     : await prepareExactTreeRequest(process.cwd(), argv);
+  if (focused) request.focusedWorktree = true;
   if (retry !== undefined) {
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
@@ -583,7 +593,8 @@ async function main(argv, signal, focused) {
         env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
       if (submission.code) return submission;
       const frame = join(tmpdir(), `exact-tree-${id}.json`);
-      const frameData = focused ? { ...submission, route: focused.route } : submission;
+      const frameData = focused ? { ...submission, route: focused.route,
+        auditStackDir: focused.auditStackDir, submittedTick: focused.submittedTick } : submission;
       writeFileSync(frame, JSON.stringify(frameData), { flag: 'wx', mode: 0o600 });
       try {
         signal.throwIfAborted();

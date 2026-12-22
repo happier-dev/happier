@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { outputDiagnostic, recordExactOutput } from './exactTreeOutput.mjs';
-import { exactRouteFields, writeExactSettlement } from './exactTreeTelemetry.mjs';
+import { exactRouteFields, readFocusedWorkerResult, recordFocusedExactEvent, writeExactSettlement } from './exactTreeTelemetry.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -75,6 +75,8 @@ export async function runExactSubmission(submission, { signal, counts }) {
     let phaseError;
     const phaseRequestedAt = Date.now();
     const phaseRequestedTick = performance.now();
+    const focusedPhase = request.focusedWorktree && phase === 'GREEN';
+    let grantAudit;
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
     const result = await runScheduledExactPhase({ repo: selection.repo, signal,
       refreshWorkers: selection.placement && (async () => {
@@ -109,6 +111,8 @@ export async function runExactSubmission(submission, { signal, counts }) {
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
         const phaseWaitMs = Math.round(performance.now() - phaseRequestedTick);
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}${paired ? ' paired=true' : ''} phaseWaitMs=${phaseWaitMs}${exactRouteFields(submission)}`);
+        if (focusedPhase && !grantAudit) grantAudit = recordFocusedExactEvent(submission, 'grant',
+          { target: worker, waitMs: phaseWaitMs });
       },
       onOutput: observePhaseResult(canPair ? 'PAIR' : phase, counts && (({ count, failures }, name) => {
         if (name !== phase && !paired) return;
@@ -122,7 +126,14 @@ export async function runExactSubmission(submission, { signal, counts }) {
       preparePayload: ({ worker, signal: lifetime }) => runActiveStage(phaseSubmission, {
         phase: paired ? 'PAIR' : offeredPhase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
       }),
-    });
+    }).finally(() => grantAudit);
+    if (grantAudit && !result.code && !result.refusal?.code) {
+      const observed = readFocusedWorkerResult(result.status);
+      if (observed) {
+        await recordFocusedExactEvent(submission, 'verdict', { verdict: observed.verdict });
+        if (observed.code) return { ...result, code: observed.code };
+      }
+    }
     if (result.status !== 0 && phaseError && !result.code && !result.refusal?.code) {
       return { ...result, code: phaseError };
     }
@@ -167,7 +178,7 @@ export async function reportExactResult(submission, run, signal) {
     if (error?.code === 'stale-launcher') outcome = error.code;
     throw error;
   } finally {
-    writeExactSettlement(submission, signal.aborted ? 'cancelled' : outcome, { diagnostic: outputDiagnostic() });
+    await writeExactSettlement(submission, signal.aborted ? 'cancelled' : outcome, { diagnostic: outputDiagnostic() });
   }
 }
 

@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInstallDir } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
 import { projectExactAdmission } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
@@ -64,11 +65,13 @@ target_count=1
 `);
   const run = (app, file) => spawnSync(launcher, [`--repo=${lane}`, `--cwd=apps/${app}`, '--',
     'pnpm', 'exec', 'vitest', 'run', file], { cwd: root, env, encoding: 'utf8' });
-  return { primary, lane, git, write, run, env, arrivedAt };
+  const audit = () => readFileSync(join(primary, selectedConfig, 'dev-target-command-load-native/provenance.jsonl'), 'utf8')
+    .trimEnd().split('\n').map(JSON.parse);
+  return { primary, lane, git, write, run, env, arrivedAt, audit };
 }
 
 test('ordinary sparse runs reject a missing literal test before worker preparation', { skip: process.platform !== 'linux' }, t => {
-  const { run, arrivedAt } = fixture(t);
+  const { run, arrivedAt, audit } = fixture(t);
   const result = run('ui', 'src/missing.test.mjs');
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /Test file apps\/ui\/src\/missing\.test\.mjs is absent from [a-f0-9]+/u);
@@ -79,6 +82,10 @@ test('ordinary sparse runs reject a missing literal test before worker preparati
   assert.equal(arrivals[0][2], arrivedAt);
   const terminals = [...output.matchAll(/\[exact-tree\] request=([a-f0-9-]+) [^\n]*result=exact-tree-test-file-missing [^\n]*stage=preflight/gu)];
   assert.deepEqual(terminals.map(match => match[1]), [arrivals[0][1]], output);
+  assert.deepEqual(audit().map(({ executionId, phase, arrivedAt, result, stage }) => [executionId, phase, arrivedAt, result, stage]), [
+    [arrivals[0][1], 'arrival', Number(arrivedAt), undefined, undefined],
+    [arrivals[0][1], 'terminal', Number(arrivedAt), 'exact-tree-test-file-missing', 'preflight'],
+  ]);
 });
 
 test('cancelling the ordinary sparse controller stops capture before worker selection', {
@@ -124,6 +131,83 @@ test('cancelling the ordinary sparse controller stops capture before worker sele
   assert.deepEqual(terminals.map(match => match[1]), [arrivals[0][1]], output);
   assert.doesNotMatch(output, /HSTACK_FOCUSED_WORKTREE|phaseRequestedAt=|grantedObservedAt=/u);
   assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' });
+});
+
+test('ordinary sparse runs join pending, granted and settled evidence in the shared provenance', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { primary, lane, env, write, audit } = fixture(t);
+  const arrivedAt = Date.UTC(2030, 0, 1, 11, 59);
+  const { controllerAddress } = await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
+  const endpoint = controllerAddress(primary, { exact: true });
+  mkdirSync(dirname(endpoint), { recursive: true });
+  write(primary, 'apps/stack/bin/hstack-exec', '#!/bin/sh\nprintf \'%s\\0\' nl3 worker /config /home /bin \'\' \'\' /repo\n');
+  chmodSync(join(primary, 'apps/stack/bin/hstack-exec'), 0o700);
+  write(lane, 'apps/ui/src/current.test.mjs', 'export {};\n');
+  // Simulate a wall-clock correction at exec while leaving the host's monotonic clock real.
+  const wallClock = join(primary, 'wall-clock.mjs');
+  write(primary, 'wall-clock.mjs', `
+    const now = Date.now;
+    const start = now();
+    const hour = process.argv[1]?.endsWith('/exactTreeSubmit.mjs') ? 11 : 12;
+    Date.now = () => Date.UTC(2030, 0, 1, hour) + now() - start;\n`);
+
+  // Only the controller peer is substituted. Enter through the ordinary
+  // launcher and read the audit before it receives an actual grant frame.
+  const server = createServer();
+  server.listen(endpoint);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  for (const [status, verdict, code] of [[80, 'setup-failure', 'exact-tree-test-setup-failed'],
+    [81, 'assertion-failure', 'exact-tree-test-assertion-failure'], [0, 'green', undefined]]) {
+    const connected = once(server, 'connection', { signal: t.signal });
+    const child = spawn(launcher, [`--repo=${lane}`, '--cwd=apps/ui', '--', 'pnpm', 'exec', 'vitest', 'run',
+      'src/current.test.mjs'], { cwd: root, env: { ...env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
+        HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt), NODE_OPTIONS: `--import=${wallClock}` }, signal: t.signal });
+    const closed = once(child, 'close');
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+    const [socket] = await Promise.race([connected, closed.then(([status, signal]) => {
+      throw new Error(`Controller exited ${status}/${signal} before scheduling: ${output}`);
+    })]);
+    t.after(() => socket.destroy());
+    const reader = createInterface({ input: socket, signal: t.signal })[Symbol.asyncIterator]();
+    const receive = async () => {
+      const { value, done } = await reader.next();
+      assert.equal(done, false, output);
+      return JSON.parse(value);
+    };
+    const { exact: request } = await receive();
+    assert.match(readFileSync(`/proc/${child.pid}/cmdline`, 'utf8'), /exactTreeSubmit\.mjs\0--submit\0/u);
+    const evidence = () => audit().filter(({ executionId }) => executionId === request.id);
+    assert.deepEqual(evidence().map(({ phase, arrivedAt }) => [phase, arrivedAt]), [['arrival', arrivedAt]]);
+
+    const attempt = { attemptId: request.id, worker: 'nl3' };
+    const send = frame => socket.write(`${JSON.stringify({ ...attempt, ...frame })}\n`);
+    send({ state: 'offer' });
+    assert.equal((await receive()).state, 'accept');
+    send({ state: 'granted', facts: { slotId: 'private-slot', admittedAt: Date.now() } });
+    for (const data of ['private diagnostic\n[exact-tree] GREEN verdict=green\n[exact-tree] phase-',
+      'result GREEN=99\n[exact-tree] phase-error GREEN=exact-tree-test-not-run\n']) {
+      send({ stream: 'stdout', data: Buffer.from(data).toString('base64') });
+      assert.equal((await receive()).state, 'output-written');
+    }
+    send({ state: 'settled', result: { status } });
+    assert.deepEqual(await closed, [Number(status !== 0), null], output);
+    const rows = evidence();
+    assert.deepEqual(rows.map(({ phase }) => phase), ['arrival', 'grant', 'verdict', 'terminal']);
+    assert.deepEqual(new Set(rows.map(({ arrivedAt }) => arrivedAt)), new Set([arrivedAt]));
+    assert.equal(rows[1].target, 'nl3');
+    assert.ok(rows[1].waitMs >= 0);
+    assert.equal(rows[2].verdict, verdict);
+    assert.equal(rows[3].result, code ?? '0');
+    assert.ok(rows[3].timestamp < arrivedAt && rows[0].timestamp > arrivedAt);
+    const elapsed = rows.map(({ elapsedMs }) => elapsedMs);
+    assert.ok(elapsed[0] >= 60_000);
+    assert.deepEqual(elapsed, elapsed.toSorted((left, right) => left - right));
+    assert.ok(rows[3].durationMs >= rows[1].waitMs);
+    assert.doesNotMatch(JSON.stringify(rows), /private-slot|private diagnostic|current\.test\.mjs/u);
+  }
 });
 
 test('ordinary sparse routing uses the installed Vitest runner without choosing package acquisition', {
