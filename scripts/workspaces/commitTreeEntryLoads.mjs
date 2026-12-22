@@ -1706,7 +1706,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous, tooli
   // Follow the same shared source roots as initial selection. The fresh
   // walk below resolves additions and deletions against the relevant tree.
   const walkedEdits = new Set(changes.filter(({ status, path }) => status === 'M'
-    && path.startsWith('scripts/workspaces/'))
+    && (path.startsWith('scripts/workspaces/') || path === 'scripts/git/commitFromPrivateIndex.mjs'))
     .map(({ path }) => path));
   // SDK and Protocol captures include rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
