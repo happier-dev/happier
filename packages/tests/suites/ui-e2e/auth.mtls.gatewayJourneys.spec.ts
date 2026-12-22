@@ -1371,11 +1371,21 @@ function observeHomeSockets(page: Page, endpointUrl: string, label: string) {
   };
 }
 
-test('Plan 1 F2 | web can forget the protected Home while the ordinary Home keeps its live socket', async ({ browser }, testInfo) => {
+const forgetHomeTest = test.extend<{ protectedHome: StartedServer }>({
+  protectedHome: [async ({}, use) => {
+    const home = await startHome('forget-protected-home');
+    try {
+      await use(home);
+    } finally {
+      await home.stop();
+    }
+  }, { timeout: resolveUiWebBeforeAllTimeoutMs(uiEnv) }],
+});
+
+forgetHomeTest('Plan 1 F2 | web can forget the protected Home while the ordinary Home keeps its live socket', async ({ browser, protectedHome: home }, testInfo) => {
   test.setTimeout(300_000);
   const tlsGateway = gateway;
   if (!tlsGateway || !ordinary) throw new Error('The ordinary Home control is unavailable');
-  const home = await startHome('forget-protected-home');
   let client: BrowserContext | undefined;
   try {
     const previousGatewayEvents = (await tlsGateway.observations()).length;
@@ -1485,6 +1495,6 @@ test('Plan 1 F2 | web can forget the protected Home while the ordinary Home keep
     expect(verificationRequests, 'Removal does not verify the protected address again').toHaveLength(0);
     expect(ordinarySocket.isClosed(), 'confirmed removal leaves the ordinary socket open').toBe(false);
   } finally {
-    await Promise.all([client?.close(), home.stop()]);
+    await client?.close();
   }
 });
