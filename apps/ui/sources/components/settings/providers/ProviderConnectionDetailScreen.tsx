@@ -17,6 +17,7 @@ import {
     type DaemonProviderConnectionViewV1,
 } from '@happier-dev/protocol/rpc';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readCurrentRouteAddress } from '@/components/appShell/workspace/currentRouteLocation';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -513,11 +514,17 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
 
     const remove = React.useCallback(async () => {
         if (!connection || deleteInFlightRef.current) return;
+        const originPathname = readCurrentRouteAddress()?.pathname;
         deleteInFlightRef.current = true;
         setDeletePending(true);
         try {
             const result = await mutation.run({ action: 'delete', ...(machineId ? { machineId } : {}), connectionId: props.connectionId }, 'delete');
             if (result?.status === 'success') {
+                // A receipt can settle after the person opens another connection in this tab.
+                const stillOnOrigin = originPathname
+                    ? readCurrentRouteAddress()?.pathname === originPathname
+                    : navigation.isFocused();
+                if (!stillOnOrigin) return;
                 if (props.onDeleted) props.onDeleted();
                 else router.replace('/(app)/settings/providers' as never);
             }
@@ -527,7 +534,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             deleteInFlightRef.current = false;
             setDeletePending(false);
         }
-    }, [connection, machineId, mutation, props.connectionId, props.onDeleted, router]);
+    }, [connection, machineId, mutation, navigation, props.connectionId, props.onDeleted, router]);
 
     const endpointConfiguration = useProviderEndpointConfiguration({
         connection, machineId, mutation, onChange: invalidateProbe,

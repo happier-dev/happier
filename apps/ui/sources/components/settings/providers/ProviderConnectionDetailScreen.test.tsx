@@ -278,7 +278,8 @@ const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDet
 
 /** Populate the genuine Account HTTP leaf for tests that write saved configuration. */
 function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typeof ProviderConnectionV1Schema.parse>;
-    catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string } = {}) {
+    catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string;
+    siblingId?: string; writeReceipt?: PromiseLike<void> } = {}) {
     const view = state.connection!;
     const saved = input.saved ?? ProviderConnectionV1Schema.parse({ v: 1,
         id: view.connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({
@@ -288,9 +289,17 @@ function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typ
         revision: view.revision, createdAt: 1, updatedAt: 1 });
     state.connection = { ...view, role: saved.role, displayNameMode: saved.displayNameMode,
         contributionKey: saved.source.kind === 'contribution' ? saved.source.contributionKey : null };
+    const connections = input.siblingId
+        ? [saved, { ...saved, id: input.siblingId, displayName: 'Sibling' }]
+        : [saved];
     return installProviderConnectionsCatalogHttpBoundary({ home: account.home,
         serverId: input.serverId ?? account.serverId,
-        catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved],
+        ...(input.writeReceipt ? { reply: mutation => {
+            if (mutation.expectedRevision === 'absent') throw new Error('Expected to update the existing catalog');
+            const revision = mutation.expectedRevision + 1;
+            return { respondAfter: input.writeReceipt, body: { status: 'updated', revision, cursor: revision } };
+        } } : {}),
+        catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections,
             ...(input.accountApiKeyRef ? { secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: input.accountApiKeyRef } } } } : {}),
         }) });
 }
@@ -2523,6 +2532,33 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
         expect(accountCatalogWrites()).toEqual([expect.objectContaining({ serverId: account.serverId })]);
         expect(account.home.artifacts(account.serverId).list()).toEqual([]);
+    });
+
+    it('leaves the selected sibling open when a committed deletion receipt arrives', async () => {
+        await account.restore({ accountId: 'delete-receipt-account', serverIdentityId: 'srv_provider_detail', machines });
+        await account.home.requireUiApproval(account.serverId, 'providers.connections.delete');
+        const receipt = createDeferred<void>();
+        const stored = installDetailCatalog({ siblingId: 'pc_b', writeReceipt: receipt.promise });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+
+        await withPopoverWebGlobals(async () => {
+            window.location.pathname = '/settings/providers/pc_a';
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            await waitForHomeGovernance(() => expect(findMenuAction(screen, 'delete')).toBeDefined());
+            await pressAndFlush(findMenuAction(screen, 'delete'));
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.connections.map(connection => connection.id)).toEqual(['pc_b']);
+            expect(findMenuAction(screen, 'delete')?.props.disabled).toBe(true);
+
+            window.location.pathname = '/settings/providers/pc_b';
+            await act(async () => { receipt.resolve(); await flushHookEffects(); });
+            await waitForHomeGovernance(() => expect(findMenuAction(screen, 'delete')?.props.disabled).not.toBe(true));
+
+            expect(router.replace).not.toHaveBeenCalled();
+            expect(stored.writes).toBe(1);
+            expect(stored.catalog.connections.map(connection => connection.id)).toEqual(['pc_b']);
+        });
     });
 
     it('keeps native confirmation on its captured Account catalog when machine selection moves', async () => {
