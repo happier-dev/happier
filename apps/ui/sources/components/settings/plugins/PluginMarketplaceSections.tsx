@@ -2,7 +2,7 @@ import { RegistrySourcesUnavailable } from '@/components/capabilities/add/Regist
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import * as React from 'react';
 import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
-import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute, resolvePluginsSurfaceHost } from './model/pluginsSurfaceRoutes';
 import { Status, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
@@ -49,14 +49,13 @@ import type {
     PluginMarketplaceNonInstallableListing,
 } from './readPluginMarketplaceCatalog';
 import { Icon } from '@/components/ui/icons/Icon';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
-import { executeWorkspaceUiAction } from '@/components/appShell/workspace/workspaceActionRuntime';
 import { InboxArtifactSourceBoundary, useInboxArtifactBodyDemand, useInboxArtifactItems, useInboxArtifactSource } from '@/hooks/inbox/useInboxArtifactSource';
 import { listOpenPluginApprovalArtifactsForMachine } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { InstalledPluginActionId, PluginRoutineOperationSettlement, PluginSettingsScreenState } from './model/usePluginSettingsScreenState';
 import {
     catalogReviewStatusLabel,
@@ -548,7 +547,7 @@ function PluginsNoMatch(props: Readonly<{
     );
 }
 
-/** Ordinary Inbox reviews and daemon-owned applying facts for the selected Machine. */
+/** Approval reviews and daemon-owned applying facts for the selected Machine. */
 export function PendingPluginChangesSection(props: Readonly<{
     pendingChanges: readonly PendingPluginChangeListing[];
     active: boolean;
@@ -568,7 +567,8 @@ export function PendingPluginChangesSection(props: Readonly<{
     // retain daemon applying facts without introducing another approval source.
     if (!scope) return <PendingPluginChangesRows pendingChanges={props.pendingChanges} approvalRows={[]} sourceUnavailable={false} />;
     return <InboxArtifactSourceBoundary>
-        <PendingPluginChangesContent pendingChanges={props.pendingChanges} scope={scope} target={target}
+        <PendingPluginChangesContent key={serverAccountScopedResourceKey(scope, 'pending-plugin-changes', target.machineId)}
+            pendingChanges={props.pendingChanges} scope={scope} target={target}
             isCurrentTarget={() => currentTarget.current?.serverId === target.serverId
                 && currentTarget.current?.machineId === target.machineId} />
     </InboxArtifactSourceBoundary>;
@@ -580,7 +580,6 @@ function PendingPluginChangesContent(props: Readonly<{
     target: Readonly<{ serverId: string; machineId: string }>;
     isCurrentTarget: () => boolean;
 }>) {
-    const router = useRouter();
     // Plugin approvals are matched by their request body.
     useInboxArtifactBodyDemand();
     const { openApprovals } = useInboxArtifactItems();
@@ -589,11 +588,14 @@ function PendingPluginChangesContent(props: Readonly<{
     const approvals = listOpenPluginApprovalArtifactsForMachine(openApprovals, {
         ...props.scope, machineId: props.target.machineId,
     });
+    const [reviewId, setReviewId] = React.useState<string | null>(null);
+    const review = useInPlaceApprovalReview({ approvalId: reviewId,
+        approvalPending: approvals.some(entry => entry.artifact.id === reviewId), serverId: props.target.serverId });
     const approvalRows = approvals.map(entry => ({ id: entry.artifact.id, entry,
-        onReview: async () => {
+        onReview: () => {
             if (!props.isCurrentTarget() || !lifetime?.isCurrent()) return;
-            await executeWorkspaceUiAction({ actionId: 'workspace.tabs.open',
-                input: { href: buildApprovalHref(entry.artifact.id, props.target.serverId) } }, router.push);
+            setReviewId(entry.artifact.id);
+            review.reopen();
         } }));
     return <PendingPluginChangesRows serverId={props.target.serverId} pendingChanges={props.pendingChanges} approvalRows={approvalRows}
         sourceUnavailable={source.phase === 'failed' || source.phase === 'partial'} onRetry={source.retry} />;
@@ -604,7 +606,7 @@ type PendingPluginApproval = ReturnType<typeof listOpenPluginApprovalArtifactsFo
 function PendingPluginChangesRows(props: Readonly<{
     serverId?: string;
     pendingChanges: readonly PendingPluginChangeListing[];
-    approvalRows: readonly Readonly<{ id: string; entry: PendingPluginApproval; onReview: () => Promise<void> }>[];
+    approvalRows: readonly Readonly<{ id: string; entry: PendingPluginApproval; onReview: () => void }>[];
     sourceUnavailable: boolean;
     onRetry?: () => void;
 }>) {
@@ -647,7 +649,7 @@ function PendingPluginApprovalRow(props: Readonly<{
     id: string;
     entry: PendingPluginApproval;
     serverId: string | null;
-    onReview: () => Promise<void>;
+    onReview: () => void;
     showDivider?: boolean;
 }>) {
     const { title } = useApprovalRequestTitle(readApprovalArtifactTitleInput(
@@ -661,7 +663,7 @@ function PendingPluginApprovalRow(props: Readonly<{
 function PendingPluginChangeRow(props: Readonly<{
     id: string;
     title: string;
-    onReview?: () => Promise<void>;
+    onReview?: () => void;
     showDivider?: boolean;
 }>) {
     const { theme } = useUnistyles();
