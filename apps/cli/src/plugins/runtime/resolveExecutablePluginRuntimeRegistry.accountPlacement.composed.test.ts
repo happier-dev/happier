@@ -13,6 +13,8 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { executeContributedAction } from './invocation/actions/executeContributedAction';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -123,6 +125,7 @@ it('reads Growth placement through a mounted Account Action on its history Machi
 
 it('reads Growth placement on the Machine for its admitted Account and refuses missing guest custody', async () => {
     const accountId = 'growth-machine-owner';
+    const machineId = 'growth-machine';
     const origin = 'http://growth-placement.test';
     const credentials = { token: 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature', encryption: null };
     const app = fastify();
@@ -135,18 +138,30 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     const plugin = definePlugin({ id: 'acme.growth-placement', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
-        read: { title: 'Read Growth placement', surfaces: ['cli'], dangerLevel: 'safe', readOnly: true, run: async () => null },
+        read: { title: 'Read Growth placement', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', readOnly: true, run: async () => null },
+    }, resources: {
+        history: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface',
+            runtime: { read: () => '', observe: () => ({ dispose() {} }) } },
     } });
     let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
     try {
         runtime = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({
             runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
-                externalActionHomeBinding: { serverId: 'growth-home', serverIdentityId: 'growth-home' } },
+                externalActionHomeBinding: { serverId: 'growth-home', serverIdentityId: 'growth-home' },
+                resolveCurrentMachineId: () => machineId },
             plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('read', async (_input, context) => ({
                     available: !!context.services.growthPlacement,
                     placement: (await context.services.growthPlacement?.read('site-one')) ?? null,
                 }));
+                api.resources.registerDynamicResource('history', {
+                    async read({ readAction }) {
+                        const result = await readAction({ pluginId: 'acme.growth-placement', localId: 'read' }, {});
+                        if (!result.ok) throw new Error(result.errorCode);
+                        return JSON.stringify(result.result);
+                    },
+                    observe() { return { dispose() {} }; },
+                });
             }` } }],
         }));
         const invoke = (approvalContext: NonNullable<Parameters<typeof executeContributedAction>[0]['approvalContext']>) =>
@@ -166,7 +181,33 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
         } });
         const refused = await invoke({ serverId: 'growth-home', externalActionExecutionAuthorization: guest });
         expect(refused).toMatchObject({ matched: true, result: { ok: true, result: { available: false, placement: null } } });
-        expect(requests).toEqual([`Bearer ${credentials.token}`]);
+
+        const fixture = runtime;
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonContributionRegistryProjectionHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+            resolveRuntimeRegistry: async () => fixture.registry,
+            resolvePluginProjectionExecutionOriginContext: () => ({ machineId, serverIdentityId: 'growth-home' }),
+        });
+        const readResource = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)!;
+        const pluginId = plugin.manifest.id;
+        const occurrence = fixture.registry.readPluginOccurrenceId?.(pluginId);
+        expect(occurrence).toBeDefined();
+        const mounted = async (actorAccountId: string) => {
+            const result = DaemonPluginUiResourceReadResponseSchema.parse(await runWithServerHttpBaseUrl(origin, () => readResource({
+                machineId, callerPluginId: pluginId, expectedCallerOccurrenceId: occurrence,
+                resource: { pluginId, localId: 'history' },
+                context: { kind: 'surface', mountInstanceKey: `growth-history-${actorAccountId}`, launchInput: {} },
+            }, { signal: new AbortController().signal, callerAuthority: 'present_user',
+                machineAdmission: { actorAccountId, custodianAccountId: accountId, machineId,
+                    installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+                verifyMachineAdmissionCurrent: async () => true,
+            })));
+            if (!result.ok) throw new Error(result.code);
+            return JSON.parse(Buffer.from(result.bytesBase64, 'base64').toString('utf8'));
+        };
+        expect(await mounted('growth-guest')).toEqual({ available: false, placement: null });
+        expect(await mounted(accountId)).toEqual({ available: true, placement: null });
+        expect(requests).toEqual([`Bearer ${credentials.token}`, `Bearer ${credentials.token}`]);
     } finally {
         await runtime?.dispose();
         restore();

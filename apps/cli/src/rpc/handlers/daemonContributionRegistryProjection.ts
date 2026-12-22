@@ -24,6 +24,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectMachineRecipeReadTarget } from '@/machines/setup/machineRecipeActionDeps';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
+import { readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
 import { createDaemonHostResourceActionFailure, createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
 import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
@@ -485,13 +486,29 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     };
 }
 
-export function projectResourceRequesterContext(context?: RpcHandlerContext, mountedSurface = false) {
+export async function projectResourceRequesterContext(
+    context?: RpcHandlerContext,
+    mountedSurface = false,
+    resolveExecutionOrigin?: DaemonContributionRegistryProjectionRegistrationOptions['resolvePluginProjectionExecutionOriginContext'],
+) {
     if (!context) return undefined;
     const executorContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke' });
-    // The mounted Resource's read Actions use the same requester and Machine admitted at ingress.
-    const actionContext = context.originalActionEnvelope && context.callerInputAuthorization
-        ? context.localActionContext : mountedSurface && context.machineAdmission ? executorContext : undefined;
-    return projectPluginResourceRequesterContext(executorContext, actionContext);
+    if (context.originalActionEnvelope && context.callerInputAuthorization) {
+        return projectPluginResourceRequesterContext(executorContext, context.localActionContext);
+    }
+    const admission = mountedSurface ? executorContext.machineAdmission : undefined;
+    if (!admission) return projectPluginResourceRequesterContext(executorContext);
+
+    // Mounted reads carry the receiving Machine's authenticated Home to nested Actions.
+    const serverId = executorContext.serverId ?? context.localActionContext?.serverId;
+    const serverIdentityId = executorContext.serverIdentityId
+        ?? (executorContext.callerInputAuthorization || serverId ? undefined
+            : readMachineHomeId(await resolveExecutionOrigin?.(), admission.machineId));
+    return projectPluginResourceRequesterContext(executorContext, {
+        ...executorContext,
+        ...(serverId ? { serverId } : {}),
+        ...(serverIdentityId ? { serverIdentityId } : {}),
+    });
 }
 
 function projectTargetActivationFactsForCacheKey(
@@ -3003,7 +3020,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             const value = await lease.registry.readUiResource({
                 ...(requesterAccountId ? { requesterAccountId } : {}),
-                ...(context ? { requesterContext: projectResourceRequesterContext(context, request.data.context?.kind === 'surface') } : {}),
+                ...(context ? { requesterContext: await projectResourceRequesterContext(
+                    context, request.data.context?.kind === 'surface', opts?.resolvePluginProjectionExecutionOriginContext,
+                ) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 resourceId: request.data.resource.localId,
@@ -3254,7 +3273,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 execute: (actionRead, signal, observation) => executeStructuredMessageAction(actionRead, { ...context, signal }, observation),
             }) : await lease.registry.openUiResourceWatch({
                 ...(requesterAccountId ? { requesterAccountId } : {}),
-                ...(context ? { requesterContext: projectResourceRequesterContext(context, request.data.context?.kind === 'surface') } : {}),
+                ...(context ? { requesterContext: await projectResourceRequesterContext(
+                    context, request.data.context?.kind === 'surface', opts?.resolvePluginProjectionExecutionOriginContext,
+                ) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 subscriptionId: request.data.subscriptionId,
