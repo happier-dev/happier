@@ -14363,11 +14363,11 @@ const pluginAccountDataEraseTranslations = { 'zh-Hant': {
     accountDataErase: {
         installedGroupTitle: '帳戶數據',
         installedGroupFooter: '這僅影響目前帳戶的保留資料。它不會從任何機器上卸載此插件。',
-        installedEntryTitle: '刪除帳戶數據',
+        installedEntryTitle: '刪除帳戶數據…',
         installedEntrySubtitle: '從目前帳戶中永久刪除此插件的保留資料。',
         orphanedGroupTitle: '保留的插件數據',
         orphanedGroupFooter: '刪除插件後，使用插件 ID 刪除保留的帳戶資料。',
-        orphanedEntryTitle: '刪除保留的插件數據',
+        orphanedEntryTitle: '刪除保留的插件數據…',
         orphanedEntrySubtitle: '輸入已安裝或已刪除的插件 ID 以永久刪除其目前帳戶資料。',
         promptTitle: '插件ID',
         promptBody: '輸入您想要從目前帳戶中刪除其保留資料的插件的 ID。',

@@ -14346,11 +14346,11 @@ const pluginAccountDataEraseTranslations = { es: {
     accountDataErase: {
         installedGroupTitle: 'Datos de la cuenta',
         installedGroupFooter: 'Esto afecta únicamente a los datos retenidos de la Cuenta actual. No desinstala este complemento de ninguna máquina.',
-        installedEntryTitle: 'Borrar datos de la cuenta',
+        installedEntryTitle: 'Borrar datos de la cuenta…',
         installedEntrySubtitle: 'Elimine permanentemente los datos retenidos de este complemento de la cuenta actual.',
         orphanedGroupTitle: 'Datos del complemento retenidos',
         orphanedGroupFooter: 'Utilice una ID de complemento para eliminar los datos retenidos de la cuenta después de que se haya eliminado un complemento.',
-        orphanedEntryTitle: 'Borrar datos retenidos del complemento',
+        orphanedEntryTitle: 'Borrar datos retenidos del complemento…',
         orphanedEntrySubtitle: 'Ingrese un ID de complemento instalado o eliminado para borrar permanentemente los datos de su cuenta actual.',
         promptTitle: 'ID del complemento',
         promptBody: 'Ingrese el ID del complemento cuyos datos retenidos desea borrar de la cuenta actual.',

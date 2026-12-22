@@ -14486,11 +14486,11 @@ const pluginAccountDataEraseTranslations = { fr: {
     accountDataErase: {
         installedGroupTitle: 'Données du Compte',
         installedGroupFooter: 'Cela n’affecte que les données conservées pour le Compte actuel. Cela ne désinstalle ce plugin d’aucune machine.',
-        installedEntryTitle: 'Effacer les données du Compte',
+        installedEntryTitle: 'Effacer les données du Compte…',
         installedEntrySubtitle: 'Supprime définitivement les données conservées par ce plugin dans le Compte actuel.',
         orphanedGroupTitle: 'Données de plugin conservées',
         orphanedGroupFooter: 'Utilise un ID de plugin pour supprimer les données conservées du Compte après la suppression d’un plugin.',
-        orphanedEntryTitle: 'Effacer les données de plugin conservées',
+        orphanedEntryTitle: 'Effacer les données de plugin conservées…',
         orphanedEntrySubtitle: 'Saisis l’ID d’un plugin installé ou supprimé pour effacer définitivement ses données du Compte actuel.',
         promptTitle: 'ID du plugin',
         promptBody: 'Saisis l’ID du plugin dont tu veux effacer les données conservées du Compte actuel.',

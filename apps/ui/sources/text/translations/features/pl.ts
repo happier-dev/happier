@@ -14483,11 +14483,11 @@ const pluginAccountDataEraseTranslations = { pl: {
     accountDataErase: {
         installedGroupTitle: 'Dane konta',
         installedGroupFooter: 'Dotyczy to wyłącznie danych przechowywanych w ramach bieżącego Konta. Nie odinstalowuje tej wtyczki z żadnej maszyny.',
-        installedEntryTitle: 'Usuń dane konta',
+        installedEntryTitle: 'Usuń dane konta…',
         installedEntrySubtitle: 'Usuń trwale dane zatrzymane przez tę wtyczkę z bieżącego Konta.',
         orphanedGroupTitle: 'Zachowane dane wtyczki',
         orphanedGroupFooter: 'Użyj identyfikatora wtyczki, aby usunąć zachowane dane Konta po usunięciu wtyczki.',
-        orphanedEntryTitle: 'Usuń zachowane dane wtyczki',
+        orphanedEntryTitle: 'Usuń zachowane dane wtyczki…',
         orphanedEntrySubtitle: 'Wprowadź zainstalowany lub usunięty identyfikator wtyczki, aby trwale usunąć bieżące dane konta.',
         promptTitle: 'Identyfikator wtyczki',
         promptBody: 'Wpisz identyfikator wtyczki, której zachowane dane chcesz usunąć z bieżącego Konta.',

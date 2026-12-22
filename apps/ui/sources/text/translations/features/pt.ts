@@ -14445,11 +14445,11 @@ const pluginAccountDataEraseTranslations = { pt: {
     accountDataErase: {
         installedGroupTitle: 'Dados da conta',
         installedGroupFooter: 'Isso afeta apenas os dados retidos da conta atual. Ele não desinstala este plugin de nenhuma máquina.',
-        installedEntryTitle: 'Apagar dados da conta',
+        installedEntryTitle: 'Apagar dados da conta…',
         installedEntrySubtitle: 'Remova permanentemente os dados retidos deste plugin da conta atual.',
         orphanedGroupTitle: 'Dados retidos do plug-in',
         orphanedGroupFooter: 'Use um ID de plug-in para remover dados retidos da conta após a remoção de um plug-in.',
-        orphanedEntryTitle: 'Apagar dados retidos do plugin',
+        orphanedEntryTitle: 'Apagar dados retidos do plugin…',
         orphanedEntrySubtitle: 'Insira um ID de plug-in instalado ou removido para apagar permanentemente os dados atuais da conta.',
         promptTitle: 'ID do plug-in',
         promptBody: 'Insira o ID do plugin cujos dados retidos você deseja apagar da conta atual.',

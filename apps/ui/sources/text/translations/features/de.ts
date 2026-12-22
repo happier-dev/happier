@@ -14461,11 +14461,11 @@ const pluginAccountDataEraseTranslations = { de: {
     accountDataErase: {
         installedGroupTitle: 'Kontodaten',
         installedGroupFooter: 'Das betrifft nur die aufbewahrten Daten des aktuellen Kontos. Es deinstalliert dieses Plugin auf keinem Rechner.',
-        installedEntryTitle: 'Kontodaten löschen',
+        installedEntryTitle: 'Kontodaten löschen…',
         installedEntrySubtitle: 'Die aufbewahrten Daten dieses Plugins dauerhaft aus dem aktuellen Konto entfernen.',
         orphanedGroupTitle: 'Aufbewahrte Plugin-Daten',
         orphanedGroupFooter: 'Nutz eine Plugin-ID, um aufbewahrte Kontodaten zu entfernen, nachdem ein Plugin entfernt wurde.',
-        orphanedEntryTitle: 'Aufbewahrte Plugin-Daten löschen',
+        orphanedEntryTitle: 'Aufbewahrte Plugin-Daten löschen…',
         orphanedEntrySubtitle: 'Gib die ID eines installierten oder entfernten Plugins ein, um seine aktuellen Kontodaten dauerhaft zu löschen.',
         promptTitle: 'Plugin-ID',
         promptBody: 'Gib die ID des Plugins ein, dessen aufbewahrte Daten du aus dem aktuellen Konto löschen willst.',

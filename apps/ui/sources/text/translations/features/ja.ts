@@ -14403,11 +14403,11 @@ const pluginAccountDataEraseTranslations = { ja: {
     accountDataErase: {
         installedGroupTitle: 'アカウントデータ',
         installedGroupFooter: 'これは、現在のアカウントの保持データのみに影響します。このプラグインはどのマシンからもアンインストールされません。',
-        installedEntryTitle: 'アカウントデータの消去',
+        installedEntryTitle: 'アカウントデータの消去…',
         installedEntrySubtitle: 'このプラグインの保持データを現在のアカウントから永久に削除します。',
         orphanedGroupTitle: 'プラグインデータの保持',
         orphanedGroupFooter: 'プラグインが削除された後に、プラグイン ID を使用して、保持されているアカウント データを削除します。',
-        orphanedEntryTitle: '保持されているプラグインデータを消去する',
+        orphanedEntryTitle: '保持されているプラグインデータを消去する…',
         orphanedEntrySubtitle: '現在のアカウント データを完全に消去するには、インストールまたは削除したプラグイン ID を入力します。',
         promptTitle: 'プラグインID',
         promptBody: '現在のアカウントから保持データを消去するプラグインの ID を入力します。',

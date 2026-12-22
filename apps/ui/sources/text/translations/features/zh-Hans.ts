@@ -14343,11 +14343,11 @@ const pluginAccountDataEraseTranslations = { 'zh-Hans': {
     accountDataErase: {
         installedGroupTitle: '账户数据',
         installedGroupFooter: '这仅影响当前帐户的保留数据。它不会从任何机器上卸载此插件。',
-        installedEntryTitle: '删除帐户数据',
+        installedEntryTitle: '删除帐户数据…',
         installedEntrySubtitle: '从当前帐户中永久删除此插件的保留数据。',
         orphanedGroupTitle: '保留的插件数据',
         orphanedGroupFooter: '删除插件后，使用插件 ID 删除保留的帐户数据。',
-        orphanedEntryTitle: '删除保留的插件数据',
+        orphanedEntryTitle: '删除保留的插件数据…',
         orphanedEntrySubtitle: '输入已安装或已删除的插件 ID 以永久删除其当前帐户数据。',
         promptTitle: '插件ID',
         promptBody: '输入您想要从当前帐户中删除其保留数据的插件的 ID。',

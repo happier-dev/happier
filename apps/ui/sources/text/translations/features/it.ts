@@ -14458,11 +14458,11 @@ const pluginAccountDataEraseTranslations = { it: {
     accountDataErase: {
         installedGroupTitle: 'Dati del conto',
         installedGroupFooter: 'Ciò influisce sui dati conservati solo per l\'account corrente. Non disinstalla questo plugin da nessuna macchina.',
-        installedEntryTitle: 'Cancella i dati dell\'account',
+        installedEntryTitle: 'Cancella i dati dell\'account…',
         installedEntrySubtitle: 'Rimuovi permanentemente i dati conservati di questo plugin dall\'account corrente.',
         orphanedGroupTitle: 'Dati del plugin conservati',
         orphanedGroupFooter: 'Utilizza un ID plug-in per rimuovere i dati dell\'account conservati dopo la rimozione di un plug-in.',
-        orphanedEntryTitle: 'Cancella i dati del plugin conservati',
+        orphanedEntryTitle: 'Cancella i dati del plugin conservati…',
         orphanedEntrySubtitle: 'Inserisci un ID plug-in installato o rimosso per cancellare permanentemente i dati dell\'account corrente.',
         promptTitle: 'ID del plug-in',
         promptBody: 'Inserisci l\'ID del plugin di cui desideri cancellare i dati conservati dall\'account corrente.',

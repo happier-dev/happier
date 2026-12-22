@@ -14451,11 +14451,11 @@ const pluginAccountDataEraseTranslations = { ca: {
     accountDataErase: {
         installedGroupTitle: 'Dades del compte',
         installedGroupFooter: 'Això només afecta les dades conservades per al compte actual. No desinstal·la aquest connector de cap màquina.',
-        installedEntryTitle: 'Esborra les dades del compte',
+        installedEntryTitle: 'Esborra les dades del compte…',
         installedEntrySubtitle: 'Elimineu permanentment les dades conservades d\'aquest connector del compte actual.',
         orphanedGroupTitle: 'Dades del connector conservades',
         orphanedGroupFooter: 'Utilitzeu un ID de connector per eliminar les dades del compte conservades després d\'haver eliminat un connector.',
-        orphanedEntryTitle: 'Esborra les dades del connector retinguts',
+        orphanedEntryTitle: 'Esborra les dades del connector retinguts…',
         orphanedEntrySubtitle: 'Introduïu un ID de connector instal·lat o eliminat per esborrar permanentment les dades del seu compte actual.',
         promptTitle: 'ID del connector',
         promptBody: 'Introduïu l\'identificador del connector les dades conservades del qual voleu esborrar del compte actual.',
