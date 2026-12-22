@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { platform } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { repoRootDir } from '../paths';
@@ -25,6 +26,7 @@ import {
 import { inspectWindowsProcessCommand, terminateProcessTreeByPid } from '../process/processTree';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { sanitizeDaemonSpawnEnv } from '@happier-dev/cli-common/process';
+import { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 
 export type DaemonState = {
   pid: number;
@@ -905,7 +907,14 @@ function buildIsolatedDaemonServiceEnv(
   env: NodeJS.ProcessEnv,
   happyHomeDir: string,
 ): NodeJS.ProcessEnv {
+  const hostPlatform = platform();
+  const suppliedKeys = new Set(Object.keys(env).map(key => key.toUpperCase()));
+  const systemEnv = hostPlatform === 'win32' ? Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => isWindowsSystemEnvKey(key, hostPlatform)
+      && !suppliedKeys.has(key.toUpperCase())),
+  ) : {};
   return {
+    ...systemEnv,
     ...env,
     HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: happyHomeDir,
     HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happyHomeDir,
