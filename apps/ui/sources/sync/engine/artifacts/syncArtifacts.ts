@@ -49,7 +49,6 @@ import {
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { projectArtifactHeaderForDisplay } from '@/sync/domains/artifacts/projectArtifactHeaderForDisplay';
 import {
     artifactAccessProjection, artifactStorageIdentity, decodePlainArtifactBody, decodePlainArtifactHeader,
@@ -183,8 +182,10 @@ async function resolveArtifactDataKeys(params: {
     const { artifacts, encryption, artifactDataKeys, provenanceKeys } = params;
     const resolved = new Map<string, Uint8Array | null>();
     type KeyOpening = { envelope: string; publish: (key: Uint8Array | null) => void };
-    const pending = { legacy: [] as KeyOpening[], artifact: [] as KeyOpening[], 'artifact-provenance': [] as KeyOpening[] };
-    const pendingNotices: KeyOpening[] = [];
+    type KeyOpeningPurpose = ReturnType<typeof resolveArtifactDataKeyPurposeV1> | 'artifact-provenance';
+    const pending: Record<KeyOpeningPurpose, KeyOpening[]> = {
+        artifact: [], 'account-notice': [], 'artifact-provenance': [],
+    };
     const publishProvenance: Array<() => void> = [];
 
     for (const artifact of artifacts) {
@@ -199,10 +200,7 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey) {
             resolved.set(id, cached.dataKey);
         } else {
-            const other = readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG;
-            const batch = other && resolveArtifactDataKeyPurposeV1(artifact.kindHint) === 'account-notice' ? pendingNotices
-                : pending[other ? 'artifact' : 'legacy'];
-            batch.push({ envelope, publish: dataKey => {
+            pending[resolveArtifactDataKeyPurposeV1(artifact.kindHint)].push({ envelope, publish: dataKey => {
                 if (dataKey) artifactDataKeys.set(id, { envelope, dataKey });
                 else artifactDataKeys.delete(id);
                 resolved.set(id, dataKey);
@@ -212,8 +210,7 @@ async function resolveArtifactDataKeys(params: {
         if (sameContentKey && cached.provenanceEnvelope === provenanceEnvelope && cached.provenanceDataKey) {
             provenanceKeys.set(id, cached.provenanceDataKey);
         } else {
-            const other = readEncryptedDataKeyEnvelopeV1Base64Tag(provenanceEnvelope) === ENCRYPTED_DATA_KEY_OTHER_TAG;
-            pending[other ? 'artifact-provenance' : 'legacy'].push({ envelope: provenanceEnvelope, publish: dataKey => {
+            pending['artifact-provenance'].push({ envelope: provenanceEnvelope, publish: dataKey => {
                 publishProvenance.push(() => {
                     const entry = artifactDataKeys.get(id);
                     if (entry?.envelope === envelope && entry.dataKey === resolved.get(id)) {
@@ -225,21 +222,15 @@ async function resolveArtifactDataKeys(params: {
         }
     }
 
-    for (const purpose of ['legacy', 'artifact', 'artifact-provenance'] as const) {
-        const batch = pending[purpose];
+    for (const [purpose, batch] of Object.entries(pending) as Array<[KeyOpeningPurpose, KeyOpening[]]>) {
         if (batch.length === 0) continue;
         // Runtime/worker failures must reach InvalidateSync. Only a completed
         // cryptographic refusal establishes a locked row.
         const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
-            workClass: params.workClass, dataKeyPurpose: purpose === 'legacy' ? undefined : purpose,
+            dataKeyPurpose: purpose,
+            workClass: purpose === 'account-notice' ? 'interactive' : params.workClass,
         }) : [];
         batch.forEach((entry, index) => entry.publish(keys[index] ?? null));
-    }
-    if (pendingNotices.length > 0) {
-        const keys = encryption ? await encryption.decryptEncryptionKeys(pendingNotices.map(entry => entry.envelope), {
-            dataKeyPurpose: 'account-notice', workClass: 'interactive',
-        }) : [];
-        pendingNotices.forEach((notice, index) => notice.publish(keys[index] ?? null));
     }
     publishProvenance.forEach(publish => publish());
     return resolved;
@@ -287,8 +278,8 @@ export async function resolveArtifactProvenanceDataKey(params: Readonly<{
     const cached = params.artifactDataKeys.get(params.artifact.id);
     if (!envelope) return null;
     if (cached?.provenanceEnvelope === envelope && cached.provenanceDataKey) return cached.provenanceDataKey;
-    const dataKey = params.encryption ? await params.encryption.decryptEncryptionKey(envelope, { workClass: params.workClass,
-        dataKeyPurpose: readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG ? 'artifact-provenance' : undefined,
+    const dataKey = params.encryption ? await params.encryption.decryptEncryptionKey(envelope, {
+        dataKeyPurpose: 'artifact-provenance', workClass: params.workClass,
     }) : null;
     if (cached) params.artifactDataKeys.set(params.artifact.id, { ...cached, provenanceEnvelope: envelope,
         provenanceDataKey: dataKey ?? undefined });

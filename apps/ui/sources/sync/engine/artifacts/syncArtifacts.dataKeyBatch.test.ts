@@ -145,7 +145,7 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
             .toEqual(['title-c', 'title-b', 'title-a']);
     });
 
-    it('opens cold content and private attribution envelopes in the same list batch', async () => {
+    it('opens cold content and private attribution envelopes through their declared purpose batches', async () => {
         const key = new Uint8Array(32).fill(1);
         const artifacts = await Promise.all(['a', 'b'].map(async id => ({
             ...await buildArtifact(id, `content-${id}`, key), provenanceDataEncryptionKey: `provenance-${id}`,
@@ -157,12 +157,13 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         const opened = await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
         expect(opened.map(row => row?.title)).toEqual(['title-a', 'title-b']);
         expect(decryptEncryptionKey).not.toHaveBeenCalled();
-        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(1);
-        expect(new Set(decryptEncryptionKeys.mock.calls[0]![0])).toEqual(new Set([
-            'content-a', 'content-b', 'provenance-a', 'provenance-b',
-        ]));
+        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);
+        expect(decryptEncryptionKeys.mock.calls).toEqual([
+            [['content-a', 'content-b'], { dataKeyPurpose: 'artifact', workClass: undefined }],
+            [['provenance-a', 'provenance-b'], { dataKeyPurpose: 'artifact-provenance', workClass: undefined }],
+        ]);
         await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
-        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(1);
+        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);
     });
 
     it('does not re-open an envelope whose unwrapped key is already cached', async () => {

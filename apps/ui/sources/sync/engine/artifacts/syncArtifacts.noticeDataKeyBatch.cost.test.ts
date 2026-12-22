@@ -21,6 +21,7 @@ import {
     decryptArtifactListItem,
     decryptArtifactListItems,
     fetchAndApplyArtifactsList,
+    resolveArtifactProvenanceDataKey,
     type ArtifactDataKeyCache,
 } from './syncArtifacts';
 
@@ -134,6 +135,24 @@ describe('resolveArtifactDataKeys real-boundary account-notice batching and curr
         vi.restoreAllMocks();
     });
 
+    it('opens a SELF-protected private attribution envelope through the provenance purpose', async () => {
+        const encryption = await Encryption.create(deterministicBytes(7, 32));
+        try {
+            const dataKey = deterministicBytes(8, 32);
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, {
+                suite: 'self', purpose: 'artifact-provenance',
+            }), 'base64');
+
+            await expect(resolveArtifactProvenanceDataKey({
+                artifact: { id: 'private-self', provenanceDataEncryptionKey: envelope },
+                encryption,
+                artifactDataKeys: new Map(),
+            })).resolves.toEqual(dataKey);
+        } finally {
+            encryption.retireAccountMaterial();
+        }
+    });
+
     it('batches N real X-Wing account-notice opens into 1 worker dispatch with exact single-item projection parity', async () => {
         const secretA = deterministicBytes(11, 32);
         const encryption = await Encryption.create(secretA);
@@ -221,9 +240,26 @@ describe('resolveArtifactDataKeys real-boundary account-notice batching and curr
                 },
             });
 
-            // Exact measured open count drop: 12 -> 1 for account-notice, 0 singular calls, 3 total batches (1 per purpose).
+            // The Artifact reader supplies the purpose once per canonical purpose.
+            // Encryption owns the legacy/OTHER envelope partition within each call.
             expect(singularSpy).toHaveBeenCalledTimes(0);
-            expect(batchSpy).toHaveBeenCalledTimes(3);
+            expect(batchSpy).toHaveBeenCalledTimes(2);
+            expect(batchSpy.mock.calls.map(([values, scope]) => ({
+                values,
+                dataKeyPurpose: scope?.dataKeyPurpose,
+                workClass: scope?.workClass,
+            }))).toEqual([
+                {
+                    values: [...legacyArtifacts, ...regularOtherArtifacts].map(artifact => artifact.dataEncryptionKey),
+                    dataKeyPurpose: 'artifact',
+                    workClass: undefined,
+                },
+                {
+                    values: noticeArtifacts.map(artifact => artifact.dataEncryptionKey),
+                    dataKeyPurpose: 'account-notice',
+                    workClass: 'interactive',
+                },
+            ]);
             const noticeWorkerBatches = recording.batches.filter((batch) => batch.purpose === 'account-notice');
             expect(noticeWorkerBatches).toHaveLength(1);
             expect(noticeWorkerBatches[0]).toMatchObject({
