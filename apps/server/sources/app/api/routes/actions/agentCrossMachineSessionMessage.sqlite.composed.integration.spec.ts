@@ -617,7 +617,7 @@ describe('Agent Session message to a Session on another Machine', () => {
     };
   }
 
-  it('stores the message in the receiver Pending queue, and refuses out-of-reach and other-Account receivers', async () => {
+  it('delivers an expression-only message and refuses out-of-reach and other-Account receivers', async () => {
     const f = await journey();
     try {
       const expressions = [
@@ -631,7 +631,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       }));
       const sent = await f.call('session.message.send', {
         sessionId: f.s2.id,
-        message: 'Reply with exactly: DELIVERED',
+        message: '',
         structuredInput: { v: 1, composerAttachments },
       });
       const diagnostics = JSON.stringify({
@@ -651,7 +651,7 @@ describe('Agent Session message to a Session on another Machine', () => {
           t: 'plain',
           v: {
             role: 'user',
-            content: { type: 'text', text: 'Reply with exactly: DELIVERED' },
+            content: { type: 'text', text: '' },
             meta: {
               happierInputRequestV1: {
                 sourceSession: { sourceSessionId: f.s1.id, via: 'action' },
@@ -694,7 +694,7 @@ describe('Agent Session message to a Session on another Machine', () => {
           content: {
             t: 'plain',
             v: {
-              content: { type: 'text', text: 'Reply with exactly: DELIVERED' },
+              content: { type: 'text', text: '' },
               meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments } },
             },
           },
@@ -731,12 +731,16 @@ describe('Agent Session message to a Session on another Machine', () => {
       // Another Account's Session is never an Agent receiver: Home refuses its
       // signed read, so no admission event is sent for it.
       const admittedBeforeForeign = f.admissions.length;
-      await expect(
-        f.call('session.message.send', {
-          sessionId: f.foreign.id,
-          message: 'Cross-Account',
-        }),
-      ).rejects.toMatchObject({ code: 'action_forbidden' });
+      const foreign = await f.call('session.message.send', {
+        sessionId: f.foreign.id,
+        message: '',
+        structuredInput: { v: 1, composerAttachments },
+      });
+      expect(foreign).toMatchObject({
+        ok: false,
+        errorCode: 'action_forbidden',
+        failureCause: { phase: 'home.authorization.original_target', errorCode: 'action_forbidden', httpStatus: 401 },
+      });
       expect(f.admissions).toHaveLength(admittedBeforeForeign);
       // A signing Machine that skips those reads is refused by the same
       // original-target owner, and its typed refusal reaches the caller.
