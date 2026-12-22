@@ -434,14 +434,17 @@ function deriveInstalledPluginUiProjection(
         }
         return hasEntries ? Object.freeze(merged) as NonNullable<PluginUiProjectionModel[K]> : canonicalEmpty;
     };
+    const installedPackagesById = mergeInstalledPackageProjections(installed, runtime);
     const projection = Object.freeze({
         ...(runtime ?? EMPTY_PLUGIN_UI_PROJECTION),
         generation: runtime?.generation ?? null,
-        installedPackagesById: mergeInstalledPackageProjections(installed, runtime),
+        installedPackagesById,
         // Account availability owns portable and client Actions. Only daemon
         // execution needs the selected Machine's declaration and occurrence.
         actionsById: mergeSimpleFamily('actionsById', action => action.execution.target !== 'daemon'),
-        resourcesById: mergeSimpleFamily('resourcesById', resource => resource.execution?.target === 'account'),
+        resourcesById: mergeSimpleFamily('resourcesById', resource => resource.execution?.target === 'account'
+            || (resource.resourceKind === 'asset' && resource.occurrenceId === installedPackagesById[resource.pluginId]?.occurrenceId
+                && readPluginUiAccountExecutableOrigin(resource) !== null)),
         connectedAccountDescriptorsById: mergeSimpleFamily('connectedAccountDescriptorsById'),
         accountProviderParsersById: mergeSimpleFamily('accountProviderParsersById'),
         workItemsById: mergeSimpleFamily('workItemsById'),
