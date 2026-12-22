@@ -159,7 +159,7 @@ export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scop
     const manager = detail?.environment.capabilities.manage === true;
     const readOnly = code === 'read_role_setup_required';
     const ownServer = code !== 'write_connection_setup_required';
-    const catalog = useSavedSecretCatalog({ scope: manager && ownServer ? lifetime?.scope ?? null : null, includeMaterial: false });
+    const catalog = useSavedSecretCatalog({ scope: manager && ownServer ? lifetime?.scope ?? null : null, includeMaterial: false, demanded: false });
     const [selection, setSelection] = React.useState<SecretSource | null>(initialSecret ?? null);
     const change = useDeploymentChangePress({ ...review, request(id) {
         bindingReviewed.current = true;

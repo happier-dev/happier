@@ -279,6 +279,8 @@ it.each([
       {setup}
     </PluginUiHostPresentationScope>);
     await vi.waitFor(() => expect(screen.findByTestId(testId)?.props.disabled).toBe(false));
+    expect(home.request.mock.calls.filter(([url]) =>
+      new URL(String(url)).pathname === '/v1/account/saved-secrets/resources')).toHaveLength(0);
     expect(home.creations).toHaveLength(0);
     expect(writes).toHaveLength(0);
     expect(onConfigured).not.toHaveBeenCalled();
