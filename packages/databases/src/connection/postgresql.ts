@@ -212,11 +212,14 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         operationSignal?.addEventListener('abort', onAbort, { once: true });
         try {
             if (signalsBackend) return await executePostgresqlOperation(input, query);
-            if (useTransaction) {
+            if (write && writeRoleSql) {
+                // BEGIN can succeed even when PostgreSQL refuses the following SET LOCAL ROLE.
+                transaction = true;
+                await query({ text: `BEGIN; ${writeRoleSql}`, values: [], simpleProtocol: true });
+            } else if (useTransaction) {
                 await query({ text: write ? 'BEGIN' : 'BEGIN READ ONLY', values: [] });
                 transaction = true;
             }
-            if (write && writeRoleSql) await query({ text: writeRoleSql, values: [] });
             const maxRows = databaseStatementReadPrefix(input);
             const queryOperation = (statement: PostgresqlCompiledStatement) => {
                 if (indexAdvice) operationSignal?.throwIfAborted();
