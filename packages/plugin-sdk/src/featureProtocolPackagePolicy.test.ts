@@ -604,6 +604,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'parsePluginManifest',
     ]),
     [`${SDK_PACKAGE_NAME}/webhooks`]: new Set([
+        'PluginWebhookConversationOriginV1Schema',
         'PluginWebhookEndpointIdV1',
         'PluginWebhookEndpointIdV1JsonSchema',
         'PluginWebhookEndpointIdV1Schema',
@@ -1779,6 +1780,23 @@ describe('feature-protocol package policy', () => {
         });
         expect(() => assertFeatureProtocolPackageBoundary(source('ScmHostingRepositoryIdentityV1'))).not.toThrow();
         expect(() => assertFeatureProtocolPackageBoundary(source('PluginScmRegistrationApi'))).toThrow('PluginScmRegistrationApi');
+    });
+
+    describe('Channels webhook custody', () => {
+        const packageName = '@happier-dev/channels-protocol';
+        const sourcePath = 'src/v1/core/ingress.ts';
+        const specifier = '@happier-dev/plugin-sdk/webhooks';
+
+        it('admits the published custody schema', () => {
+            assertFeatureProtocolSourceBoundary(packageName, sourcePath,
+                `import { PluginWebhookConversationOriginV1Schema } from '${specifier}';`);
+        });
+
+        it('refuses the neighboring webhook Action input schema', () => {
+            expect(() => assertFeatureProtocolSourceBoundary(packageName, sourcePath,
+                `import { PluginWebhookActionInputSchema } from '${specifier}';`))
+                .toThrow(`${packageName} imports unapproved SDK symbol PluginWebhookActionInputSchema from ${specifier}`);
+        });
     });
 
     it('admits portable Saved Secret reference parsing through the public SDK', () => {

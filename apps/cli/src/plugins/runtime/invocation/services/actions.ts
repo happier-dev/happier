@@ -21,7 +21,7 @@ import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
     AdmittedTargetedOperationExecutionOptions,
     AdmittedTargetedOperationExecutionWithOriginOptions,
@@ -1028,7 +1028,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedInput = confirmedParent?.input;
         const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
         const confirmedTaskDelete = actionId === 'tasks.internal.delete'
-            && params.seed.plugin.id === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+            && params.seed.plugin.id === INTERNAL_TASK_SOURCE_V1.pluginId
             && params.seed.contribution?.id === 'tasks/delete-v1'
             && isJsonObject(confirmedOperands) && confirmedOperands.v === 1;
         const reviewedDelete = confirmedTaskDelete
