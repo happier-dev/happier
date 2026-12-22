@@ -40,7 +40,11 @@ export async function observeRemoteSourceRuntime({ stackName, baseDir, runtimeSt
     for (const component of Object.keys(services)) {
       const identity = observed?.sourceRuntimeIdentities?.[component];
       const status = observed?.serviceStatus?.[component];
-      serviceStatus[component] = typeof status === 'string' ? status : 'unknown';
+      // The worker can be waiting for credentials with no daemon process yet.
+      // The live process probe's "stopped" carries no readiness information.
+      if (serviceStatus[component] !== 'sign-in-required' || status !== 'stopped') {
+        serviceStatus[component] = typeof status === 'string' ? status : 'unknown';
+      }
       sourceRuntimeIdentities[component] = {
         selected: typeof identity?.selected === 'string' ? identity.selected
           : sourceRuntimeIdentities[component]?.selected ?? runtimeState.sourceRuntimeIdentities?.[component]?.selected ?? null,
