@@ -3845,8 +3845,8 @@ const apiTokenSettingsTranslations = { pl: translated({
             },
             encryption: {
                 choice: "Dostęp do szyfrowania",
-                consequence: "Ten token może odczytać wszystkie zaszyfrowane treści na tym koncie, w tym utworzone później. Unieważnienie tokenu nie pozwala odzyskać odszyfrowanych już treści. Zmień klucz odzyskiwania, aby chronić przyszłe treści w razie ujawnienia klucza.",
-                originalKeyConsequence: "Ten token może odczytać zaszyfrowane treści zapisane oryginalnym kluczem tego konta: wszystko do czasu przejścia konta na obecny format szyfrowania i nic, co zapisano po tej zmianie. Odwołanie tokenu nie odbiera treści, które już otworzył. Odnów klucz odzyskiwania, aby chronić przyszłe treści przed ujawnionym kluczem.",
+                consequence: "Ten token może odczytać wszystkie zaszyfrowane treści na tym koncie, w tym utworzone później. Unieważnienie tokenu nie pozwala odzyskać odszyfrowanych już treści. Zastąp klucz odzyskiwania, aby chronić przyszłe treści w razie ujawnienia klucza.",
+                originalKeyConsequence: "Ten token może odczytać zaszyfrowane treści zapisane oryginalnym kluczem tego konta: wszystko do czasu przejścia konta na obecny format szyfrowania i nic, co zapisano po tej zmianie. Odwołanie tokenu nie odbiera treści, które już otworzył. Zastąp klucz odzyskiwania, aby chronić przyszłe treści przed ujawnionym kluczem.",
                 enabled: "Dostęp do szyfrowania włączony",
                 bearerOnly: "Tylko dostęp do API",
                 unknown: "Dostęp do szyfrowania nieznany",

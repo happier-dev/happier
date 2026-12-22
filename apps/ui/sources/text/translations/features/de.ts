@@ -3846,8 +3846,8 @@ const apiTokenSettingsTranslations = { de: translated({
             },
             encryption: {
                 choice: "Verschlüsselungszugriff",
-                consequence: "Dieses Token kann alle verschlüsselten Inhalte dieses Kontos lesen, auch später erstellte. Ein Widerruf kann bereits entschlüsselte Inhalte nicht zurückholen. Rotiere deinen Wiederherstellungsschlüssel, um künftige Inhalte vor einem offengelegten Schlüssel zu schützen.",
-                originalKeyConsequence: "Dieses Token kann verschlüsselte Inhalte lesen, die mit dem ursprünglichen Schlüssel dieses Kontos gespeichert wurden: alles, bis das Konto auf sein aktuelles Verschlüsselungsformat umstellt, und nichts, was danach gespeichert wird. Das Widerrufen holt bereits geöffnete Inhalte nicht zurück. Erneuere deinen Wiederherstellungsschlüssel, um künftige Inhalte vor einem offengelegten Schlüssel zu schützen.",
+                consequence: "Dieses Token kann alle verschlüsselten Inhalte dieses Kontos lesen, auch später erstellte. Ein Widerruf kann bereits entschlüsselte Inhalte nicht zurückholen. Ersetze deinen Wiederherstellungsschlüssel, um künftige Inhalte vor einem offengelegten Schlüssel zu schützen.",
+                originalKeyConsequence: "Dieses Token kann verschlüsselte Inhalte lesen, die mit dem ursprünglichen Schlüssel dieses Kontos gespeichert wurden: alles, bis das Konto auf sein aktuelles Verschlüsselungsformat umstellt, und nichts, was danach gespeichert wird. Das Widerrufen holt bereits geöffnete Inhalte nicht zurück. Ersetze deinen Wiederherstellungsschlüssel, um künftige Inhalte vor einem offengelegten Schlüssel zu schützen.",
                 enabled: "Verschlüsselungszugriff aktiviert",
                 bearerOnly: "Nur API-Zugriff",
                 unknown: "Verschlüsselungszugriff unbekannt",

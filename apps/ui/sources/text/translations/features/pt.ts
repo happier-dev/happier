@@ -3827,8 +3827,8 @@ const apiTokenSettingsTranslations = { pt: translated({
             },
             encryption: {
                 choice: "Acesso à criptografia",
-                consequence: "Este token pode ler todo o conteúdo criptografado desta conta, inclusive o que for criado depois. Revogá-lo não recupera o conteúdo que ele já descriptografou. Faça a rotação da chave de recuperação para proteger o conteúdo futuro se uma chave tiver sido exposta.",
-                originalKeyConsequence: "Este token pode ler o conteúdo criptografado salvo com a chave original desta conta: tudo até a conta mudar para o formato de criptografia atual, e nada salvo depois da mudança. Revogá-lo não recupera o conteúdo que ele já abriu. Renove sua chave de recuperação para proteger o conteúdo futuro se uma chave tiver sido exposta.",
+                consequence: "Este token pode ler todo o conteúdo criptografado desta conta, inclusive o que for criado depois. Revogá-lo não recupera o conteúdo que ele já descriptografou. Substitua sua chave de recuperação para proteger o conteúdo futuro se uma chave tiver sido exposta.",
+                originalKeyConsequence: "Este token pode ler o conteúdo criptografado salvo com a chave original desta conta: tudo até a conta mudar para o formato de criptografia atual, e nada salvo depois da mudança. Revogá-lo não recupera o conteúdo que ele já abriu. Substitua sua chave de recuperação para proteger o conteúdo futuro se uma chave tiver sido exposta.",
                 enabled: "Acesso à criptografia ativado",
                 bearerOnly: "Somente acesso à API",
                 unknown: "Acesso à criptografia desconhecido",
