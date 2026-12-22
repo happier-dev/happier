@@ -15,7 +15,7 @@ import type { SessionCreationOutcome } from '@/api/types';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
-import { RestrictedSessionSocketProofSchema, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
 import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
@@ -182,10 +182,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       attachPayload: { ...attach.attachPayload,
-        restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
-          accountId: authorization.binding.accountId, serverId: authority.projection.serverId,
-          serverIdentityId: authorization.binding.serverIdentityId, serverUrl: authority.projection.serverHttpBaseUrl,
-          machineBearer: token, proof: proof.data, detailProof: detailProof.data },
+        restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
+          projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,

@@ -76,6 +76,30 @@ export function readRestrictedSessionRuntime(session: object): RestrictedSession
   return restrictedSessionRuntimes.get(session);
 }
 
+/** The runtime a scoped Start hands its Session: the requester is the principal and the Machine's bearer the only token. */
+export function buildRestrictedSessionRuntime(input: Readonly<{
+  sessionId: string;
+  binding: Readonly<{ machineId: string; accountId: string; serverIdentityId: string }>;
+  projection: Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
+  machineBearer: string;
+  proof: RestrictedSessionRuntime['proof'];
+  detailProof: RestrictedSessionRuntime['detailProof'];
+}>): RestrictedSessionRuntime {
+  return { sessionId: input.sessionId, machineId: input.binding.machineId, accountId: input.binding.accountId,
+    serverId: input.projection.serverId, serverIdentityId: input.binding.serverIdentityId,
+    serverUrl: input.projection.serverHttpBaseUrl, machineBearer: input.machineBearer,
+    proof: input.proof, detailProof: input.detailProof };
+}
+
+/** What a Session client runs as: a scoped Start's requester on the Machine's bearer, else the installed sign-in. */
+export function readRestrictedSessionLaunchPrincipal(
+  session: object,
+  installedToken: string,
+): Readonly<{ token: string; runtimePrincipalAccountId?: string }> {
+  const runtime = restrictedSessionRuntimes.get(session);
+  return runtime ? { token: runtime.machineBearer, runtimePrincipalAccountId: runtime.accountId } : { token: installedToken };
+}
+
 /** Match the create request's exact bearer without putting it in the attach file. */
 export function hashCommittedLaunchBearer(token: string): string {
   return createHash('sha256').update(token).digest('hex');

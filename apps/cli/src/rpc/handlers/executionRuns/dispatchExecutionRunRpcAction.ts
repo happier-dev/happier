@@ -425,7 +425,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     caller: RpcActionExecutorContext | undefined,
   ): string | null | undefined {
     let protectedObservationAccountId: string | null | undefined;
-    if (sessionId !== null && params.context.readProtectedRunSettings) {
+    if (sessionId !== null && hasProtectedObservationScope(params.context)) {
       const receipt = caller?.rpcSessionAuthorization;
       const sessionOwner = receipt?.kind === 'session.write' && receipt.authority === 'sessionOwner'
         && receipt.sessionId === sessionId;
@@ -1463,8 +1463,17 @@ async function prepareRoleStartContext(
  * keeps that Workflow's accepted origin Session, whose SCM evidence it reads.
  */
 function isProtectedRunObservation(context: ExecutionRunRpcActionContext, actionId: string): boolean {
-  return context.sessionId !== null && context.readProtectedRunSettings !== undefined
+  return context.sessionId !== null && hasProtectedObservationScope(context)
     && isExecutionRunObservationActionIdV1(actionId);
+}
+
+/**
+ * Run observation reads Run records, not Account settings. A Session that either holds a protected
+ * requester's settings or is a scoped (guest) Session with no settings custody authorizes it by the
+ * admitted requester and never falls back to the installed Account's settings.
+ */
+function hasProtectedObservationScope(context: Pick<ExecutionRunRpcActionContext, 'readProtectedRunSettings' | 'guestSession'>): boolean {
+  return context.readProtectedRunSettings !== undefined || context.guestSession === true;
 }
 
 function readAdmittedWorkflowOriginSessionId(sessionId: string | null,

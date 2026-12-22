@@ -72,7 +72,7 @@ import type { ApiSessionClient, ApiSessionClientOptions } from './session/sessio
 import { createAccountSessionClientTransport } from './client/createAccountSessionClientTransport';
 import { createSessionSocketTransport } from './session/connection/createSessionSocketTransport';
 import type { SessionClientTransport } from './session/client/transport/sessionClientTransport';
-import { readRestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
+import { readRestrictedSessionLaunchPrincipal, readRestrictedSessionRuntime } from '@/agent/runtime/sessionAttachPayload';
 import { addRestrictedSessionRuntimeCallProof } from './session/client/transport/restrictedSessionRuntimeCallProof';
 import { ensureSessionMachineAccessKeyBinding } from './session/ensureSessionMachineAccessKeyBinding';
 import { openTeamCredentialProviderBroker } from './client/providerBrokerApi';
@@ -2073,7 +2073,7 @@ export class ApiClient {
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const capturedHomeIdentity = resolveServerProfileHomeIdentityId(serverId);
     const restrictedRuntime = readRestrictedSessionRuntime(session);
-    const token = restrictedRuntime?.machineBearer ?? this.credential.token;
+    const { token, runtimePrincipalAccountId } = readRestrictedSessionLaunchPrincipal(session, this.credential.token);
     if (restrictedRuntime) {
       const verifiedHomeIdentityId = readVerifiedServerHttpRuntimeHomeIdentityId(serverId, serverHttpBaseUrl);
       // A released URL-only runner can still use the exact route on which its birth was authorized.
@@ -2137,7 +2137,7 @@ export class ApiClient {
       metadataAuthority: restrictedRuntime ? { kind: 'shared_editor' } : sessionOptions.metadataAuthority
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },
       ...(sessionOptions.actionsSettingsProvider ? { actionsSettingsProvider: sessionOptions.actionsSettingsProvider } : {}),
-      ...(restrictedRuntime ? { runtimePrincipalAccountId: restrictedRuntime.accountId } : {}),
+      ...(runtimePrincipalAccountId ? { runtimePrincipalAccountId } : {}),
       getAccountEncryptionMode: async () => await this.getAccountEncryptionMode({ usage: 'identity', throwOnTransportError: true }),
       getBrowserDaemonControlRoutes: this.getBrowserDaemonControlRoutes,
       getBrowserDaemonContextRoutes: this.getBrowserDaemonContextRoutes,
