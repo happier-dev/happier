@@ -404,7 +404,7 @@ import { resolveSessionStartFailureNotice } from "@/components/sessions/startFai
 import { buildSessionNearLimitPresentation, dismissSessionNearLimit, readDismissedSessionNearLimitKeys } from "@/components/sessions/usageLimitRecovery/sessionNearLimitPresentation";
 import { formatResetAtTime } from "@/utils/time/formatResetAtTime";
 import { formatUsageLimitRecoveryOperationError } from "@/components/sessions/usageLimitRecovery/formatUsageLimitRecoveryOperationError";
-import { buildSessionUsageLimitRecoveryOperationFailureAlert, type SessionUsageLimitRecoveryOperationFailureResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert";
+import { buildSessionUsageLimitRecoveryOperationFailureAlert, readSessionUsageLimitRecoveryLifecycleFailure, type SessionUsageLimitRecoveryOperationFailureResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert";
 import { handleReadyUsageLimitRecoveryResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryReadyResult";
 import { normalizeSessionUsageLimitRecoveryOperationResultV1, SessionUsageLimitRecoveryOperationResultV1Schema, type SessionUsageLimitRecoveryOperationResultV1 as SessionUsageLimitRecoveryOperationResult } from "@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1";
 import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
@@ -2812,9 +2812,9 @@ export function useSessionComposerController({
             if (usageLimitRecoveryPresentation.banner.temporaryThrottle) {
                 // Dispatch/cancellation acknowledgements do not prove provider recovery.
                 setUsageLimitRecoveryOperationStatus(null);
-                return;
-            }
-            if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
+            } else if (!applyUsageLimitRecoveryOperationStatus(result)) setUsageLimitRecoveryOperationStatus(null);
+            const lifecycleFailure = readSessionUsageLimitRecoveryLifecycleFailure(result);
+            if (lifecycleFailure) await showUsageLimitRecoveryOperationFailure(lifecycleFailure);
         } finally {
             setUsageLimitRecoveryOperationStatus((current) => current?.status === 'checking' ? null : current);
             usageLimitRecoveryPendingActionRef.current = false;

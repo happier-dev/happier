@@ -4545,8 +4545,10 @@ describe('SessionView (direct sessions)', () => {
     { scenario: 'custodian with a current issue', supportsConsume: true, guest: false, currentIssue: true },
     { scenario: 'custodian of a retained native Session without an explicit binding', supportsConsume: true, guest: false,
       currentIssue: true, legacyNative: true, stopped: true },
+    { scenario: 'custodian whose settled reset could not resume the stopped Session', supportsConsume: true, guest: false,
+      currentIssue: true, stopped: true, lifecycleErrorCode: 'session_usage_limit_recovery_resume_failed' },
   ])('offers native reset-credit consumption only to a supported custodian with a current issue ($scenario)', async ({
-    supportsConsume, guest, editor, stopped, currentIssue, connectedIssue, legacyNative, unsupportedMode,
+    supportsConsume, guest, editor, stopped, currentIssue, connectedIssue, legacyNative, unsupportedMode, lifecycleErrorCode,
   }) => {
     installCodexAgentProjection({ capabilities: { sessions: {
       open: ['resume'], delivery: ['newTurn'], cancel: true,
@@ -4631,7 +4633,10 @@ describe('SessionView (direct sessions)', () => {
         },
       } : null,
     };
-    sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue({ ok: true, status: 'ready' });
+    sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue(lifecycleErrorCode
+      // The Machine settled the reset, then could not continue the Session; it reports that beside the result.
+      ? { ok: true, status: 'ready', sessionId: 's1', diagnostics: { recoveryLifecycleErrorCode: lifecycleErrorCode } }
+      : { ok: true, status: 'ready' });
 
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
     if (!legacyNative) {
@@ -4663,6 +4668,13 @@ describe('SessionView (direct sessions)', () => {
         refreshMachineTargets: expect.any(Function),
       }),
     );
+    const { t } = await import('@/text');
+    const alertBodies = modalAlertSpy.mock.calls.map(call => call[1]);
+    if (lifecycleErrorCode) {
+      expect(alertBodies).toEqual([t('session.usageLimitRecovery.resetCreditFollowUpFailed')]);
+    } else {
+      expect(alertBodies).not.toContain(t('session.usageLimitRecovery.resetCreditFollowUpFailed'));
+    }
   });
 
   it('withholds the direct Session footer when its Machine catalog has no writer safety', async () => {

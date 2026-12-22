@@ -11,7 +11,9 @@ export function formatUsageLimitRecoveryOperationError(result: Readonly<{
     error?: string;
     errorCode?: string;
     status?: SessionUsageLimitRecoveryOperationResultErrorStatusV1;
+    recoveryLifecycle?: true;
 }>, action?: SessionUsageLimitRecoveryActionKind): string {
+    if (result.recoveryLifecycle) return t('session.usageLimitRecovery.resetCreditFollowUpFailed');
     const normalized = result.status === undefined ? normalizeSessionUsageLimitRecoveryOperationResultV1({
         ok: false,
         errorCode: result.errorCode ?? result.error ?? 'session_usage_limit_recovery_control_failed',

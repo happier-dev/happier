@@ -20,7 +20,20 @@ export type SessionUsageLimitRecoveryOperationFailureResult = Readonly<{
     errorCode?: string;
     uxDiagnostic?: ConnectedServiceUxDiagnosticV1;
     multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1;
+    /** The operation settled, then recording, scheduling or continuing its recovery failed. */
+    recoveryLifecycle?: true;
 }>;
+
+/** A settled reset keeps its own result; a failed follow-up step is reported beside it, never instead of it. */
+export function readSessionUsageLimitRecoveryLifecycleFailure(result: Readonly<{
+    ok: boolean;
+    diagnostics?: Readonly<Record<string, unknown>>;
+}>): SessionUsageLimitRecoveryOperationFailureResult | null {
+    const errorCode = result.ok ? result.diagnostics?.recoveryLifecycleErrorCode : undefined;
+    return typeof errorCode === 'string' && errorCode.length > 0
+        ? { ok: false, errorCode, recoveryLifecycle: true }
+        : null;
+}
 
 export type SessionUsageLimitRecoveryOperationFailureAlert = Readonly<{
     title: string;
