@@ -269,8 +269,13 @@ function failure(code, failureId, cause, { refusal, exact, payloadStarted, class
     HSTACK_HOST_MEMORY_FLOOR: 'BUSY',
     HSTACK_MEMORY_CAPACITY: 'CAPACITY', HSTACK_CPU_CAPACITY: 'CAPACITY', HSTACK_DISK_UNAVAILABLE: 'DISK' }[reason] ?? 'UNAVAILABLE';
   const detail = refusal?.diagnosticCause ?? admissionDiagnosticCode(cause);
-  console.error(`[preferred-execution] ${exact ? className : 'heavyweight'} admission refused (${reason}${detail ? `: ${detail}` : ''})`);
-  if (failureId && exact && !payloadStarted && refusal?.preGrant) {
+  const preGrant = failureId && exact && !payloadStarted && refusal?.preGrant;
+  // An armed exact watch is still pending. Its marker already carries the
+  // code. Sending a second copy as output wakes the managed submitter.
+  if (!preGrant || !refusal.capacityReason || detail) {
+    console.error(`[preferred-execution] ${exact ? className : 'heavyweight'} admission refused (${reason}${detail ? `: ${detail}` : ''})`);
+  }
+  if (preGrant) {
     const { blockingOfferSlotId } = refusal;
     const blocker = blockingOfferSlotId ? `:blocker=${blockingOfferSlotId}` : '';
     const watch = refusal.capacityReason
@@ -548,7 +553,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     }
     // Live nested reservations need a value-free discriminator here:
     // args and cgroups cannot show which inherited field was lost.
-    if (!inherited) process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
+    // Exact offers always require their own reservation and cannot inherit.
+    if (!exactAdmission && !inherited) process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
     if (requireInherited && !inherited) {
       throw Object.assign(new Error('producer requires inherited native admission'),
         { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });

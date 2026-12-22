@@ -1,10 +1,10 @@
 import { once } from 'node:events';
-import { readFileSync, unlinkSync } from 'node:fs';
+import { appendFileSync, closeSync, readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
+import { exactPlacementVersion, exactWaitTransport, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { outputDiagnostic, recordExactOutput } from './exactTreeOutput.mjs';
-import { exactRouteFields, readFocusedWorkerResult, recordFocusedExactEvent, writeExactSettlement } from './exactTreeTelemetry.mjs';
+import { exactMonotonicMs, exactRouteFields, readFocusedWorkerResult, recordFocusedExactEvent, writeExactSettlement } from './exactTreeTelemetry.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -61,8 +61,42 @@ export function observePhaseResult(phase, onResult, onError) {
   };
 }
 
-export async function runExactSubmission(submission, { signal, counts }) {
-  const { request, id, submittedAt, arrivedAt, selection } = submission;
+function phaseRequest({ request, id, arrivedAt, selection, phaseRequests }, phase) {
+  return { id, phase, arrivedAt, queueFirst: request.queueFirst, placement: selection.placement,
+    workers: selection.workers, admission: phaseRequests[phase] };
+}
+
+const phasePrefix = ({ id, request }, phase) => `[exact-tree] request=${id} class=${request.resourceClass} phase=${phase}`;
+
+function requestTiming(submission, phase) {
+  const requested = Date.now();
+  console.log(`${phasePrefix(submission, phase)} phaseRequestedAt=${requested}`);
+  return { requested, tick: exactMonotonicMs() };
+}
+
+const tracksTestStart = ({ request }, phase) => request.focusedWorktree && phase === 'GREEN';
+
+function parkFirstPhase(submission, frame) {
+  const phase = submission.request.red ? 'RED' : 'GREEN';
+  const script = fileURLToPath(new URL('./exactTreePark.py', import.meta.url));
+  const transport = exactWaitTransport(submission.selection.repo, phaseRequest(submission, phase), tracksTestStart(submission, phase), script);
+  if (!transport) return;
+  const timing = requestTiming(submission, phase);
+  // Pass only the projection's byte length on argv. The waiter never reads
+  // the command, and only the appended admission reaches the resident.
+  const wire = Buffer.from(transport.wire);
+  appendFileSync(frame, wire, { mode: 0o600 });
+  try {
+    process.execve(transport.python, [transport.python, '-IS', script, process.execPath, entry, frame, String(wire.length), transport.address,
+      String(timing.requested), String(timing.tick), phasePrefix(submission, phase) + ' pending'], process.env);
+  } catch (error) {
+    if (!['ENOENT', 'EACCES', 'ENOEXEC'].includes(error.code)) throw error;
+    return timing;
+  }
+}
+
+export async function runExactSubmission(submission, { signal, counts, resumed }) {
+  const { request, id, submittedAt, selection } = submission;
   // Retain original pins across withdrawals, including between RED and GREEN.
   const pinned = selection.placement && !selection.placement.automatic
     ? selection.workers.map(worker => worker.name) : undefined;
@@ -73,13 +107,12 @@ export async function runExactSubmission(submission, { signal, counts }) {
     const canPair = phase === 'RED' && phaseSubmission.phaseRequests.RED?.pairedTreeId !== undefined;
     let paired = false;
     let phaseError;
-    const phaseRequestedAt = Date.now();
-    const phaseRequestedTick = performance.now();
-    const focusedPhase = request.focusedWorktree && phase === 'GREEN';
+    const { requested: phaseRequestedAt, tick: phaseRequestedTick, attachedFd } = resumed ?? requestTiming(submission, phase);
+    resumed = undefined;
+    const focusedPhase = tracksTestStart(submission, phase);
     let grantAudit;
     let startAudit;
-    console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
-    const result = await runScheduledExactPhase({ repo: selection.repo, signal,
+    const result = await runScheduledExactPhase({ repo: selection.repo, signal, attachedFd,
       refreshWorkers: selection.placement && (async () => {
         const { placement } = selection;
         const version = exactPlacementVersion(placement.path);
@@ -91,9 +124,8 @@ export async function runExactSubmission(submission, { signal, counts }) {
         }
         return selection.workers;
       }),
-      request: { id, phase: offeredPhase, arrivedAt, queueFirst: request.queueFirst, placement: selection.placement, workers: selection.workers,
-        admission: phaseSubmission.phaseRequests[offeredPhase] },
-      onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
+      request: phaseRequest(phaseSubmission, offeredPhase),
+      onPending: () => console.error(phasePrefix(submission, phase) + ' pending'),
       onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision, paired: admittedPair }) => {
         hasGrant = true;
         paired = canPair && admittedPair === true;
@@ -110,7 +142,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
         });
         const preference = (ioPreferredOver ? ` ioPreferredOver=${ioPreferredOver}` : '')
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
-        const phaseWaitMs = Math.round(performance.now() - phaseRequestedTick);
+        const phaseWaitMs = exactMonotonicMs() - phaseRequestedTick;
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}${paired ? ' paired=true' : ''} phaseWaitMs=${phaseWaitMs}${exactRouteFields(submission)}`);
         if (focusedPhase && !grantAudit) grantAudit = recordFocusedExactEvent(submission, 'grant',
           { target: worker, waitMs: phaseWaitMs });
@@ -247,13 +279,23 @@ async function stage(signal) {
 
 async function main(mode, frame, signal) {
   if (mode === '--stage') return await stage(signal);
-  let submission;
-  try { submission = JSON.parse(readFileSync(frame, 'utf8')); }
-  finally { unlinkSync(frame); }
+  let submission, resumed;
+  if (mode === '--resume') {
+    const [, , , , connection, requested, tick] = process.argv;
+    try { submission = JSON.parse(readFileSync(Number(frame), 'utf8')); }
+    finally { closeSync(Number(frame)); }
+    resumed = { requested: Number(requested), tick: Number(tick),
+      attachedFd: connection === 'retry' || connection === 'cancel' ? undefined : Number(connection) };
+  } else {
+    try {
+      submission = JSON.parse(readFileSync(frame, 'utf8'));
+      if (process.env.HAPPIER_EXACT_TREE_SERVICE === '1' && !signal.aborted) resumed = parkFirstPhase(submission, frame);
+    } finally { unlinkSync(frame); }
+  }
   const counts = submission.request.red ? {} : undefined;
   let valid = false;
   try {
-    await reportExactResult(submission, () => runExactSubmission(submission, { signal, counts }), signal);
+    await reportExactResult(submission, () => runExactSubmission(submission, { signal, counts, resumed }), signal);
     valid = true;
   } catch (error) {
     if (!counts) throw error;
@@ -267,6 +309,7 @@ async function main(mode, frame, signal) {
 if (process.argv[1] && resolve(process.argv[1]) === entry) {
   const stop = new AbortController();
   const cancel = () => stop.abort();
+  if (process.argv[2] === '--resume' && process.argv[4] === 'cancel') cancel();
   process.once('SIGHUP', cancel);
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);

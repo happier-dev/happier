@@ -1888,8 +1888,8 @@ test('an exact admission offer carries the same identity and judgment without se
     const blocked = offer();
     assert.deepEqual(await blocked.closed, [75, null], blocked.stderr());
     assert.equal(requests.at(-1).capacityWatchId, watchId);
-    assert.ok(blocked.stderr().split('\n').includes(
-      `HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_MEMORY_BUSY:blocker=${blockingOfferSlotId}:armed=memory:seq=17`), blocked.stderr());
+    assert.equal(blocked.stderr().trim(),
+      `HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_MEMORY_BUSY:blocker=${blockingOfferSlotId}:armed=memory:seq=17`);
     response = { ...busy, preGrant: false, blockingOfferSlotId, capacityWatchArmed: true, capacityReason: 'slot',
       capacityWatchSequence: 17 };
     const noProof = offer();
@@ -1898,9 +1898,11 @@ test('an exact admission offer carries the same identity and judgment without se
     assert.doesNotMatch(noProof.stderr(), /HSTACK_ADMISSION_PRE_GRANT:|:blocker=|:armed/u);
     const disk = { kind: 'refused', reason: 'HSTACK_DISK_UNAVAILABLE', preGrant: true };
     response = { ...disk, waitingFor: 'disk', capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0 };
+    response.cause = 'worker disk headroom below configured host floor (123 bytes free required)';
     const waiting = offer();
     assert.deepEqual(await waiting.closed, [75, null], waiting.stderr());
     assert.match(waiting.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_DISK_UNAVAILABLE:armed=disk:seq=0$/mu);
+    assert.match(waiting.stderr(), /123 bytes free required/u);
     response = disk;
     const exhausted = offer();
     assert.deepEqual(await exhausted.closed, [75, null], exhausted.stderr());

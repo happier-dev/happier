@@ -1,8 +1,11 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { on, once } from 'node:events';
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { promisify } from 'node:util';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -33,14 +36,15 @@ function fixture(t) {
     peers.add(socket);
     socket.once('close', () => peers.delete(socket));
   });
-  t.after(() => {
-    for (const unit of units) spawnSync('systemctl', ['--user', 'stop', unit]);
+  t.after(async () => {
+    for (const unit of units) await promisify(execFile)('systemctl', ['--user', 'stop', unit]).catch(() => {});
     for (const socket of peers) socket.destroy();
     gate.close();
     rmSync(home, { force: true, recursive: true });
   });
   writeFileSync(join(cwd, 'apps/stack/bin/hstack-exec'), `#!/bin/sh
     case "$1" in
+      --execution-worker-endpoints=*) printf '%s\\0' nl1 fixture-host /dev/null fixture-cli /bin 0 "$(cat "$HAPPIER_EXEC_CONFIG_PATH")" /repo ;;
       --execution-workers-with-resource-floors=*) printf '%s\\0' nl1 fixture-host /dev/null fixture-cli '' 0 0 ;;
       --select-git-worker) printf 'nl1\\n' ;;
       *) exit 71 ;;
@@ -51,7 +55,12 @@ function fixture(t) {
     const { createConnection } = require('node:net');
     const { createInterface } = require('node:readline');
     const command = process.argv.at(-1);
-    if (!command.includes('HAPPIER_EXACT_WAIT=1')) {
+    if (command.includes('exact_admission_scope.mjs')) {
+      const peer = createConnection(${JSON.stringify(gatePath)});
+      process.stdin.pipe(peer);
+      peer.pipe(process.stdout, { end: false });
+      peer.on('close', () => { process.stdin.unpipe(peer); process.stdin.pause(); });
+    } else if (!command.includes('HAPPIER_EXACT_WAIT=1')) {
       process.exitCode = spawnSync('/bin/sh', ['-c', command], { cwd: process.env.HOME, stdio: 'inherit' }).status ?? 1;
     } else {
       const input = createInterface({ input: process.stdin });
@@ -133,6 +142,118 @@ function submit({ cwd, env, units }, argv) {
   units.add(unit);
   return unit;
 }
+
+test('a managed exact service keeps its Run hold across broker succession and wakes on terminal', {
+  skip: !real || !existsSync('/usr/bin/python3'), timeout: 15_000,
+}, async t => {
+  const state = fixture(t);
+  const { cwd, env, gate, gatePath, units } = state;
+  env.HAPPIER_EXEC_CONFIG_PATH = join(env.HOME, 'targets');
+  writeFileSync(env.HAPPIER_EXEC_CONFIG_PATH, '10');
+  gate.listen(gatePath);
+  await once(gate, 'listening', { signal: t.signal });
+  const incoming = once(gate, 'connection', { signal: t.signal });
+  const args = ['--base', 'HEAD', '--component', '.', '--class=focused-validation', '--', 'node', '--test', 'fixture.test.mjs'];
+  const runOwner = createHttpServer((req, res) => res.writeHead(204).end());
+  t.after(() => runOwner.close());
+  env.HAPPIER_RUN_CHILD_JOB_SOCKET = join(env.HOME, 'run.sock');
+  runOwner.listen(env.HAPPIER_RUN_CHILD_JOB_SOCKET);
+  await once(runOwner, 'listening', { signal: t.signal });
+  const notices = on(runOwner, 'request', { signal: t.signal });
+  const expectNotice = async (unit, status) => {
+    const { value: [req] } = await notices.next();
+    assert.equal(req.url, status ? '/terminal' : '/register');
+    assert.equal(req.headers['x-happier-child-job-id'], unit);
+    assert.equal(req.headers['x-happier-child-job-status'], status);
+    if (status) units.delete(unit);
+  };
+  const launch = async () => {
+    const { stdout } = await promisify(execFile)(process.execPath, [runner, ...args], { cwd, env });
+    const unit = /submitted unit=(\S+)/u.exec(stdout)[1];
+    units.add(unit);
+    await expectNotice(unit);
+    return unit;
+  };
+  const cold = await launch();
+  const [peer] = await incoming;
+  const lines = createInterface({ input: peer, signal: t.signal })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await lines.next()).value);
+  const send = frame => peer.write(JSON.stringify(frame) + '\n');
+  const baseline = capacityWatchId => send({ kind: 'baseline', offerVersion: 2, capacityWatchId, capacityWatchSequence: 0 });
+  const grant = attemptId => send({ kind: 'grant', attemptId, slotId: attemptId, admittedAt: Date.now() });
+  const pid = unit => run('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', unit]).trim();
+  const pss = id => Number(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${id}/smaps_rollup`, 'utf8'))[1]);
+  baseline('first');
+  const seed = await next();
+  grant(seed.attemptId);
+  const coldPss = pss(pid(cold));
+  const refuse = attemptId => send({ kind: 'settled', attemptId, status: 75, code: 'HSTACK_MEMORY_BUSY',
+    preGrant: true, capacityWatchArmed: true, capacityWatchSequence: 0, capacityHeadHeld: true, capacityReason: 'memory' });
+  const cancelled = await launch();
+  const offered = await next();
+  assert.notEqual(readlinkSync(`/proc/${pid(cancelled)}/exe`), process.execPath);
+  await promisify(execFile)('systemctl', ['--user', 'stop', cancelled]);
+  assert.deepEqual(await next(), { kind: 'cancel', attemptId: offered.attemptId });
+  send({ kind: 'settled', attemptId: offered.attemptId, status: 130 });
+  await expectNotice(cancelled, 'cancelled');
+  // Cancellation can retire both the stable head and this particular offer.
+  const nextOffer = async () => {
+    let frame = await next();
+    while (frame.kind === 'drop-capacity-head') frame = await next();
+    assert.equal(frame.kind, 'offer');
+    return frame;
+  };
+  const unit = await launch();
+  const first = await nextOffer();
+  refuse(first.attemptId);
+  send({ kind: 'unknown', code: 'worker-admission-broker-disconnected' });
+  baseline('second');
+  const adopted = await nextOffer();
+  assert.equal(adopted.capacityWatchId, 'second');
+  assert.equal(adopted.arrivedAt, Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT));
+  assert.equal(adopted.capacityHeadId, first.capacityHeadId);
+  const id = pid(unit);
+  assert.notEqual(readlinkSync(`/proc/${id}/exe`), process.execPath);
+  t.diagnostic(`Node PSS=${coldPss} KiB, managed wait PSS=${pss(id)} KiB`);
+  // Native admission can emit a diagnostic before it knows whether the
+  // worker will grant. Its credit has to return before the refusal settles.
+  send({ kind: 'stream', attemptId: adopted.attemptId, stream: 'stderr', data: Buffer.from('before grant\n').toString('base64') });
+  assert.deepEqual(await next(), { kind: 'output-written', attemptId: adopted.attemptId, stream: 'stderr' });
+  refuse(adopted.attemptId);
+  send({ kind: 'edge', capacityWatchId: 'second', capacityWatchSequence: 1, capacityReason: 'memory' });
+  const retried = await nextOffer();
+  assert.notEqual(retried.attemptId, adopted.attemptId);
+  assert.equal(retried.arrivedAt, adopted.arrivedAt);
+  assert.equal(retried.capacityHeadId, adopted.capacityHeadId);
+  const { attemptId } = retried;
+  grant(attemptId);
+  send({ kind: 'transfer', attemptId });
+  const payload = await next();
+  assert.equal(payload.kind, 'payload');
+  assert.equal(payload.attemptId, attemptId);
+  assert.ok(payload.launch);
+  send({ kind: 'stream', attemptId, stream: 'stdout', data: Buffer.from('after grant\n').toString('base64') });
+  assert.deepEqual(await next(), { kind: 'output-written', attemptId, stream: 'stdout' });
+  assert.equal(readlinkSync(`/proc/${id}/exe`), process.execPath);
+  send({ kind: 'settled', attemptId, status: 0 });
+  await expectNotice(unit, 'succeeded');
+  const logs = globSync('happier-exact-tree-*/payload.log', { cwd: env.HOME });
+  assert.deepEqual(logs.map(path => readFileSync(join(env.HOME, path), 'utf8')), ['before grant\nafter grant\n']);
+  const changing = await launch();
+  const old = await nextOffer();
+  assert.equal(old.hostDiskFloorBytes, 10);
+  refuse(old.attemptId);
+  writeFileSync(env.HAPPIER_EXEC_CONFIG_PATH + '.next', '20');
+  renameSync(env.HAPPIER_EXEC_CONFIG_PATH + '.next', env.HAPPIER_EXEC_CONFIG_PATH);
+  const fresh = await nextOffer();
+  assert.equal(fresh.arrivedAt, old.arrivedAt);
+  assert.equal(fresh.hostDiskFloorBytes, 20);
+  grant(fresh.attemptId);
+  send({ kind: 'settled', attemptId: fresh.attemptId, status: 0 });
+  await expectNotice(changing, 'succeeded');
+  send({ kind: 'settled', attemptId: seed.attemptId, status: 0 });
+  await expectNotice(cold, 'succeeded');
+});
 
 test('a submitted exact job survives the agent cgroup and settles once in its own journal', { skip: !real, timeout: 15_000 }, async t => {
   const { cwd, env, gate, gatePath, units } = fixture(t);

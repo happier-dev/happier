@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
+import { accessSync, chmodSync, closeSync, constants as fsConstants, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
+import { createConnection, createServer, Socket } from 'node:net';
 import { constants } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -303,8 +303,17 @@ async function createExactPendingQueue(onIdle) {
       if (!call.closed) send(call.socket, { ...event, attemptId: attempt.id });
     };
     try {
-      publish({ state: 'offer', worker: worker.endpoint.name });
-      if (!await attempt.accepted.promise || call.closed) return;
+      if (call.parked) {
+        // The managed unit gave us this admission projection. Wake its normal
+        // submitter for changed placement; only that owner can refresh pins.
+        if (call.placement && exactPlacementVersion(call.placement.path) !== call.placement.version) {
+          finish(call, { state: 'placement-changed' });
+          return;
+        }
+      } else {
+        publish({ state: 'offer', worker: worker.endpoint.name });
+        if (!await attempt.accepted.promise || call.closed) return;
+      }
       attempt.capacityEvents = new Map();
       let result;
       if (session !== worker.session || worker.stop.signal.aborted || worker.terminalCause) {
@@ -330,7 +339,7 @@ async function createExactPendingQueue(onIdle) {
             else dropCapacityHead(call);
             attempt.granted = true;
             attempt.capacityEvents = undefined;
-            publish({ state: 'granted', facts, ioPreferredOver: attempt.ioPreferredOver, ioDecision: attempt.ioDecision });
+            publish({ state: 'granted', worker: worker.endpoint.name, facts, ioPreferredOver: attempt.ioPreferredOver, ioDecision: attempt.ioDecision });
             releaseSelection(worker, attempt);
             for (const candidate of call.workers.keys()) wake(candidate);
           },
@@ -373,7 +382,7 @@ async function createExactPendingQueue(onIdle) {
         }
         const exhausted = allUnavailable(call);
         if (!exhausted) {
-          publish({ state: 'retired' });
+          if (!call.parked) publish({ state: 'retired' });
           for (const candidate of call.workers.keys()) wake(candidate);
           return;
         }
@@ -707,13 +716,17 @@ function connect(address) {
   });
 }
 
-async function connectController(address) {
+function prepareControllerDirectory(address) {
   const directory = dirname(address);
   try { mkdirSync(directory, { mode: 0o700 }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const owner = lstatSync(directory);
   if (!owner.isDirectory() || owner.uid !== process.getuid()) throw new Error('Controller directory ownership mismatch');
   chmodSync(directory, 0o700);
+}
+
+async function connectController(address) {
+  prepareControllerDirectory(address);
   let bootstrap;
   let socket;
   try { socket = await connect(address); }
@@ -743,13 +756,35 @@ export function exactPlacementVersion(path) {
   return file && `${file.ino}:${file.ctimeNs}`;
 }
 
-export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload,
-  onPending, onGrant, onTestStart, onOutput, onCleanupError }) {
+function exactEnvelope(request, testStart) {
+  return { exact: testStart ? { ...request, testStart: true } : request, status: true };
+}
+
+export function exactWaitTransport(repo, request, testStart, script) {
+  // Use only the controller's optional system runtime. A project virtual
+  // environment or an installed dependency must never own the managed unit.
+  const python = '/usr/bin/python3';
+  if (process.platform !== 'linux' || !process.env.PATH?.split(':').includes('/usr/bin')) return;
+  try {
+    accessSync(python, fsConstants.X_OK);
+    accessSync(script, fsConstants.R_OK);
+  } catch { return; }
   const address = controllerAddress(repo, { exact: true });
-  let announced = false;
+  prepareControllerDirectory(address);
+  if (!lstatSync(address, { throwIfNoEntry: false })?.isSocket()) return;
+  const wire = JSON.stringify(exactEnvelope({ ...request, parked: true }, testStart)) + '\n';
+  return { address, python, wire };
+}
+
+export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload,
+  onPending, onGrant, onTestStart, onOutput, onCleanupError, attachedFd }) {
+  const address = controllerAddress(repo, { exact: true });
+  let announced = attachedFd !== undefined;
   for (;;) {
     signal?.throwIfAborted();
-    const socket = await connectController(address);
+    const attached = attachedFd !== undefined;
+    const socket = attached ? new Socket({ fd: attachedFd, readable: true, writable: true }) : await connectController(address);
+    attachedFd = undefined;
     socket.on('error', () => socket.destroy());
     const lifetime = new AbortController();
     const stop = () => {
@@ -764,7 +799,7 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
       signal?.throwIfAborted();
       // Older resident services recognize status and return their old shape.
       // A caller can report upgrade needed without replaying or opening SSH.
-      send(socket, { exact: onTestStart ? { ...request, testStart: true } : request, status: true });
+      if (!attached) send(socket, exactEnvelope(request, onTestStart));
       // Worker credit bounds output to one frame per stream until delivery.
       // Keep reading this socket so EOF can interrupt a blocked destination.
       for await (const line of lines) {
@@ -777,7 +812,7 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
         }
         signal?.throwIfAborted();
         if (event.state === 'pending') continue;
-        if (event.state === 'placement-changed' && !attempt && !request.workers.length && refreshWorkers) {
+        if (event.state === 'placement-changed' && !attempt && (attached || !request.workers.length) && refreshWorkers) {
           request = { ...request, workers: await refreshWorkers() };
           break;
         }
@@ -801,14 +836,21 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
           send(socket, { state: 'accept', attemptId: attempt.id });
           continue;
         }
-        if (!attempt || event.attemptId !== attempt.id) throw new Error('Unmatched exact attempt');
-        if (event.stream === 'stdout' || event.stream === 'stderr') {
+        if (attached && !attempt && event.attemptId && (event.state === 'settled' || event.state === 'granted' && event.worker)) {
+          attempt = { id: event.attemptId, worker: event.worker ?? event.result?.worker };
+        }
+        const output = event.stream === 'stdout' || event.stream === 'stderr';
+        // A managed wait can wake on a native diagnostic before any grant.
+        // Credit that stream without adopting a turn the resident may retire.
+        const diagnostic = attached && !attempt && output && event.attemptId;
+        if (!diagnostic && (!attempt || event.attemptId !== attempt.id)) throw new Error('Unmatched exact attempt');
+        if (output) {
           const data = Buffer.from(event.data, 'base64');
           await waitForOutput(lifetime.signal, pending => {
             if (onOutput) Promise.resolve(onOutput({ stream: event.stream, data })).then(pending.resolve, pending.reject);
             else writeOutput(process[event.stream], data, pending);
           });
-          send(socket, { state: 'output-written', attemptId: attempt.id, stream: event.stream });
+          send(socket, { state: 'output-written', attemptId: event.attemptId, stream: event.stream });
           continue;
         }
         if (event.state === 'settled') {
