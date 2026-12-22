@@ -8,14 +8,16 @@ import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
 import { describe, expect, it, vi } from 'vitest';
 import selectedReview from './agent/reviews/fixtures/selected-review.json';
 import selectedReviewV4 from './agent/reviews/fixtures/selected-review-v4.json';
+import nativePanelNoOutput from './agent/reviews/fixtures/v0.79.0-panel-no-output.json';
 import { activate, PLUGIN_MANIFEST } from './manifest.js';
 
-function completed(stdout = '', exitCode = 0): PluginProcessResult {
-  return { stdout: new TextEncoder().encode(stdout), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+function completed(stdout = '', exitCode = 0, stderr = ''): PluginProcessResult {
+  const encoder = new TextEncoder();
+  return { stdout: encoder.encode(stdout), stderr: encoder.encode(stderr), stdoutTruncated: false, stderrTruncated: false,
     termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
 }
 
-async function runFixture(options: { clean?: boolean; processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
+async function runFixture(options: { clean?: boolean; processFailure?: PluginDiagnosticData; nativePanelFailure?: boolean; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
   providerBinding?: AgentExecutionRunOpenRequest['providerBinding']; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; nativeAgent?: string; model?: string; panel?: string; providerConnectionId?: string;
   runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
   runnerConnectedAccountPurposes?: AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
@@ -45,13 +47,16 @@ async function runFixture(options: { clean?: boolean; processFailure?: PluginDia
     };
     if (options.cleanupFailure && args?.[1] === 'stop') return completed('', 1);
     if (args?.[0] === 'review') return completed('Enqueued job 3 (panel: fixture, 2 reviewers) for review\n');
-    if (args?.[1] === 'list') return completed('[{"id":3,"job_type":"synthesis"}]');
+    if (args?.[1] === 'list') return completed(JSON.stringify(
+      options.nativePanelFailure ? nativePanelNoOutput.jobs : [{ id: 3, job_type: 'synthesis' }],
+    ));
     if (args?.[1] === 'wait') {
       waitStarted();
       if (options.cancel) await new Promise<void>(resolve => invocation?.signal?.addEventListener('abort', () => resolve(), { once: true }));
       invocation?.signal?.throwIfAborted();
-      return completed('', 1);
+      return completed('', 1, options.nativePanelFailure ? nativePanelNoOutput.waitStderr : '');
     }
+    if (args?.[1] === 'show' && options.nativePanelFailure) return completed('', 1, JSON.stringify(nativePanelNoOutput.showStderr));
     if (args?.[1] === 'show') return completed(JSON.stringify(options.missingDocument ? { job_id: 3 } : options.jobShow ?? record));
     return completed();
   });
@@ -117,6 +122,17 @@ describe('activated roborev reviewer', () => {
       message: 'Native execution was unavailable; retry the command' };
     const result = await runFixture({ processFailure: diagnostic });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic });
+  });
+
+  it('carries the native panel no-usable-output cause alongside an independent cleanup failure', async () => {
+    // v0.79.0 enqueued a two-member Codex panel in a checkout with no Agent login.
+    // The pinned CLI only reported the aggregate failure to job wait and job show.
+    const result = await runFixture({ nativePanelFailure: true, cleanupFailure: true });
+    expect(result.events.at(-1)).toMatchObject({
+      kind: 'run-failed', diagnostic: { code: 'roborev_panel_no_usable_output' },
+    });
+    expect(result.run.mock.calls.at(-1)?.[0].args).toEqual(['daemon', 'stop']);
+    expect(result.output).toBeNull();
   });
   it('refuses missing selected-account materialization despite an ambient Machine home', async () => {
     const result = await runFixture({ panel: 'none', model: 'selected-model',

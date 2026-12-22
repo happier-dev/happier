@@ -53,6 +53,10 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           if (error instanceof RoborevReviewError && error.termination?.observed.kind === 'failed') {
             return error.termination.observed.diagnostic;
           }
+          if (error instanceof RoborevReviewError && error.code === 'roborev_panel_no_usable_output') {
+            return { code: error.code, severity: 'error',
+              message: 'No reviewer in the native RoboRev panel produced usable output. Check the panel’s Agent sign-ins and configuration on this Machine.' };
+          }
           return { code: error instanceof RoborevReviewError ? error.code : 'roborev_review_failed', severity: 'error',
             message: 'roborev could not finish. Check the native review installation and repository configuration.' };
         },

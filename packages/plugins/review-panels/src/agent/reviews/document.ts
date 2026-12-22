@@ -18,7 +18,7 @@ export type RoborevReviewResult = Readonly<{
 
 export class RoborevReviewError extends Error {
   constructor(
-    readonly code: 'roborev_document_invalid' | 'roborev_document_unsupported' | 'roborev_job_mismatch' | 'roborev_job_missing' | 'roborev_native_process_failed',
+    readonly code: 'roborev_document_invalid' | 'roborev_document_unsupported' | 'roborev_job_mismatch' | 'roborev_job_missing' | 'roborev_native_process_failed' | 'roborev_panel_no_usable_output',
     readonly phase: 'document' | 'start' | 'review' | 'list' | 'wait' | 'show' | 'cancel' | 'stop',
     readonly exitCode?: number,
     readonly termination?: PluginProcessResult['termination'],
