@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol';
+import {
+    TeamCredentialResourceDiscoverInputV1Schema,
+    TeamCredentialResourceReadInputV1Schema,
+    teamCredentialDisplayNamePrivateLabelBindingV1,
+    type TeamCredentialResourceCatalogEntryV1,
+} from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
     readCustodianTeamCredentialDirectResources,
     readSessionTeamCredentialResourceCatalog,
@@ -13,6 +19,51 @@ const BASE_APPLICATION: ProviderBrokerApplicationBindingV1 = {
 };
 
 describe('sessionTeamCredentialCatalog cost contract', () => {
+    it.each([2, 3])('reads one fresh exact Team offer across %i applications in one Home request', async (applicationCount) => {
+        const resourceId = 'resource-1';
+        const teamId = 'team-1';
+        const applications = Array.from({ length: applicationCount }, (_, index) => ({
+            ...BASE_APPLICATION, endpointTemplateId: `app-${index}`,
+        }));
+        const resource: TeamCredentialResourceCatalogEntryV1 = {
+            id: resourceId,
+            teamId,
+            sourceOwnerDisplayName: null,
+            displayName: projectPrivateLabelForRecipientV1({
+                stored: sealPrivateLabelV1({ mode: 'plain', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'Shared credential' }),
+                recipientAccountId: 'requester',
+            }),
+            resourceRevision: 4,
+            readiness: { kind: 'available' },
+            recoveryAction: null,
+            mayBroker: false,
+            mayReceiveDirect: true,
+            directMaterialState: 'current',
+            sessionUsePolicy: 'personal_allowed',
+            sourcePresentation: { kind: 'provider', provider: { identity: BASE_APPLICATION.implementationIdentity, definitionRevision: 1 } },
+            connectedServiceSelections: [],
+            providerModels: [],
+        };
+        let visible = true;
+        const homeDomainAction = vi.fn(async (request: { input: unknown }) => {
+            const page = { resources: visible ? [resource] : [], nextCursor: null };
+            const batch = TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.input);
+            if (batch.success) {
+                expect(batch.data).toMatchObject({ teamIds: [teamId], resourceIds: [resourceId], applications });
+                return { ...page, failures: [], applicationPages: applications.map(() => page) };
+            }
+            expect(TeamCredentialResourceReadInputV1Schema.parse(request.input)).toMatchObject({ teamId, resourceId });
+            return page;
+        });
+        const read = () => readSessionTeamCredentialResourceCatalog({ homeDomainAction, teamIds: [teamId], resourceId, applications });
+
+        await expect(read()).resolves.toMatchObject([{ id: resourceId, resourceRevision: 4 }]);
+        const allowedRequests = homeDomainAction.mock.calls.length;
+        visible = false;
+        await expect(read()).rejects.toMatchObject({ reason: 'access_removed' });
+        expect([allowedRequests, homeDomainAction.mock.calls.length - allowedRequests]).toEqual([1, 1]);
+    });
+
     it('dispatches multi-application catalog discovery concurrently while preserving declaration order', async () => {
         const applications: ProviderBrokerApplicationBindingV1[] = [
             { ...BASE_APPLICATION, endpointTemplateId: 'app-a' },

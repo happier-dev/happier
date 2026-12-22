@@ -196,12 +196,24 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
   return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()];
 }
 
-/** Reads each admitted application through the same recipient catalog authority. */
+/** One canonical recipient lookup, with legacy application reads for older Homes and explicit model filters. */
 export async function readSessionTeamCredentialResourceCatalog(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
-  if (input.resourceIds?.length) {
-    const selected = await readSelectedSessionTeamCredentialResources(input, [...new Set(input.resourceIds)]);
-    if (selected !== null) return selected;
+  const exactOffer = input.teamIds?.length === 1 && input.applications.length > 0 ? input.resourceId : undefined;
+  const exactBatchId = input.applications.length > 1 && !input.brokerModelId ? exactOffer : undefined;
+  const resourceIds = input.resourceIds?.length ? [...new Set(input.resourceIds)] : exactBatchId ? [exactBatchId] : undefined;
+  const selected = resourceIds ? await readSelectedSessionTeamCredentialResources(input, resourceIds) : null;
+  const resources = selected ?? await readSessionTeamCredentialApplicationPages(input);
+
+  // The merged catalog retains visible offers even when no application exposes a usable model.
+  if (exactOffer && (selected === null || !input.resourceIds?.length) && !resources.some(row => row.id === exactOffer)) {
+    throw new SessionTeamCredentialBindingRejectedError('access_removed');
   }
+  if (selected !== null || !input.resourceIds) return resources;
+  const fallbackSelection = new Set(input.resourceIds);
+  return resources.filter(row => fallbackSelection.has(row.id));
+}
+
+async function readSessionTeamCredentialApplicationPages(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const teamIds = input.teamIds ?? await readSessionMemberTeamIds(input);
   const exactId = input.resourceId ?? (input.resourceIds?.length === 1 ? input.resourceIds[0] : undefined);
   const applications = input.applications.length > 0 ? input.applications : [undefined];
@@ -236,13 +248,5 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
       resourcesById.set(resource.id, resource);
     }
   }
-  // A Team can be visible while the exact Provider offer has no recipient row.
-  // Check the Home's rows before model filtering so a visible, incompatible
-  // offer keeps its model-selection failure.
-  if (input.resourceId && input.teamIds?.length === 1 && input.applications.length > 0 && !resourcesById.has(input.resourceId)) {
-    throw new SessionTeamCredentialBindingRejectedError('access_removed');
-  }
-  const selectedIds = input.resourceIds ? new Set(input.resourceIds) : null;
-  return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()]
-    .filter(row => selectedIds === null || selectedIds.has(row.id));
+  return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()];
 }

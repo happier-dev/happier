@@ -410,22 +410,28 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'resource_changed', phase: 'catalog_revision' });
   });
 
-  it('reads applications for the same exact offer concurrently and merges them in declaration order', async () => {
+  it('retains concurrent exact-offer reads and declaration order when the Home lacks the batch route', async () => {
     const [firstApplication] = applications;
     const secondApplication = { ...firstApplication!, endpointTemplateId: 'other-responses' };
     const secondRow = { ...resource.providerModels[0]!, application: secondApplication };
     let finishFirst!: () => void;
     const holdFirst = new Promise<void>(resolve => { finishFirst = resolve; });
     const started: string[] = [];
+    const legacyReadsStarted = Promise.withResolvers<void>();
 
     const result = readSessionTeamCredentialResourceCatalog({
       applications: [firstApplication!, secondApplication],
       teamIds: [resource.teamId],
       resourceId: resource.id,
       homeDomainAction: async request => {
+        if (TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.input).success) {
+          started.push('batch');
+          return { ok: false, error: 'unsupported_action' };
+        }
         const { application, resourceId, teamId } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
         expect({ resourceId, teamId }).toEqual({ resourceId: resource.id, teamId: resource.teamId });
         started.push(application!.endpointTemplateId);
+        if (started.length === 3) legacyReadsStarted.resolve();
         if (application?.endpointTemplateId === firstApplication!.endpointTemplateId) {
           await holdFirst;
           return { resources: [resource], nextCursor: null };
@@ -434,7 +440,8 @@ describe('Session Team launch composition', () => {
       },
     });
     try {
-      expect(started).toEqual([firstApplication!.endpointTemplateId, secondApplication.endpointTemplateId]);
+      await Promise.race([legacyReadsStarted.promise, result]);
+      expect(started).toEqual(['batch', firstApplication!.endpointTemplateId, secondApplication.endpointTemplateId]);
     } finally {
       finishFirst();
       await result;
