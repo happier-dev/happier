@@ -1,8 +1,12 @@
+import { randomBytes } from 'node:crypto';
+import { x25519 } from '@noble/curves/ed25519';
+import { encodeBase64, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { encryptWithDataKey } from '@/api/encryption';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ArtifactKindCoverageV1Schema, decodeArtifactKindV1, deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ArtifactKindCoverageV1Schema, decodeArtifactKindV1, deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createAccountArtifactStore, encodeAccountArtifactListCursor } from './accountArtifactStore';
@@ -206,6 +210,46 @@ describe('Account Artifact coarse kind transport', () => {
     await artifacts.revisions.restore({ artifactId, bodyVersion: 1, expectedRevision });
     const stored = deriveArtifactStoredKindV1(header);
     expect(sent).toEqual([stored, stored, stored]);
+  });
+
+  it('keeps the existing encrypted Design kind on signed update and restore without a features snapshot', async () => {
+    const machineKey = randomBytes(32);
+    const publicKey = x25519.getPublicKey(machineKey);
+    const dataKey = randomBytes(32);
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes,
+    }));
+    const header = { v: 1, title: 'Pinned Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+    const kind = deriveArtifactStoredKindV1(header);
+    const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, dataKey));
+    const current = { ...row(artifactId, header, 1), encryptionMode: 'e2ee', dataEncryptionKey,
+      kind: 'other', kindHint: header.kind, header: encode(header), body: encode({ body: 'original' }) };
+    get.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === `/v1/artifacts/${artifactId}/revisions/1`) {
+        return { status: 200, data: { bodyVersion: 1, body: current.body, createdAt: 1, sizeBytes: 8 } };
+      }
+      if (path === `/v1/artifacts/${artifactId}/access/recipients`) {
+        return { status: 200, data: { artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+          dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] } };
+      }
+      if (path !== `/v1/artifacts/${artifactId}`) throw new Error(`Unexpected Artifact read: ${path}`);
+      return { status: 200, data: current };
+    });
+    post.mockImplementation(async (_url: string, wire: { kind?: string; expectedHeaderVersion?: number; expectedBodyVersion?: number }) =>
+      wire.kind === kind && wire.expectedHeaderVersion === 1 && wire.expectedBodyVersion === 1
+        ? { status: 200, data: { id: artifactId, success: true, headerVersion: 2, bodyVersion: 2 } }
+        : { status: 400, data: { error: 'Invalid parameters' } });
+    const artifacts = createAccountArtifactStore({ credentials: { token: 'synthetic-token',
+      encryption: { type: 'dataKey', publicKey, machineKey } }, serverIdentityId: 'kind-write-home',
+      getAccountEncryptionMode: async () => 'e2ee' });
+    const authorizationHeaders = async () => ({ authorization: 'Bearer synthetic-token',
+      'x-happier-action-execution-authorization': 'signed-fixture' });
+    const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
+    const updated = await artifacts.update({ artifactId, header, body: 'updated Design', authorizationHeaders, expectedRevision });
+    const restored = await artifacts.revisions.restore({ artifactId, bodyVersion: 1, expectedRevision });
+    const advanced = { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } };
+    expect({ updated, restored }).toMatchObject({ updated: advanced, restored: advanced });
   });
 
   it('omits unsupported optional hints on normal create, update, binary upload and restore without refusing content', async () => {

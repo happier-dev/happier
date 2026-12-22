@@ -71,7 +71,7 @@ import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/ar
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, tryDeriveArtifactStoredKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, tryDeriveArtifactStoredKindV1, isDesignArtifactKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   writeArtifactKindBatchesV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -665,9 +665,10 @@ export function createAccountArtifactStore(params: Readonly<{
       return snapshot?.status === 'ready' && readServerEnabledBit(snapshot.features, 'artifacts.queryHints') === true;
     } catch { return false; }
   };
-  // Other kinds are optional index hints, sent only when Home advertises them.
-  const writeKind = async (header: Readonly<Record<string, unknown>>) =>
-    (homeReadKinds.has(header.kind) || resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice'
+  // Other kinds are optional index hints, except for an existing Design's unchanged classification.
+  const writeKind = async (header: Readonly<Record<string, unknown>>, storedKindHint?: string) =>
+    ((isDesignArtifactKindV1(storedKindHint) && header.kind === storedKindHint)
+      || homeReadKinds.has(header.kind) || resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice'
       || isWorkflowPublicationHeaderV1(header) || await supportsQueryHints())
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
@@ -1444,7 +1445,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const context = await sharedWriteContext(stored, currentHeader.data, input.header, input.signal, contentBody, input.authorizationHeaders);
     const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, contentBody, context), contentBody);
     const header = codec.encode(nextHeader);
-    const kind = await writeKind(nextHeader);
+    const kind = await writeKind(nextHeader, stored.kindHint);
     const revisionWire = { updateOperationId: randomUUID(), header,
       ...(input.reviewMetadata ? { reviewMetadata: input.reviewMetadata } : {}),
       ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
@@ -2126,7 +2127,7 @@ export function createAccountArtifactStore(params: Readonly<{
         signal?.throwIfAborted();
         const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: stored.bodyVersion + 1,
           savedBy: input.savedBy, source: retained.provenance?.source, restoredFromBodyVersion: input.bodyVersion, signal }, stored, codec);
-        const kind = await writeKind(nextHeader);
+        const kind = await writeKind(nextHeader, stored.kindHint);
         await assertOwnerAccountMode(stored, undefined, { signal });
         signal?.throwIfAborted();
         const response = await axios.post(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions/${input.bodyVersion}/restore`,
