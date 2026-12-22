@@ -448,6 +448,14 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     },
     async settle(input: ReviewRoundSettlementV1): Promise<ReviewArtifactBodyV1['rounds'][number]> {
       input.signal?.throwIfAborted();
+      const [execution] = input.runs;
+      const matchesLinkedExecution = (runs: readonly ReviewRunReferenceV1[]) => {
+        const [linked] = runs;
+        return input.runs.length === 1 && execution?.kind === 'execution'
+          && runs.length === 1 && linked?.kind === 'execution'
+          && linked.runId === execution.runId && linked.machineId === execution.machineId
+          && linked.sessionId === execution.sessionId;
+      };
       const settle = async (row: Opened | null, update: ReviewArtifactTransportV1['update'], canResolveReceiptRace: boolean):
         Promise<ReviewArtifactBodyV1['rounds'][number]> => {
         if (!row) refused('artifact_not_found');
@@ -457,7 +465,11 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const failedInitialAdmission = input.updateHandle && round.state === 'completed'
           && round.finishedAt === round.startedAt && isPersonOnlyReviewRoundV1(round)
           && (input.outcome === 'failed' || input.outcome === 'cancelled');
-        if (round.state !== 'running' && !failedInitialAdmission) return round;
+        if (round.state !== 'running' && !failedInitialAdmission) {
+          if (input.runs.length === 1 && execution?.kind === 'execution'
+            && !matchesLinkedExecution(round.runs)) return refused('version_mismatch');
+          return round;
+        }
         const byReviewer = new Map((input.reviewerOutcomes ?? []).flatMap(reviewer =>
           reviewer.outcome === 'completed' && reviewer.quality
             ? [[reviewer.key, reviewer.quality] as const] : []));
@@ -489,23 +501,17 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const reviewMetadata: ReviewMetadataWriteV1 = { currentRoundOrdinal: input.roundOrdinal, state: outcome, finishedAt: input.finishedAt };
         const result = await update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
         if (result.ok) return nextRound;
-        const [execution] = input.runs;
         if (canResolveReceiptRace && result.errorCode === 'version_mismatch'
           && input.runs.length === 1 && execution?.kind === 'execution') {
           if (round.runs.length === 0) {
             // Start can link its Run while terminal settlement still holds the earlier revision.
             return withUpdate(input.reviewId, (currentRow, updateCurrent) => settle(currentRow, updateCurrent, false), input.signal);
           }
-          const matchesExecution = (runs: readonly ReviewRunReferenceV1[]) => {
-            const [linked] = runs;
-            return runs.length === 1 && linked?.kind === 'execution' && linked.runId === execution.runId
-              && linked.machineId === execution.machineId && linked.sessionId === execution.sessionId;
-          };
-          if (matchesExecution(round.runs)) {
+          if (matchesLinkedExecution(round.runs)) {
             // A concurrent settlement for this Run may already have published the outcome.
             return withUpdate(input.reviewId, async currentRow => {
               const incumbent = currentRow && openReviewArtifactV1(currentRow).rounds.find(item => item.ordinal === round.ordinal);
-              if (incumbent && incumbent.state !== 'running' && matchesExecution(incumbent.runs)) return incumbent;
+              if (incumbent && incumbent.state !== 'running' && matchesLinkedExecution(incumbent.runs)) return incumbent;
               return refused(result.errorCode);
             }, input.signal);
           }

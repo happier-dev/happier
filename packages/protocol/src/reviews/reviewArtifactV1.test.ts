@@ -161,6 +161,27 @@ describe('durable Review rounds', () => {
       expect(stale).toEqual(sameRun ? { round: persisted } : { errorCode: 'version_mismatch' });
       expect(settlementReads).toBeLessThanOrEqual(3);
     });
+  it.each([
+    { caseName: 'same Run, Machine and Session', matches: true, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => run },
+    { caseName: 'different Run', matches: false, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => ({ ...run, runId: 'different-run' }) },
+    { caseName: 'different Machine', matches: false, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => ({ ...run, machineId: 'different-machine' }) },
+    { caseName: 'different Session', matches: false, candidate: (run: { kind: 'execution'; runId: string; machineId: string; sessionId: string }) => ({ ...run, sessionId: 'different-session' }) },
+  ])('accepts a fresh terminal incumbent only for the already-linked $caseName', async ({ matches, candidate }) => {
+    const f = fixture();
+    const { reviewRound, updateHandle } = await f.records.start({ reviewId: 'terminal-review', title: 'Review',
+      subjectKind: 'repository', sourceKind: 'direct', reviewerIds: [], startedAt: 1 });
+    const run = { kind: 'execution' as const, runId: 'linked-run', machineId: 'review-machine', sessionId: 'review-session' };
+    await f.records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+    await f.records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 3, runs: [run] });
+    const persisted = (await f.records.read(reviewRound.reviewId))?.rounds[0];
+    const writesBeforeRetry = f.writes();
+
+    const retry = await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 4, runs: [candidate(run)] })
+      .then(round => ({ round }), (error: unknown) => ({ errorCode: error instanceof Error && 'code' in error ? error.code : null }));
+
+    expect(retry).toEqual(matches ? { round: persisted } : { errorCode: 'version_mismatch' });
+    expect(f.writes()).toBe(writesBeforeRetry);
+  });
   it('creates a completed person-only round in one write accepted by the Artifact request contract', async () => {
     const f = fixture();
     const create = f.transport.create;
