@@ -77,8 +77,9 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
   assert.equal(matches.length, 1);
   const [task] = matches;
   const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id, accountId) };
-  assert.deepEqual(internalTaskAddressFromRefV1(openedTask, accountId),
-    { ownerAccountId: accountId, taskId: task.id }, 'Create task must open the exact persisted Task');
+  const taskAddress = { ownerAccountId: accountId, taskId: task.id };
+  assert.deepEqual(internalTaskAddressFromRefV1(openedTask, accountId), taskAddress,
+    'Create task must open the exact persisted Task');
   const id = `${INTERNAL_TASK_SOURCE_V1.pluginId}/actions/${TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1}`;
   const relation = TriageReadTaskOriginReviewResultV1Schema.parse(await action(id, { v: 1, entryRef }));
   assert.equal(relation.originReview.reviewId, reviewId);
@@ -87,9 +88,16 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
 
   await browser('cold Task and exact Review backlink', async page => {
     await open(page, `${tasksPage}/tasks,mine`);
-    const row = visible(page, 'triage-shell-list-region').getByText(title, { exact: true });
+    const row = visible(page, 'triage-shell-list-region').getByTestId(/^triage-entry-row:/)
+      .filter({ hasText: title, visible: true });
+    await expect(row).toHaveCount(1);
     await row.click();
-    await page.waitForURL(url => readOpenedTask(url)?.entryId === task.id);
+    await page.waitForURL(url => {
+      const ref = readOpenedTask(url);
+      if (ref === null) return false;
+      const address = internalTaskAddressFromRefV1(ref, accountId);
+      return address?.ownerAccountId === taskAddress.ownerAccountId && address.taskId === taskAddress.taskId;
+    });
     await expect(page.getByText(findingCount, { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'From Review', exact: true }).click();
     await page.waitForURL(url => url.pathname.includes(reviewId));
