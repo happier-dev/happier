@@ -414,7 +414,13 @@ launch() {
     app_backend=$((app_https + 10000))
     app_url="https://$dns:$app_https"
     peer_origin=$app_url
-    expo_env=("HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$app_backend" HAPPIER_STACK_EXPO_HOST=localhost)
+  elif [[ $mode == app ]]; then
+    app_url=$url
+    app_backend=$backend
+  fi
+  if [[ $app_url != - ]]; then
+    expo_env=("HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$app_backend"
+      HAPPIER_STACK_EXPO_HOST=localhost "EXPO_PACKAGER_PROXY_URL=$app_url")
   fi
   exec 8>"$seat/operation.lock"
   flock 8
@@ -440,10 +446,8 @@ launch() {
     service_args=(--no-proxy --loopback "--server-public-url=$public_url")
     if [[ $mode == home && $home_ui == false ]]; then service_args+=(--no-ui); fi
   else
-    app_url=$url
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive >&2
-    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
-      "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$backend" HAPPIER_STACK_EXPO_HOST=localhost >&2
+    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source "${expo_env[@]}" >&2
     if [[ $home_wait != default ]]; then
       node "$hstack" stack env "$stack" set "HAPPIER_STACK_SERVER_READY_TIMEOUT_MS=$home_wait" >&2
     fi

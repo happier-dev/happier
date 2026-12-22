@@ -594,14 +594,16 @@ test('a failed seat install passes the worker store and retires its partial chec
   assert.match(readFileSync(join(fixture.state, 'demo', 'install.log'), 'utf8'), /fixture-install-failed/);
 });
 
-test('Home seats advertise the caller public origin and default to their own ingress', { skip: process.platform !== 'linux' }, t => {
+test('QA seats advertise the published App ingress to Expo and preserve the Home public origin', { skip: process.platform !== 'linux' }, t => {
   const reservations = new URL('../stack/port_reservation.mjs', import.meta.url).href;
+  const stackConfiguration = `
+    import { writeFileSync } from 'node:fs';
+    if (process.argv[3] === 'env') writeFileSync(process.env.TEST_STACK_ENV_ARGS, JSON.stringify(process.argv.slice(6)));
+  `;
   const fixture = seatWorkerFixture(t, {
     'apps/stack/scripts/stack/port_reservation.mjs': `export * from ${JSON.stringify(reservations)};`,
-    'apps/stack/scripts/repo_local.mjs': `
-      import { writeFileSync } from 'node:fs';
-      if (process.argv[3] === 'env') writeFileSync(process.env.TEST_STACK_ENV_ARGS, JSON.stringify(process.argv.slice(6)));
-    `,
+    'apps/stack/scripts/repo_local.mjs': stackConfiguration,
+    'apps/stack/bin/hstack.mjs': stackConfiguration,
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
   });
   // Start without a preinstalled slice. The existing-unit case above cannot
@@ -619,21 +621,28 @@ test('Home seats advertise the caller public origin and default to their own ing
     curl: 'echo packager-status:running',
   });
 
-  for (const [mode, publicOrigin] of [['both', ''], ['home', 'https://viewer.test:10004']]) {
+  for (const [mode, publicOrigin] of [['home', 'https://viewer.test:10004'], ['app', ''], ['both', '']]) {
     const pairs = publicOrigin ? [`HAPPIER_PUBLIC_SERVER_URL=${publicOrigin}`, 'HAPPIER_FEATURE_EXAMPLE=1'] : [];
     const result = fixture.start(mode, mode, ...pairs);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(existsSync(join(fixture.env.XDG_CONFIG_HOME, 'systemd/user/happier-qa.slice')), false,
       'seat startup must leave slice policy to the worker administrator');
-    const ingress = result.stdout.split('\n')[0];
+    const [ingress, , , pairedAppIngress] = result.stdout.split('\n');
     assert.equal(ingress, 'https://worker.test:9480');
-    const expectedOrigin = publicOrigin || ingress;
     const serviceArgs = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8').trimEnd().split('\n');
     assert.equal(serviceArgs.some(arg => /Memory(?:High|Max)=/.test(arg)), false);
-    assert.deepEqual(serviceArgs.filter(arg => arg.startsWith('--server-public-url=')), [`--server-public-url=${expectedOrigin}`]);
     const envPairs = JSON.parse(readFileSync(fixture.env.TEST_STACK_ENV_ARGS, 'utf8'));
-    assert.deepEqual(envPairs.filter(pair => pair.startsWith('HAPPIER_PUBLIC_SERVER_URL=')), [`HAPPIER_PUBLIC_SERVER_URL=${expectedOrigin}`]);
+    const expectedHomeOrigin = mode === 'app' ? [] : [publicOrigin || ingress];
+    assert.deepEqual(serviceArgs.filter(arg => arg.startsWith('--server-public-url=')),
+      expectedHomeOrigin.map(origin => `--server-public-url=${origin}`));
+    assert.deepEqual(envPairs.filter(pair => pair.startsWith('HAPPIER_PUBLIC_SERVER_URL=')),
+      expectedHomeOrigin.map(origin => `HAPPIER_PUBLIC_SERVER_URL=${origin}`));
     if (publicOrigin) assert.ok(envPairs.includes('HAPPIER_FEATURE_EXAMPLE=1'));
+    const expectedAppOrigin = mode === 'both' ? [pairedAppIngress] : mode === 'app' ? [ingress] : [];
+    if (mode === 'both') assert.equal(pairedAppIngress, 'https://worker.test:9481');
+    assert.deepEqual(envPairs.filter(pair => pair.startsWith('EXPO_PACKAGER_PROXY_URL=')),
+      expectedAppOrigin.map(origin => `EXPO_PACKAGER_PROXY_URL=${origin}`),
+      `${mode} must give Expo the published App ingress`);
   }
 });
 
