@@ -621,13 +621,17 @@ describe('SidebarMachinesPopoverContent', () => {
                 const read = machineResourceStore.read({ ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' });
                 reading.resolve({ state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
                     cpu: { reported: true, busyPct: 20 }, memory: { reported: false, reason: 'unavailable' },
-                    disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+                    disk: { reported: false, reason: 'unavailable' }, network: { reported: true, rxBps: 8e6, txBps: 5e5 } },
                 series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
                 await read;
             });
             expect(captionedGroups()).toEqual(['machines.destinations.yours']);
             await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['memory'] }));
             expect(captionedGroups()).toEqual([]);
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['network'] }));
+            const summary = online.findByTestId(`sidebar-machines-row.${HOME}.mine.summary`)!;
+            expect(summary.findAll(node => node.props.children === 'machineSummary.rate').length).toBeGreaterThan(0);
+            expect(captionedGroups()).toEqual(['machines.destinations.yours']);
         } finally {
             machineResourceStore.reset(); resourceRpc.mockReset();
             await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics }));

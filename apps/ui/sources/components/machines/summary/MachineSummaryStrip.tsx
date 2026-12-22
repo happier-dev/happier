@@ -62,6 +62,10 @@ const SIZE_GLYPH = 16;
  */
 export type MachineSummaryColumnsShape = Readonly<{ cells?: 'figure' | 'size'; disk?: 'used' | 'free' }>;
 
+function usesWideSummaryColumn(metric: MachineSummaryMetric, shape: MachineSummaryColumnsShape | undefined): boolean {
+    return shape?.cells === 'size' || metric === 'network' || (metric === 'disk' && shape?.disk === 'free');
+}
+
 /** A machine's size, when it is not reporting live: what it has (published host facts, or what a preset makes). */
 export type MachineSizeFacts = Readonly<{ cpuCores?: number | null; memoryBytes?: number | null; diskBytes?: number | null }>;
 /** The Needs-you readings' meter is one step heavier than a row's, so the reading that needs you leads. */
@@ -144,7 +148,7 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
     if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} metric={props.metrics[0] === 'disk' ? 'disk' : 'memory'} stale={stale} testID={props.testID} />;
     if (props.layout === 'columns' || props.layout === 'labelled-columns' || props.layout === 'readings') {
         return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary} shape={props.columns}
-            labelled={props.layout === 'labelled-columns'} readings={props.layout === 'readings'}
+            labelled={props.layout === 'labelled-columns'} readings={props.layout === 'readings'} style={props.style}
             readingFacts={props.readingFacts} stale={stale} testID={props.testID} />;
     }
     // Held in a const so the narrowing reaches the instruments drawn below.
@@ -443,6 +447,7 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     summary: MachineResourceSummaryV1 | null;
     labelled: boolean;
     readings: boolean;
+    style: MachineSummaryStyle;
     readingFacts?: MachineSummaryStripProps['readingFacts'];
     shape?: MachineSummaryColumnsShape;
     stale: boolean;
@@ -450,7 +455,7 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const columnMetrics = props.metrics.filter(metric => metric !== 'network');
+    const columnMetrics = props.readings ? props.metrics.filter(metric => metric !== 'network') : props.metrics;
     const shown = props.labelled ? selectMeasuredMachineSummaryMetrics(columnMetrics, props.instruments) : columnMetrics;
     if (props.labelled && shown.length === 0) return null;
     const sized = props.shape?.cells === 'size';
@@ -472,14 +477,16 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
                 const meter = <MachineSummaryMeter used={instrument?.used ?? null} color={meterColor} trackColor={theme.colors.border.subtle}
                     width={props.readings ? undefined : sized ? SIZE_COLUMN_WIDTH : COLUMN_METER_WIDTH} height={props.readings ? READING_METER_HEIGHT : ROW_METER_HEIGHT} />;
                 if (!props.readings) {
-                    // A free-disk figure carries its unit ("23.8 GB"): it takes the size cell, so the unit is never cut.
-                    const wide = sized || (metric === 'disk' && diskFree);
+                    const wide = usesWideSummaryColumn(metric, props.shape);
+                    const chart = metric === 'network' && props.style !== 'numbers'
+                        ? <MachineSummaryLine line={instrument?.line ?? []} color={meterColor} width={SIZE_COLUMN_WIDTH} height={LINE_HEIGHT.under} />
+                        : null;
                     return (
                         <Tooltip key={metric} label={instrument?.exact ?? ''}>
                             <View style={[styles.column, wide ? styles.sizeColumn : null]}>
                                 {props.labelled ? <Text numberOfLines={1} style={styles.label}>{machineSummaryMetricTitle(metric)}</Text> : null}
                                 <Text numberOfLines={1} style={[styles.columnFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
-                                {instrument?.used == null ? <View style={[styles.columnMeterSlot, sized ? styles.sizeColumn : null]} /> : meter}
+                                {chart ?? (instrument?.used == null ? <View style={[styles.columnMeterSlot, wide ? styles.sizeColumn : null]} /> : meter)}
                             </View>
                         </Tooltip>
                     );
@@ -510,14 +517,13 @@ export const MachineSummaryColumnCaptions = React.memo(function MachineSummaryCo
     shape?: MachineSummaryColumnsShape;
 }>) {
     const styles = stylesheet;
-    const shown = props.metrics.filter(metric => metric !== 'network');
     const sized = props.shape?.cells === 'size';
-    if (shown.length === 0) return null;
+    if (props.metrics.length === 0) return null;
     return (
         <View style={[styles.columns, sized ? styles.sizeColumns : null]} testID="machines.summary.column-captions">
-            {shown.map(metric => (
+            {props.metrics.map(metric => (
                 <View key={metric} style={[styles.columnCaptionCell,
-                    sized || (metric === 'disk' && props.shape?.disk === 'free') ? styles.sizeCaptionCell : null]}>
+                    usesWideSummaryColumn(metric, props.shape) ? styles.sizeCaptionCell : null]}>
                     <Text numberOfLines={1} style={styles.columnCaption}>
                         {metric === 'disk' && props.shape?.disk === 'free' ? t('machineSummary.diskFree') : machineSummaryMetricTitle(metric)}
                     </Text>

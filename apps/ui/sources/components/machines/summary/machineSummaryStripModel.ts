@@ -122,7 +122,7 @@ export function hasMachineSummaryColumnReading(summary: MachineResourceSummaryV1
             case 'cpu': return summary.cpu.busyPct !== null;
             case 'memory': return summary.memory.availableBytes !== null || readDisplayedMemoryPressure(summary.memory) !== null;
             case 'disk': return summary.disk.availableBytes !== null;
-            case 'network': return false;
+            case 'network': return summary.network.rxBps !== null;
         }
     });
 }
