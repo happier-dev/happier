@@ -174,7 +174,6 @@ export function MachineAddFlowSheet(
           return {
             id: path.id,
             title: t('addFlows.pathSshTitle'),
-            tag: t('addFlows.pathSshChip'),
             description: t('addFlows.pathSshSubtitle'),
             leading: glyph(path.id),
             detail:

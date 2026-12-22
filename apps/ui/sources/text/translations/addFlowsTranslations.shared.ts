@@ -300,7 +300,7 @@ export const addFlowsTranslationsEnglish = { en: {
         homeSignInTitleUnnamed: 'How will you sign in to this Home?',
         homeReadyUnnamed: 'Your Home is ready',
         homeConnectedUnnamed: 'It’s connected to this device.',
-        whichMachineTitle: 'Which machine should join?',
+        whichMachineTitle: 'Which Machine should join?',
         whichMachineSubtitle: ({ home }) => `It joins ${home}.`,
         whichMachineSubtitleSession: ({ home }) => `It joins ${home}, then this Session runs on it.`,
         thisMachineConnected: ({ machine }) => `${machine} · Connected · see its agents`,
