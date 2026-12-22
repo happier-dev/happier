@@ -48,7 +48,7 @@ import { openPluginContributedAction } from '@/components/plugins/actions/openPl
 import {
   resolvePluginContributedActionIconName,
 } from '@/components/plugins/actions/pluginContributedActionPresentation';
-import type { PluginContributedActionController } from '@/components/plugins/actions/pluginContributedActionController';
+import type { PluginContributedActionController, PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { resolveSessionScmReviewComparisonLabel } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
@@ -214,6 +214,7 @@ type PluginActionPresentationCommandParams =
     pluginActionPresentation: Readonly<{
       controller: PluginContributedActionController;
       scope: 'global' | 'session';
+      descriptors?: readonly PluginContributedActionDescriptor[];
       signal?: AbortSignal;
     }>;
   }>;
@@ -524,7 +525,7 @@ export function buildCommandPaletteCommands(
 
   const pluginActionPresentation = params.pluginActionPresentation;
   if (pluginActionPresentation) {
-    for (const action of pluginActionPresentation.controller.list({
+    for (const action of pluginActionPresentation.descriptors ?? pluginActionPresentation.controller.list({
       placement: 'commandPalette',
       scope: pluginActionPresentation.scope,
     })) {

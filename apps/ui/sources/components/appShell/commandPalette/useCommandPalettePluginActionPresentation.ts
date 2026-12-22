@@ -7,7 +7,7 @@ import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/c
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { usePluginUiClientExecutableRegistrationRevision } from '@/components/plugins/reactNative/clientExecutableContributions';
-import { createPluginContributedActionController, type PluginContributedActionController, type PluginContributedActionCurrentSnapshot } from '@/components/plugins/actions/pluginContributedActionController';
+import { createPluginContributedActionController, type PluginContributedActionController, type PluginContributedActionCurrentSnapshot, type PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
 import { useSessionMachineControlTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -113,6 +113,7 @@ const CommandPaletteMachineActionProjectionDemand = React.memo(function CommandP
 export type CommandPalettePluginActionPresentation = Readonly<{
     controller: PluginContributedActionController;
     scope: 'global' | 'session';
+    descriptors?: readonly PluginContributedActionDescriptor[];
     signal: AbortSignal;
 }>;
 
@@ -314,10 +315,12 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         } satisfies PluginContributedActionController;
     }, [clientExecutableRegistrationRevision, manageAffordances]);
 
-    return React.useMemo(() => (
-        snapshot
-            ? { controller, scope, signal: actionScope.signal }
-            : undefined
-    ), [actionScope.signal, controller, scope, snapshot]);
+    return React.useMemo(() => {
+        if (!snapshot) return undefined;
+        // The modal's command publisher runs after commit. Resolve the visible
+        // descriptors here so the translation owner sees demand in this render.
+        const descriptors = presented ? controller.list({ placement: 'commandPalette', scope }) : undefined;
+        return { controller, scope, descriptors, signal: actionScope.signal };
+    }, [actionScope.signal, controller, presented, scope, snapshot]);
 }
 

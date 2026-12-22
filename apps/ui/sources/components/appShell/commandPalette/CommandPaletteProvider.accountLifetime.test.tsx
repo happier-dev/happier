@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import * as React from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -146,9 +146,14 @@ it('reads only Agent declarations for a restored producer model and delivers cha
     console.info('RESTORED_MODEL_PACKAGE_DEMAND', JSON.stringify({ changedSectionReads: sections, consumedPackageTitle: packageTitle }));
 });
 
-it('lists an Account release Action in Home Search without a Machine origin and retires its removed form', async () => {
+it('localizes an Account release Action in Home Search and retires its removed form', async () => {
     const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
     const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+    const { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } = await import('@/sync/domains/plugins/ui/i18n');
+    const { commitPreferredLanguage, getPreferredLanguage } = await import('@/text/preferredLanguage');
+    const priorLanguage = getPreferredLanguage();
+    commitPreferredLanguage('de');
+    onTestFinished(() => commitPreferredLanguage(priorLanguage));
     const { buildCommandPaletteCommands } = await import('./buildCommandPaletteCommands');
     const serverId = await homes.addHome({ name: 'Account Search', serverUrl: 'https://palette-account.test', accountId: 'search-account', currentAccount: true });
     storage.setState({ profileScope: { serverId, accountId: 'search-account' }, settingsScope: { serverId, accountId: 'search-account' } });
@@ -159,35 +164,56 @@ it('lists an Account release Action in Home Search without a Machine origin and 
     const sourceCustody = { kind: 'account_release' as const, pluginId, version: '1.0.0', archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
     const hostAccountOrigin = { serverId, accountId: lifetime.scope.accountId, custodyId: 'account-search-release', sourceCustody };
     const action = { id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
-        hostAccountOrigin, title: 'Account Search Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+        hostAccountOrigin, title: { key: 'echo.title', fallback: 'Account Search Echo' }, scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
         execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
         dangerLevel: 'safe', available: true,
         inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
     } satisfies PluginUiActionProjection;
-    let projection = normalizePluginUiProjection({ v: 2, generation: 1,
+    const declaration = normalizePluginUiProjection({ v: 2, generation: 1,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-search.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
         actionsById: { [`${pluginId}/echo`]: action },
     });
+    let projection = { ...declaration, translationsByPluginId: { [pluginId]: {
+        id: 'echo-translations', pluginId, contributionKind: 'translations' as const, locales: ['de'],
+        resourceIdsByLocale: { de: 'echo-de' },
+    } } };
+    const runtime = createPluginUiTranslationRuntime({
+        projection,
+        readResourceBytes: async (_projection, _pluginId, id) => id === 'echo-de'
+            ? new TextEncoder().encode(JSON.stringify({ 'echo.title': 'Suchaktion des Kontos' }))
+            : null,
+    });
+    onTestFinished(() => runtime.dispose());
     function Wrapper({ children }: React.PropsWithChildren) {
         return React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
-        }, children });
+        }, children: React.createElement(PluginUiTranslationRuntimeProvider, { runtime, children }) });
     }
-    const mounted = await renderHook(() => useCommandPalettePluginActionPresentation(null, true, true), { wrapper: Wrapper });
+    let publishedTitle: string | undefined;
+    const mounted = await renderHook(() => {
+        const presentation = useCommandPalettePluginActionPresentation(null, true, true);
+        // The real palette publisher builds the modal's commands after commit.
+        React.useEffect(() => {
+            if (!presentation) return;
+            const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+                features: { executionRunsEnabled: false, voiceEnabled: false },
+                nav: { push() {}, openNewSession() {}, navigateToSession() {} },
+                actions: { execute: async () => ({ ok: true, result: {} }) },
+                alert: async () => {}, pluginActionPresentation: presentation });
+            publishedTitle = commands.find(command => command.id === `plugin-action:${pluginId}/echo`)?.title;
+        }, [presentation]);
+        return presentation;
+    }, { wrapper: Wrapper });
     await flushHookEffects();
+    expect(publishedTitle).toBe('Suchaktion des Kontos');
     const presentation = mounted.getCurrent();
     if (!presentation) throw new Error('Home Search must consume the Account publication');
     const actions = presentation.controller.list({ placement: 'commandPalette', scope: 'global' });
     expect(actions.map(action => action.qualifiedActionId)).toEqual([`${pluginId}/echo`]);
-    const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
-        features: { executionRunsEnabled: false, voiceEnabled: false },
-        nav: { push() {}, openNewSession() {}, navigateToSession() {} }, actions: { execute: async () => ({ ok: true, result: {} }) },
-        alert: async () => {}, pluginActionPresentation: presentation });
-    expect(commands.filter(command => command.id.startsWith('plugin-action:')).map(command => command.title)).toEqual(['Account Search Echo']);
     const opened = await presentation.controller.open(actions[0]!);
     expect(opened.kind).toBe('form');
     if (opened.kind !== 'form') throw new Error('Account Action form must open');
