@@ -170,7 +170,7 @@ describe('Profile Action host demand', () => {
   it('admits retained existing inline saves while keeping new Profile authoring strict', () => {
     const id = ` ${'converted-profile-'.repeat(20)} `;
     const record = ProfileRecordV1Schema.parse({ v: 1, id, definition: { kind: 'inline', profile: {
-      v: 2, id, name: 'Converted', description: 'Retained metadata', createdAt: 1, updatedAt: 1,
+      v: SESSION_PRESET_BODY_VERSION, id, name: 'Converted', description: 'Retained metadata', createdAt: 1, updatedAt: 1,
       extraEnvironmentVariables: [{ name: 'PRIVATE_CONFIG', value: 'retained' }], placement: 'ask', checkout: 'create_worktree',
     } }, enabled: false, promptStack: [], secretBindings: { TOKEN: formatSharedSavedSecretRefV1('private-resource'), NONE: null } });
     if (record.definition.kind !== 'inline') throw new Error('Canonical converted inline fixture failed');
