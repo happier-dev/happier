@@ -414,3 +414,50 @@ it('offers no preview retry when the verification link itself is expired', async
     preview(null, false); await mountVerify(); await waitForId('native-auth-verify-invalid');
     expect(screen!.findByTestId('native-auth-verify-retry')).toBeNull(); expect(screen!.findByTestId('native-auth-verify-retry-home')).toBeNull(); expect(homes.requestsFor(PREVIEW)).toHaveLength(1);
 });
+it.each(['the Home', 'another machine'])('asks who answers before a reset sends the new password and its code (%s answers)', async (answers) => {
+    const identity = 'srv_plain_http_home';
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });
+    homes.answer(home, RESET_PREVIEW, { body: NativePasswordResetPreviewResponseV1Schema.parse({ v: 1, valid: true }) });
+    homes.answer(home, RESET_SUBMIT, { body: PlainPasswordResetSubmitResponseV1Schema.parse({ v: 1, status: 'password_reset' }) });
+    homes.answer(home, ENTRY, { status: 503, body: { error: 'unavailable' } });
+    await mountReset(RESET, identity); await waitForId('native-auth-reset-password');
+    if (answers === 'another machine') homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_another_machine' } } }) });
+    await submitReset();
+
+    if (answers === 'the Home') { await waitForHomeGovernance(() => expect(homes.requestsFor(RESET_SUBMIT)).toHaveLength(1)); return; }
+    expect(homes.requestsFor(RESET_SUBMIT)).toHaveLength(0);
+    await waitForHomeGovernance(() => expect(screen!.getTextContent()).toContain(t('errors.homeIdentityMismatch', { home: 'Plain Home' })));
+    // The code was not sent, so the same page can still use it once the Home is back.
+    expect(screen!.findByTestId('native-auth-reset-password')!.props.value).toBe(PASSWORD);
+    homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } }) });
+    await screen!.pressByTestIdAsync('native-auth-reset-submit');
+    await waitForHomeGovernance(() => expect(homes.requestsFor(RESET_SUBMIT).map(request => PlainPasswordResetSubmitRequestV1Schema.parse(request.input).token)).toEqual([RESET]));
+});
+
+it.each([
+    { link: 'a reset link', open: (identity: string) => mountReset(RESET, identity), preview: RESET_PREVIEW, code: RESET,
+        body: NativePasswordResetPreviewResponseV1Schema.parse({ v: 1, valid: true }), retry: 'native-auth-reset-retry', ready: 'native-auth-reset-password' },
+    { link: 'an email verification link', open: (identity: string) => mountVerify({ home: identity }), preview: PREVIEW, code: VERIFY,
+        body: NativeEmailVerifyPreviewResponseV1Schema.parse({ v: 1, valid: true, maskedDestination: MASKED_EMAIL, continuation: 'account_admission' }),
+        retry: 'native-auth-verify-retry', ready: 'native-auth-verify-create-account' },
+])('keeps the code of $link from another machine when the page opens, and uses it after Retry', async ({ open, preview: path, code, body, retry, ready }) => {
+    const identity = 'srv_plain_http_home';
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });
+    const answerAs = (serverIdentityId: string) => homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }) });
+    homes.answer(home, path, { body });
+    homes.answer(home, ENTRY, { body: AuthEntryProjectionV1Schema.parse({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null, actions: [
+        { kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
+    ] }) });
+    answerAs('srv_another_machine');
+    await open(identity);
+    await waitForHomeGovernance(() => expect(homes.requestsFor(path).length > 0 || screen!.findByTestId(retry) !== null).toBe(true));
+    expect(homes.requestsFor(path)).toHaveLength(0);
+    const refusal = t('errors.homeIdentityMismatch', { home: 'Plain Home' });
+    expect(screen!.getTextContent()).toContain(refusal);
+
+    answerAs(identity);
+    await screen!.pressByTestIdAsync(retry);
+    await waitForId(ready);
+    expect(homes.requestsFor(path).map(request => NativeAuthBearerPreviewRequestV1Schema.parse(request.input).token)).toEqual([code]);
+    expect(screen!.getTextContent()).not.toContain(refusal);
+});

@@ -4,9 +4,14 @@ import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFai
 import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 
-type HomeAddress = Readonly<{ serverUrl: string; runtimeOrigin?: string | null }>;
+type HomeAddress = Readonly<{
+    serverUrl: string;
+    runtimeOrigin?: string | null;
+    /** The identity a sign-in expects at a server that is not a saved Home, an account service for one. */
+    serverIdentityId?: string;
+}>;
 
-/** The saved identity of a Home reached over plain HTTP, or null when this address needs no comparison. */
+/** The identity expected at a server reached over plain HTTP, the saved Home's first, or null when this address needs no comparison. */
 export function readPlainHttpHomeIdentity(target: HomeAddress): string | null {
     let origin: URL;
     try { origin = new URL(target.runtimeOrigin || target.serverUrl); } catch { return null; }
@@ -14,7 +19,7 @@ export function readPlainHttpHomeIdentity(target: HomeAddress): string | null {
     const descriptor = getSavedHomeConnectionSnapshot({
         canonicalServerUrl: canonicalizeServerUrl(target.serverUrl),
     })?.homeConnectionDescriptor;
-    if (!descriptor) return null;
+    if (!descriptor) return target.serverIdentityId || null;
     // A native Iroh lease is reached through its own loopback listener, not a network address.
     if (isLoopbackHostname(origin.hostname) && descriptor.endpoints.some((endpoint) => endpoint.kind === 'iroh')) return null;
     return descriptor.homeServerIdentityId;

@@ -667,7 +667,7 @@ export async function holdSignInWhileHomeReconnects(params: Readonly<{
  * the sign-in, or read as "sign in again".
  */
 export async function assertSameHomeAnswers(params: Readonly<{
-    serverUrl: string; runtimeOrigin: string; signal?: AbortSignal;
+    serverUrl: string; runtimeOrigin: string; serverIdentityId?: string; signal?: AbortSignal;
 }>): Promise<void> {
     const answer = await checkPlainHttpHome(params);
     if (answer === 'same_home') return;

@@ -126,4 +126,18 @@ describe('An open password page of a saved plain-HTTP Home', () => {
         expect([...new Set(stranger.requestedPaths())]).toEqual(['/v1/features']);
         expect(screen!.getTextContent()).toContain(t('errors.homeIdentityMismatch', { home: "Alice's Home" }));
     });
+
+    it('asks an account service that is not a saved Home too, by the identity its sign-in expects', async () => {
+        const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
+        stranger = await startMachine(STRANGER);
+        const address = `http://127.0.0.1:${stranger.port}`;
+        const signIn = (serverIdentityId: string) => loginEmailPassword({ email: EMAIL, password: PASSWORD, credentialTarget: 'account_directory',
+            target: { endpointUrl: address, canonicalServerUrl: address, addressAnchorUrl: address, serverId: serverIdentityId, serverIdentityId,
+                certificateTarget: { status: 'unavailable', reason: 'no_approved_application_origin' } } }).catch((error: unknown) => error);
+        await signIn(STRANGER);
+        expect(stranger.requestedPaths()).toContain('/v1/auth/email/login');
+        stranger.forgetRequests();
+        expect(await signIn('srv_account_service')).toMatchObject({ code: 'home-identity-mismatch' });
+        expect([...new Set(stranger.requestedPaths())]).toEqual(['/v1/features']);
+    });
 });

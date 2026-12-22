@@ -3,6 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { formatRecoveryKeyForDisplay } from '@/auth/recovery/secretKeyBackup';
+import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { t } from '@/text';
+import { preparePasswordCredentialMaterialV1 } from '@/auth/password/preparePasswordCredential';
+import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
@@ -100,7 +105,7 @@ it('opens an account-service key only through that service password, never from 
     const serviceRequest = vi.fn(async () => new Response('{}'));
     const screen = await renderRecoveryItem({
         recoveryEmail: null,
-        source: { kind: 'account_service', request: serviceRequest, reminderTarget: { kind: 'account_service', serverIdentityId: 'srv_accounts' } },
+        source: { kind: 'account_service', request: serviceRequest, address: null, reminderTarget: { kind: 'account_service', serverIdentityId: 'srv_accounts' } },
         testIDPrefix: 'svc-recovery-key',
     });
 
@@ -121,4 +126,30 @@ it('opens an account-service key only through that service password, never from 
     expect(screen.getTextContent()).toContain(formatRecoveryKeyForDisplay(UNLOCKED_SECRET));
     await screen.pressByTestIdAsync('svc-recovery-key-reveal');
     expect(screen.getTextContent()).not.toContain(formatRecoveryKeyForDisplay(UNLOCKED_SECRET));
+});
+
+it.each(['the Home', 'another machine', 'another machine after the first step'])('asks who answers before the unlock password is used (%s answers)', async (answers) => {
+    const serverUrl = 'http://192.0.2.10:3005';
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl, serverIdentityId: 'srv_plain_http_home', accountId: 'account-a', credentials });
+    installPasswordKdfWorkerBoundary();
+    const { envelope } = await preparePasswordCredentialMaterialV1({ password: 'synthetic password', secret: UNLOCKED_SECRET.slice() });
+    const takeOver = () => homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_another_machine' } } }) });
+    homes.answer(home, '/v1/auth/email/prelogin', { select: () => {
+        if (answers === 'another machine after the first step') takeOver();
+        return { body: { v: 1, kind: 'e2ee_password_unlock', kdf: envelope.kdf } };
+    } });
+    homes.answer(home, '/v1/auth/email/unlock', { status: 401, body: { error: 'authentication_failed' } });
+    const item = await renderRecoveryItem({ recoveryEmail: 'person@example.test' });
+    await item.pressByTestIdAsync('settings-account-recovery-key-reveal');
+    const dialog = modal.show.mock.calls[0]![0] as { component: React.ComponentType<object>; props: object };
+    const screen = await renderScreen(<dialog.component {...dialog.props} {...{ onClose: vi.fn(), setChrome: vi.fn() }} />);
+    if (answers === 'another machine') takeOver();
+    await React.act(async () => { screen.findByTestId('recovery-key-unlock-password')!.props.onChangeText('synthetic password'); });
+    await screen.pressByTestIdAsync('recovery-key-unlock-submit');
+
+    await vi.waitFor(async () => { await React.act(async () => {}); expect(screen.findHostByTestId('recovery-key-unlock-password-error')).not.toBeNull(); });
+    expect(homes.requestsFor('/v1/auth/email/prelogin')).toHaveLength(answers === 'another machine' ? 0 : 1);
+    expect(homes.requestsFor('/v1/auth/email/unlock')).toHaveLength(answers === 'the Home' ? 1 : 0);
+    expect(screen.getTextContent()).toContain(answers === 'the Home' ? t('settingsAccount.nativePassword.signInFailed')
+        : t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(serverUrl) }));
 });

@@ -53,6 +53,7 @@ describe('RecoveryKeyUnlockModal', () => {
             request={request}
             onUnlocked={vi.fn()}
             onClose={vi.fn()}
+            readAddress={() => null}
         />);
 
         await act(async () => screen.findByTestId('recovery-key-unlock-password')?.props.onChangeText('wrong password value'));
@@ -60,6 +61,24 @@ describe('RecoveryKeyUnlockModal', () => {
 
         await vi.waitFor(async () => { await act(async () => {}); expect(runtime.focused).toEqual(['recovery-key-unlock-password']); });
         expect(screen.findHostByTestId('recovery-key-unlock-password-error')).not.toBeNull();
+    });
+
+    it('does not call the password wrong when nothing could be sent', async () => {
+        const screen = await renderScreen(<RecoveryKeyUnlockModal
+            email="person@example.test"
+            request={async () => { throw new TypeError('Network request failed'); }}
+            onUnlocked={vi.fn()}
+            onClose={vi.fn()}
+            readAddress={() => null}
+        />);
+
+        await act(async () => screen.findByTestId('recovery-key-unlock-password')?.props.onChangeText('right password value'));
+        await screen.pressByTestIdAsync('recovery-key-unlock-submit');
+
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findHostByTestId('recovery-key-unlock-password-error')).not.toBeNull(); });
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('settingsAccount.nativePassword.offline'));
+        expect(screen.getTextContent()).not.toContain(t('settingsAccount.nativePassword.signInFailed'));
     });
 
     it('clears the recovered bytes after handing a usable view to the disclosure owner', async () => {
@@ -72,6 +91,7 @@ describe('RecoveryKeyUnlockModal', () => {
             request={request}
             onUnlocked={(value) => { observed.push(typeof value === 'string' ? value : value.slice()); }}
             onClose={vi.fn()}
+            readAddress={() => null}
         />);
 
         await act(async () => screen.findByTestId('recovery-key-unlock-password')?.props.onChangeText('right password value'));
@@ -98,6 +118,7 @@ describe('RecoveryKeyUnlockModal', () => {
             }}
             onUnlocked={onUnlocked}
             onClose={vi.fn()}
+            readAddress={() => null}
         />);
 
         const password = screen.findByTestId('recovery-key-unlock-password')!;
@@ -124,6 +145,7 @@ describe('RecoveryKeyUnlockModal', () => {
             request={request}
             onUnlocked={onUnlocked}
             onClose={vi.fn()}
+            readAddress={() => null}
         />);
 
         await act(async () => screen.findByTestId('recovery-key-unlock-email')?.props.onChangeText('person@example.test'));

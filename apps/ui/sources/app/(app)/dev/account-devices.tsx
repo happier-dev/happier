@@ -81,6 +81,7 @@ function RecoveryKeyRow() {
                     props: {
                         email: 'person@example.test',
                         request: async () => Response.json({}, { status: 401 }),
+                        readAddress: () => null,
                         onUnlocked: () => {},
                         unlockWithPhone: async () => 'failed' as const,
                     },

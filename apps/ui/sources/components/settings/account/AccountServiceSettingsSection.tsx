@@ -1106,6 +1106,11 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                 ...(entry.transport?.runtimeOrigin ? { runtimeOrigin: entry.transport.runtimeOrigin } : {}),
                                 ...(entry.transport?.homeCarrier ? { homeCarrier: entry.transport.homeCarrier } : {}),
                             }),
+                            address: entry.transport?.homeCarrier ? null : {
+                                serverUrl: discovery.endpointUrl,
+                                runtimeOrigin: entry.transport?.runtimeOrigin || discovery.endpointUrl,
+                                ...(serviceIdentity ? { serverIdentityId: serviceIdentity } : {}),
+                            },
                             reminderTarget: { kind: 'account_service', serverIdentityId: serviceIdentity },
                         }}
                     />

@@ -14,7 +14,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection, readAccountSecurityProjection } from './accountSecurityProjectionStore';
 import { AccountRecoveryRotationError, prepareAccountRecoveryKeyRotation } from './prepareAccountRecoveryKeyRotation';
-import { withLocalHomeRecoveryKey } from './useRecoveryKeyDisclosure';
+import { readFocusedHomeUnlockAddress, withLocalHomeRecoveryKey } from './useRecoveryKeyDisclosure';
 
 const cancelled = { ok: true, result: { status: 'cancelled' } } as const;
 const rotated = { ok: true, result: { status: 'rotated' } } as const;
@@ -114,6 +114,7 @@ export async function rotateAccountRecoveryKeyOnClient(
                     props: {
                         email,
                         request,
+                        readAddress: readFocusedHomeUnlockAddress,
                         onPasswordVerified: async (backup, password, accountId) => {
                             if (accountId !== account.accountId) throw new Error('action_account_scope_changed');
                             await prepare(backup, password);

@@ -93,6 +93,7 @@ export async function provisionEmailPasswordAccount(
             await assertSameHomeAnswers({
                 serverUrl: input.target.canonicalServerUrl,
                 runtimeOrigin: input.target.runtimeOrigin || input.target.endpointUrl,
+                serverIdentityId: input.target.serverIdentityId,
                 ...(input.signal ? { signal: input.signal } : {}),
             });
             assertCurrent();

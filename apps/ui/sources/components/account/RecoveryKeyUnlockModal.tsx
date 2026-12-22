@@ -2,14 +2,17 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { describeEmailPasswordFailure, resolveEmailPasswordProblemMessage } from '@/components/account/auth/emailPassword/emailPasswordFormModel';
 import { PasswordField } from '@/components/account/auth/emailPassword/PasswordField';
+import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { type PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { recoverPasswordEnvelopeSecret, withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { recoverPasswordEnvelopeSecret, withPasswordRecoveryEnvelope, type PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import type { ServerFetch } from '@/sync/http/client';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { t } from '@/text';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -19,6 +22,8 @@ type Props = CustomModalInjectedProps & Readonly<{
     /** The sign-in email when the caller knows it; null asks for it (an account-service Account). */
     email: string | null;
     request: ServerFetch;
+    /** Where `request` goes now; read before each request, because the dialog can stay open. */
+    readAddress(): PasswordUnlockAddress;
     unlockWithPhone?(signal: AbortSignal, close: () => void): Promise<'cancelled' | 'failed' | 'unlocked'>;
 }> & (Readonly<{
     onUnlocked(secret: Uint8Array | string): void | Promise<void>;
@@ -39,7 +44,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
     const [typedEmail, setTypedEmail] = React.useState('');
     const email = props.email ?? typedEmail.trim();
     const [pending, setPending] = React.useState(false);
-    const [failed, setFailed] = React.useState(false);
+    const [failure, setFailure] = React.useState<string | null>(null);
     const [phoneFailed, setPhoneFailed] = React.useState(false);
     const abortRef = React.useRef<AbortController | null>(null);
     const passwordRef = React.useRef<{ focus(): void } | null>(null);
@@ -64,11 +69,11 @@ export function RecoveryKeyUnlockModal(props: Props) {
         const controller = new AbortController();
         abortRef.current = controller;
         setPending(true);
-        setFailed(false);
+        setFailure(null);
         setPhoneFailed(false);
         let secret: Uint8Array | string | undefined;
         try {
-            const input = { request: props.request, email, password, signal: controller.signal };
+            const input = { request: props.request, readAddress: props.readAddress, email, password, signal: controller.signal };
             if (props.onPasswordVerified) {
                 const prepare = props.onPasswordVerified;
                 await withPasswordRecoveryEnvelope(input, async ({ secret, locator, authKey, wrappingKey, kdf, accountId }) => {
@@ -85,9 +90,15 @@ export function RecoveryKeyUnlockModal(props: Props) {
                 props.onClose();
                 await props.onUnlocked(secret);
             }
-        } catch {
+        } catch (error) {
             if (!controller.signal.aborted) {
-                setFailed(true);
+                const address = props.readAddress();
+                const problem = describeEmailPasswordFailure(error,
+                    address ? { homeLabel: resolveHomeDisplayAddressForUrl(address.serverUrl) } : {});
+                // Refused or unreachable: nothing was sent, so nothing was wrong with what the person typed.
+                const unsent = problem.messageKey === 'errors.homeIdentityMismatch'
+                    || error instanceof ServerScopedTransportUnavailableError || error instanceof TypeError;
+                setFailure(unsent ? resolveEmailPasswordProblemMessage(problem) : t('settingsAccount.nativePassword.signInFailed'));
                 passwordRef.current?.focus();
             }
         } finally {
@@ -150,7 +161,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
             autoComplete="current-password"
             returnKeyType="go"
             onSubmitEditing={submit}
-            error={failed ? t('settingsAccount.nativePassword.signInFailed') : null}
+            error={failure}
         />
         {pending ? <Text accessibilityLiveRegion="polite" style={[styles.description, { color: theme.colors.text.secondary }]}>
             {t('settingsAccount.nativePassword.working')}

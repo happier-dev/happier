@@ -38,6 +38,7 @@ it('opens the existing E2EE password envelope locally and never sends password t
 
     const recovered = await recoverPasswordEnvelopeSecret({
         request,
+        readAddress: () => null,
         email: 'person@example.test',
         password: 'correct horse battery staple',
     });
@@ -60,6 +61,7 @@ it('rejects a wrong password without returning secret material', async () => {
 
     await expect(recoverPasswordEnvelopeSecret({
         request,
+        readAddress: () => null,
         email: 'person@example.test',
         password: 'wrong password value',
     })).rejects.toThrow('password_authentication_failed');

@@ -12,7 +12,9 @@ import { Modal } from '@/modal';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
+import type { PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { unlockPhoneRecoveryKey } from './unlockPhoneRecoveryKey';
@@ -28,8 +30,16 @@ export type RecoveryKeySource =
     | Readonly<{
         kind: 'account_service';
         request: ServerFetch;
+        address: PasswordUnlockAddress;
         reminderTarget: RecoveryKeyReminderTarget;
     }>;
+
+/** Where a request to the focused Home goes now. */
+export function readFocusedHomeUnlockAddress(): PasswordUnlockAddress {
+    if (getActiveServerHomeCarrier()) return null;
+    const home = getActiveServerSnapshot();
+    return { serverUrl: home.serverUrl, runtimeOrigin: resolveServerRuntimeOrigin(home) };
+}
 
 const HOME_SOURCE: RecoveryKeySource = Object.freeze({ kind: 'home' as const });
 
@@ -126,6 +136,7 @@ export function useRecoveryKeyDisclosure(
                     // The service does not disclose its login email; the person types it.
                     email: null,
                     request,
+                    readAddress: () => source.address,
                     onUnlocked: async (recovered) => { await use(recovered.slice()); },
                 },
                 focusReturnRef: triggerRef,
@@ -171,6 +182,7 @@ export function useRecoveryKeyDisclosure(
             props: {
                 email: recoveryEmail,
                 request,
+                readAddress: readFocusedHomeUnlockAddress,
                 unlockWithPhone,
                 onUnlocked: async (recovered) => {
                     if (lifetime.isCurrent()) await use(recovered.slice());

@@ -31,7 +31,8 @@ import {
     submitAccountPasswordChange,
 } from '@/sync/api/auth/accountSecurity';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
-import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { t } from '@/text';
 import { trackAccountRestored } from '@/track';
 import { HappyError } from '@/utils/errors/errors';
@@ -112,10 +113,12 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         [targetState],
     );
     const targetHomeLabel = useHomeDisplayLabel(targetProfile);
+    const homeName = targetState.kind === 'ready' && !targetProfile
+        ? toServerUrlDisplay(targetState.target.canonicalServerUrl) : targetHomeLabel;
     const homeContext = targetState.kind === 'ready' ? (
         <HomeContextLine
             testID="e2ee-password-recovery-home"
-            label={targetProfile ? targetHomeLabel : toServerUrlDisplay(targetState.target.canonicalServerUrl)}
+            label={homeName}
         />
     ) : undefined;
     const destination = useExactHomeDestination({
@@ -246,7 +249,12 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const signal = targetAbortRef.current.signal;
         try {
             const { target } = targetState;
-            const request = createServerFetchAtEndpoint({ ...target, credentials: context.credentials, signal });
+            const requestAtHome = createServerFetchAtEndpoint({ ...target, credentials: context.credentials, signal });
+            // Before each step: another machine may have this address by now.
+            const request: ServerFetch = async (path, init, options) => {
+                await assertSameHomeAnswers({ serverUrl: target.canonicalServerUrl, runtimeOrigin: target.endpointUrl, serverIdentityId: target.serverIdentityId, signal });
+                return await requestAtHome(path, init, options);
+            };
             const prepared = await prepareE2eeAccountPasswordChange(request, {
                 accountId: context.accountId,
                 action: 'recover',
@@ -283,11 +291,11 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
             await destination.continueToHome(target.serverId);
         } catch (error) {
             if (!mountedRef.current || signal.aborted) return;
-            setProblem(describeEmailPasswordFailure(error, { credentialField: 'accountKey' }));
+            setProblem(describeEmailPasswordFailure(error, { credentialField: 'accountKey', homeLabel: homeName }));
         } finally {
             if (mountedRef.current && !signal.aborted) setBusy(false);
         }
-    }, [auth, busy, destination, draft, targetState]);
+    }, [auth, busy, destination, draft, homeName, targetState]);
 
     const problemMessage = problem ? resolveEmailPasswordProblemMessage(problem) : null;
     const embedded = props.returnToWelcome !== undefined;
