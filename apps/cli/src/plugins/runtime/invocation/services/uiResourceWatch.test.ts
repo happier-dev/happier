@@ -256,6 +256,33 @@ describe('native host Resource binding', () => {
         expect(disposals).toBe(2);
         owner.retire();
     });
+
+    it('ends active host-Account watches as unavailable rather than stale_surface when the daemon retires', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const resource = { hostRead: 'machines.services.list' as const, input: { serverId: 'home', machineId: 'machine' } };
+        const events: unknown[] = [];
+        let opened!: () => void;
+        const ready = new Promise<void>(resolve => { opened = resolve; });
+        const lifetime = new AbortController();
+        const following = owner.followHost({
+            accountId: 'requester', subscriptionId: 'services-restart', resource, signal: lifetime.signal,
+            async bind() { return { digest: digest(Buffer.from('list-v1')), dispose() {} }; },
+            async onOpen() { opened(); },
+            async onEvent(event) { events.push(event); },
+        });
+        await ready;
+        owner.retire();
+        await following;
+        expect(events).toEqual([
+            expect.objectContaining({
+                kind: 'error',
+                code: 'unavailable',
+                diagnostics: ['service_transport_unavailable'],
+            }),
+        ]);
+    });
 });
 
 afterEach(async () => {

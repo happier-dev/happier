@@ -396,7 +396,9 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             if (watch.hostAccountId !== undefined) await watch.cleanup;
             return {
                 status: 'event',
-                event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
+                event: watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
+                    ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
+                    : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
             };
         }
         const pending = watch.pending;
@@ -761,7 +763,9 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             for (const watch of [...watches.values()]) {
                 releaseWatch(watch, {
                     status: 'event',
-                    event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
+                    event: watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
+                        ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
+                        : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
                 });
             }
         },
