@@ -73,9 +73,9 @@ export async function withAdmittedServiceShellForHost<TTerminal>(capture: Comman
     } finally {
         if (!retained) {
             try { await launch.release(); }
-            catch (error) {
+            catch (releaseError) {
+                recordFailureCause(releaseError, 'service.shell.release');
                 machineNativeEffectAdmission.markUnsettled(capture.context, { releaseAfterNativeSettlement: launch.release });
-                throw error;
             }
         }
     }
@@ -161,13 +161,34 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
         cancelling ??= (async () => { await capture.stopNative?.(); await process?.dispose(); })();
         void cancelling.catch(() => {}); // Joined below; failed native stop retains custody.
     };
-    const retireHelperFiles = async () => {
+    let runtimeFilesRetired = false;
+    const retireRuntimeFiles = async () => {
+        if (runtimeFilesRetired) return;
+        await launch.retireDeploymentRuntimeFiles?.();
+        runtimeFilesRetired = true;
+    };
+    const settlePhysicalProcess = async () => {
         // A closed child seals its result; the incumbent supervisor's disposal
         // settles native subtree custody before helper-file cleanup.
         await cancelling;
         await process?.dispose();
         await process?.waitForSettlement();
-        await launch.retireDeploymentRuntimeFiles?.();
+    };
+    const retireHelperFiles = async () => {
+        await settlePhysicalProcess();
+        await retireRuntimeFiles();
+    };
+    const releaseOrMarkUnsettled = async () => {
+        try {
+            await retireRuntimeFiles();
+            await release();
+        } catch (cleanupError) {
+            recordFailureCause(cleanupError, 'service.command.release');
+            machineNativeEffectAdmission.markUnsettled(capture.context, {
+                releaseAfterNativeSettlement: async () => { await retireRuntimeFiles(); await release(); },
+                ...(capture.observeNativeSettlement ? { observeNativeSettlement: capture.observeNativeSettlement } : {}),
+            });
+        }
     };
     try {
         signal?.throwIfAborted();
@@ -219,9 +240,10 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
             await process!.handle.closeStdin();
         })() : undefined;
         const [result, measurement] = await Promise.all([exited, raw, input]);
-        await retireHelperFiles();
+        await settlePhysicalProcess();
         // Docker client termination does not prove that an in-container command ended.
         if (result.termination.requestedBy.kind !== 'none' || result.termination.observed.kind !== 'exit') {
+            await retireRuntimeFiles();
             machineNativeEffectAdmission.markUnsettled(capture.context, { releaseAfterNativeSettlement: release,
                 ...(capture.observeNativeSettlement ? { observeNativeSettlement: capture.observeNativeSettlement } : {}) });
             return { kind: 'outcome_unknown' };
@@ -229,7 +251,7 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
         const completed = { kind: 'completed' as const, exitCode: result.termination.observed.exitCode,
             stdout: Buffer.from(result.stdout).toString('utf8'), stderr: Buffer.from(result.stderr).toString('utf8'),
             stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, ...measurement };
-        await release();
+        await releaseOrMarkUnsettled();
         return completed;
     } catch (error) {
         if (dispatched) {
@@ -249,7 +271,12 @@ async function execute(capture: CommandCapture): Promise<ServiceCommandResultV1>
                 ...(capture.observeNativeSettlement ? { observeNativeSettlement: capture.observeNativeSettlement } : {}) });
             return recordFailureCause(error, 'service.command', { kind: 'outcome_unknown' as const });
         }
-        await release();
+        try { await release(); }
+        catch (releaseError) {
+            recordFailureCause(releaseError, 'service.command.release');
+            machineNativeEffectAdmission.markUnsettled(capture.context, { releaseAfterNativeSettlement: release,
+                ...(capture.observeNativeSettlement ? { observeNativeSettlement: capture.observeNativeSettlement } : {}) });
+        }
         throw error;
     } finally { signal?.removeEventListener('abort', onAbort); }
 }
