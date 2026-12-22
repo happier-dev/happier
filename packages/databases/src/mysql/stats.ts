@@ -87,15 +87,22 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1, options: Rea
     }
     if(operation.group==='indexes') {
         const predicate=relation('s.TABLE_SCHEMA','s.TABLE_NAME'); const pagination=page();
-        return statsSqlPlan('mysql',operation,{sql:`SELECT CONCAT(s.TABLE_SCHEMA,':',s.TABLE_NAME,':',s.INDEX_NAME) AS \`key\`,
-            s.TABLE_SCHEMA AS schema_name,s.TABLE_NAME AS relation_name,s.INDEX_NAME AS index_name,
-            JSON_OBJECTAGG(s.SEQ_IN_INDEX,s.COLUMN_NAME) AS columns_json,MIN(s.NON_UNIQUE)=0 AS is_unique,s.INDEX_NAME='PRIMARY' AS is_primary,
-            EXISTS(SELECT 1 FROM information_schema.table_constraints c WHERE c.TABLE_SCHEMA=s.TABLE_SCHEMA AND c.TABLE_NAME=s.TABLE_NAME AND c.CONSTRAINT_NAME=s.INDEX_NAME) AS is_constraint
+        // Page index identities before loading column definitions and per-index instrumentation.
+        const index = pagination ? 'selected_index' : 's';
+        const indexSource = pagination ? `(SELECT DISTINCT s.TABLE_SCHEMA,s.TABLE_NAME,s.INDEX_NAME
+            FROM information_schema.statistics s WHERE ${predicate}
+            ORDER BY s.TABLE_SCHEMA,s.TABLE_NAME,s.INDEX_NAME${pagination}) ${index}
+            JOIN information_schema.statistics s ON s.TABLE_SCHEMA=${index}.TABLE_SCHEMA
+                AND s.TABLE_NAME=${index}.TABLE_NAME AND s.INDEX_NAME=${index}.INDEX_NAME` : 'information_schema.statistics s';
+        const identity = `${index}.TABLE_SCHEMA,${index}.TABLE_NAME,${index}.INDEX_NAME`;
+        return statsSqlPlan('mysql',operation,{sql:`SELECT CONCAT(${index}.TABLE_SCHEMA,':',${index}.TABLE_NAME,':',${index}.INDEX_NAME) AS \`key\`,
+            ${index}.TABLE_SCHEMA AS schema_name,${index}.TABLE_NAME AS relation_name,${index}.INDEX_NAME AS index_name,
+            JSON_OBJECTAGG(s.SEQ_IN_INDEX,s.COLUMN_NAME) AS columns_json,MIN(s.NON_UNIQUE)=0 AS is_unique,${index}.INDEX_NAME='PRIMARY' AS is_primary,
+            EXISTS(SELECT 1 FROM information_schema.table_constraints c WHERE c.TABLE_SCHEMA=${index}.TABLE_SCHEMA AND c.TABLE_NAME=${index}.TABLE_NAME AND c.CONSTRAINT_NAME=${index}.INDEX_NAME) AS is_constraint
             ${instrumented ? ',CAST(MAX(io.COUNT_READ) AS CHAR) AS scans' : ''}
-            FROM information_schema.statistics s ${instrumented ? `LEFT JOIN performance_schema.table_io_waits_summary_by_index_usage io
-            ON io.OBJECT_SCHEMA=s.TABLE_SCHEMA AND io.OBJECT_NAME=s.TABLE_NAME AND io.INDEX_NAME=s.INDEX_NAME` : ''}
-            WHERE ${predicate} GROUP BY s.TABLE_SCHEMA,s.TABLE_NAME,s.INDEX_NAME
-            ORDER BY s.TABLE_SCHEMA,s.TABLE_NAME,s.INDEX_NAME${pagination}`,parameters},rows=>rows.map(row=>({
+            FROM ${indexSource} ${instrumented ? `LEFT JOIN performance_schema.table_io_waits_summary_by_index_usage io
+            ON io.OBJECT_SCHEMA=${index}.TABLE_SCHEMA AND io.OBJECT_NAME=${index}.TABLE_NAME AND io.INDEX_NAME=${index}.INDEX_NAME` : ''}
+            ${pagination ? '' : `WHERE ${predicate}`} GROUP BY ${identity} ORDER BY ${identity}`,parameters},rows=>rows.map(row=>({
             relation:statsRelation(row),name:statsText(row,'index_name'),columns:Object.entries(statsJsonObject(row.columns_json)).sort(([a],[b])=>Number(a)-Number(b)).map(([,column])=>column),
             unique:statsBoolean(row,'is_unique'),primary:statsBoolean(row,'is_primary'),constraint:statsBoolean(row,'is_constraint'),
             ...statsOptional('scans',statsCounter(row,'scans')),
