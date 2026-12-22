@@ -21,6 +21,7 @@ import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -194,6 +195,20 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
     const shown = new Set(bySession.order.slice(0, fit.count));
     return bySession.intervals.filter((interval) => shown.has(interval.lane));
   }, [bySession, fit?.count, expanded, intervals]);
+  const { serverId } = props;
+  const presentationActive = useLayoutPresentationActive();
+  const shownSessions = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const interval of shownIntervals) {
+      if (!interval.track) continue;
+      const sessionId = readUsageWorkSessionId(interval.track);
+      if (sessionId !== null && isSessionVisible({ sessionId, serverId })) ids.add(sessionId);
+    }
+    return [...ids].map(sessionId => ({ sessionId, serverId }));
+  }, [shownIntervals, isSessionVisible, serverId]);
+  useSessionContentDemand(shownSessions, {
+    tag: 'usage.parallel.sessionNames', hydrate: 'unsettled', contentDemand: 'list-display', active: presentationActive,
+  });
   // Under the bars Later today has the rows they leave; under a state scene, only its head and fold.
   const laterToday = laterShown
     ? <UsageLaterToday later={later} timeZoneOffsetMinutes={timeZoneOffsetMinutes} units={laterUnits}

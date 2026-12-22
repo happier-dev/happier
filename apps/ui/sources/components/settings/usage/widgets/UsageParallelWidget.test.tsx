@@ -11,6 +11,11 @@ import { act, createDeferred, flushHookEffects, renderScreen, standardCleanup } 
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import {
   buildWidgetSurfaceArtifactHeaderV1,
   buildWidgetSurfaceArtifactIdV1,
@@ -27,6 +32,7 @@ import { UsageWidgetPage } from '../UsageWidgetPage';
 import { UsageWidgetBody } from './UsageWidgetBody';
 
 const account = createProviderSettingsAccountHarness();
+let afterEachHome: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -37,6 +43,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 afterEach(async () => {
   standardCleanup();
+  await afterEachHome?.dispose();
+  afterEachHome = undefined;
   await account.reset();
   vi.restoreAllMocks();
 });
@@ -84,6 +92,86 @@ it('renders only the chosen local day of Machine timeline work and returns to to
     expect(marks()).toMatchObject([{ id: `${facts[2].workId}:busy:0`, start: 660, end: 663 }]);
     await screen.update(body());
     expect(marks()).toMatchObject([{ id: `${facts[2].workId}:busy:0`, start: 660, end: 663 }]);
+  } finally { await screen.unmount(); }
+});
+
+it('names cold saved-Day runs through one scoped display read for only the drawn Sessions', async () => {
+  const { UsageParallelWidget } = await import('./UsageParallelWidget');
+  const { resolveUsageWidgetQuery } = await import('./usageWidgetBatch');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+  const minute = 60_000;
+  const day = '2026-12-10';
+  const midnight = Date.UTC(2026, 11, 10);
+  const now = Date.UTC(2026, 11, 12, 12);
+  const persisted = createSessionMetadataHttpBoundary(() => ({}));
+  const names = new Map<string, string>();
+  const facts = Array.from({ length: 14 }, (_, index) => {
+    const sessionId = `historical-${index}`;
+    const name = `Historical run ${index}`;
+    names.set(sessionId, name);
+    persisted.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, metadataVersion: 7, metadata: { name, path: `/runs/${index}`, host: 'worker' },
+    }));
+    const startMs = midnight + (480 + 10 * index) * minute;
+    return { workId: JSON.stringify([sessionId, 'turn']), evidenceId: sessionId, agentId: 'claude',
+      machineId: 'machine', kind: 'busy' as const, startMs, endMs: startMs + 7 * minute };
+  });
+  const transport = createSessionReadBatchHttpBoundary(request => {
+    if (request.path === '/v2/sessions' || request.path === '/v2/sessions/active') {
+      return Response.json({ sessions: [], hasNext: false, nextCursor: null });
+    }
+    return persisted.handle(request.url, { method: request.method, headers: request.headers,
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+    }) ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+  });
+  const homes = await serveAccountHomes({ homes: [{ key: 'owner', serverUrl: 'https://saved-day-titles.test',
+    accountId: 'saved-day-titles', currentAccount: true }], route: request => transport.handle(request) });
+  afterEachHome = homes;
+  await homes.restoreActiveConnection();
+  const { sync } = await import('@/sync/syncEngine');
+  await sync.refreshSessions({ awaitSessionListHydration: true });
+  const serverId = homes.homes.owner!.id;
+  publishAppliedActiveServerRuntimeAvailability(true);
+  const { query } = resolveUsageWidgetQuery({ timeZoneOffsetMinutes: 0 },
+    { style: 'timeline', period: { relative: '7days' }, day }, 'usage_parallel', false)!;
+  const period = resolveUsageQueryPeriod(query, now);
+  const howYouWork = resolveUsageHowYouWork({ period: { startMs: period.startMs!, endMs: period.endMs! },
+    timeZoneOffsetMinutes: 0, nowMs: now, detail: { status: 'available', facts } });
+  const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
+  const body = <UsageParallelWidget id="usage_parallel" serverId={serverId} testID="cold-timeline"
+    presentation={{ style: 'timeline', day }} query={query} slice={slice} model={{ refresh: async () => {} }} />;
+  const renderPlacement = (rows: number | null) =>
+    <WidgetFrameBodyRowsContext.Provider value={rows}>{body}</WidgetFrameBodyRowsContext.Provider>;
+  const screen = await renderMountedCurrentUiContext(renderPlacement(6));
+  const marks = (): React.ComponentProps<typeof IntervalTimeline>['intervals'] => screen.findAllByType(IntervalTimeline)
+    .find(node => node.props.testID === 'cold-timeline.lanes')!.props.intervals;
+  const runs = () => marks().map(({ id, label }) => ({ id, label }));
+  const reads = () => homes.httpRequests.filter(request => request.path === '/v2/sessions/read-batch');
+  const expectNames = (shown: typeof facts) => {
+    for (const fact of shown) {
+      expect(runs().find(run => run.id === `${fact.workId}:busy:0`)?.label).toBe(names.get(fact.evidenceId));
+    }
+  };
+  const expectDisplayRead = (input: unknown, shown: typeof facts) => {
+    expect(input).toMatchObject({ sessionIds: expect.arrayContaining(shown.map(fact => fact.evidenceId)),
+      includeTurns: false, includeMessages: false });
+    expect((input as { sessionIds: readonly string[] }).sessionIds).toHaveLength(shown.length);
+  };
+  try {
+    const drawn = facts.filter(fact => marks().some(mark => mark.id === `${fact.workId}:busy:0`));
+    expect(drawn.length).toBeGreaterThan(0);
+    expect(drawn.length).toBeLessThan(facts.length);
+    await waitForHomeGovernance(() => expectNames(drawn));
+    expect(reads()).toHaveLength(1);
+    expectDisplayRead(reads()[0]!.body, drawn);
+
+    await screen.update(renderPlacement(null));
+    const remaining = facts.filter(fact => !drawn.includes(fact));
+    await waitForHomeGovernance(() => expectNames(remaining));
+    expect(reads()).toHaveLength(2);
+    expectDisplayRead(reads()[1]!.body, remaining);
+    expect(persisted.writes).toEqual([]);
   } finally { await screen.unmount(); }
 });
 
