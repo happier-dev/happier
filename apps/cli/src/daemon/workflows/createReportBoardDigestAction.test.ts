@@ -182,7 +182,7 @@ describe('createCliReportBoardDigestAction', () => {
       const channelId = `${emailPlugin.manifest.id}/alerts`;
       const reportsBoardDigest = createCliReportBoardDigestAction({ accountId, serverHttpBaseUrl,
         boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
-        widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'email-report' }) },
+        widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create: async () => ({ artifactId: 'email-report' }) },
         resolveAuthorizationHeaders: async () => ({}), acquirePluginRuntimeRegistryLease: () => runtime.controller.acquireRuntimeRegistry() });
       vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
       const notification = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
@@ -273,7 +273,7 @@ describe('createCliReportBoardDigestAction', () => {
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const reportsBoardDigest = createCliReportBoardDigestAction({ accountId: 'owner', serverHttpBaseUrl,
       boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
-      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'digest-artifact' }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create: async () => ({ artifactId: 'digest-artifact' }) },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer fixture' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: {}, release: async () => {} })) as never });
     const notification = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
@@ -344,7 +344,7 @@ describe('createCliReportBoardDigestAction', () => {
     expoPush.send.mockResolvedValue([{ status: 'ok', id: 'push-ticket' }]);
     const reportsBoardDigest = createCliReportBoardDigestAction({ accountId: 'owner', serverHttpBaseUrl,
       boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
-      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'digest-artifact' }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create: async () => ({ artifactId: 'digest-artifact' }) },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer fixture' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: {}, release: async () => {} })) as never });
     const executor = createActionExecutor({ reportsBoardDigest, ...createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
@@ -396,7 +396,7 @@ describe('createCliReportBoardDigestAction', () => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const requesterHost = { accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
       boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(installedBoard, true) },
-      widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { create },
+      widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { readCreateMode: async () => 'plain' as const, create },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release: async () => {} })) as never };
     const action = createCliReportBoardDigestAction({ ...requesterHost,
@@ -443,7 +443,7 @@ describe('createCliReportBoardDigestAction', () => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const requesterHost = { accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
       boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(installedBoard, true) },
-      widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { create },
+      widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { readCreateMode: async () => 'plain' as const, create },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release: async () => {} })) as never };
     const action = createCliReportBoardDigestAction({ ...requesterHost,
@@ -484,7 +484,7 @@ describe('createCliReportBoardDigestAction', () => {
     const action = createCliReportBoardDigestAction({
       accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
       boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(board) },
-      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create }, resolveAuthorizationHeaders,
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create }, resolveAuthorizationHeaders,
       // The plugin runtime and its resource reader are the external Machine boundary under test.
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
     });
@@ -526,7 +526,7 @@ describe('createCliReportBoardDigestAction', () => {
     const requesterHost = {
       accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
       boardArtifacts: { readBoardAccess: requesterBoardRead },
-      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: requesterCreate },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create: requesterCreate },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource: requesterRead }, release })) as never,
     };
@@ -534,7 +534,7 @@ describe('createCliReportBoardDigestAction', () => {
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const action = createCliReportBoardDigestAction({
       accountId: 'installed-owner', serverHttpBaseUrl: 'https://installed-home.example',
-      boardArtifacts: { readBoardAccess: installedRead }, widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: installedCreate },
+      boardArtifacts: { readBoardAccess: installedRead }, widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create: installedCreate },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer installed' }),
       resolveRequesterHost,
     });
@@ -564,6 +564,37 @@ describe('createCliReportBoardDigestAction', () => {
     expect(axios.post).toHaveBeenCalledTimes(rendersBeforeRefusal);
   });
 
+  it.each([
+    { mode: 'e2ee', errorCode: 'report_render_disclosure_required' },
+    { mode: 'unknown', errorCode: 'account_encryption_mode_unavailable' },
+  ] as const)('refuses before any Widget read when a $mode Account cannot store or render the digest', async ({ mode, errorCode }) => {
+    const post = vi.mocked(axios.post);
+    post.mockClear();
+    const readUiResource = vi.fn(async () => ({
+      kind: 'json', contentType: 'application/json', digest: 'resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
+    }));
+    const create = vi.fn(async () => ({ artifactId: 'report-artifact' }));
+    const requesterHost = {
+      accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(board) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create, readCreateMode: async () => mode },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource },
+        release: async () => {} })) as never,
+    };
+    // The requester's Account decides, not the plain Account this Machine is installed for.
+    const action = createCliReportBoardDigestAction({ ...requesterHost, accountId: 'installed-owner',
+      artifactStore: { create, readCreateMode: async () => 'plain' as const }, resolveRequesterHost: () => requesterHost });
+    const context = { surface: 'agent', authority: 'account_automation',
+      externalActionExecutionAuthorization: { binding: { accountId: 'member' } } } as ActionExecutorContext;
+    const refusal = { ok: false, errorCode, error: errorCode };
+    await expect(action({ boardId: 'revenue' }, context)).resolves.toEqual(refusal);
+    await expect(action.quote!({ boardId: 'revenue' }, context, {})).resolves.toEqual(refusal);
+    expect(readUiResource).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('preserves the typed E2EE render refusal when releasing the retired runtime fails', async () => {
     const post = vi.mocked(axios.post);
     const release = vi.fn(async () => { throw new Error('plugin runtime disposal failed'); });
@@ -575,7 +606,7 @@ describe('createCliReportBoardDigestAction', () => {
     const action = createCliReportBoardDigestAction({
       accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
       boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(board) },
-      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { readCreateMode: async () => 'plain' as const, create },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer owner' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
     });

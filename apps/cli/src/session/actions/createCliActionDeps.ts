@@ -1301,7 +1301,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
         widgetDeps.widgetCatalog?.readInstalledDescriptor?.({ surface: target.ref.surface,
           definition: { kind: 'installed', surface: target.surface }, context, ...(context.signal ? { signal: context.signal } : {}) }) ?? null,
       artifactStore: { create: (request: Parameters<ReportDigestArtifactStore['create']>[0]) =>
-        runArtifactOperation(() => input.artifactStore.create(request)) },
+        runArtifactOperation(() => input.artifactStore.create(request)),
+      readCreateMode: (options: Parameters<ReportDigestArtifactStore['readCreateMode']>[0]) =>
+        runArtifactOperation(() => input.artifactStore.readCreateMode(options)) },
       resolveAuthorizationHeaders: requireAccountStorageHeaders,
     };
   };

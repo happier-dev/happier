@@ -16,9 +16,11 @@ import type { WidgetDefinitionArtifactPortV1 } from '@happier-dev/protocol/widge
 import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { prepareBoardDigest, type InstalledDigestWidgetDescriptor } from './reportBoardDigest';
 
 type ReportSnapshotArtifactWriter = Readonly<{
+  readCreateMode: AccountArtifactStore['readCreateMode'];
   create(input: Readonly<{
     creationSource: string;
     header: Readonly<Record<string, unknown>>;
@@ -60,6 +62,18 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
     Promise<ReportsBoardDigestSourceEstimatesV1 | ReportsBoardDigestPreparedV1 | ActionExecuteFailure> => {
     const effectiveHost = context.externalActionExecutionAuthorization ? host.resolveRequesterHost?.(context) ?? null : host;
     if (!effectiveHost) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+    // A Widget read can bill the person's database. Refuse first when the snapshot could not be stored or rendered.
+    let refusal: string | undefined;
+    try {
+      const mode = await effectiveHost.artifactStore.readCreateMode({ ...(context.signal ? { signal: context.signal } : {}),
+        authorizationHeaders: request => effectiveHost.resolveAuthorizationHeaders(context, REPORTS_BOARD_DIGEST_ACTION_ID_V1, request) });
+      if (mode === 'unknown') refusal = 'account_encryption_mode_unavailable';
+      else if (mode === 'e2ee' && input.discloseSnapshotToHomeForRender !== true) refusal = 'report_render_disclosure_required';
+    } catch (error) {
+      context.signal?.throwIfAborted();
+      refusal = failureCode(error, 'account_encryption_mode_unavailable');
+    }
+    if (refusal) return { ok: false, errorCode: refusal, error: refusal };
     const acquireLease = effectiveHost.acquirePluginRuntimeRegistryLease ?? acquireAuthoritativePluginRuntimeRegistryLease;
     const lease = await acquireLease();
     try {

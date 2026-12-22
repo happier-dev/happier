@@ -9183,7 +9183,9 @@ Home renders HTML and PNG attachments from the snapshot;
 the notification owner delivers them to the selected channels. For an E2EE
 Account, the caller must explicitly set `discloseSnapshotToHomeForRender` to
 send the frozen snapshot to Home for that render request. Home sees those
-snapshot bytes in transit; the stored Artifact remains encrypted. The Action
+snapshot bytes in transit; the stored Artifact remains encrypted. Without that
+consent the Action refuses with `report_render_disclosure_required` before it
+reads any Widget, so a refused digest never runs a billed query. The Action
 returns the Artifact id and attempted/delivered channel counts. An explicit
 empty channel list still captures and renders the digest, and returns zero
 attempted and delivered channels.

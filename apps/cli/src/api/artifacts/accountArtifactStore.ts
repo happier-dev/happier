@@ -2244,6 +2244,8 @@ export function createAccountArtifactStore(params: Readonly<{
       return listHeaderPage(options, readAccountMode, authorizationHeaders);
     },
     create: (input: Parameters<typeof create>[0]) => create(input),
+    /** The mode `create` seals a new Artifact with, for a caller that must refuse before costly work. */
+    readCreateMode: readAccountMode,
     linkWorkflowRun: async (input: ReviewWorkflowLinkV1) => {
       input.signal?.throwIfAborted();
       const { path, body } = bindReviewWorkflowLinkArtifactMutationV1(input);
