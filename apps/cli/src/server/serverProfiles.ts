@@ -673,15 +673,22 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       const knownUrls = [owner.serverUrl, owner.localServerUrl, saved.canonicalServerUrl,
         ...saved.endpoints.flatMap(endpoint => endpoint.kind === 'https' ? [endpoint.url] : [])];
       const isKnownUrl = (url: string) => knownUrls.some(known => known && urlsReferToSameServer(known, url));
+      // A Home republishes its direct addresses whenever its network changes. They are
+      // route hints; the endpoint id and relays are what make it the known endpoint.
+      const isKnownIrohEndpoint = (endpoint: HomeConnectionDescriptorV1['endpoints'][number]) => saved.endpoints.some(known => isDeepStrictEqual(
+        { ...known, directAddresses: undefined }, { ...endpoint, directAddresses: undefined }));
       if (opts.observation !== 'exact' || !isKnownUrl(incoming.canonicalServerUrl)
         || !incoming.endpoints.every(endpoint => endpoint.kind === 'https'
-          ? isKnownUrl(endpoint.url)
-          : saved.endpoints.some(known => isDeepStrictEqual(known, endpoint)))) {
+          ? isKnownUrl(endpoint.url) : isKnownIrohEndpoint(endpoint))) {
         throw new ServerProfileIdentityMismatchError(
           `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
         );
       }
-      descriptor = { ...incoming, endpoints: saved.endpoints };
+      // Moved addresses belong to the incoming revision. Claiming that revision without
+      // them would make the owner's next observation of it a conflict.
+      const addressesMoved = incoming.endpoints.some(endpoint => endpoint.kind === 'iroh'
+        && !saved.endpoints.some(known => isDeepStrictEqual(known, endpoint)));
+      descriptor = addressesMoved ? saved : { ...incoming, endpoints: saved.endpoints };
     }
     const expectedRaw = expectedProfileId ? servers[expectedProfileId] : null;
     const expected = expectedRaw ? coerceProfile(expectedRaw) : null;
