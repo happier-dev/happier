@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import {
   BUILTIN_WORKFLOW_CATALOG_V1} from '@happier-dev/protocol/workflows/builtins/catalog';
 import {
@@ -214,10 +215,11 @@ function installPluginProjection() {
 function writes() {
   return home.requests.filter((request) => {
     if (request.method === 'GET') return false;
-    // POST also carries selected Artifact reads; these paths never mutate storage.
+    // Account transport bootstrap and selected reads use POST without mutating Workflows.
     if (
       request.method === 'POST' &&
       [
+        ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
         '/v1/artifacts/read',
         '/v3/automations/query',
         '/v1/plugins/availability/materializations/read',
