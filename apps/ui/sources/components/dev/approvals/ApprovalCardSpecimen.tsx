@@ -20,6 +20,8 @@ import type { SessionTranscriptSource } from '@/components/sessions/transcript/s
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useActiveServerAccountScope, storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { AgentStateSchema, type AgentState } from '@happier-dev/session-core/state';
@@ -34,13 +36,17 @@ const noop = () => {};
 
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
-  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent'] as const;
+  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
   metadata: createMachineMetadataFixture({ displayName: 'Studio runner' }) });
 
 const PAGE = 'https://en.wikipedia.org/wiki/Price_point';
+
+/** The Project whose approval profile the `projectProfileClear` scenes clear, named as the person labelled it. */
+const PROFILE_PROJECT_KEY = 'dev-approval-card-field-guide';
+const PROFILE_PROJECT_LABEL = 'Field guide site';
 
 /** Where a waiting request's approval profile came from; by default, from a pull request comment that started its Run. */
 const REASON_SOURCES: Readonly<Partial<Record<ApprovalCardScene, string>>> = {
@@ -86,6 +92,18 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     requestedSurface: 'agent' as const,
     createdBy: { surface: 'agent' as const, sessionId: SESSION_ID },
   };
+  // An Agent asks to clear its Project's approval profile (VC p73), waiting and then approved and done.
+  if (scene === 'projectProfileClear' || scene === 'projectProfileClearSettled') {
+    const actionId = 'projects.organization.update';
+    const actionArgs = { projectRef: { serverId: scope.serverId, projectKey: PROFILE_PROJECT_KEY }, expectedRevision: 'absent',
+      sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } };
+    const request = { ...base, actionId, actionArgs, summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs),
+      executionOriginV1: origin(actionId) };
+    return (scene === 'projectProfileClear' ? { ...request, status: 'open' } : { ...request, status: 'executed', updatedAtMs: 4,
+      decision: { kind: 'approve', decidedAtMs: 2 },
+      execution: { executedAtMs: 3, ok: true, result: { ok: true, sessionDefaults: { revision: 3, defaults: { approvalProfileId: null } } } },
+    }) as ApprovalRequest;
+  }
   const reasonSource = REASON_SOURCES[scene];
   if (reasonSource !== undefined) {
     const actionArgs = { title: 'Nightly checks failed', message: 'Two tests failed on main. The log is attached.' };
@@ -301,6 +319,19 @@ export function ApprovalCardSpecimen(
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
   }, [props.scene, scope]);
   React.useEffect(() => {
+    // The Project reads by the label the person gave it, beside the Account's own Projects.
+    if (!props.scene.startsWith('projectProfileClear') || !scope) return;
+    const current = readCurrentProjectAccountRows(storage.getState());
+    const organization = { key: { kind: 'project-organization' as const, serverId: scope.serverId, projectKey: PROFILE_PROJECT_KEY },
+      revision: 1, value: { label: PROFILE_PROJECT_LABEL } };
+    if (!current) {
+      applyProjectAccountRowsFixture(storage, { organizations: [organization] });
+      return;
+    }
+    storage.getState().applyProjectAccountRowsForScope(scope, { ...current, organizations: [
+      ...current.organizations.filter(row => row.key.projectKey !== PROFILE_PROJECT_KEY), organization] });
+  }, [props.scene, scope]);
+  React.useEffect(() => {
     // `workflowReasonUnnamed` leaves its Run unread, as on a device that can't open it.
     if (REASON_SOURCES[props.scene] === undefined || props.scene === 'workflowReasonUnnamed' || !scope) return;
     storage.getState().applyWorkflowRunListPage({ windowId: 'dev-approval-card', mode: 'replace', nextCursor: null, metadataByRunId: {},
@@ -322,7 +353,7 @@ export function ApprovalCardSpecimen(
     <View style={styles.page} testID="dev-approval-card">
       <View style={styles.tray}>
         <SessionTranscriptSourceProvider source={source}>
-          {props.scene === 'delivery' ? (
+          {props.scene === 'delivery' || props.scene === 'projectProfileClearSettled' ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
             <View style={styles.transcriptCards}>
               {requests.map((request) => (
