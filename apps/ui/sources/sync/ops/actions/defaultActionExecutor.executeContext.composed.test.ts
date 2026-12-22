@@ -493,6 +493,42 @@ describe('withDefaultActionExecuteContext', () => {
         expect(harness.requestsFor('/v1/artifacts')).toHaveLength(0);
     });
 
+    it('offers question retry when a plain HTTP Home cannot be reached for carrier verification', async () => {
+        const serverUrl = 'http://home-a.localhost:3085';
+        const serverId = await harness.addHome({
+            name: 'Home A',
+            serverUrl,
+            serverIdentityId: SERVER_IDENTITY_ID,
+            accountId: ACCOUNT_ID,
+        });
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { homeConnectionDescriptorFixture } = await import('@/dev/testkit/fixtures/homeConnectionFixtures');
+        const profile = await adoptHomeProfile({
+            descriptor: homeConnectionDescriptorFixture({
+                homeServerIdentityId: SERVER_IDENTITY_ID,
+                canonicalServerUrl: serverUrl,
+                endpoints: [{ kind: 'https', url: serverUrl }],
+            }),
+            source: 'manual',
+        });
+        expect(profile).toMatchObject({ id: serverId, homeConnectionDescriptor: { homeServerIdentityId: SERVER_IDENTITY_ID } });
+        harness.answer(serverId, '/v1/features', { dispatchThenFail: true });
+
+        const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        const { resolveActionExecutionErrorMessage } = await import('./resolveActionExecutionFailureMessage');
+        const { t } = await import('@/text');
+        const actions = createAppSessionTranscriptActions('session-a', serverId);
+        const failure = await actions.answerUserAction({
+            id: 'question-a',
+            answers: { Continue: ['Yes'] },
+        }).catch((error: unknown) => error);
+
+        expect(harness.requestsFor('/v1/features').some(request => request.serverId === serverId)).toBe(true);
+        expect(failure).toMatchObject({ code: 'transport_unavailable' });
+        expect(resolveActionExecutionErrorMessage(failure, t('errors.failedToSendMessage'), { retryIntent: 'send-question-answer' }))
+            .toBe(t('tools.askUserQuestion.offlineRetry'));
+    });
+
     it('uses one Home settings read for a scoped settings Action', async () => {
         const serverId = await addHome();
         const result = await executorModule.createDefaultActionExecutor().execute('settings.get',

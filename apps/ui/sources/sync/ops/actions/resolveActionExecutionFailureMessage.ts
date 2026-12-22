@@ -31,6 +31,7 @@ import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCo
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
 import { resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
@@ -428,7 +429,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'artifact_content_unavailable') return t('artifacts.contentUnavailable');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
-    if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline') {
+    if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline'
+        || (options?.retryIntent === 'send-question-answer' && record instanceof ServerScopedTransportUnavailableError)) {
         return options?.retryIntent === 'send-question-answer'
             ? t('tools.askUserQuestion.offlineRetry')
             : t('settingsPlugins.targetSelection.unreachableThisHome');
