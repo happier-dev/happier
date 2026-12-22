@@ -1310,7 +1310,11 @@ step (same class and publication locks, or the same command identity without loc
 Other classes ignore the field. The broker serves overdue waiters in arrival
 order. After an overdue grant, one fresh focused test can run before the next
 overdue waiter if it fits. This reserves no capacity and leaves queue-first
-preparation ahead of both. Within the 22m24s bound, QA reload preparation
+preparation ahead of both. Ordinary focused work from a sparse worktree gets
+the first fitting turn ahead of explicit exact validation. After a focused
+grant, an aged exact request gets its existing opportunity to run. A failed
+offer does not spend either turn. Named queue-first work and ready retained
+turns keep their priority. Within the 22m24s bound, QA reload preparation
 (`source-reload`) and learned wait durations can precede rank. The overdue rule
 prevents sustained ranked arrivals from starving rank-0 work
 (in one November 2026 measurement, package-dist and
@@ -2794,7 +2798,10 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
-New scoped exact requests use the v13 controller on the coordinating checkout.
+New scoped exact requests use the v14 controller on the coordinating checkout.
+It uses the worker broker's offer order when the worker publishes one. Older
+controllers keep their attached requests and older workers keep their existing
+ordering until they load the new broker.
 If routing withdraws the last eligible worker from a queued phase, the controller
 keeps its arrival and waits for a compatible worker to return. Explicit pins
 still apply. A new submission with no eligible worker still fails immediately.

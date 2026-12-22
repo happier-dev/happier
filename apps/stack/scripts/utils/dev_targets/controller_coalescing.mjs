@@ -9,11 +9,10 @@ import { fileURLToPath } from 'node:url';
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
-// Native EOF now owns cancellation, including fallback. Previously loaded
-// producers drain their jobs; new requests reach only this lifetime owner.
-// Older exact residents settle an empty placement instead of waiting for rejoin.
+// New requests use the resident that presents offers in the worker's service
+// order. Older residents drain their existing requests on their own sockets.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v13' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v14' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -411,13 +410,17 @@ async function createExactPendingQueue(onIdle) {
 
   function nextCall(worker) {
     const now = Date.now();
+    const focusedFirst = worker.session.nextServiceClass === 'focused';
     let next;
     let nextPriority = -1;
     for (const call of worker.calls) {
       if (call.attempt || call.declines.has(worker)) continue;
-      // Reclaim the broker's ready turn before ranking unrelated offers.
-      const priority = call.queueFirst ? 4 : call.capacityHead?.worker === worker ? 3
-        : isAdmissionOverdue(call, now) ? 2 : call.focusedPair ? 1 : 0;
+      // Only one candidate can be presented at a time. Follow the broker's
+      // advertised turn among new offers, leaving it to decide capacity.
+      const priority = call.queueFirst ? 5 : call.capacityHead?.worker === worker ? 4
+        : call.admission.focusedWorktree === true ? (focusedFirst ? 3 : 2)
+          : isAdmissionOverdue(call, now) ? (focusedFirst ? 2 : 3)
+          : call.focusedPair ? 1 : 0;
       if (priority > nextPriority || (priority === nextPriority && call.arrivedAt < next.arrivedAt)) {
         next = call;
         nextPriority = priority;

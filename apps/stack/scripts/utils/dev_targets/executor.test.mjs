@@ -70,7 +70,8 @@ exec "$EXACT_NODE" "$EXACT_PEER"
 const send = data => console.log(JSON.stringify(data));
 const blockingOfferSlotId = ${JSON.stringify(blocker)};
 let watch = 'test-watch-A';
-send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2, ioFullPressureAvg10: 53.48});
+send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2,
+  ioFullPressureAvg10: 53.48, nextServiceClass: 'focused'});
 // An obsolete marker can neither replace this baseline nor admit a turn.
 send({kind: 'scope-ready'});
 createInterface({input: process.stdin}).on('line', line => {
@@ -95,7 +96,7 @@ createInterface({input: process.stdin}).on('line', line => {
     send({kind: 'edge', capacityWatchId: watch, capacityReason: 'disk', capacityWatchSequence: 3});
     watch = 'test-watch-C';
     process.stdout.write([
-      {kind: 'baseline', capacityWatchId: 'test-watch-B', capacityWatchSequence: 0, offerVersion: 2},
+      {kind: 'baseline', capacityWatchId: 'test-watch-B', capacityWatchSequence: 0, offerVersion: 2, nextServiceClass: 'unknown'},
       {kind: 'unknown', code: 'worker-admission-broker-disconnected'},
       {kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2},
     ].map(frame => JSON.stringify(frame) + '\\n').join(''));
@@ -104,13 +105,16 @@ createInterface({input: process.stdin}).on('line', line => {
       send({kind: 'settled', attemptId, status: 1, code: 'fixture-missing-start-opt-in'});
       return;
     }
-    send({kind: 'grant', attemptId, slotId: 'original-slot', admittedAt: 1700000000000, ...(pairGrant && {paired: true})});
+    if (attemptId === 'granted-1') send({kind: 'placement', capacityWatchId: watch, capacityWatchSequence: 4,
+      placement: {nextServiceClass: 'focused'}});
+    send({kind: 'grant', attemptId, slotId: 'original-slot', admittedAt: 1700000000000, ...(pairGrant && {paired: true}),
+      capacityWatchId: watch, capacityWatchSequence: attemptId === 'granted-1' ? 3 : 5, nextServiceClass: 'aged'});
     send({kind: 'transfer', attemptId});
   } else if (kind === 'payload' && launch === 'prepared phase') {
     send({kind: 'test-start', attemptId, workerElapsedMs: -10});
     send({kind: 'test-start', attemptId, workerElapsedMs: 125});
     send({kind: 'stream', attemptId, stream: 'stdout', data: Buffer.from([0xff, 0x0a]).toString('base64')});
-  } else if (kind === 'output-written' && attemptId === 'granted-1') {
+  } else if (kind === 'output-written') {
     send({kind: 'settled', attemptId, status: 0});
   }
 });
@@ -119,6 +123,7 @@ createInterface({input: process.stdin}).on('line', line => {
   const timeline = [];
   const reconnected = Promise.withResolvers();
   const pressures = [];
+  const nextClasses = [];
   let interruptedOffer;
   t.after(() => stop.abort());
   const scope = openDevTargetExactAdmission({ worker: { name: target.name, connection: {
@@ -128,7 +133,10 @@ createInterface({input: process.stdin}).on('line', line => {
     EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
   signal: AbortSignal.any([stop.signal, t.signal]),
   onCapacity(change) {
-    if (change.kind === 'baseline') pressures.push(scope.ioSample?.pressure);
+    if (change.kind === 'baseline') {
+      pressures.push(scope.ioSample?.pressure);
+      nextClasses.push(scope.nextServiceClass);
+    }
     timeline.push(change);
     if (change.capacityWatchId === 'test-watch-B') interruptedOffer = scope.attempt({
       attemptId: 'interrupted-offer', admission, arrivedAt, signal: t.signal,
@@ -145,8 +153,9 @@ createInterface({input: process.stdin}).on('line', line => {
     capacityWatchArmed: true, capacityReason: 'memory', capacityWatchSequence: 0, blockingOfferSlotId: blocker });
   await reconnected.promise;
   assert.deepEqual(pressures, [53.48, undefined, undefined], 'a replacement carrier must not inherit stale I/O pressure');
+  assert.deepEqual(nextClasses, ['focused', undefined, undefined]);
   assert.deepEqual(timeline, [
-    { kind: 'baseline', capacityWatchId: 'test-watch-A', capacityWatchSequence: 0 },
+    { kind: 'baseline', capacityWatchId: 'test-watch-A', capacityWatchSequence: 0, nextServiceClass: 'focused' },
     { kind: 'edge', capacityWatchId: 'test-watch-A', capacityReason: 'memory', capacityWatchSequence: 1 },
     { kind: 'offer-retired', capacityWatchId: 'test-watch-A', retiredOfferSlotId: blocker, capacityWatchSequence: 2 },
     { code: 'worker-admission-broker-disconnected', terminal: false },
@@ -157,13 +166,19 @@ createInterface({input: process.stdin}).on('line', line => {
   assert.deepEqual(await interruptedOffer, { worker: target.name, status: 75, code: 'worker-admission-broker-disconnected' });
   timeline.length = 0;
   const granted = await scope.attempt({ attemptId: 'granted-1', admission, arrivedAt, pairGrant: true,
-    onGrant: ({ slotId, paired }) => timeline.push({ slotId, paired }),
+    onGrant: facts => timeline.push(facts, scope.nextServiceClass),
     preparePayload: () => { timeline.push('transfer'); return 'prepared phase'; },
     onTestStart: evidence => timeline.push(evidence),
     onOutput: ({ data }) => timeline.push([...Buffer.from(data, 'base64')]),
   });
   assert.deepEqual(granted, { worker: target.name, status: 0 });
-  assert.deepEqual(timeline, [{ slotId: 'original-slot', paired: true }, 'transfer', { workerElapsedMs: 125 }, [0xff, 0x0a]]);
+  assert.deepEqual(timeline, [{ slotId: 'original-slot', admittedAt: 1700000000000, paired: true, nextServiceClass: 'aged',
+    capacityWatchId: 'test-watch-C', capacityWatchSequence: 3 }, 'focused', 'transfer', { workerElapsedMs: 125 }, [0xff, 0x0a]]);
+  const fresh = await scope.attempt({ attemptId: 'granted-2', admission, arrivedAt,
+    onGrant: () => { assert.equal(scope.nextServiceClass, 'aged'); },
+    preparePayload: () => 'prepared phase', onOutput: () => {},
+  });
+  assert.deepEqual(fresh, { worker: target.name, status: 0 });
   stop.abort();
   await scope.completion;
   const executions = readFileSync(trace, 'utf8').trim().split('\n');

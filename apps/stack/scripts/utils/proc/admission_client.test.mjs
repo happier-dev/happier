@@ -1762,13 +1762,20 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
     socket.once('close', () => connections.delete(socket));
     createInterface({ input: socket }).on('line', line => {
       const request = JSON.parse(line);
-      if (request.kind === 'watch') send(socket, { kind: 'sample', capacityWatchId,
-        capacityChanged: false, capacityWatchSequence: 0, capacityHeadSupported: true });
+      if (request.kind === 'watch') {
+        send(socket, { kind: 'sample', capacityWatchId, capacityChanged: false, capacityWatchSequence: 0,
+          capacityHeadSupported: true, nextServiceClass: 'focused' });
+        send(socket, { kind: 'sample', capacityWatchId, capacityWatchSequence: 1, placement: { nextServiceClass: 'aged' } });
+      }
       if (request.kind === 'acquire') {
         acquisitions.push(request);
         send(socket, { kind: 'reserved', floorKiB: request.floorKiB, slotAddress: fixture.path('slot') });
       }
-      if (request.kind === 'ready') send(socket, { kind: 'admitted', slotId, admittedAt });
+      if (request.kind === 'ready') {
+        const nextServiceClass = [undefined, 'aged', 'focused', 'unknown'][acquisitions.length - 1];
+        send(socket, { kind: 'admitted', slotId, admittedAt,
+          ...(nextServiceClass && { nextServiceClass, capacityWatchId, capacityWatchSequence: acquisitions.length }) });
+      }
     });
   });
   t.after(() => {
@@ -1794,7 +1801,10 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
       send(child.stdin, { kind: 'output-written', attemptId: frame.attemptId, stream: frame.stream });
     }
   };
-  assert.equal((await next()).capacityWatchId, capacityWatchId);
+  assert.deepEqual(await next(), { kind: 'baseline', capacityWatchId, capacityWatchSequence: 0,
+    offerVersion: 2, nextServiceClass: 'focused' });
+  assert.deepEqual(await next(), { kind: 'placement', capacityWatchId, capacityWatchSequence: 1,
+    placement: { nextServiceClass: 'aged' } });
   const admission = await admissionClient.projectExactAdmission({ repoDir: checkout, phase: 'RED',
     request: { resourceClass: 'focused-validation', component: '.', command: ['node', '--test'], tests: [], red, green,
       revisionInstalls: { [red]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } } });
@@ -1802,7 +1812,8 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
     const attemptId = pairGrant ? 'ready-pair' : 'legacy-offer';
     send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), pairGrant,
       admission: { ...admission, pairedTreeId: green } });
-    assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt, ...(pairGrant && { paired: true }) });
+    assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt,
+      ...(pairGrant && { paired: true, nextServiceClass: 'aged', capacityWatchId, capacityWatchSequence: 2 }) });
     assert.deepEqual(acquisitions.at(-1).judgment.treeIds, pairGrant ? [red, green] : [red]);
     assert.deepEqual(await next(), { kind: 'transfer', attemptId });
     send(child.stdin, { kind: 'cancel', attemptId });
@@ -1811,7 +1822,9 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
   for (const testStarts of [false, true]) {
     const attemptId = testStarts ? 'actual-start' : 'setup-only';
     send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), testStart: true, admission });
-    assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt });
+    assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt, capacityWatchId,
+      capacityWatchSequence: testStarts ? 4 : 3,
+      ...(!testStarts && { nextServiceClass: 'focused' }) });
     assert.deepEqual(await next(), { kind: 'transfer', attemptId });
     // Both payloads try ordinary stdout. Only the owner's descriptor can send a start.
     const launch = `printf '%s\\n' '{"kind":"test-start","attemptId":"${attemptId}","workerElapsedMs":1}'\n`
@@ -1952,6 +1965,67 @@ test('an exact admission offer carries the same identity and judgment without se
     assert.match(disconnected.stderr(), /^HSTACK_ADMISSION_FAILURE:restart-client:HSTACK_ADMISSION_OUTCOME_UNKNOWN$/mu);
     assert.doesNotMatch(disconnected.stderr(), /HSTACK_ADMISSION_PRE_GRANT:/u);
     assert.equal(requests.length, cases.length * 2 + 7);
+  });
+
+test('ordinary focused arrival follows the exact admission envelope, named offer and legacy worker request',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const requests = [];
+    const peer = createServer(socket => {
+      createInterface({ input: socket }).once('line', line => {
+        requests.push(JSON.parse(line));
+        socket.end(JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY', preGrant: true }) + '\n');
+      });
+    });
+    peer.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(peer, 'listening');
+    t.after(() => new Promise(resolve => peer.close(resolve)));
+    const className = 'focused-validation';
+    const green = 'b'.repeat(40);
+    const testFile = 'suite.test.mjs';
+    const request = { resourceClass: className, component: 'apps/stack', command: ['node', '--test', testFile],
+      tests: [testFile], green, focusedTestTrees: [green] };
+    const arrivedAt = 1797352347902;
+    const arrival = [`--arrived-at=${arrivedAt}`, '--queue-first'];
+    const watchId = 'fixture-watch/broker';
+    const headId = 'fixture-head';
+    const offerId = 'restart-client';
+    const requestFile = fixture.path('worker-request.json');
+    const legacyRunner = fixture.path('native-owner/scripts/testing/runExactTree.mjs');
+    const legacyOptions = [...arrival, '--no-wait', '--identity-cwd=apps/stack', '--projects=.',
+      `--judged-trees=${green}`, `--judged-file=apps/stack/${testFile}`, ...request.command.map(arg => `--identity-arg=${arg}`)];
+    let ordinary;
+    for (const focusedWorktree of [undefined, true]) {
+      const input = { ...request, focusedWorktree };
+      const envelope = await admissionClient.projectExactAdmission({ repoDir: fixture.root, phase: 'GREEN', request: input });
+      const foreground = fixture.start('process.exit(42)', [...arrival, '--no-wait',
+        `--exact-admission=${JSON.stringify(envelope)}`], { className });
+      assert.deepEqual(await foreground.closed, [75, null], foreground.stderr());
+      const named = fixture.start('process.exit(42)', [...arrival, '--no-wait',
+        `--exact-admission=${JSON.stringify({ ...envelope, capacityOfferId: offerId })}`,
+        `--capacity-watch-id=${watchId}`, `--capacity-head-id=${headId}`], { className });
+      assert.deepEqual(await named.closed, [75, null], named.stderr());
+      await writeFile(requestFile, JSON.stringify(input));
+      const legacy = fixture.own(spawn(process.execPath, [fixture.native.admissionClientPath, '--run',
+        `--root=${fixture.native.admissionRoot}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
+        `--repo=${fixture.root}`, `--failure-id=${offerId}`, ...legacyOptions, '--',
+        process.execPath, legacyRunner, '--admitted', 'GREEN', green], {
+        env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_GIT_WORKER_REQUEST: requestFile }, stdio: 'ignore',
+      }));
+      assert.deepEqual(await legacy.closed, [75, null]);
+      if (focusedWorktree) ordinary = envelope;
+    }
+    assert.deepEqual(requests.map(({ kind, resourceClass, arrivedAt: time, focusedWorktree, capacityWatchId,
+      capacityHeadId, capacityOfferId, judgment }) => ({ kind, resourceClass, time, focusedWorktree, capacityWatchId,
+      capacityHeadId, capacityOfferId, judgment })), [undefined, true].flatMap(focusedWorktree => [false, true, false].map(named => ({
+      kind: 'acquire', resourceClass: className, time: arrivedAt, focusedWorktree, judgment: ordinary.judgment,
+      capacityWatchId: named ? watchId : undefined, capacityHeadId: named ? headId : undefined,
+      capacityOfferId: named ? offerId : undefined,
+    }))));
+    const invalid = fixture.start('process.exit(42)', [...arrival, '--no-wait',
+      `--exact-admission=${JSON.stringify({ ...ordinary, focusedWorktree: 'true' })}`], { className });
+    assert.deepEqual(await invalid.closed, [1, null], invalid.stderr());
+    assert.equal(requests.length, 6);
   });
 
 test('an exact admission offer requires a usable Docker daemon only when requested',

@@ -2700,6 +2700,195 @@ test('head priority: the rolling HEAD typecheck and focused test runs share a ra
   await focused.admit();
 });
 
+test('worktree focus publishes the same next turn on a confirmed grant and its placement watch until aged service', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const watch = await request(root, { kind: 'watch', capacity: true, placement: true });
+  t.after(() => watch.socket.destroy());
+  const baseline = await watch.next();
+  assert.equal(baseline.nextServiceClass, 'focused');
+  assert.equal(baseline.placement.nextServiceClass, 'focused');
+  const { capacityWatchId } = baseline;
+  const offer = options => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), noWait: true, capacityWatchId, ...options,
+  });
+  const focused = await (await offer({ focusedWorktree: true })).admit(async () => {
+    const pending = await watch.next();
+    assert.equal(pending.placement.nextServiceClass, 'focused');
+  });
+  const edge = await watch.next();
+  assert.equal(edge.placement.nextServiceClass, 'aged');
+  assert.equal(focused.admitted.nextServiceClass, 'aged');
+  assert.ok(edge.capacityWatchSequence > baseline.capacityWatchSequence);
+  assert.equal(focused.admitted.capacityWatchSequence, edge.capacityWatchSequence);
+  assert.equal((await (await offer({})).next()).kind, 'refused');
+  await focused.release();
+  const other = await (await offer({})).admit();
+  assert.equal(other.admitted.nextServiceClass, 'aged');
+  await other.release();
+  const aged = await (await offer({ arrivedAt: Date.now() - 2 * headReservationDelayMs })).admit();
+  assert.equal(aged.admitted.nextServiceClass, 'focused');
+  assert.ok(aged.admitted.capacityWatchSequence > edge.capacityWatchSequence);
+  await aged.release();
+});
+
+test('worktree focus takes the first fitting grant and alternates with an aged watch across controllers', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const now = Date.now();
+  const exact = () => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), arrivedAt: now - 2 * headReservationDelayMs,
+    noWait: true, capacityWatchId, capacityHeadId: 'old', capacityOfferId: 'old',
+  });
+  assert.equal((await (await exact()).next()).capacityHeadHeld, true);
+  const pending = new Map();
+  for (const [name, arrivedAt] of [['new', now], ['first', now - 1]]) {
+    const client = await acquire(root, priorityMemory(60), t, {
+      ...priorityIdentity(root, 'focused'), focusedWorktree: true, arrivedAt,
+      resourceClass: name === 'first' ? 'validation' : 'focused-validation',
+    });
+    pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  pending.set('aged', watch.next().then(edge => ({ name: 'aged', edge })));
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+  await holder.release();
+  for (const expected of ['first', 'aged', 'new']) {
+    const { name, slot, edge } = await Promise.race(pending.values());
+    assert.equal(name, expected);
+    pending.delete(name);
+    if (edge) {
+      assert.deepEqual(edge.capacityOfferIds, ['old']);
+      await (await (await exact()).admit()).release();
+    } else await slot.release();
+  }
+});
+
+test('worktree focus on a nominated watch respects queue-first, then keeps its ready turn through reacquisition', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const now = Date.now();
+  const offer = (id, arrivedAt, focusedWorktree) => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), arrivedAt, focusedWorktree, noWait: true,
+    capacityWatchId, capacityHeadId: id, capacityOfferId: id,
+  });
+  const exact = () => offer('old', now - 2 * headReservationDelayMs);
+  const focused = () => offer('focused', now, true);
+  for (const submit of [exact, focused]) assert.equal((await (await submit()).next()).capacityHeadHeld, true);
+  const first = await acquire(root, priorityMemory(60), t, { queueFirst: true });
+  const edge = watch.next();
+  await holder.release();
+  const slot = await first.admit();
+  await slot.release();
+  assert.deepEqual((await edge).capacityOfferIds, ['focused']);
+  assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+  const delayed = await acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), focusedWorktree: true, arrivedAt: now - 1,
+  });
+  await (await (await focused()).admit()).release();
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['old']);
+  await (await (await exact()).admit()).release();
+  await (await delayed.admit()).release();
+});
+
+test('worktree focus skips a larger non-fitting request without reserving the smaller job’s capacity', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(40), t)).admit();
+  const gate = await (await acquire(root, priorityMemory(60), t)).admit();
+  const now = Date.now();
+  const pending = new Map();
+  for (const [name, units, arrivedAt, focusedWorktree] of [
+    ['legacy', 60, now - 3, undefined], ['large', 80, now - 2, true], ['small', 60, now - 1, true],
+  ]) {
+    const client = await acquire(root, priorityMemory(units), t, {
+      ...priorityIdentity(root, 'focused'), focusedWorktree, arrivedAt,
+    });
+    pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+  await gate.release();
+  for (const expected of ['small', 'legacy', 'large']) {
+    const { name, slot } = await Promise.race(pending.values());
+    assert.equal(name, expected);
+    pending.delete(name);
+    await slot.release();
+    if (name === 'legacy') await holder.release();
+  }
+});
+
+test('worktree focus cannot displace an aged watch between its ready edge and reacquisition', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+  const exact = () => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, 'focused'), arrivedAt, noWait: true, capacityWatchId, capacityHeadId: 'old',
+  });
+  assert.equal((await (await exact()).next()).capacityHeadHeld, true);
+  await holder.release();
+  assert.equal((await watch.next()).capacityChanged, true);
+  const later = await acquire(root, priorityMemory(60), t, { ...priorityIdentity(root, 'focused'), focusedWorktree: true });
+  const granted = await (await exact()).admit();
+  await granted.release();
+  await (await later.admit()).release();
+});
+
+test('worktree focus placement and a real no-wait grant agree while a larger aged test waits', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 4, readCpuPressure: () => 0 });
+  const held = await (await acquire(root, 65, t, { cpuCost: 2 })).admit();
+  const old = await acquire(root, 80, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1,
+    arrivedAt: Date.now() - 2 * headReservationDelayMs });
+  const identity = { resourceClass: 'focused-validation', component: '.', entry: 'vitest',
+    projects: ['.'], floorKiB: 30, autoHostMemoryFloorKiB: 0 };
+  const probe = focusedWorktree => requestAdmissionSample(root, { kind: 'sample', identity: { ...identity, focusedWorktree } });
+  assert.equal((await probe(undefined)).placementFit, 'waiting');
+  assert.equal((await probe(true)).placementFit, 'ready');
+  const offer = options => acquire(root, 30, t, { ...identity, cpuCost: 1, focusedWorktree: true, noWait: true, ...options });
+  const hungry = await offer({ cpuCost: 3, resourceClass: 'validation' });
+  assert.equal((await hungry.next()).kind, 'refused');
+  const started = await (await offer()).admit();
+  await started.release();
+  assert.equal((await probe(true)).placementFit, 'waiting', 'an aged waiter gets its protected turn');
+  await held.release();
+  await (await old.admit()).release();
+});
+
+test('worktree focus with no disk space leaves an independent fitting worktree ahead of an aged waiter', linux, async t => {
+  const minimumFreeBytes = 20_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: path => ({ device: basename(path), totalBytes: 40_000_000_000,
+      availableBytes: basename(path) === 'full' ? minimumFreeBytes : 40_000_000_000 }),
+  });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk, readCpuPressure: () => 0 });
+  const full = join(root, 'full');
+  await mkdir(full);
+  const holder = await (await acquire(root, 100, t)).admit();
+  const now = Date.now();
+  const pending = new Map();
+  for (const [name, arrivedAt, focusedWorktree, repoDir] of [
+    ['aged', now - 2 * headReservationDelayMs, undefined, root], ['blocked', now - 1, true, full], ['fitting', now, true, root],
+  ]) {
+    const client = await acquire(root, 60, t, {
+      ...priorityIdentity(root, 'focused'), cpuCost: 1, focusedWorktree, arrivedAt, repoDir, minimumFreeBytes,
+    });
+    if (name !== 'blocked') pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 3);
+  await holder.release();
+  for (const expected of ['fitting', 'aged']) {
+    const { name, slot } = await Promise.race(pending.values());
+    assert.equal(name, expected);
+    pending.delete(name);
+    await slot.release();
+  }
+});
+
 test('a focused exact refusal gets one ready edge between aged grants and must reacquire', linux, async t => {
   const { root } = await priorityFixture(t);
   const holder = await (await acquire(root, priorityMemory(100), t)).admit();
@@ -6359,7 +6548,8 @@ test('capacity subscribers receive only wake frames while legacy subscribers rec
   t.after(() => capacityWatch.socket.destroy());
   const baseline = await capacityWatch.next();
   assert.deepEqual(baseline, { kind: 'sample', capacityChanged: false,
-    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0, capacityHeadSupported: true });
+    capacityWatchId: baseline.capacityWatchId, capacityWatchSequence: 0, capacityHeadSupported: true,
+    nextServiceClass: 'focused' });
   assert.equal(typeof baseline.capacityWatchId, 'string');
   const legacyWatch = await request(root, { kind: 'watch' });
   t.after(() => legacyWatch.socket.destroy());

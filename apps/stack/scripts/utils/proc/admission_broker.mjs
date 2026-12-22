@@ -705,9 +705,11 @@ export function createAdmissionBroker({ root,
     }
   }
 
-  // Only a confirmed aged grant opens one focused turn. Never bank turns
-  // or give a provisional offer, refusal or placement probe a vote.
-  let focusedTurn = false;
+  // A confirmed grant decides which side of a contested aged turn goes
+  // next. A provisional offer, refusal or placement probe never spends it.
+  let nextTurn;
+  const nextServiceClass = () => nextTurn === 'aged' ? 'aged' : 'focused';
+  const worktreeFocus = item => item.focusedWorktree === true;
   const protectedTurn = (item, now) => item.queueFirst || overdue(item, now);
   const freshFocused = (item, now) => FOCUSED_TEST_CLASSES.has(item.resourceClass ?? item.className)
     && !protectedTurn(item, now);
@@ -1199,10 +1201,10 @@ export function createAdmissionBroker({ root,
     // Keep only the actual admission inputs. This is observation of a declined
     // request, so it cannot enter waiting, reserve a slot or inherit priority.
     const { className, resourceClass, compilerBudget, compilerMemoryMeasurement, projects, arrivedAt, arrivalOrder,
-      queueOrder, queueFirst, headPriority, ownPriority, preparesClass, floorKiB, floorOptions,
+      queueOrder, queueFirst, focusedWorktree, headPriority, ownPriority, preparesClass, floorKiB, floorOptions,
       workerCeiling, durationClass, p99DurationMs, identityDuration, requiredAdditionalBytes, cacheBaseDir } = item;
     const inputs = { className, resourceClass, compilerBudget, compilerMemoryMeasurement, projects, arrivedAt,
-      queueOrder, queueFirst, headPriority, ownPriority, preparesClass, floorKiB, floorOptions,
+      queueOrder, queueFirst, focusedWorktree, headPriority, ownPriority, preparesClass, floorKiB, floorOptions,
       workerCeiling, durationClass, p99DurationMs, identityDuration, requiredAdditionalBytes, cacheBaseDir: Boolean(cacheBaseDir) };
     const arrival = queueOrder ?? arrivalOrder;
     return { capacityReason, key: offerKey ?? JSON.stringify([capacityReason, arrival, inputs]),
@@ -1234,9 +1236,9 @@ export function createAdmissionBroker({ root,
     const holdsHead = item.capacityHeadId !== undefined && bound.offer && eligibleForHead(item);
     if (holdsHead) {
       const head = { ...item, socket: watch.socket, slot: undefined, noWait: false, capacityHeadWatch: watch,
-        capacityHeadReason: bound.capacityReason };
+        capacityHeadReady: false, capacityHeadReason: bound.capacityReason };
       watch.heads.set(item.capacityHeadId, head);
-      if (protectedTurn(item, Date.now())) waiting.push(head);
+      if (worktreeFocus(item) || protectedTurn(item, Date.now())) waiting.push(head);
       else {
         head.capacityHeadBound = bound;
         watch.bounds.set(bound.key, bound);
@@ -1315,7 +1317,7 @@ export function createAdmissionBroker({ root,
   // transitions on the existing exact watch, independently of pressure samples.
   function writerPlacement() {
     return { writerBusy: rotationalDisk && [...slots.values()].some(holdsDiskWrite),
-      unreservedMemoryKiB: slotResourceBudget().unreservedMemoryKiB };
+      unreservedMemoryKiB: slotResourceBudget().unreservedMemoryKiB, nextServiceClass: nextServiceClass() };
   }
   function publishAdmissionStatus() {
     clearTimeout(overrunWake);
@@ -1332,10 +1334,13 @@ export function createAdmissionBroker({ root,
     for (const [socket, subscriber] of subscribers) {
       if (subscriber.placement) {
         placement ??= writerPlacement();
-        if (subscriber.placement.writerBusy !== placement.writerBusy
+        const turnChanged = subscriber.placement.nextServiceClass !== placement.nextServiceClass;
+        if (turnChanged || subscriber.placement.writerBusy !== placement.writerBusy
           || subscriber.placement.unreservedMemoryKiB !== placement.unreservedMemoryKiB) {
           subscriber.placement = placement;
-          send(socket, { kind: 'sample', capacityWatchId: subscriber.id, placement }, {});
+          const watch = capacityWatches.get(subscriber.id);
+          if (turnChanged) watch.sequence++;
+          send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: watch.sequence, placement }, {});
         }
       }
       if (subscriber.capacity || subscriber.identity === identity) continue;
@@ -1959,7 +1964,7 @@ export function createAdmissionBroker({ root,
   async function drain({ memoryObserved = false, newArrival } = {}) {
     cpu = readCpuForOffer();
     const eligibilityTime = Date.now();
-    const considerFocused = focusedTurn && waiting.some(item => !item.slot && overdue(item, eligibilityTime));
+    const considerFocused = nextTurn === 'focused' && waiting.some(item => !item.slot && overdue(item, eligibilityTime));
     for (const watch of capacityWatches.values()) {
       if (watch.socket.destroyed) continue;
       for (const head of watch.heads.values()) {
@@ -2021,7 +2026,7 @@ export function createAdmissionBroker({ root,
     const regularItems = [];
     for (const item of serviceOrder) (protectedTurn(item, now) ? protectedItems : regularItems).push(item);
     const gateHead = pledgingHead && isCommitEntry(pledgingHead) ? pledgingHead : undefined;
-    const ordered = [
+    let ordered = [
       ...protectedItems,
       ...(commitEntry && !protectedTurn(commitEntry, now) ? [commitEntry] : []),
       ...(gateHead && gateHead !== commitEntry && !protectedTurn(gateHead, now) ? [gateHead] : []),
@@ -2081,9 +2086,9 @@ export function createAdmissionBroker({ root,
         ? item.writeDevices.some(device => follows(diskWaiters?.get(device)))
         : follows(firstDiskWaiter));
     };
-    let focused;
+    let preferred;
     const offerOrder = (item, p99DurationMs) => {
-      const followsProtected = item !== focused && firstProtected && serviceComparison(item, firstProtected) > 0;
+      const followsProtected = !preferred?.has(item) && firstProtected && serviceComparison(item, firstProtected) > 0;
       const behindHead = head && (!followsProtected || firstProtected === head);
       const surplus = behindHead ? headSurplus : undefined;
       const timedBackfill = behindHead && headStartAt !== undefined
@@ -2108,19 +2113,27 @@ export function createAdmissionBroker({ root,
       return { extraGate, offerMemoryKiB, offerCpuCores,
         ...fitResources(item, offerMemoryKiB, ordinaryCpuCores, offerCpuCores) };
     };
-    // Let one fitting focused test go before the next aged waiter. Leave
-    // queue-first work and the ready handshake intact. The normal offer
-    // path still checks the writer, disk space and workspace locks.
-    if (focusedTurn && firstProtected && !firstProtected.queueFirst && !firstProtected.slot
-      && !firstProtected.capacityHeadReady && !items.some(item => item.slot && freshFocused(item, now))) {
-      focused = regularItems.find(item => !item.slot && freshFocused(item, now)
-        && canHoldHead(item, budget) && offerCapacity(item, {}).fits);
-      if (focused) {
-        ordered.splice(ordered.indexOf(focused), 1);
-        ordered.splice(ordered.indexOf(firstProtected), 0, focused);
+    // Try routed worktrees in arrival order. Only an actual offer consumes
+    // this turn, so a failed disk or workspace check leaves the next one eligible.
+    const mayYield = !firstProtected || (nextTurn !== 'aged' && !firstProtected.queueFirst && !firstProtected.slot
+      && !firstProtected.capacityHeadReady && !items.some(item => item.slot && (freshFocused(item, now) || worktreeFocus(item))));
+    if (mayYield) {
+      const fits = item => !item.slot && canHoldHead(item, budget) && offerCapacity(item, {}).fits;
+      const candidates = items.filter(item => worktreeFocus(item) && fits(item)).sort((left, right) =>
+        Number(Boolean(right.capacityHeadReady)) - Number(Boolean(left.capacityHeadReady)) || compareArrival(left, right));
+      if (!candidates.length && firstProtected && nextTurn === 'focused') {
+        const legacy = regularItems.find(item => freshFocused(item, now) && fits(item));
+        if (legacy) candidates.push(legacy);
+      }
+      if (candidates.length) {
+        const first = firstProtected ?? ordered.find(item => freshFocused(item, now) || worktreeFocus(item));
+        const index = ordered.indexOf(first);
+        preferred = new Set(candidates);
+        ordered = [...ordered.slice(0, index), ...candidates, ...ordered.slice(index).filter(item => !preferred.has(item))];
       }
     }
     const noteCapacityWait = (item, waitingForMemory) => {
+      if (worktreeFocus(item) && !protectedTurn(item, now)) return;
       if (!canReserveHead(item, cpu.pressure, now, budget)) return;
       if (!foundCapacityWaiter) {
         foundCapacityWaiter = true;
@@ -2132,6 +2145,7 @@ export function createAdmissionBroker({ root,
       }
     };
     const holdReadyWatch = item => {
+      preferred = undefined;
       head = item;
       if (!placement) reserveHead(item);
       headSurplus = surplusAfterHead(item, now);
@@ -2139,6 +2153,7 @@ export function createAdmissionBroker({ root,
       backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
     };
     const chargeOffer = (item, slot, surplus) => {
+      preferred = undefined;
       const { floorKiB, cpuCores } = slot;
       if (surplus) {
         surplus.memoryKiB -= floorKiB;
@@ -2660,7 +2675,8 @@ export function createAdmissionBroker({ root,
             subscriber.placement = writerPlacement();
           }
           send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0,
-            capacityChanged: false, capacityHeadSupported: true, placement: subscriber.placement }, {});
+            capacityChanged: false, capacityHeadSupported: true, placement: subscriber.placement,
+            nextServiceClass: nextServiceClass() }, {});
         }
         refreshResourceCatchUp();
         return;
@@ -2700,7 +2716,7 @@ export function createAdmissionBroker({ root,
         const snapshot = observedStatus(!valid, projectedWaiters);
         const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
           component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB,
-          exactPreparationScope: identity.exactPreparationScope,
+          focusedWorktree: identity.focusedWorktree === true, exactPreparationScope: identity.exactPreparationScope,
           compilerBudget: identity.compilerBudget } : undefined;
         let placement;
         if (named) {
@@ -2824,11 +2840,22 @@ export function createAdmissionBroker({ root,
           item.slot.admitted = true;
           publicationTurnReleased = releasePublicationTurns(item.slot);
           item.slot.admittedAt = item.slot.lastSampleAt = Date.now();
-          if (!item.queueFirst && !item.diskParent) focusedTurn = overdue(item, item.slot.admittedAt);
+          const previousClass = nextServiceClass();
+          if (!item.queueFirst && !item.diskParent) {
+            if (worktreeFocus(item)) nextTurn = 'aged';
+            else if (overdue(item, item.slot.admittedAt)) nextTurn = 'focused';
+            else if (nextTurn !== 'aged') nextTurn = undefined;
+          }
           refreshStallObservation();
           item.settled = true;
           removeWaiting(item);
+          // Publish a changed turn before echoing its watch sequence on the
+          // other socket. Either frame may reach the controller first.
+          if (previousClass !== nextServiceClass()) publishAdmissionStatus();
+          const grantWatch = capacityWatches.get(item.capacityWatchId);
           send(socket, { kind: 'admitted', slotId: item.slot.slotId, admittedAt: item.slot.admittedAt,
+            nextServiceClass: nextServiceClass(),
+            ...(grantWatch ? { capacityWatchId: grantWatch.id, capacityWatchSequence: grantWatch.sequence } : {}),
             ...(item.compilerMemoryMeasurement ? { hostEmergencyKiB: hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB) } : {}),
             ...(item.diskParent ? { diskParentSlot: item.diskParent.pid, diskParentFloorKiB: item.diskParent.floorKiB } : {}),
             floorKiB: item.slot.floorKiB, cpuCores: item.slot.cpuCores, workers: item.slot.workers,
@@ -2938,6 +2965,7 @@ export function createAdmissionBroker({ root,
         writeDevices: undefined,
         locks: request.locks ?? [], env: request.env ?? {}, settled: false, waitHold: undefined, requestedFloorKiB: request.floorKiB,
         arrivedAt: request.arrivedAt ?? Date.now(), arrivalOrder: retained?.arrivalOrder ?? ++arrivalOrder,
+        capacityHeadReady: retained?.capacityHeadReady,
         ownPriority: headPriorityRank(request),
         preparedPriority: preparedRank(request) };
       if (!parentSlot && (item.resourceClass ?? item.className) === 'runtime-build' && item.requiredAdditionalBytes > 0) {

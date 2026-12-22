@@ -62,12 +62,14 @@ test('a managed exact service waits without Node and reconnects before grant wit
     const id = randomUUID();
     const frame = join(repo, 'submission.json');
     const arrivedAt = 1700000000000;
-    const focusedWorktree = mode === 'direct';
+    const focusedWorktree = mode === 'direct' || mode === 'no-python';
+    const auditStackDir = join(repo, mode);
     await writeFile(frame, JSON.stringify({
       id, arrivedAt, submittedAt: Date.now(),
-      ...(focusedWorktree && { auditStackDir: repo, route: 'routed-focused', submittedTick: Number(process.hrtime.bigint() / 1_000_000n) }),
+      ...(focusedWorktree && { auditStackDir, route: 'routed-focused', submittedTick: Number(process.hrtime.bigint() / 1_000_000n) }),
       request: { resourceClass: 'focused-validation', command: ['private-input'.repeat(16000)], focusedWorktree },
-      selection: { repo, workers: [{ name: 'worker' }] }, phaseRequests: { GREEN: {} },
+      selection: { repo, workers: [{ name: 'worker' }] },
+      phaseRequests: { GREEN: focusedWorktree ? { focusedWorktree: true } : {} },
     }), { mode: 0o600 });
     const child = spawn(process.execPath, [join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame], {
       env: { ...process.env, HAPPIER_EXACT_TREE_SERVICE: '1', PATH: mode === 'no-python' ? repo : '/usr/bin' },
@@ -87,7 +89,8 @@ test('a managed exact service waits without Node and reconnects before grant wit
     assert.equal(existsSync(frame), false);
     assert.equal(JSON.stringify(peer.request).includes('private-input'), false);
     assert.equal(peer.request.arrivedAt, arrivedAt);
-    if (focusedWorktree) assert.equal(peer.request.parked, true);
+    assert.equal(peer.request.admission.focusedWorktree, focusedWorktree ? true : undefined);
+    if (mode === 'direct') assert.equal(peer.request.parked, true);
     const exe = await readlink(`/proc/${child.pid}/exe`);
     assert.equal(exe === process.execPath, mode === 'no-python', mode);
     if (mode === 'cancel') {
@@ -105,7 +108,7 @@ test('a managed exact service waits without Node and reconnects before grant wit
       }
       const attempt = { attemptId: randomUUID(), worker: 'worker' };
       if (focusedWorktree) assert.equal(peer.request.testStart, true);
-      else {
+      if (mode !== 'direct') {
         peer.publish({ state: 'offer', ...attempt });
         assert.equal((await peer.next()).state, 'accept');
       }
@@ -115,7 +118,7 @@ test('a managed exact service waits without Node and reconnects before grant wit
       assert.deepEqual(await closed, [0, null], output);
       assert.match(output, /result=0/u);
       if (focusedWorktree) {
-        const rows = readFileSync(join(repo, 'dev-target-command-load-native/provenance.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+        const rows = readFileSync(join(auditStackDir, 'dev-target-command-load-native/provenance.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
         assert.deepEqual(rows.map(row => row.phase), ['grant', 'test-start', 'verdict', 'terminal']);
         assert.equal(rows[1].workerElapsedMs, 200);
       }
@@ -134,7 +137,7 @@ test('exact request status finds a draining resident after the new resident repo
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
   const residents = [
-    ...['v9', 'v10', 'v11', 'v12'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+    ...['v9', 'v10', 'v11', 'v12', 'v13'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
       id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
     { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
   ];
@@ -783,7 +786,9 @@ process.send({ code: result.code, releases }, () => process.disconnect());
   await controller.close();
 });
 
-test('a focused exact pair is offered before a package suite while protected arrivals keep their turn', {
+for (const reportsTurn of [true, false]) test(reportsTurn
+  ? 'the broker gives ordinary focused work first claim and offers aged work its protected turn'
+  : 'a legacy broker still sees protected turns and ordinary focused work before other new validation', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {
   const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
@@ -824,12 +829,13 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const selectedArgs = selected.flatMap(file => ['--test', file]);
   const results = [];
   const transfers = [];
-  async function submit(id, arrivedAt, args, queueFirst = false) {
+  async function submit(id, arrivedAt, args, { queueFirst = false, focusedWorktree = false } = {}) {
     const request = prepareExactTreeInput(fixture.root, ['--base', 'HEAD', '--component', component, '--red', ...args]);
     const admission = await projectExactAdmission({ repoDir: fixture.root, request, phase: 'RED' });
     const pending = Promise.withResolvers();
     const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal, onPending: pending.resolve,
-      request: { id, phase: 'RED', arrivedAt, queueFirst, workers: [worker], admission },
+      request: { id, phase: 'RED', arrivedAt, queueFirst, workers: [worker],
+        admission: { ...admission, ...(focusedWorktree ? { focusedWorktree } : {}) } },
       preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
     });
     void result.catch(() => {});
@@ -840,7 +846,10 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const integration = arrivals - 2;
   const pair = arrivals - 1;
   const first = arrivals;
+  const routed = arrivals + 1;
+  const laterRouted = arrivals + 2;
   const aged = arrivals - 3_600_000;
+  const secondAged = aged + 1;
   await submit('full-suite', suite, ['--', 'pnpm', 'exec', 'vitest', 'run']);
   const [scope] = await connected;
   t.after(() => scope.destroy());
@@ -848,9 +857,13 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const send = frame => scope.write(JSON.stringify(frame) + '\n');
   await submit('integration', integration, ['--test', 'server.integration.test.ts']);
   await submit('focused-pair', pair, selectedArgs);
-  await submit('first', first, ['--', 'pnpm', 'exec', 'vitest', 'run'], true);
+  await submit('first', first, ['--', 'pnpm', 'exec', 'vitest', 'run'], { queueFirst: true });
   await submit('aged', aged, ['--', 'pnpm', 'exec', 'vitest', 'run']);
-  send({ kind: 'baseline', offerVersion: 2, capacityWatchId: 'live', capacityWatchSequence: 0 });
+  await submit('second-aged', secondAged, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+  await submit('later-routed', laterRouted, selectedArgs, { focusedWorktree: true });
+  await submit('routed', routed, selectedArgs, { focusedWorktree: true });
+  send({ kind: 'baseline', offerVersion: 2, capacityWatchId: 'live', capacityWatchSequence: 0,
+    ...(reportsTurn && { nextServiceClass: 'focused' }) });
 
   const offers = [];
   let parked;
@@ -879,17 +892,21 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     }
     if (arrivedAt === suite) {
       // Another old client rejoins while the broker is offering the focused turn.
-      await submit('returning', aged + 1, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+      await submit('returning', aged + 2, ['--', 'pnpm', 'exec', 'vitest', 'run']);
       send({ kind: 'edge', capacityWatchId: 'live', capacityWatchSequence: 1,
         capacityReason: 'memory', capacityOfferIds: [parked] });
     }
-    send({ kind: 'grant', attemptId, slotId: attemptId, admittedAt: Date.now() });
+    send({ kind: 'grant', attemptId, slotId: attemptId, admittedAt: Date.now(),
+      ...(reportsTurn && { capacityWatchId: 'live', capacityWatchSequence: offers.length,
+        nextServiceClass: arrivedAt === routed || arrivedAt === laterRouted ? 'aged' : 'focused' }) });
     send({ kind: 'transfer', attemptId });
     grants.add(attemptId);
   }
   for (const result of await Promise.all(results)) assert.deepEqual(result, { worker: 'worker', status: 0 });
-  assert.deepEqual(transfers.sort(), ['aged', 'first', 'focused-pair', 'full-suite', 'integration', 'returning']);
-  assert.deepEqual(offers, [first, aged, pair, suite, pair, aged + 1, integration]);
+  assert.deepEqual(transfers.sort(), ['aged', 'first', 'focused-pair', 'full-suite', 'integration', 'later-routed', 'returning', 'routed', 'second-aged']);
+  assert.deepEqual(offers, reportsTurn
+    ? [first, routed, aged, laterRouted, secondAged, pair, suite, pair, aged + 2, integration]
+    : [first, aged, secondAged, routed, laterRouted, pair, suite, pair, aged + 2, integration]);
 });
 
 for (const [scenario, title, className, expectedWorker] of [
@@ -3157,7 +3174,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v13-/u);
+  assert.match(exactStatus.socketPath, /\/v14-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

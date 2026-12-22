@@ -4,7 +4,7 @@ import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveAdmissionCheckoutTree } from '../proc/admission_client.mjs';
+import { readAdmissionNextServiceClass, resolveAdmissionCheckoutTree } from '../proc/admission_client.mjs';
 import { killProcessTree, runCaptureResult, spawnProc } from '../proc/proc.mjs';
 import {
   buildRemoteCancelCommand,
@@ -188,12 +188,20 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   let endCode;
   let capacityWatchId;
   let placement;
+  let nextServiceClass;
+  let serviceClassSequence = -1;
   let ioPressure;
   let ioObservedAt;
   function observeIo({ ioFullPressureAvg10 }) {
     ioPressure = Number.isFinite(ioFullPressureAvg10) && ioFullPressureAvg10 >= 0 && ioFullPressureAvg10 <= 100
       ? ioFullPressureAvg10 : undefined;
     ioObservedAt = performance.now();
+  }
+  function observeNextServiceClass(value, sequence) {
+    // The grant and placement frames travel on different broker connections.
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence < serviceClassSequence) return;
+    serviceClassSequence = sequence;
+    nextServiceClass = readAdmissionNextServiceClass(value);
   }
   // The carrier already owns a remote lifeline. Closing it joins normal
   // custody teardown without opening another SSH session to send a cancel.
@@ -214,15 +222,18 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     const { capacityWatchSequence } = frame ?? {};
     if (frame?.kind === 'baseline' && frame.offerVersion === 2 && !endCode
       && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId && capacityWatchSequence === 0) {
+      if (capacityWatchId !== frame.capacityWatchId) serviceClassSequence = -1;
       capacityWatchId = frame.capacityWatchId;
       placement = frame.placement;
+      observeNextServiceClass(frame.nextServiceClass, capacityWatchSequence);
       observeIo(frame);
       ready.resolve(true);
-      onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
+      onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(nextServiceClass && { nextServiceClass }) });
       return;
     }
     if (capacityWatchId && frame?.capacityWatchId === capacityWatchId && frame.kind === 'placement') {
       placement = frame.placement;
+      observeNextServiceClass(placement?.nextServiceClass, capacityWatchSequence);
       return;
     }
     if (capacityWatchId && frame?.capacityWatchId === capacityWatchId
@@ -245,6 +256,8 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     }
     if (frame?.kind === 'unknown' && !endCode) {
       capacityWatchId = undefined;
+      nextServiceClass = undefined;
+      serviceClassSequence = -1;
       ioPressure = undefined;
       const terminal = frame.terminal === true;
       if (terminal) endCode = frame.code ?? 'worker-exact-scope-ended';
@@ -262,7 +275,13 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (frame.kind === 'grant' && !attempt.granted) {
       observeIo(frame);
       attempt.granted = true;
-      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt, ...(frame.paired === true && { paired: true }) });
+      const grantWatch = frame.capacityWatchId === attempt.capacityWatchId
+        && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0;
+      const service = readAdmissionNextServiceClass(frame.nextServiceClass);
+      if (grantWatch && frame.capacityWatchId === capacityWatchId) observeNextServiceClass(service, capacityWatchSequence);
+      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt, ...(frame.paired === true && { paired: true }),
+        ...(grantWatch && { capacityWatchId: frame.capacityWatchId, capacityWatchSequence,
+          ...(service && { nextServiceClass: service }) }) });
     } else if (frame.kind === 'transfer' && attempt.granted && !attempt.preparation && !attempt.transfer.signal.aborted) {
       attempt.preparation = Promise.resolve().then(async () => {
         const launch = await attempt.preparePayload({ signal: attempt.transfer.signal });
@@ -327,6 +346,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   return {
     completion,
     get placement() { return capacityWatchId ? placement : undefined; },
+    get nextServiceClass() { return capacityWatchId ? nextServiceClass : undefined; },
     get ioSample() {
       if (!capacityWatchId || ioPressure === undefined) return undefined;
       const ageMs = performance.now() - ioObservedAt;
@@ -354,7 +374,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       if (!capacityWatchId || (offeredWatchId && offeredWatchId !== capacityWatchId)) {
         return { worker: name, status: 75, code: 'worker-admission-broker-disconnected' };
       }
-      const attempt = { id: attemptId, capacityHeadId, done: Promise.withResolvers(), transfer: new AbortController(),
+      const attempt = { id: attemptId, capacityHeadId, capacityWatchId, done: Promise.withResolvers(), transfer: new AbortController(),
         onGrant, preparePayload, onTestStart, onOutput };
       attempt.cancel = () => {
         if (attempt.transfer.signal.aborted) return;

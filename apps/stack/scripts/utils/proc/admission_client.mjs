@@ -206,6 +206,10 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
   }
 }
 
+export function readAdmissionNextServiceClass(value) {
+  return value === 'focused' || value === 'aged' ? value : undefined;
+}
+
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
 export async function* watchAdmissionSamples(root, { signal, capacity = false, placement = false, onCapacityHeadDrop } = {}) {
@@ -399,7 +403,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, legacyExactBuildCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId,
+  exactAdmission, legacyExactBuildCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId, focusedWorktree,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
@@ -602,6 +606,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(revisionInstall ? { revisionInstall } : {}),
+      ...(focusedWorktree === true ? { focusedWorktree: true } : {}),
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
       ...(measurementKiB ? { compilerMemoryMeasurement: true } : dispatchScope ? {
@@ -815,7 +820,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           if (response.kind === 'admitted' && !payload) {
             if (response.slotId && response.admittedAt !== undefined) {
               if (exactAdmission && failureId) {
-                console.error(`HSTACK_ADMISSION_GRANT:${failureId}:${response.slotId}:${response.admittedAt}${paired ? ':pair' : ''}`);
+                const { capacityWatchSequence } = response;
+                const nextServiceClass = readAdmissionNextServiceClass(response.nextServiceClass);
+                const watch = capacityWatchId && response.capacityWatchId === capacityWatchId
+                  && Number.isSafeInteger(capacityWatchSequence) && capacityWatchSequence >= 0
+                  ? `:seq=${capacityWatchSequence}${nextServiceClass ? `:next=${nextServiceClass}` : ''}` : '';
+                console.error(`HSTACK_ADMISSION_GRANT:${failureId}:${response.slotId}:${response.admittedAt}${paired ? ':pair' : ''}${watch}`);
               }
               admittedDuration = { kind: 'slot-duration', slotId: response.slotId, admittedAt: response.admittedAt,
                 className: request.className, durationClass: request.durationClass, p99DurationMs: request.p99DurationMs };
@@ -1199,6 +1209,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   const judgment = await admissionJudgment({ repoDir, component, commandArgs: command,
     selectedFiles: tests.map(file => join(component, file)), treeIds: [tree], projects });
   return { ...identity, className, projects, judgment, requiredTools,
+    ...(request.focusedWorktree === true ? { focusedWorktree: true } : {}),
     ...(request.focusedTestTrees?.includes(tree) ? { focusedPair: true } : {}),
     ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
     exactPreparationScope: request.cliTestPreparations?.[tree]?.scope,
@@ -1211,12 +1222,13 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
 function readExactAdmission(encoded, { className, requiredTools, failureId, capacityWatchId }) {
   const facts = JSON.parse(encoded);
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId } = facts ?? {};
+    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
     || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
     || (capacityOfferId !== undefined && (!capacityWatchId || capacityOfferId !== failureId))
+    || (focusedWorktree !== undefined && focusedWorktree !== true)
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
@@ -1228,6 +1240,7 @@ function readExactAdmission(encoded, { className, requiredTools, failureId, capa
   return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
     ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
+    ...(focusedWorktree === true ? { focusedWorktree } : {}),
     pairedJudgmentTreeId,
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
@@ -1337,11 +1350,13 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       && (isTypeScriptCompilationClass(options.className) || options.className === 'runtime-build');
     // Older paired launches and already parked controller offers lack hints.
     // They still need a cold reservation on their next worker admission.
-    const legacyRevisionInstall = legacyExact && runEnv.HAPPIER_GIT_WORKER_REQUEST
-      ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8')).revisionInstalls?.[continuation[4]] ?? {}
+    const legacyRequest = legacyExact && runEnv.HAPPIER_GIT_WORKER_REQUEST
+      ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8'))
       : undefined;
+    const legacyRevisionInstall = legacyRequest === undefined ? undefined : legacyRequest.revisionInstalls?.[continuation[4]] ?? {};
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
       legacyExactBuildCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
+      focusedWorktree: (exactAdmission ?? legacyRequest)?.focusedWorktree,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {

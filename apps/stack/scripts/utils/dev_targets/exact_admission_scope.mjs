@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readLinuxFullPressureAvg10 } from '../proc/admission_memory.mjs';
-import { receiveExactLaunch, resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
+import { readAdmissionNextServiceClass, receiveExactLaunch, resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
 import { exactTestStartPipe, exactTestStartStdio, inheritExactTestStart } from './exact_test_start.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -42,11 +42,13 @@ async function observeCapacity(signal, watch) {
         }
         advertisedHeadSupport = supportsHead;
         watch.id = capacityWatchId;
+        const nextServiceClass = readAdmissionNextServiceClass(sample.nextServiceClass);
         sendCapacity({ kind: 'baseline', capacityWatchId, capacityWatchSequence, placement: sample.placement,
+          ...(nextServiceClass && { nextServiceClass }),
           ...(supportsHead ? { offerVersion: 2 } : {}) });
         watch.started.resolve(true);
       } else if (sample.placement && watch.id && capacityWatchId === watch.id) {
-        send({ kind: 'placement', capacityWatchId, placement: sample.placement });
+        send({ kind: 'placement', capacityWatchId, capacityWatchSequence, placement: sample.placement });
       } else if (!watch.id) {
         send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
         return;
@@ -150,11 +152,17 @@ function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, 
   };
   const stderr = forwardAttemptOutput(child.stderr, line => {
     if (line.startsWith(grant) && !granted) {
-      const [slotId, stamp, variant] = line.slice(grant.length).split(':');
+      const [slotId, stamp, ...suffix] = line.slice(grant.length).split(':');
       const admittedAt = Number(stamp);
       if (slotId && Number.isSafeInteger(admittedAt) && admittedAt > 0) {
         granted = true;
-        sendCapacity({ kind: 'grant', attemptId, slotId, admittedAt, ...(variant === 'pair' && { paired: true }) });
+        const paired = suffix[0] === 'pair';
+        const [sequence, service] = paired ? suffix.slice(1) : suffix;
+        const capacityWatchSequence = Number(/^seq=(\d+)$/u.exec(sequence)?.[1]);
+        const nextServiceClass = readAdmissionNextServiceClass(/^next=(.+)$/u.exec(service)?.[1]);
+        sendCapacity({ kind: 'grant', attemptId, slotId, admittedAt, ...(paired && { paired: true }),
+          ...(Number.isSafeInteger(capacityWatchSequence) && { capacityWatchId, capacityWatchSequence,
+            ...(nextServiceClass && { nextServiceClass }) }) });
         requestPayload();
         return true;
       }
