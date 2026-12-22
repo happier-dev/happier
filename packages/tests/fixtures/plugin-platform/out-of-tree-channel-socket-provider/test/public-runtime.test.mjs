@@ -746,9 +746,10 @@ test('restart reconciliation keeps a retained pending deletion inactive without 
   const current = reconciliationSnapshot({
     authorityEpoch: 8,
     enabled: false,
-    deletionState: 'pendingStopReconciliation',
+    deletionState: 'finalizingDelete',
   });
   const facts = [];
+  let openedSocketCount = 0;
   const running = backgroundRunner({
     signal: controller.signal,
     services: {
@@ -766,6 +767,7 @@ test('restart reconciliation keeps a retained pending deletion inactive without 
       },
       http: {
         openWebSocket: async () => {
+          openedSocketCount += 1;
           throw new Error('retained pending deletion must not start a socket');
         },
       },
@@ -773,6 +775,7 @@ test('restart reconciliation keeps a retained pending deletion inactive without 
   });
 
   await waitFor(() => status(resourceRuntime).state === 'active');
+  assert.equal(openedSocketCount, 0);
   assert.deepEqual(status(resourceRuntime).activeConnectionIds, []);
   assert.deepEqual(facts, []);
 
