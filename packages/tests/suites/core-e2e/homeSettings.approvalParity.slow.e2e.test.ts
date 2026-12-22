@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+  ActionApprovalRequestCreatedResultSchema,
+  type ActionExecuteResult,
+} from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalQueueListResultV1Schema,
   ApprovalRequestGetResultV1Schema,
 } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import {
   HomeSettingsProjectionV1Schema,
@@ -27,13 +31,21 @@ const actionId = 'home.settings.set';
 const settingKey = 'HAPPIER_HOME_DISPLAY_NAME';
 const run = createRunDirs({ runLabel: 'home-settings-approval-parity' });
 
+type ApprovalCarrier = Readonly<{
+  label: string;
+  invoke(input: HomeSettingsSetInputV1, requestId: string): Promise<ActionExecuteResult>;
+}>;
+
 function unwrap(result: ActionExecuteResult, step: string): unknown {
   if (!result.ok) throw new Error(`${step} refused (${result.errorCode})`);
   return result.result;
 }
 
-it('applies one Home settings revision on approval and none on rejection from CLI, SDK and both MCP carriers', async () => {
-  const testDir = run.testDir('home-settings-approval-parity');
+it.each([
+  { channel: 'CLI and SDK', kind: 'actions' },
+  { channel: 'internal and external MCP', kind: 'mcp' },
+] as const)('applies one Home settings revision on approval and none on rejection from $channel', async ({ kind }) => {
+  const testDir = run.testDir(`home-settings-approval-parity-${kind}`);
   const home = await startProjectDaemonFixture({
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', advertiseRequestObservationEndpoint: true,
   });
@@ -59,24 +71,14 @@ it('applies one Home settings revision on approval and none on rejection from CL
   }
 
   await owner.withPersonActionClient(async executeAsPerson => {
-    const agent = await startSessionMcpAgent({
-      testDir, directory: machine.workspaceDir, daemonState: machine.daemon.state, executeAsPerson,
-    });
-    const externalMcp = await connectExternalMcp({
-      cliLaunch, sessionId: agent.sessionId, cliHome: machine.homeDir, serverBaseUrl: home.actionServerApiUrl,
-    });
-    onTestFinished(() => externalMcp.client.close());
-    const issued = AccountApiTokensCreateActionOutputV1Schema.parse(unwrap(await executeAsPerson(
-      'account.apiTokens.create', { tokenId: randomUUID(), label: 'Home settings SDK parity' },
-    ), 'Create SDK API token'));
-    const sdk = connect({ endpoint: home.actionServerApiUrl, token: issued.token });
-    onTestFinished(() => sdk.close());
-
-    const carriers: ReadonlyArray<{
-      label: string;
-      invoke(input: HomeSettingsSetInputV1, requestId: string): Promise<ActionExecuteResult>;
-    }> = [
-      {
+    const carriers: ApprovalCarrier[] = [];
+    if (kind === 'actions') {
+      const issued = AccountApiTokensCreateActionOutputV1Schema.parse(unwrap(await executeAsPerson(
+        'account.apiTokens.create', { tokenId: randomUUID(), label: 'Home settings SDK parity' },
+      ), 'Create SDK API token'));
+      const sdk = connect({ endpoint: home.actionServerApiUrl, token: issued.token });
+      onTestFinished(() => sdk.close());
+      carriers.push({
         label: 'CLI Action invoke',
         async invoke(input, requestId) {
           const cli = await runCliJson({
@@ -92,8 +94,7 @@ it('applies one Home settings revision on approval and none on rejection from CL
             || typeof cli.error.code !== 'string') throw new Error('CLI refused without a typed Action error');
           return { ok: false, errorCode: cli.error.code, error: cli.error.code };
         },
-      },
-      {
+      }, {
         label: 'SDK',
         async invoke(input, requestId) {
           try {
@@ -107,17 +108,24 @@ it('applies one Home settings revision on approval and none on rejection from CL
             return { ok: false, errorCode: error.code, error: error.message };
           }
         },
-      },
-      { label: 'Session MCP', invoke: input => agent.execute(actionId, input) },
-      {
+      });
+    } else {
+      const agent = await startSessionMcpAgent({
+        testDir, directory: machine.workspaceDir, daemonState: machine.daemon.state, executeAsPerson,
+      });
+      const externalMcp = await connectExternalMcp({
+        cliLaunch, sessionId: agent.sessionId, cliHome: machine.homeDir, serverBaseUrl: home.actionServerApiUrl,
+      });
+      onTestFinished(() => externalMcp.client.close());
+      carriers.push({ label: 'Session MCP', invoke: input => agent.execute(actionId, input) }, {
         label: 'external MCP',
         async invoke(input) {
           return parseMcpActionExecuteResult(await externalMcp.client.callTool({
             name: 'action_execute', arguments: { actionId, input },
           }));
         },
-      },
-    ];
+      });
+    }
 
     async function readApproval(artifactId: string) {
       return ApprovalRequestGetResultV1Schema.parse(unwrap(
@@ -135,19 +143,19 @@ it('applies one Home settings revision on approval and none on rejection from CL
         const startedAt = performance.now();
         let finished = false;
         const invocation = carrier.invoke({ expectedRevision: before.revision, values: { [settingKey]: name } }, requestId)
-          .then(result => {
-            finished = true;
-            return result;
-          }, (error: unknown) => {
-            finished = true;
-            throw error;
-          });
+          .then(result => ({
+            result,
+            receipt: result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result).data : undefined,
+          }))
+          .finally(() => { finished = true; });
         void invocation.catch(() => undefined);
         let artifactId: string | undefined;
         await waitFor(async () => {
           if (finished) {
-            const early = await invocation;
-            throw new Error(`${step} completed before owner review (${early.ok ? 'success' : early.errorCode})`);
+            const { result, receipt } = await invocation;
+            if (!receipt) {
+              throw new Error(`${step} completed before owner review (${result.ok ? 'success' : result.errorCode})`);
+            }
           }
           const queue = ApprovalQueueListResultV1Schema.parse(unwrap(
             await executeAsPerson('approval.request.list', { actionId, status: 'open' }), 'List open Home settings approvals',
@@ -161,17 +169,25 @@ it('applies one Home settings revision on approval and none on rejection from CL
         expect(await readApproval(artifactId), step).toMatchObject({ status: 'open' });
         expect(await readSettings(), `${step} before decision`).toEqual(before);
         unwrap(await executeAsPerson('approval.request.decide', { artifactId, decision }), step);
-        const result = await invocation;
+        const { result, receipt } = await invocation;
 
-        if (decision === 'approve') {
+        if (receipt) {
+          expect(receipt, step).toMatchObject({ artifactId, actionId });
+        } else if (decision === 'approve') {
           expect(HomeSettingsProjectionV1Schema.parse(unwrap(result, step)).revision, step).toBe(before.revision + 1);
-          expect(await readSettings(), step).toEqual({ revision: before.revision + 1, name });
-          expect(await readApproval(artifactId), step).toMatchObject({ status: 'executed' });
         } else {
           expect(result, step).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
-          expect(await readSettings(), step).toEqual(before);
-          expect(await readApproval(artifactId), step).toMatchObject({ status: 'rejected' });
         }
+        await waitFor(async () => {
+          const approval = await readApproval(artifactId);
+          if (isApprovalRequestV2InFlightStatus(approval.status)) return false;
+          expect(approval, step).toMatchObject({
+            status: decision === 'approve' ? 'executed' : 'rejected',
+            decision: { kind: decision },
+          });
+          return true;
+        }, { context: `${step} settlement`, failFast: true, timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
+        expect(await readSettings(), step).toEqual(decision === 'approve' ? { revision: before.revision + 1, name } : before);
         const requests = home.takeRequestObservations();
         console.info('[home-settings-parity]', {
           step, approvalMs, elapsedMs: Math.round(performance.now() - startedAt), requests: requests.length,
