@@ -263,12 +263,14 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    function readWork(artifactId: string, requested?: ArtifactRevisionV1, readOptions = options,
+    function readWork(artifactId: string, requested?: ArtifactRevisionV1,
+        readOptions: Readonly<{ signal: AbortSignal; includeInitialDiscussions?: true }> = options,
         breakpoints = breakpointReads(readOptions)) {
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
         return untilReadRetires(readDesignWorkDocument(executeAction, binary, artifactId, {
             ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true,
             ...(signedInLink ? {} : { breakpoints }),
+            includeInitialDiscussions: readOptions.includeInitialDiscussions,
         }, readOptions), readOptions.signal);
     }
 
@@ -464,7 +466,7 @@ export async function mountDesignPage(context: RenderContext) {
         const request = new AbortController();
         openRequest = request;
         const readSignal = AbortSignal.any([signal, request.signal]);
-        const readOptions = { signal: readSignal };
+        const readOptions = { signal: readSignal, includeInitialDiscussions: true } as const;
         const recover = () => { void open(artifactId, input); };
         showStatus('Loading design work…', undefined, true);
         let preferenceFailure: { error: unknown } | undefined;
@@ -478,6 +480,7 @@ export async function mountDesignPage(context: RenderContext) {
                 const location = await hostApi.replacePageLocation(path, { signal: readSignal, backLocation: '' });
                 if (readSignal.aborted) return;
                 if (target.kind === 'app' && location.subPath !== path) {
+                    request.abort();
                     showStatus('');
                     return;
                 }
@@ -535,9 +538,10 @@ export async function mountDesignPage(context: RenderContext) {
         const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
             ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
         try {
-            detachEditor = mountWorkEditor({
+            const disposeEditor = mountWorkEditor({
                 element: selected,
                 opened: opened(),
+                initialDiscussions: basis.initialDiscussions,
                 ...(frameId ? { onImplement: sendToAgent } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
@@ -579,7 +583,9 @@ export async function mountDesignPage(context: RenderContext) {
                         hostApi.watchPresence(location, listener, watchOptions),
                 } : {}),
             });
+            detachEditor = () => { request.abort(); disposeEditor(); };
         } catch (error) {
+            request.abort();
             unavailable(error, recover);
             return;
         }

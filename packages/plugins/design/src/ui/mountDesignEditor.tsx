@@ -17,7 +17,7 @@ import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
+import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
@@ -28,7 +28,7 @@ import { listDesignProjects, type DesignProjectChoice } from './designProjects.j
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
-import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
+import { listDesignArtifacts, readDesignSystemDocument, readDesignWorkDiscussions, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
@@ -156,6 +156,7 @@ export type DesignEditorMountInput = Readonly<{
   binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead'>>;
   element: HTMLElement;
   executeAction: ExecuteAction;
+  initialDiscussions?: ReturnType<typeof readDesignWorkDiscussions>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
     & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
@@ -415,7 +416,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     projected = undefined;
   }
 
-  async function loadDiscussions() {
+  async function loadDiscussions(initial?: DesignEditorMountInput['initialDiscussions']) {
     if (!artifact || loadingPage || !root || input.signal.aborted) return;
     const { ref } = artifact;
     loadingPage = true;
@@ -423,8 +424,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     delete discussionErrors[state];
     render();
     try {
-      const page = DiscussionListResultV1Schema.parse(await input.executeAction('discussion.list', {
-        state, anchorCanvasArtifactId: ref.artifactId, ...(cursors[state] === null ? {} : { cursor: cursors[state] }),
+      const page = await (initial ?? readDesignWorkDiscussions(input.executeAction, {
+        state, artifactId: ref.artifactId, ...(cursors[state] === null ? {} : { cursor: cursors[state] }),
       }, { signal: observationSignal }));
       if (!root || input.signal.aborted || page.serverId !== ref.serverId) return;
       for (const thread of page.discussions) {
@@ -3144,7 +3145,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
     }).catch(() => undefined);
   }
-  if (artifact && !input.frozenPreview) void loadDiscussions();
+  if (artifact && !input.frozenPreview) void loadDiscussions(input.initialDiscussions);
   return () => {
     unsubscribeAppearance?.();
     observationLifetime.abort();

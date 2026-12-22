@@ -277,6 +277,49 @@ it('retries the same revision after a typed package transfer failure', async () 
     ]);
 });
 
+it('starts saved Work discussions while the admitted package is transferring', async () => {
+    const { root, context, work, artifact, discussions } = studioFixture(1440);
+    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
+    const packed = { ...artifact, body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
+        sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } };
+    const transferring = Promise.withResolvers<void>();
+    const releasePackage = Promise.withResolvers<void>();
+    const readDiscussions = vi.fn(async () => discussions);
+    let mounted!: Promise<void>;
+    await act(async () => {
+        mounted = mountDesignPageFixture({
+            ...context,
+            [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]: {
+                kind: 'available', acquireTransport: async () => ({
+                    async request(operation: PluginHostedWebArtifactBinaryOperationV1) {
+                        if (operation.operation !== 'artifact.blob.read') return { kind: 'data', value: 'work' };
+                        transferring.resolve();
+                        await releasePackage.promise;
+                        return { kind: 'data', value: encodeBase64(bytes) };
+                    },
+                }),
+            },
+            hostApi: { async executeAction(id: string, value: unknown) {
+                if (id === 'artifact.get') return { artifact: packed };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') {
+                    expect(value).toEqual({ state: 'active', anchorCanvasArtifactId: 'work' });
+                    return readDiscussions();
+                }
+                throw new Error(id);
+            } },
+        });
+        await transferring.promise;
+    });
+    const readDuringTransfer = readDiscussions.mock.calls.length;
+    const paintedDuringTransfer = root.querySelector('[aria-label="Design canvas"]');
+    await act(async () => { releasePackage.resolve(); await mounted; });
+    expect(paintedDuringTransfer).toBeNull();
+    expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
+    expect(readDiscussions).toHaveBeenCalledOnce();
+    expect(readDuringTransfer).toBe(1);
+});
+
 it('opens an available Work while breakpoint preferences are pending', async () => {
     const { root, context, artifact, discussions } = studioFixture(1440);
     let requestPreferences!: () => void;
@@ -350,8 +393,10 @@ it('reads preferences during a packaged Work transfer and reads its Project and 
     });
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
     expect(transfers).toBe(1);
-    expect(calls).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']);
-    expect(beforeTransferSettled).toEqual(['artifact.get', DESIGN_ACTION_IDS.settings]);
+    expect(calls).toHaveLength(4);
+    expect(calls).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'projects.sources.read', 'discussion.list']));
+    expect(beforeTransferSettled).toHaveLength(3);
+    expect(beforeTransferSettled).toEqual(expect.arrayContaining(['artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list']));
 });
 
 it('settles an unanswered package read when its hosted bridge disconnects', async () => {
@@ -640,9 +685,11 @@ it('cancels the superseded Work open and starts follow-up reads only for the sel
     await act(async () => second!.click());
     expect(firstRequest?.aborted).toBe(true);
     expect(root.querySelector('[aria-label="Design canvas"]')).toBeTruthy();
-    expect(executeAction.mock.calls.map(([id]) => id)).toEqual([
-        'artifact.list', 'artifact.get', 'artifact.get', DESIGN_ACTION_IDS.settings, 'discussion.list',
-    ]);
+    expect(executeAction.mock.calls.slice(0, 3).map(([id]) => id)).toEqual(['artifact.list', 'artifact.get', 'artifact.get']);
+    const followUps = executeAction.mock.calls.slice(3);
+    expect(followUps).toHaveLength(2);
+    expect(followUps.map(([id]) => id)).toEqual(expect.arrayContaining([DESIGN_ACTION_IDS.settings, 'discussion.list']));
+    expect(followUps.find(([id]) => id === 'discussion.list')?.[1]).toEqual({ state: 'active', anchorCanvasArtifactId: 'Second' });
     expect(root.querySelector('#status')?.textContent).toBe('');
 });
 
