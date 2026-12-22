@@ -34,6 +34,7 @@ export function projectCommittedHealthTransition(
         checkId: value.checkId,
         transition: value.result.status === 'up' ? 'recovered' : 'failed',
         observedAt: value.result.observedAt,
+        ...(value.result.status === 'degraded' ? { failureStatus: 'degraded' as const } : {}),
         ...(vantage === undefined ? {} : { vantage }),
     };
 }

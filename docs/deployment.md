@@ -1164,6 +1164,11 @@ the reviewed input. UI, CLI and agent paths share the catalog default-binding ow
 
 ## Domain and binding observations (0.3 development)
 
+A configured check’s alert preserves a degraded result when the observer opens
+the condition. Older events retain the generic failure label. Recovery updates
+the same notice. Keep the 0.3 Machine Services observer and C1 reader on
+matching revisions for the optional `failureStatus` event field.
+
 The Environment health notice identifies the selected edge Machine when its
 failure makes the routed app unreachable. Recovery updates the same notice.
 

@@ -5,6 +5,7 @@ import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account
 import { HealthCheckTransitionV1Schema, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MachineServiceRowV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { projectCommittedHealthTransition } from '../../../../packages/plugins/machine-services/src/healthSavedTransitions';
 import { createConfiguredHealthCheckNotices } from './deploymentServiceHealthNotices';
 import { createArtifactOwnerRecipientFixture, createPlainAccountArtifactHttpBoundary, readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -42,7 +43,7 @@ it('keeps Domain probe and certificate conditions independent and recovers only 
         sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
         filter: null, maximumObservationAgeMs: null, eventRef: { pluginId: caller.pluginId, localId: 'health-status' },
         sourceConfig, sourceInstanceId: 'saved-domain', observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller } });
-    const consume = async (checkId: string, transition: 'failed' | 'recovered', time: number) => createConfiguredHealthCheckNotices({
+    const consume = async (checkId: string, status: 'down' | 'degraded' | 'up', time: number) => createConfiguredHealthCheckNotices({
         credentials: f.credentials, serverId: environment.environment.serverId, serverHttpBaseUrl: 'https://domain-notices.test',
         machineId: caller.machineId, readService: async () => null, readEnvironment: async () => environment,
     })({ caller, actionCaller: { kind: 'plugin', pluginId: caller.pluginId, materialization: caller },
@@ -50,17 +51,20 @@ it('keeps Domain probe and certificate conditions independent and recovers only 
         observation: AutomationEventAdmitInputV1Schema.parse({ eventRef: definition.eventRef, occurrenceId: `${checkId}-${time}`,
             occurredAt: time, observationReceivedAt: time, definitions: [{ automationId: definition.automationId,
                 triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }],
-            payload: HealthCheckTransitionV1Schema.parse({ sourceInstanceId: definition.sourceInstanceId, subject, checkId, transition, observedAt: time }) }) });
-    expect(await consume('http', 'failed', 100)).toMatchObject({ kind: 'consumed', changed: true });
-    expect(await consume('certificate', 'failed', 200)).toMatchObject({ kind: 'consumed', changed: true });
-    expect(await consume('http', 'recovered', 300)).toMatchObject({ kind: 'consumed', changed: true });
-    expect(await consume('http', 'recovered', 400)).toMatchObject({ kind: 'consumed', changed: false });
+            payload: projectCommittedHealthTransition(definition.sourceInstanceId, subject, { checkId, ordinal: time,
+                receivedAt: time, result: { status, observedAt: time, evidence: { v: 1, items: [
+                    { source: { kind: 'alert', label: checkId }, author: { kind: 'process' }, text: status },
+                ] } } }) }) });
+    expect(await consume('http', 'down', 100)).toMatchObject({ kind: 'consumed', changed: true });
+    expect(await consume('certificate', 'degraded', 200)).toMatchObject({ kind: 'consumed', changed: true });
+    expect(await consume('http', 'up', 300)).toMatchObject({ kind: 'consumed', changed: true });
+    expect(await consume('http', 'up', 400)).toMatchObject({ kind: 'consumed', changed: false });
     const headers = [...f.rows.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
     expect(headers).toHaveLength(2);
     expect(headers).toEqual(expect.arrayContaining([
         expect.objectContaining({ type: 'update', healthPhase: 'recovered', source: expect.objectContaining({ subject: {
             kind: 'domain', environmentId: subject.environmentId, targetLinkId, domainId: 'domain', condition: 'domain_probe_failed' } }) }),
-        expect.objectContaining({ type: 'blocked', healthPhase: 'open', source: expect.objectContaining({ subject: {
+        expect.objectContaining({ type: 'blocked', healthPhase: 'open', title: expect.stringMatching(/degraded/i), source: expect.objectContaining({ subject: {
             kind: 'domain', environmentId: subject.environmentId, targetLinkId, domainId: 'domain', condition: 'certificate_renewal_failed' } }) }),
     ]));
 });

@@ -293,6 +293,7 @@ export const HealthCheckSetupPreviewResultV1ProtocolSchema = lazyDefinition(() =
 export const HealthCheckTransitionV1Schema = lazyZodSchema(() => z.strictObject({
     sourceInstanceId: z.string(), subject: HealthCheckSubjectV1Schema, checkId: z.string(),
     transition: z.enum(['failed', 'recovered']), observedAt: z.number().check(z.int(), z.minimum(0)),
+    failureStatus: z.optional(z.literal('degraded')),
     vantage: z.optional(HealthCheckProbeVantageV1Schema),
 }));
 export type HealthCheckTransitionV1 = z.infer<typeof HealthCheckTransitionV1Schema>;
