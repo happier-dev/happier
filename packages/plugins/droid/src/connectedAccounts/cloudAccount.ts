@@ -25,6 +25,8 @@ export const factoryCloudAccountDescriptor: PluginConnectedAccountDefinition = {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token',
       modes: [{ id: 'token', kind: 'manual', apiKey: true, title: 'Factory API key', outcomeReconciliation: 'none',
+        // The authenticated environments endpoint does not allow the App origin on preflight.
+        browserReachability: 'unreachable',
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         secretCredentialKeys: ['token'], credentialFieldKeys: { token: 'token' },
         fields: [{ id: 'token', title: 'Factory API key', secret: true, schema: { type: 'string', minLength: 1 } }],

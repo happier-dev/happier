@@ -6,6 +6,7 @@ import { PLUGIN_MANIFEST as DEVIN } from '@happier-dev/plugins-devin/manifest';
 import { PLUGIN_MANIFEST as DROID } from '@happier-dev/plugins-droid/manifest';
 import type { ActionId } from '@happier-dev/protocol';
 import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import * as undici from 'undici';
 import { expect, it, vi } from 'vitest';
@@ -24,6 +25,7 @@ import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliAction
 import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testkit/connectedAccountAuthentication';
 import { devinCloudAccountRuntime } from '../../../../../../packages/plugins/devin/src/connectedAccounts/cloudAccount.js';
 import { factoryCloudAccountDescriptor } from '../../../../../../packages/plugins/droid/src/connectedAccounts/cloudAccount.js';
+import { FACTORY_CLOUD_ACCOUNT } from '../../../../../../packages/plugins/droid/src/connectedAccounts/cloudIdentity.js';
 
 vi.mock('undici', async importOriginal => {
     const runtime = await importOriginal<typeof undici>();
@@ -40,6 +42,17 @@ const vendors = [
         entry: 'cloudAccount.ts', endpoint: 'https://api.factory.ai/api/v0/environments', codePrefix: 'factory_cloud',
         response: { environments: [] }, token: 'synthetic-factory-key', native: factoryCloudAccountDescriptor.runtime },
 ] as const;
+
+it('uses a paired Machine for Factory Cloud Web sign-in and connection tests', () => {
+    const service = DROID.contributes.connectedAccountDescriptors?.find(row => row.id === FACTORY_CLOUD_ACCOUNT.localId);
+    const mode = service?.authentication.modes.find(candidate => candidate.id === service.authentication.defaultModeId);
+    if (!mode) throw new Error('Expected the published Factory Cloud authentication mode');
+
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)).toBe('browser_unreachable');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true, 'testConnection')).toBe('browser_unreachable');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBeNull();
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false, 'testConnection')).toBeNull();
+});
 
 it.each(vendors)('tests a saved $name Cloud account through the ordinary connection-test Action', async vendor => {
     const origin = `http://${vendor.directory}-saved-cloud-connection-test.test`;
