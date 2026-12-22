@@ -185,7 +185,7 @@ describe('one Inbox row projection', () => {
         const source = { ...emptyInput, pluginSessionRows, sessionsById: { lead, ask: worker }, sessionMessagesById };
         const projected = buildInboxItems(source);
         expect(projected[0]?.view).toBe('updates');
-        expect(projected[0]?.workerUpdateHeadline).toContain(t('sessionWork.workerUpdate.state.settled'));
+        expect(projected[0]?.workerUpdateHeadline).toContain(t('sessionWork.workerUpdate.state.finished'));
         expect(projected[0]?.workerUpdateHeadline).toContain('Runbook drafted');
         let bodyReads = 0;
         for (const message of messages) {
@@ -206,7 +206,7 @@ describe('one Inbox row projection', () => {
             const native = update('latest', 20_002, 'ask', headline);
             expect(buildInboxItems({ ...source, sessionMessagesById: { lead: createSessionMessagesFixture({
                 ...transcript, latestWorkerUpdates: undefined, messagesById: { ...transcript.messagesById, latest: native },
-            }) } })[0]?.workerUpdateHeadline).toBe(t('sessionWork.workerUpdate.state.settled'));
+            }) } })[0]?.workerUpdateHeadline).toBe(t('sessionWork.workerUpdate.state.finished'));
         }
         expect(buildInboxItems({ ...source, sessionsById: { ask: worker, lead: { ...lead, serverId: 'home-b' } } })[0]?.workerUpdateHeadline)
             .toBeUndefined();

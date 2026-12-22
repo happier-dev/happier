@@ -363,7 +363,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
       const lead = work.screen.findHostByTestId('session-work-digest-lead');
       const text = lead ? hostText(lead) : '';
       expect(text).toMatch(/^Support runbook /);
-      expect(text).toContain(t('sessionWork.workerUpdate.state.settled'));
+      expect(text).toContain(t('sessionWork.workerUpdate.state.finished'));
       expect(text).toMatch(/\.$/);
     } finally {
       await work.dispose();
