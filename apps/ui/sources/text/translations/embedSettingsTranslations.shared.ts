@@ -149,6 +149,7 @@ export const english = {
             e2eeTrust: "This key can read this account’s encrypted chats. Use a dedicated account for your app.",
             keyReach: "The key stays on your server and can reach every chat in this account. Browsers never see it: they get short-lived keys limited to the chats your server allows.",
             keyReachScoped: "The key stays on your server and can reach only the chats you chose. Browsers never see it: they get short-lived keys limited to the chats your server allows.",
+            recoveryReach: "This key opens your current chats. Chats from before you replaced your recovery key open only in Happier, while you’re signed in.",
             expiry: "Key expires",
             expiryDescription: "When the key expires, chats stop opening. It can’t be extended later.",
             encryptionChecking: "Checking this account’s encryption…",

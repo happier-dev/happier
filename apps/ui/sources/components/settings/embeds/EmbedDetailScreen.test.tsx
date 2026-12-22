@@ -418,6 +418,7 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         const resumed = await renderCreate(harness);
         await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('ready'));
         expect(resumed.findByTestId('settings-embed-e2ee-trust')).toBeTruthy();
+        expect(resumed.findByTestId('settings-embed-recovery-reach')).toBeTruthy();
 
         await resumed.pressByTestIdAsync('settings-embed-create');
         // Reversible creation uses the reviewed in-page draft (OWNER-RULINGS 2026-10-16);

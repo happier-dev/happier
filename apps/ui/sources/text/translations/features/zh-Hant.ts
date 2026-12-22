@@ -6276,6 +6276,7 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 e2eeTrust: "此金鑰可以讀取此帳號的加密對話。請為你的應用程式使用專用帳號。",
                 keyReach: "金鑰保留在你的伺服器上，可以存取此帳號中的所有對話。瀏覽器永遠看不到它：瀏覽器只會取得短期金鑰，且僅限你的伺服器允許的對話。",
                 keyReachScoped: "金鑰保留在你的伺服器上，只能存取你選擇的對話。瀏覽器永遠看不到它：瀏覽器只會取得短期金鑰，且僅限你的伺服器允許的對話。",
+                recoveryReach: "此金鑰可開啟你目前的對話。更換復原金鑰之前的對話只能在 Happier 中、登入狀態下開啟。",
                 expiry: "金鑰到期",
                 expiryDescription: "金鑰到期後，對話將無法開啟。之後無法延長。",
                 encryptionChecking: "正在檢查此帳號的加密…",

@@ -6353,6 +6353,7 @@ const embedSettingsTranslations = { pt: translated({
                 e2eeTrust: "Esta chave pode ler os chats criptografados desta conta. Use uma conta dedicada para o seu app.",
                 keyReach: "A chave fica no seu servidor e alcança todos os chats desta conta. Os navegadores nunca a veem: recebem chaves de curta duração limitadas aos chats que o seu servidor permite.",
                 keyReachScoped: "A chave fica no seu servidor e alcança só os chats que você escolheu. Os navegadores nunca a veem: recebem chaves de curta duração limitadas aos chats que seu servidor permite.",
+                recoveryReach: "Esta chave abre seus chats atuais. Os chats de antes da troca da sua chave de recuperação só abrem no Happier, com você conectado.",
                 expiry: "A chave expira",
                 expiryDescription: "Quando a chave expira, os chats deixam de abrir. Ela não pode ser estendida depois.",
                 encryptionChecking: "Verificando a criptografia desta conta…",

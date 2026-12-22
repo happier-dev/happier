@@ -6254,6 +6254,7 @@ const embedSettingsTranslations = { es: translated({
                 e2eeTrust: "Esta clave puede leer los chats cifrados de esta cuenta. Usa una cuenta dedicada para tu app.",
                 keyReach: "La clave se queda en tu servidor y puede llegar a todos los chats de esta cuenta. Los navegadores nunca la ven: reciben claves de corta duración limitadas a los chats que tu servidor permite.",
                 keyReachScoped: "La clave se queda en tu servidor y solo puede llegar a los chats que elegiste. Los navegadores nunca la ven: reciben claves de corta duración limitadas a los chats que tu servidor permite.",
+                recoveryReach: "Esta clave abre tus chats actuales. Los chats de antes de reemplazar tu clave de recuperación solo se abren en Happier, con tu sesión iniciada.",
                 expiry: "La clave caduca",
                 expiryDescription: "Cuando la clave caduca, los chats dejan de abrirse. No se puede ampliar después.",
                 encryptionChecking: "Comprobando el cifrado de esta cuenta…",

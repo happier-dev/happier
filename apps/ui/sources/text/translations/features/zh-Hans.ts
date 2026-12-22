@@ -6255,6 +6255,7 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 e2eeTrust: "此密钥可以读取此账户的加密对话。请为你的应用使用专用账户。",
                 keyReach: "密钥保留在你的服务器上，可以访问此账户中的所有对话。浏览器永远看不到它：浏览器只会获得短期密钥，且仅限你的服务器允许的对话。",
                 keyReachScoped: "密钥保留在你的服务器上，只能访问你选择的对话。浏览器永远看不到它：浏览器只会获得短期密钥，且仅限你的服务器允许的对话。",
+                recoveryReach: "此密钥可打开你当前的对话。更换恢复密钥之前的对话只能在 Happier 中、登录状态下打开。",
                 expiry: "密钥到期",
                 expiryDescription: "密钥到期后，对话将无法打开。之后无法延长。",
                 encryptionChecking: "正在检查此账户的加密…",

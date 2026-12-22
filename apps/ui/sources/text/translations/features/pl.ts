@@ -6382,6 +6382,7 @@ const embedSettingsTranslations = { pl: translated({
                 e2eeTrust: "Ten klucz może czytać zaszyfrowane czaty tego konta. Używaj osobnego konta dla swojej aplikacji.",
                 keyReach: "Klucz zostaje na Twoim serwerze i ma dostęp do każdego czatu na tym koncie. Przeglądarki nigdy go nie widzą: dostają krótkotrwałe klucze ograniczone do czatów, na które pozwala Twój serwer.",
                 keyReachScoped: "Klucz zostaje na Twoim serwerze i ma dostęp tylko do wybranych czatów. Przeglądarki nigdy go nie widzą: dostają krótkotrwałe klucze ograniczone do czatów, na które pozwala Twój serwer.",
+                recoveryReach: "Ten klucz otwiera Twoje bieżące czaty. Czaty sprzed wymiany klucza odzyskiwania otwierają się tylko w Happier, gdy jesteś zalogowany.",
                 expiry: "Klucz wygasa",
                 expiryDescription: "Gdy klucz wygaśnie, czaty przestaną się otwierać. Nie można go później przedłużyć.",
                 encryptionChecking: "Sprawdzanie szyfrowania tego konta…",

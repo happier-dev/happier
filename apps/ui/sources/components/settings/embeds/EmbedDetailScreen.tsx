@@ -438,6 +438,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                             : formatEmbedSummary(listEmbedSummaryParts({ grant: buildEmbedGrant(draft), embedConfig: draft.config }), summaryNames)}</Text>
                         <Text testID="settings-embed-key-reach" style={styles.reviewNote}>{draft.access.targets ? t('settingsEmbeds.detail.keyReachScoped') : t('settingsEmbeds.detail.keyReach')}</Text>
                         {state.encryptionAvailability === 'ready' ? <Text testID="settings-embed-e2ee-trust" style={styles.reviewNote}>{t('settingsEmbeds.detail.e2eeTrust')}</Text> : null}
+                        {state.encryptionAvailability === 'ready' ? <Text testID="settings-embed-recovery-reach" style={styles.reviewNote}>{t('settingsEmbeds.detail.recoveryReach')}</Text> : null}
                         <EmbedEncryptionStatus
                             availability={state.encryptionAvailability}
                             onRestore={restoreEncryption}
