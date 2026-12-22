@@ -7,6 +7,7 @@ function createApi(overrides: Partial<Record<keyof DisconnectConnectedServicePro
     getAccountEncryptionMode: vi.fn(async () => 'e2ee'),
     getConnectedServiceCredentialPlain: vi.fn(async () => ({ revisionSemantics: 'revisioned', credentialRevision: 'plain-rev' })),
     getConnectedServiceCredentialSealed: vi.fn(async () => ({ revisionSemantics: 'revisioned', credentialRevision: 'sealed-rev' })),
+    listConnectedServiceProfiles: vi.fn(async () => ({ serviceId: 'claude-subscription', profiles: [] })),
     deleteConnectedServiceCredential: vi.fn(async () => undefined),
     ...overrides,
   } as unknown as DisconnectConnectedServiceProfileApi & {
@@ -44,6 +45,16 @@ describe('disconnectConnectedServiceProfile', () => {
     const api = createApi({ getConnectedServiceCredentialSealed: vi.fn(async () => null) });
 
     await expect(disconnectConnectedServiceProfile({ api, serviceId: 'claude-subscription', profileId: 'gone' })).resolves.toBe('not_found');
+    expect(api.deleteConnectedServiceCredential).not.toHaveBeenCalled();
+  });
+
+  it('refuses to report an existing profile as missing when its credential cannot be read', async () => {
+    const api = createApi({
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      listConnectedServiceProfiles: vi.fn(async () => ({ serviceId: 'claude-subscription', profiles: [{ profileId: 'Claude2', status: 'needs_reauth' }] })),
+    });
+
+    await expect(disconnectConnectedServiceProfile({ api, serviceId: 'claude-subscription', profileId: 'Claude2' })).rejects.toThrow('cannot remove safely');
     expect(api.deleteConnectedServiceCredential).not.toHaveBeenCalled();
   });
 

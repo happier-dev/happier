@@ -253,7 +253,7 @@ async function handleConnectDisconnect(target: CloudConnectTarget, options: Conn
       console.log(result === 'removed'
         ? ok(`${target.displayName} profile ${options.profileId} removed (${serviceId})`)
         : warn(`No stored ${target.displayName} credential for profile ${options.profileId} (${serviceId})`));
-      process.exit(result === 'removed' ? 0 : 1);
+      process.exit(0);
     } catch (error) {
       if (error instanceof ConnectedServiceCredentialReferencedByGroupError) {
         console.log(warn(`Profile ${options.profileId} is still used by an account pool.`));

@@ -7,6 +7,7 @@ export type DisconnectConnectedServiceProfileApi = Pick<
   | 'getAccountEncryptionMode'
   | 'getConnectedServiceCredentialPlain'
   | 'getConnectedServiceCredentialSealed'
+  | 'listConnectedServiceProfiles'
   | 'deleteConnectedServiceCredential'
 >;
 
@@ -29,7 +30,14 @@ export async function disconnectConnectedServiceProfile(params: Readonly<{
   const current = mode === 'plain'
     ? await api.getConnectedServiceCredentialPlain({ serviceId, profileId })
     : await api.getConnectedServiceCredentialSealed({ serviceId, profileId });
-  if (!current) return 'not_found';
+  if (!current) {
+    // The plain reader also returns null for a credential stored in an unsupported format.
+    const { profiles } = await api.listConnectedServiceProfiles({ serviceId, forceRefresh: true });
+    if (profiles.some((profile) => profile.profileId === profileId)) {
+      throw new Error('This credential is stored in a format this CLI cannot remove safely. Remove it from the Happier app.');
+    }
+    return 'not_found';
+  }
   if (!current.credentialRevision) throw new Error('Server update required to remove this credential safely.');
 
   await api.deleteConnectedServiceCredential({
