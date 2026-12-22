@@ -2436,13 +2436,15 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             scope: 'agent',
             executionKind: 'augment',
         });
-        const selected = manifest.hostAccess.required.filter(request => companion?.hostAccess?.includes(request.id));
+        const selected = manifest.hostAccess.required.filter(request =>
+            Array.isArray(companion?.hostAccess) && companion.hostAccess.includes(request.id));
         expect(selected).toEqual([
             expect.objectContaining({ capability: 'sessions', scope: { access: ['read', 'write'] } }),
         ]);
         if (selected[0]) {
             const writeRequest = selected[0];
-            expect(manifest.contributes.hooks.filter(hook => hook.hostAccess?.includes(writeRequest.id))).toEqual([companion]);
+            expect(manifest.contributes.hooks.filter(hook =>
+                Array.isArray(hook.hostAccess) && hook.hostAccess.includes(writeRequest.id))).toEqual([companion]);
         }
         expect(manifest.contributes.promptAssets).toContainEqual(expect.objectContaining({
             id: 'agent-context-companion-prompt',

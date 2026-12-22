@@ -368,16 +368,16 @@ describe('hosted-web UI client bootstrap', () => {
         const reports = () => posted.flatMap(({ message }) => {
             const decoded = PluginHostedWebBridgeEnvelopeV1Schema.safeParse(message);
             return decoded.success && decoded.data.kind === 'heightChanged'
-                ? [decoded.data.payload.height] : [];
+                ? [decoded.data.payload] : [];
         });
-        expect(reports()).toEqual([453]);
+        expect(reports()).toEqual([{ height: 453 }]);
 
         height = 474;
         resize?.();
         resize?.();
         height = 410;
         resize?.();
-        expect(reports()).toEqual([453, 474, 410]);
+        expect(reports()).toEqual([{ height: 453 }, { height: 474 }, { height: 410 }]);
     });
 
 

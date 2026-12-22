@@ -83,7 +83,7 @@ describe('SDK server-start author draft', () => {
         const parsed = SessionServerStartSpawnDraftV1Schema.parse(draft);
         const projected = projectSessionSpawnNewActionInputV2(parsed);
         expectTypeOf(projected).toMatchTypeOf<PluginActionInputById['session.spawn_new']>();
-        expect(projected.organizationPlacement).toEqual({ sectionId: 'intake', tagIds: ['mail'] });
-        expect(projected.initialTriggers).toEqual(parsed.initialTriggers);
+        expect(projected).toHaveProperty('organizationPlacement', { sectionId: 'intake', tagIds: ['mail'] });
+        expect(projected).toHaveProperty('initialTriggers', parsed.initialTriggers);
     });
 });

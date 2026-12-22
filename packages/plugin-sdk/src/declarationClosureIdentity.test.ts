@@ -1325,8 +1325,13 @@ describe('normal SDK declaration closure identities', () => {
         void canonicalFitsPublic;
         expectTypeOf<AgentSessionProviderCheckpoint>()
             .toEqualTypeOf<CanonicalAgentSessionProviderCheckpoint>();
-        expectTypeOf<AgentSessionSendRequest>()
-            .toEqualTypeOf<CanonicalAgentSessionSendRequest>();
+        // Present-owner evidence belongs to the in-process SDK request.
+        type SendPayload = Omit<AgentSessionSendRequest, 'verifiedPresentOwner'>;
+        const sdkSendFitsCanonical = (request: SendPayload): CanonicalAgentSessionSendRequest => request;
+        const canonicalSendFitsSdk = (request: CanonicalAgentSessionSendRequest): SendPayload => request;
+        void sdkSendFitsCanonical;
+        void canonicalSendFitsSdk;
+        expectTypeOf<AgentSessionSendRequest['verifiedPresentOwner']>().toEqualTypeOf<true | undefined>();
         expectTypeOf<AgentSessionCompactRequest>()
             .toEqualTypeOf<CanonicalAgentSessionCompactRequest>();
         type ExpectedRollbackAffectedTurn = Readonly<{

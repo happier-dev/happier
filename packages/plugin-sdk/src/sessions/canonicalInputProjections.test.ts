@@ -16,7 +16,7 @@ import {
     SessionAuthoringCheckoutCreationDraftV1Schema as canonicalSessionAuthoringCheckoutCreationDraftV1Schema,
     SessionSpawnNewInputV2Schema as canonicalSessionSpawnNewInputV2Schema,
     SessionServerStartSpawnDraftV1Schema as canonicalSessionServerStartSpawnDraftV1Schema,
-    SessionSpawnNewActionInputV2Schema as canonicalActionSpawnInput,
+    SessionSpawnNewMachineActionInputV2Schema as canonicalActionSpawnInput,
     projectSessionSpawnNewActionInputV2 as canonicalSpawnActionProjector,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type {
