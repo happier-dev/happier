@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
 import { Session } from 'node:inspector';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
@@ -705,7 +706,7 @@ describe('session prompt-plan producer', () => {
       profileCatalog: { status: 'ready', authority: 'active', source: 'destination', diagnostics: [], referenceGuardRevision: 1,
         control: null, controlRevision: 'absent', records: [{ revision: 1, record: ProfileRecordV1Schema.parse({
           v: 1, id: 'focused', enabled: true, promptStack: [], secretBindings: {},
-          definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
+          definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1,
             codingPromptBehaviorOverrides: { sessionTitleUpdates: 'ongoing' } } },
         }) }],
       },
@@ -728,7 +729,7 @@ describe('session prompt-plan producer', () => {
     commitActiveProfileCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: {
       ...catalog, referenceGuardRevision: 2, records: [...catalog.records, { revision: 1, record: ProfileRecordV1Schema.parse({
         v: 1, id: 'unrelated', enabled: true, promptStack: [], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id: 'unrelated', name: 'Unrelated', createdAt: 1, updatedAt: 1 } },
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'unrelated', name: 'Unrelated', createdAt: 1, updatedAt: 1 } },
       }) }],
     } });
     expect(resolve.readCodingPromptBehavior?.()).toEqual(preparedBehavior);

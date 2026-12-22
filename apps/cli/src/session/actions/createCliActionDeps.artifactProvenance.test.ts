@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { AccountSettingsV2UpdateRequestSchema, decodePlainArtifactStoredContent, type ActionExecutorContext } from '@happier-dev/protocol';
 import { createCliActionDeps } from './createCliActionDeps';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -68,7 +69,7 @@ describe('CLI admitted Artifact attribution', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'launch-account' })).toString('base64url')}.signature`;
     let settings: { content: { t: 'plain'; v: Record<string, unknown> }; version: number } = { content: { t: 'plain', v: {} }, version: 1 };
     let record = ProfileRecordV1Schema.parse({ v: 1, id: 'work', enabled: true, promptStack: [], secretBindings: {},
-      definition: { kind: 'inline', profile: { v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1 } } });
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1 } } });
     let revision = 1;
     let artifact: Record<string, unknown> | null = null;
     http.get.mockImplementation(async (url: string) => {
