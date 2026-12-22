@@ -28,6 +28,8 @@ export type KeyboardShortcutBindingSource = 'default' | 'custom' | 'plugin';
 
 export type KeyboardShortcutSettingsBinding = Readonly<{
     rule: KeybindingRule;
+    /** Where the rule sits in the command's full effective list, which edits and removals address. */
+    ruleIndex: number;
     label: string;
     source: KeyboardShortcutBindingSource;
     available: boolean;
@@ -45,7 +47,10 @@ export type KeyboardShortcutSettingsBinding = Readonly<{
 export type KeyboardShortcutSettingsCommandRow = Readonly<{
     commandId: KeyboardCommandId;
     available?: boolean;
+    /** The shortcuts that apply on this platform and host, each label once. */
     bindings: readonly KeyboardShortcutSettingsBinding[];
+    /** Every effective rule, other platforms' included: an edit writes them all back. */
+    rules: readonly KeybindingRule[];
     source: KeyboardShortcutBindingSource;
     titleKey: KeyboardCommandSettingsTitleKey;
     title?: string;
@@ -151,7 +156,8 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         const source: KeyboardShortcutBindingSource = hasOverride ? 'custom'
             : command.id.startsWith('action:') && parseQualifiedPluginActionId(command.id.slice('action:'.length)) ? 'plugin' : 'default';
         const effectiveRules = getEffectiveKeyboardBindings(command.id, overrides);
-        const bindings: KeyboardShortcutSettingsBinding[] = new Array(effectiveRules.length);
+        const bindings: KeyboardShortcutSettingsBinding[] = [];
+        const shownLabels = new Set<string>();
         let firstAvailableRule: KeybindingRule | null = null;
         let hasBrowserConflict = false;
         let heldBySingleKeyToggle = 0;
@@ -166,10 +172,17 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
                 singleKeyShortcutsEnabled,
             });
             const available = failure === null;
-            if (failure === 'single-key') heldBySingleKeyToggle += 1;
             const label = formatKeybindingLabel(rule, params.platform);
-            bindings[b] = {
+            // The registry's rules for another platform or host are not shortcuts here, and a default chord shows once.
+            // A rule the person wrote stays listed, with its "not available here" note, so it can still be removed.
+            if (!hasOverride) {
+                if (failure === 'platform' || failure === 'host' || shownLabels.has(label)) continue;
+                shownLabels.add(label);
+            }
+            if (failure === 'single-key') heldBySingleKeyToggle += 1;
+            bindings.push({
                 rule,
+                ruleIndex: b,
                 label,
                 source,
                 available,
@@ -181,7 +194,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
                     webHost: rule.webHost ?? null,
                     singleKeyScope: command.singleKeyScope ?? null,
                 },
-            };
+            });
             if (available) {
                 if (firstAvailableRule === null) firstAvailableRule = rule;
                 if (!disabled) {
@@ -213,12 +226,10 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             });
         }
 
-        const effectiveBinding = firstAvailableRule ?? effectiveRules[0] ?? null;
-        const defaultLabel = effectiveBinding
-            ? (firstAvailableRule !== null
-                ? bindings.find((b) => b.rule === firstAvailableRule)!.label
-                : bindings[0]!.label)
-            : null;
+        const effectiveBinding = firstAvailableRule ?? bindings[0]?.rule ?? null;
+        const defaultLabel = firstAvailableRule !== null
+            ? bindings.find((b) => b.rule === firstAvailableRule)!.label
+            : bindings[0]?.label ?? null;
 
         let registryDefaultLabel: string | null;
         if (!hasOverride) {
@@ -246,6 +257,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
         const row: KeyboardShortcutSettingsCommandRow = {
             commandId: command.id,
             bindings,
+            rules: effectiveRules,
             source,
             titleKey: command.settingsTitleKey,
             ...(command.available === undefined ? {} : { available: command.available }),

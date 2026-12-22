@@ -174,6 +174,33 @@ describe('keyboardShortcutsSettingsModel', () => {
         expect(model.commandRows.find((row) => row.commandId === 'shortcutsHelp.open')?.defaultLabel).toBe('?');
     });
 
+    it('draws only the shortcuts that apply on this host, each chord once', () => {
+        // Toggle light and dark carries a desktop rule, a browser rule and a native rule, all Mod+Shift+L.
+        const model = (platform: 'macos' | 'windows' | 'linux', surface: 'web' | 'native', webHost?: 'browser' | 'desktop') =>
+            buildKeyboardShortcutSettingsModel({ settings: baseSettings, platform, surface, webHost });
+        const toggle = (m: ReturnType<typeof model>) => m.commandRows.find((row) => row.commandId === 'appearance.theme.toggle')!;
+        expect(toggle(model('linux', 'web', 'desktop')).bindings.map((b) => b.label)).toEqual(['Ctrl+Shift+L']);
+        expect(toggle(model('macos', 'web', 'desktop')).bindings.map((b) => b.label)).toEqual(['Cmd+Shift+L']);
+        expect(toggle(model('windows', 'native')).bindings.map((b) => b.label)).toEqual(['Ctrl+Shift+L']);
+        // The full rule list stays addressable: an edit of the shown chord writes every effective rule back.
+        expect(toggle(model('linux', 'web', 'desktop')).rules.length).toBe(3);
+        expect(toggle(model('linux', 'web', 'desktop')).bindings[0]!.ruleIndex).toBe(0);
+    });
+
+    it('never lists one chord twice for any command on any platform', () => {
+        for (const platform of ['macos', 'windows', 'linux'] as const) {
+            for (const [surface, webHost] of [['web', 'browser'], ['web', 'desktop'], ['native', undefined]] as const) {
+                const model = buildKeyboardShortcutSettingsModel({
+                    settings: { ...baseSettings, keyboardSingleKeyShortcutsEnabled: true }, platform, surface, webHost,
+                });
+                for (const row of model.commandRows) {
+                    const labels = row.bindings.map((binding) => binding.label);
+                    expect(new Set(labels).size, `${row.commandId} on ${platform}/${surface}/${webHost}`).toBe(labels.length);
+                }
+            }
+        }
+    });
+
     it('lists a single-key command only while the single-key toggle is on', () => {
         const listed = (keyboardSingleKeyShortcutsEnabled: boolean) => buildKeyboardShortcutSettingsModel({
             settings: { ...baseSettings, keyboardSingleKeyShortcutsEnabled },

@@ -11,6 +11,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import {
     formatKeybindingCaptureEvent,
+    formatKeybindingLabel,
+    parseKeybindingRule,
     type KeybindingCaptureEvent,
 } from '@/keyboard/bindings';
 import type { KeyboardPlatform } from '@/keyboard/types';
@@ -52,7 +54,15 @@ export function KeyboardShortcutCapturePromptModal(props: KeyboardShortcutCaptur
 function KeyboardShortcutCapturePromptContent(props: KeyboardShortcutCapturePromptModalProps) {
     useKeyboardShortcutRecording();
     const { theme } = useUnistyles();
+    // The binding is what is saved; the field names it the way the shortcut list does (Ctrl+K, not Mod+K).
+    // Text the person types is shown as typed.
     const [value, setValue] = React.useState(props.defaultValue ?? '');
+    const [typed, setTyped] = React.useState(false);
+    const shown = React.useMemo(() => {
+        if (typed || value.trim().length === 0) return value;
+        const parsed = parseKeybindingRule({ binding: value });
+        return parsed.key || parsed.code ? formatKeybindingLabel(parsed, props.platform) : value;
+    }, [typed, value, props.platform]);
     const didResolveRef = React.useRef(false);
     const inputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
 
@@ -77,6 +87,7 @@ function KeyboardShortcutCapturePromptContent(props: KeyboardShortcutCaptureProm
         const nextValue = formatKeybindingCaptureEvent(event, props.platform);
         if (nextValue == null) return;
         stopCapturedShortcutEvent(event);
+        setTyped(false);
         setValue(nextValue);
     }, [props.platform, resolveAndClose]);
 
@@ -124,10 +135,10 @@ function KeyboardShortcutCapturePromptContent(props: KeyboardShortcutCaptureProm
                     ref={inputRef}
                     testID="keyboard-shortcut-capture-input"
                     autoFocus={true}
-                    value={value}
+                    value={shown}
                     placeholder={props.placeholder}
                     placeholderTextColor={fieldColors.placeholderColor}
-                    onChangeText={setValue}
+                    onChangeText={(text) => { setTyped(true); setValue(text); }}
                     onKeyPress={captureShortcut}
                     selectTextOnFocus={true}
                     autoCapitalize="none"

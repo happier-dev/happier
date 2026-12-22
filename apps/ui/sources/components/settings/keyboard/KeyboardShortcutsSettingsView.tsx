@@ -113,7 +113,7 @@ export const KeyboardShortcutsSettingsView = React.memo(function KeyboardShortcu
     const removeCommandShortcut = React.useCallback((row: KeyboardShortcutSettingsCommandRow, index: number) => {
         const setting = commandSettings[row.commandId];
         if (!setting) return;
-        const bindings = (settings.keyboardShortcutOverridesV1[row.commandId] ?? row.bindings.map(binding => binding.rule))
+        const bindings = (settings.keyboardShortcutOverridesV1[row.commandId] ?? row.rules)
             .filter((_, bindingIndex) => bindingIndex !== index);
         void setSetting(setting, bindings.length > 0 ? { enabled: true, bindings } : { enabled: false });
     }, [commandSettings, setSetting, settings.keyboardShortcutOverridesV1]);
@@ -121,7 +121,7 @@ export const KeyboardShortcutsSettingsView = React.memo(function KeyboardShortcu
     const setCommandTargetMode = React.useCallback((row: KeyboardShortcutSettingsCommandRow, index: number, targetMode: 'current' | 'ask') => {
         const setting = commandSettings[row.commandId];
         if (!setting) return;
-        const bindings = (settings.keyboardShortcutOverridesV1[row.commandId] ?? row.bindings.map(binding => binding.rule))
+        const bindings = (settings.keyboardShortcutOverridesV1[row.commandId] ?? row.rules)
             .map((binding, bindingIndex) => bindingIndex === index ? { ...binding, targetMode } : binding);
         void setSetting(setting, { enabled: !row.disabled, bindings });
     }, [commandSettings, setSetting, settings.keyboardShortcutOverridesV1]);
@@ -286,9 +286,9 @@ const KeyboardShortcutCommandRow = React.memo(function KeyboardShortcutCommandRo
                     ...(!binding.available ? [t('settingsKeyboard.contextUnavailable')] : []),
                 ].join(' · ')}
                 subtitleLines={0}
-                onPress={() => { void props.onChangeShortcut(row, index); }}
+                onPress={() => { void props.onChangeShortcut(row, binding.ruleIndex); }}
                 accessibilityLabel={t('settingsKeyboard.setCommandAccessibility', { command: title })}
-                rightElement={<RoundButton testID={`settings-keyboard-shortcut-remove-${row.commandId}-${index}`} size="small" display="secondary" title={t('settingsKeyboard.removeShortcut')} onPress={() => props.onRemoveShortcut(row, index)} />}
+                rightElement={<RoundButton testID={`settings-keyboard-shortcut-remove-${row.commandId}-${index}`} size="small" display="secondary" title={t('settingsKeyboard.removeShortcut')} onPress={() => props.onRemoveShortcut(row, binding.ruleIndex)} />}
                 showChevron={false}
                 accessoryLayout="adaptive"
             />
@@ -302,7 +302,7 @@ const KeyboardShortcutCommandRow = React.memo(function KeyboardShortcutCommandRo
                         tabs={[{ id: 'current', label: t('settingsKeyboard.targetCurrent') }, { id: 'ask', label: t('settingsKeyboard.targetAsk') }]}
                         activeTabId={binding.rule.targetMode ?? 'current'}
                         segmentSizing="content"
-                        onSelectTab={(targetMode: 'current' | 'ask') => props.onTargetModeChange(row, index, targetMode)}
+                        onSelectTab={(targetMode: 'current' | 'ask') => props.onTargetModeChange(row, binding.ruleIndex, targetMode)}
                     />}
                     accessoryLayout="adaptive"
                     showChevron={false}
