@@ -537,9 +537,13 @@ describe('standalone MCP client Action admission', () => {
     }
   });
 
-  it('delivers an unbound MCP Worker Script proposal to the requester App before authorizing a Worker effect', async () => {
+  it.each([
+    { focus: 'unbound', defaultSessionId: null },
+    { focus: 'unrelated Session', defaultSessionId: 'cmcpworkerreviewunrelated01' },
+  ])('delivers a standalone MCP Worker Script proposal to the requester App with $focus focus', async ({ defaultSessionId }) => {
     const accountId = 'script-requester';
     const machineId = 'source-machine';
+    const focusedMachineId = 'other-session-machine';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
@@ -553,11 +557,18 @@ describe('standalone MCP client Action admission', () => {
     const home = createServer((request, response) => {
       request.resume();
       response.setHeader('content-type', 'application/json');
-      if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') response.end(JSON.stringify(features));
-      else if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      if (path === '/v1/features' || path === '/v1/features/authenticated') response.end(JSON.stringify(features));
+      else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
         mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
       }));
-      else if (request.url === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (defaultSessionId && path === `/v2/sessions/${defaultSessionId}`) response.end(JSON.stringify(V2SessionByIdResponseSchema.parse({
+        session: { id: defaultSessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+          encryptionMode: 'plain', metadataVersion: 1, metadata: JSON.stringify({ machineId: focusedMachineId, path: '/owned/other-checkout' }),
+          dataEncryptionKey: null, agentState: null, agentStateVersion: 1 },
+      })));
+      else if (path === '/v1/machines') response.end(JSON.stringify([{ id: machineId }, { id: focusedMachineId }]));
       else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
     });
     home.listen(0, '127.0.0.1'); await once(home, 'listening');
@@ -580,6 +591,7 @@ describe('standalone MCP client Action admission', () => {
       ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl }, { clientActionExecute });
     const executeOriginalAccountAction = vi.fn(async () => ({ ok: false as const,
       errorCode: 'unexpected_worker_authorization', error: 'unexpected_worker_authorization' }));
+    const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl });
     const app = createDaemonControlApp({
       getChildren: () => [], machineId, controlToken: 'private-script-control',
       stopSession: async () => ({ status: 'not_found' }),
@@ -587,13 +599,13 @@ describe('standalone MCP client Action admission', () => {
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
       externalActionApi: { currentServerId: configuration.activeServerId, currentAccountId: accountId, executor,
         executeOriginalAccountAction, verifyPat: async () => { throw new Error('The review must use signed root admission'); },
-        resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+        resolveTarget: request => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveTarget(request)),
       },
     });
     await app.listen({ host: '127.0.0.1', port: 0 });
     const address = app.server.address();
     if (!address || typeof address === 'string') throw new Error('Missing daemon address');
-    const { mcp } = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createExternalMcpServer({ credentials, machineId,
+    const { mcp } = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createExternalMcpServer({ credentials, machineId, defaultSessionId,
       daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken: 'private-script-control' },
       serverFeaturesSnapshot: { status: 'ready', features },
     }));

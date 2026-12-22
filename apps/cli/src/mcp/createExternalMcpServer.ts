@@ -396,9 +396,10 @@ export function createExternalMcpServer(params: Readonly<{
             });
             if (reconciliation.kind === 'rejected') return reconciliation.execution;
             // The same ingress owner selects explicit parsed Session targets.
+            // Requester App reviews keep the Account delivery route.
             // A primary-target clear addresses the client, not the old cursor.
-            const target = executionPlacement !== 'client' || reconciliation.target?.kind === 'session' || context?.externalActionTarget
-              || actionId === 'session.target.primary.set' || !sessionId
+            const target = executionPlacement !== 'client' || placement?.requesterAppReview || reconciliation.target?.kind === 'session'
+              || context?.externalActionTarget || actionId === 'session.target.primary.set' || !sessionId
               ? reconciliation.target : { kind: 'session' as const, sessionId };
             const result = await requestDaemonSignedRootActionExecution({
               actionId: admittedActionId.data,
