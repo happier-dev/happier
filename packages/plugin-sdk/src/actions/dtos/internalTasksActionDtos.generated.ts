@@ -174,7 +174,7 @@ export type InternalTasksActionResultById = {
             ownerAccountId: string;
             taskId: string;
             error: 'task_content_unavailable';
-            reason: 'encryption_inconsistent' | 'encryption_setup_required' | 'plain_account' | 'recipient_key_pending' | 'task_content_invalid';
+            reason: 'encryption_inconsistent' | 'encryption_setup_required' | 'plain_account' | 'recipient_key_pending' | 'resource_encryption_material_unavailable' | 'task_content_invalid';
         }[];
         labelCatalog?: ActionDtoShape_56ea0bf7fe3dfee6;
         notReadyTasks?: undefined | {
