@@ -10550,9 +10550,9 @@ describe('PluginSurfacePlacementHost', () => {
         if (!renderDestinationRow) throw new Error('Expected the mounted destination row adapter');
         const rowChild = React.createElement('DestinationRowContent');
         const localRow = renderDestinationRow({ destination: 'notes', subPath: 'issue/2', backLocation: 'issue', children: rowChild });
-        if (!React.isValidElement<{ href: string; openOptions?: { backHref?: string } }>(localRow)) throw new Error('Expected a destination row');
+        if (!React.isValidElement<{ href: string; openOptions?: { addressedDestination?: { backHref?: string } } }>(localRow)) throw new Error('Expected a destination row');
         expect(localRow.props.href).toBe('/plugins/acme.browser/notes/issue/2');
-        expect(localRow.props.openOptions).toEqual({ backHref: '/plugins/acme.browser/notes/issue' });
+        expect(localRow.props.openOptions).toEqual({ addressedDestination: { backHref: '/plugins/acme.browser/notes/issue' } });
         const qualifiedRow = renderDestinationRow({ destination: { pluginId: 'acme.provider', localId: 'notes' }, children: rowChild });
         if (!React.isValidElement<{ href: string }>(qualifiedRow)) throw new Error('Expected a qualified destination row');
         expect(qualifiedRow.props.href).toBe('/plugins/acme.provider/notes');

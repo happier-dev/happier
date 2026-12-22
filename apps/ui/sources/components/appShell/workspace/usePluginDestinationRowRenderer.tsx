@@ -2,12 +2,12 @@ import * as React from 'react';
 import { normalizePluginUiSubPathV1 } from '@happier-dev/protocol/plugins/ui';
 import { hrefForDestinationRef, useCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
 import { WorkspaceDestinationRow } from './WorkspaceDestinationRow';
+import type { WorkspaceOpenActionsOptions } from './useWorkspaceOpenActions';
 
 type DestinationRowInput = import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost').PluginDestinationRowInput;
 
-function renderDestinationRowWithHref(href: string | null, input: DestinationRowInput, backHref?: string): React.ReactNode {
+function renderDestinationRowWithHref(href: string | null, input: DestinationRowInput, openOptions?: WorkspaceOpenActionsOptions): React.ReactNode {
     if (!href) return input.children;
-    const openOptions = backHref === undefined ? undefined : { backHref };
     if (!input.renderWithSecondaryActions) return <WorkspaceDestinationRow href={href} {...(openOptions ? { openOptions } : {})}>{input.children}</WorkspaceDestinationRow>;
     const renderWithSecondaryActions = input.renderWithSecondaryActions;
     return <WorkspaceDestinationRow href={href} {...(openOptions ? { openOptions } : {})} existingMenu>{actions => renderWithSecondaryActions({
@@ -41,7 +41,7 @@ export function usePluginDestinationRowRenderer() {
             } }) : null;
             href = subPath === null ? null : hrefForPage(subPath);
             const backHref = backLocation === null || backLocation === undefined ? undefined : hrefForPage(backLocation) ?? undefined;
-            return renderDestinationRowWithHref(href, input, backHref);
+            return renderDestinationRowWithHref(href, input, { addressedDestination: backHref === undefined ? {} : { backHref } });
         }
         return renderDestinationRowWithHref(href, input);
     }, [catalog, pages]);
