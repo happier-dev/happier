@@ -1003,11 +1003,12 @@ it("today: an unstamped Session acquire on the owner's controller under the memb
 }, 120_000);
 
 // A member whose grant on the owner's controller was revoked after Home signed
-// the root gets the typed target refusal, not an internal error, and nothing is delivered.
-it("a member's acquire on the owner's controller after the member's grant was revoked is refused as an unavailable target", async () => {
+// the root gets the Machine RPC admission owner's typed access_denied refusal, not an internal error, and nothing is delivered.
+it("a member's acquire on the owner's controller after the member's grant was revoked is refused as access denied", async () => {
   const run = await runMemberAcquire({ controller: 'owner machine', namesController: true, memberPolicy: 'ask', controllerGrant: 'revoked' });
   expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { kind: 'action.execution',
-    outcome: { ok: false, errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'machine_check_failed' } } } });
+    outcome: { ok: false, errorCode: 'access_denied',
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'access_denied', httpStatus: 404 } } } });
   expect(run.relayed).toEqual([]);
   expect(run.approvals('requester')).toEqual([]);
   expect(run.approvals('owner')).toEqual([]);

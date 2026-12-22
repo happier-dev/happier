@@ -45,7 +45,7 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttp
 import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization, readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { answerAdmittedManagedAcquireSignIn } from '@/machines/managed/installationResponse';
 import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedControlControllerTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
@@ -212,7 +212,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
           serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
           ...((params.serverIdentityId ?? context.serverIdentityId) ? { serverIdentityId: params.serverIdentityId ?? context.serverIdentityId } : {}),
           ...(context.authority ? { authority: context.authority } : {}),
-          invocation: readExternalActionRequesterInvocation(context),
+          // The member's local Session-agent admission and approval already ran on this host;
+          // omit the Session caller so the foreign controller executes this Account's own acquire.
           delegatedFromMachineId: sessionMachineId,
           ...(request.signal ? { signal: request.signal } : {}) });
         if (deliver) {
