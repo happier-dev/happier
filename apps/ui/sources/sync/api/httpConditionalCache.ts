@@ -6,6 +6,7 @@ import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/home
 import { LruMap } from '@/utils/cache/lruMap';
 
 export type HttpConditionalTransportScope = Readonly<{
+    credentialScopeKey?: string;
     serverId?: string;
     endpointUrl?: string;
     generation?: number | string;
@@ -140,10 +141,16 @@ export function bindHttpConditionalTransportScope<T extends object>(
 export function lendHttpConditionalTransportScope<T extends object>(
     forwarder: T,
     source: object | undefined,
+    isCurrent?: () => boolean,
 ): T {
     const scope = readHttpConditionalTransportScope(source);
     if (!scope) return forwarder;
-    return bindHttpConditionalTransportScope(forwarder, scope);
+    if (!isCurrent) return bindHttpConditionalTransportScope(forwarder, scope);
+    Object.defineProperty(forwarder, httpConditionalTransportScopeSymbol, {
+        get: () => isCurrent() ? scope : null,
+        configurable: true,
+    });
+    return forwarder;
 }
 
 export function readHttpConditionalTransportScope(

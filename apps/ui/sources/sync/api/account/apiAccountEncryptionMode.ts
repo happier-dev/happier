@@ -207,6 +207,10 @@ const canonicalRequestServerIds = new WeakMap<object, string>();
 const preSocketBootWitnesses = new Map<string, Readonly<{ scope: string; witness: AccountEncryptionCurrentnessResponse }>>();
 const connectingSocketBootControllers = new Map<string, SocketBootWitnessController>();
 
+function createHomeBootReadKey(homeScopeId: string, canonicalEndpoint: string, credentialScopeKey: string): string {
+    return JSON.stringify(['home-boot-v1', homeScopeId, canonicalEndpoint, credentialScopeKey]);
+}
+
 function resolveSocketBootWitnessController(
     binding: AccountEncryptionObservationBinding,
     credentials: AuthCredentials,
@@ -273,8 +277,10 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             ?? options.endpointUrl,
         )
         : '';
-    const bootLookupKey = bootCanonicalEndpoint
-        ? JSON.stringify(['home-boot-v1', bootCanonicalEndpoint, resolveAuthCredentialsScopeKey(options.credentials)])
+    const bootHome = readAccountEncryptionHomeBinding(canonicalServerId);
+    const bootHomeScopeId = bootHome?.portableIdentity ?? bootHome?.profileId ?? canonicalServerId;
+    const bootLookupKey = bootCanonicalEndpoint && bootHomeScopeId
+        ? createHomeBootReadKey(bootHomeScopeId, bootCanonicalEndpoint, resolveAuthCredentialsScopeKey(options.credentials))
         : null;
     if (bootLookupKey) {
         const preEntry = preSocketBootWitnesses.get(bootLookupKey);
@@ -540,7 +546,7 @@ async function readPendingAccountEncryptionCurrentness(
         const profile = getServerProfileById(target.serverId);
         const canonicalEndpoint = canonicalizeServerUrl(profile?.canonicalServerUrl ?? profile?.serverUrl ?? target.serverUrl);
         const ambientPreSocketKey = canonicalEndpoint
-            ? JSON.stringify(['home-boot-v1', canonicalEndpoint, credScopeKey])
+            ? createHomeBootReadKey(homeScopeId, canonicalEndpoint, credScopeKey)
             : null;
         if (ambientPreSocketKey) {
             const connectingCtrl = connectingSocketBootControllers.get(ambientPreSocketKey);
@@ -577,8 +583,7 @@ async function readPendingAccountEncryptionCurrentness(
         && (
             (
                 readTransport
-                && readTransport.sharedReadKey !== undefined
-                && transportScope
+                && transportScope?.credentialScopeKey === credScopeKey
                 && canonicalizeServerUrl(transportScope.endpointUrl ?? '') === canonicalEndpoint
                 && (!transportScope.runtimeOrigin || canonicalizeServerUrl(transportScope.runtimeOrigin) === canonicalEndpoint)
                 && (transportScope.homeCarrierEndpointId ?? null) === null
@@ -597,7 +602,7 @@ async function readPendingAccountEncryptionCurrentness(
         ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey, revision])
         : null;
     const preSocketKey = sharesCanonicalHomeRead
-        ? JSON.stringify(['home-boot-v1', canonicalEndpoint, credScopeKey])
+        ? createHomeBootReadKey(homeScopeId, canonicalEndpoint, credScopeKey)
         : null;
     const realInvalidationAtStart = accountEncryptionRealInvalidationRevision;
     if (sharesCanonicalHomeRead && effectiveServerId && !canonicalServerId) {

@@ -109,6 +109,7 @@ import { MachineLiveStreamPayloadErrorV1 } from '@happier-dev/protocol/machines/
 import { createMachineLiveStreamSocketTransport, type ResolvedMachineLiveStreamContent } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { resolveMachineLiveStreamContent } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineLiveStreamContent';
 import { isAppliedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
+import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -1471,25 +1472,25 @@ class ApiSocket {
         const controller = this.requestConfigurationAbortController;
         const socket = this;
         const request = this.createRequestForPreparedTarget(target);
+        const { runtimeOrigin, certificateEndpoint } = config;
+        // Recovery can change the token without replacing the configuration. Only the incumbent HTTP request may admit its own recovery.
+        const isCurrent = () => socket.config === config && socket.requestConfigurationAbortController === controller
+            && !controller.signal.aborted && config.token === capturedToken && socket.isPreparedRequestTargetCurrent(target);
+        const canLend = () => isCurrent() && config.runtimeOrigin === runtimeOrigin && config.certificateEndpoint === certificateEndpoint;
         const transport = createCapturedServerReadTransport({
             serverId: target.serverId,
             credentials: { ...config.credentials, token: capturedToken },
-            prepared: { ...target, endpointUrl: target.endpoint, scope: controller, request },
+            prepared: { ...target, runtimeOrigin, certificateEndpoint, endpointUrl: target.endpoint, scope: controller, request },
         });
-        return {
+        return lendHttpConditionalTransportScope<CapturedServerReadTransport>({
             serverId: transport.serverId,
             get key() { return transport.key; },
             scope: controller,
             async read(path, init, options, consumeResponse) {
-                // Recovery may mutate this config's token without replacing its controller.
-                // The incumbent request owns admitting its own recovered response; only later dispatch is refused here.
-                if (socket.config !== config || socket.requestConfigurationAbortController !== controller
-                    || controller.signal.aborted || config.token !== capturedToken || !socket.isPreparedRequestTargetCurrent(target)) {
-                    throw new StaleServerGenerationError();
-                }
+                if (!isCurrent()) throw new StaleServerGenerationError();
                 return await transport.read(path, init, options, consumeResponse);
             },
-        };
+        }, transport, canLend);
     }
 
     private isPreparedRequestTargetCurrent(target: PreparedSocketRequestTarget): boolean {

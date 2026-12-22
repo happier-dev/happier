@@ -94,6 +94,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
         return bindHttpConditionalTransportScope(transport, {
             serverId,
             endpointUrl: canonicalEndpoint,
+            ...(!params.prepareRequest ? { credentialScopeKey: credScopeKey } : {}),
             generation: prepared.generation,
             runtimeOrigin: prepared.runtimeOrigin ?? canonicalEndpoint,
             homeCarrierEndpointId: prepared.homeCarrier?.endpointId ?? prepared.certificateEndpoint?.endpoint.leaseId ?? null,
@@ -162,5 +163,6 @@ export function createCapturedServerReadTransport(params: Readonly<{
     return bindHttpConditionalTransportScope(transport, {
         serverId,
         endpointUrl: canonicalEndpoint,
+        ...(!params.prepareRequest ? { credentialScopeKey: credScopeKey } : {}),
     });
 }

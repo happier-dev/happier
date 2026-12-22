@@ -128,6 +128,207 @@ it('shares the Home socket witness for prepared readers captured before connect 
     expect(reads).toBe(settledReads);
 });
 
+it('opens Account Settings with the admitted boot witness while the prepared socket is connecting', async () => {
+    const { resolveScopedAccountEncryption } = await import('@/sync/encryption/scopedAccountEncryption');
+    const { readAccountSettingsOpeningMaterial } = await import('@/sync/engine/settings/accountSettingsWriteMaterial');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const credentials = { token: oldToken, secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', custody: 'historical' as const };
+    await TokenStorage.setCredentials(credentials);
+    const snapshot = getActiveServerSnapshot();
+    const target = { endpoint, serverId: snapshot.serverId, generation: snapshot.generation };
+    let currentnessRequests = 0;
+    setRuntimeFetch(async input => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        currentnessRequests += 1;
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: currentnessRequests, settingsVersion: 7 }));
+    });
+    socketBoundary.autoConnect = false;
+
+    try {
+        const encryption = await resolveScopedAccountEncryption({
+            serverId: target.serverId, serverUrl: endpoint, credentials, seedSocketBootWitness: true,
+        });
+        expect(encryption).toBeNull();
+        expect(currentnessRequests).toBe(1);
+
+        apiSocket.initialize({ ...target, token: oldToken, credentials }, encryption);
+        const request = apiSocket.createRequestForPreparedTarget(target);
+        const readTransport = apiSocket.createReadTransportForPreparedTarget(target);
+        if (!readTransport) throw new Error('Expected the prepared Account read transport');
+        const connect = await vi.waitFor(() => {
+            if (!socketBoundary.connect) throw new Error('Waiting for the unconnected Account socket');
+            return socketBoundary.connect;
+        });
+
+        const readOpeningMaterial = () => readAccountSettingsOpeningMaterial({ credentials, encryption, request, readTransport }, {
+            serverId: target.serverId, accountId,
+        });
+        const opening = await readOpeningMaterial();
+        expect(opening).toMatchObject({ identity: { mode: 'plain', updatedAt: 1 }, settingsVersion: 7 });
+        expect(currentnessRequests, 'Settings opening must borrow the boot wire reply').toBe(1);
+
+        connect();
+        invalidateAccountEncryptionModeCache({ serverId: target.serverId });
+        expect((await readOpeningMaterial()).identity.updatedAt).toBe(2);
+        expect(currentnessRequests).toBe(2);
+    } finally {
+        invalidateAccountEncryptionModeCache({ serverId: target.serverId });
+    }
+});
+
+it.each(['account', 'home', 'sign-in'] as const)('does not lend the boot currentness across a changed %s', async change => {
+    const { fetchBorrowedAccountEncryptionCurrentness, invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { resolveScopedAccountEncryption } = await import('@/sync/encryption/scopedAccountEncryption');
+    const original = { token: oldToken, secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', custody: 'historical' as const };
+    await TokenStorage.setCredentials(original);
+    const { getServerProfileById, removeServerProfile, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+    if (change === 'home') {
+        expect(await setServerProfileIdentityForUrl(endpoint, 'srv_currentness_boot_original')).not.toBeNull();
+    }
+    socketBoundary.autoConnect = false;
+    const reads: Array<{ endpoint: string; token: string | null }> = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        reads.push({ endpoint: url.origin, token: new Headers(init?.headers).get('authorization') });
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: reads.length }));
+    });
+    const { serverId } = getActiveServerSnapshot();
+    const boot = await resolveScopedAccountEncryption({ serverId, serverUrl: endpoint, credentials: original, seedSocketBootWitness: true });
+    const originalSnapshot = getActiveServerSnapshot();
+    const originalTarget = { endpoint, serverId: originalSnapshot.serverId, generation: originalSnapshot.generation };
+    apiSocket.initialize({ ...originalTarget, token: oldToken, credentials: original }, boot);
+    const first = {
+        request: apiSocket.createRequestForPreparedTarget(originalTarget),
+        readTransport: apiSocket.createReadTransportForPreparedTarget(originalTarget),
+    };
+    await vi.waitFor(() => expect(socketBoundary.connect).toBeTypeOf('function'));
+    expect(boot).toBeNull();
+    expect(reads).toEqual([{ endpoint, token: `Bearer ${oldToken}` }]);
+
+    const otherToken = change === 'home' ? oldToken : createAccountTokenForTests(change === 'account' ? 'another-account' : accountId, {
+        ...signIn, signInId: change === 'sign-in' ? 'another-sign-in' : signIn.signInId,
+    });
+    const credentials = { ...original, token: otherToken };
+    if (change === 'home') {
+        const originalHome = getServerProfileById(originalTarget.serverId);
+        if (!originalHome) throw new Error('Expected the original Home profile');
+        await removeServerProfile(originalHome.id);
+        await upsertAndActivateServer({ serverUrl: endpoint, name: 'Replacement Home' });
+        const nextHome = await setServerProfileIdentityForUrl(endpoint, 'srv_currentness_boot_replacement');
+        expect(nextHome?.serverIdentityId).toBe('srv_currentness_boot_replacement');
+    }
+    await TokenStorage.setCredentials(credentials);
+    const next = getActiveServerSnapshot();
+    const target = { endpoint, serverId: next.serverId, generation: next.generation };
+    apiSocket.initialize({ ...target, token: otherToken, credentials }, null);
+    const request = apiSocket.createRequestForPreparedTarget(target);
+    const readTransport = apiSocket.createReadTransportForPreparedTarget(target);
+    if (!readTransport) throw new Error('Expected the replacement Account transport');
+    try {
+        await expect(fetchBorrowedAccountEncryptionCurrentness(credentials, { request, readTransport })).resolves.toMatchObject({ updatedAt: 2 });
+        await expect(fetchBorrowedAccountEncryptionCurrentness(original, first)).rejects.toBeInstanceOf(StaleServerGenerationError);
+        expect(reads).toEqual([{ endpoint, token: `Bearer ${oldToken}` }, { endpoint, token: `Bearer ${otherToken}` }]);
+    } finally {
+        invalidateAccountEncryptionModeCache();
+    }
+});
+
+it('makes a separate wire read when the declared credential differs from the captured transport', async () => {
+    const { fetchBorrowedAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { createCapturedServerReadTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport');
+    const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+    const credentials = { token: oldToken };
+    const otherCredentials = { token: createAccountTokenForTests('other-transport-account', signIn) };
+    const release = createDeferred<void>();
+    const started = createDeferred<void>();
+    const wire: Array<string | null> = [];
+    setRuntimeFetch(async (input, init) => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        const bearer = new Headers(init?.headers).get('authorization');
+        wire.push(bearer);
+        if (wire.length === 1) {
+            started.resolve();
+            await release.promise;
+            return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 1 }));
+        }
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 2 }));
+    });
+    socketBoundary.autoConnect = false;
+    const { target, request, readTransport } = prepare();
+    const otherRequest = createServerFetchAtEndpoint({ endpointUrl: endpoint, serverId: target.serverId, credentials: otherCredentials });
+    const otherTransport = createCapturedServerReadTransport({
+        serverId: target.serverId,
+        credentials: otherCredentials,
+        prepared: { endpointUrl: endpoint, generation: target.generation, request: otherRequest },
+    });
+
+    const first = fetchBorrowedAccountEncryptionCurrentness(credentials, { request, readTransport });
+    let second: ReturnType<typeof fetchBorrowedAccountEncryptionCurrentness> | undefined;
+    try {
+        await started.promise;
+        second = fetchBorrowedAccountEncryptionCurrentness(credentials, { request: otherRequest, readTransport: otherTransport });
+        // Currentness sends its explicit bearer. The captured credential still partitions lending.
+        await vi.waitFor(() => expect(wire).toEqual([`Bearer ${oldToken}`, `Bearer ${oldToken}`]));
+        await expect(second).resolves.toMatchObject({ updatedAt: 2 });
+    } finally {
+        release.resolve();
+        await Promise.allSettled(second ? [first, second] : [first]);
+    }
+    await expect(first).resolves.toMatchObject({ updatedAt: 1 });
+});
+
+it('gives a successor Account its own currentness read while the retired reply is held', async () => {
+    const { fetchBorrowedAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const successor = { token: createAccountTokenForTests('successor-account', signIn) };
+    const release = createDeferred<void>();
+    const started = createDeferred<void>();
+    const wire: Array<string | null> = [];
+    setRuntimeFetch(async (input, init) => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        const bearer = new Headers(init?.headers).get('authorization');
+        wire.push(bearer);
+        if (bearer === `Bearer ${oldToken}`) {
+            started.resolve();
+            await release.promise;
+            return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 1 }));
+        }
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 2 }));
+    });
+    socketBoundary.autoConnect = false;
+    const oldBinding = prepare();
+    const retired = fetchBorrowedAccountEncryptionCurrentness({ token: oldToken }, oldBinding);
+    const retiredOutcome = retired.catch((error: unknown) => error);
+    try {
+        await started.promise;
+        await TokenStorage.setCredentials(successor);
+        const replacement = fetchBorrowedAccountEncryptionCurrentness(successor, prepare(successor.token));
+        await expect(replacement).resolves.toMatchObject({ updatedAt: 2 });
+        expect(wire).toEqual([`Bearer ${oldToken}`, `Bearer ${successor.token}`]);
+    } finally {
+        release.resolve();
+        expect(await retiredOutcome).toBeInstanceOf(StaleServerGenerationError);
+    }
+});
+
+it('issues a new currentness read after an earlier read was refused', async () => {
+    const { fetchBorrowedAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    let reads = 0;
+    setRuntimeFetch(async input => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        reads += 1;
+        if (reads === 1) return Response.json({ error: 'forbidden' }, { status: 403 });
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 2 }));
+    });
+    socketBoundary.autoConnect = false;
+    const binding = prepare();
+    const read = () => fetchBorrowedAccountEncryptionCurrentness({ token: oldToken }, binding);
+    await expect(read()).rejects.toMatchObject({ status: 403 });
+    await expect(read()).resolves.toMatchObject({ updatedAt: 2 });
+    expect(reads).toBe(2);
+});
+
+
 it('does not publish a retired Machine census as an unavailable Home and settles its replacement', async () => {
     const initialState = syncStorage.getState();
     const retired = prepare();
