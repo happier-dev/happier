@@ -1,4 +1,5 @@
 import type { AuthContextType } from '@/auth/context/AuthContext';
+import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -49,13 +50,28 @@ export async function verifyPlainAccountForExplicitSignIn(params: Readonly<{
         if (parseToken(previous.token) !== parseToken(credentials.token)) return false;
         const home = target.serverId ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: target.serverId }) : null;
         if (!home) return false;
-        const request = createServerFetchAtEndpoint({ endpointUrl: home.endpointUrl, serverId: home.serverId, credentials });
-        const { mode } = await fetchAccountEncryptionMode(credentials, {
-            request: (path, init) => request(path, init, { includeAuth: false, retry: 'none' }),
-            usage: 'fresh-authority',
-            retry: 'none',
-        });
-        return mode === 'plain';
+        const acquired = await acquireAccountServiceAuthTransport({
+            serverIdentityId: home.serverIdentityId,
+            canonicalServerUrl: home.canonicalServerUrl,
+            certificateScope: 'home',
+        }, { runtimeOrigin: home.endpointUrl });
+        try {
+            const request = createServerFetchAtEndpoint({
+                endpointUrl: home.endpointUrl,
+                serverId: home.serverId,
+                credentials,
+                ...acquired.transport,
+                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+            });
+            const { mode } = await fetchAccountEncryptionMode(credentials, {
+                request: (path, init) => request(path, init, { includeAuth: false, retry: 'none' }),
+                usage: 'fresh-authority',
+                retry: 'none',
+            });
+            return mode === 'plain';
+        } finally {
+            await acquired.close();
+        }
     } catch {
         return false;
     }

@@ -7,12 +7,25 @@ import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHel
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from './AuthContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 installTokenStorageWebPlatformMocks();
 const boundary = { request: vi.fn() };
+const nativeBoundary = vi.hoisted(() => ({ protectedOrigin: '' }));
+const listenerOrigin = 'http://127.0.0.1:49172';
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(address: string): Promise<HomeCertificateBindingResolution> {
+            return address === nativeBoundary.protectedOrigin ? { status: 'ready', bindingId: 'approved-sign-in-certificate' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'plain-sign-in-listener', port: 49172, capability: 'plain-sign-in-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { dismissTo: vi.fn() } }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
@@ -22,6 +35,7 @@ let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
     restore = installLocalStorageMock().restore;
     boundary.request.mockReset();
+    nativeBoundary.protectedOrigin = '';
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         return boundary.request(url.origin, url.pathname, init);
@@ -67,6 +81,24 @@ it('keeps the keys active when the Home reports the Account as E2EE', async () =
     const { fixture, target, stored } = await arrange('e2ee');
     await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: fixture.token }, { target, signInMethodId: 'email_password' }); });
     expect(await stored()).toEqual({ token: fixture.token, secret: key });
+});
+
+it('retains the active keys as history after explicit sign-in on a certificate-protected Plain Home', async () => {
+    const { fixture, target, stored } = await arrange('plain');
+    nativeBoundary.protectedOrigin = target.serverUrl;
+    const ordinaryHome = boundary.request.getMockImplementation()!;
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/account/encryption') {
+            const headers = new Headers(init?.headers);
+            if (endpoint !== listenerOrigin || headers.get('x-happier-home-client-certificate-admission') !== 'plain-sign-in-admission') {
+                return new Response(null, { status: 400 });
+            }
+        }
+        return ordinaryHome(endpoint, path, init);
+    });
+
+    await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: fixture.token }, { target, signInMethodId: 'email_password' }); });
+    expect(await stored()).toMatchObject({ token: fixture.token, secret: key, custody: 'historical' });
 });
 
 it('never demotes on an implicit refresh, which reads nothing from the Home', async () => {
