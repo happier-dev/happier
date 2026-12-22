@@ -1,5 +1,5 @@
 import type { Tx } from "@/storage/inTx";
-import { applyMachineReplacement, MachineReplacementWriteConflictError, readAppliedMachineReplacement } from "./applyMachineReplacement";
+import { applyMachineReplacement, MachineReplacementWriteConflictError } from "./applyMachineReplacement";
 import { MachineRegistrationReplacementResultSchema, type MachineRegistrationReplacementResult } from '@happier-dev/protocol/machines/identity/machineReplacement';
 
 export type { MachineRegistrationReplacementResult } from '@happier-dev/protocol/machines/identity/machineReplacement';
@@ -26,13 +26,12 @@ export async function applyVerifiedMachineRegistrationReplacement(
         ? params.replacesMachineId.trim()
         : null;
     if (!replacesMachineId) return null;
-    const target = { tx: params.tx, accountId: params.accountId, oldMachineId: replacesMachineId,
-        replacementMachineId: params.replacementMachineId };
-    if (await readAppliedMachineReplacement(target)) return { status: 'alreadyApplied', replacesMachineId };
-
     try {
         const status = await applyMachineReplacement({
-            ...target,
+            tx: params.tx,
+            accountId: params.accountId,
+            oldMachineId: replacesMachineId,
+            replacementMachineId: params.replacementMachineId,
             reason: params.reason,
             source: "automatic",
             actorUserId: null,
