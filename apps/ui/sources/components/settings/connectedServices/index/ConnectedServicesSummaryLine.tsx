@@ -69,6 +69,9 @@ export const ConnectedServicesSummaryLine = React.memo(function ConnectedService
                     <Text style={stylesheet.text}>{t('connectedServicesSettings.needsYouCount', { count: props.needsYouCount })}</Text>
                 </View>
             ) : null}
+            {/* Takes the first line's free space so "As of" sits right beside the counts; once "As of" wraps
+                onto its own line it starts at the left edge, like every page facts line. */}
+            <View style={stylesheet.push} />
             <View style={stylesheet.asOf}>
                 {props.asOf !== null && props.stale ? (
                     <SurfaceFreshnessLine testID="connected-services-summary-stale" presentation="inline" asOf={props.asOf}
@@ -108,8 +111,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
+    push: {
+        flexGrow: 1,
+    },
     asOf: {
-        marginLeft: 'auto',
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s16,
