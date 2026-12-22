@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { getActionSpec, isSessionTargetPreparationAction, SessionTargetsResolveInputV1Schema } from './actionSpecs.js';
 import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
@@ -40,7 +41,7 @@ describe('Session target declaration discovery', () => {
       ['session.roles.override.set', 'one', { roleId: 'orchestrator', workspaceWrites: 'deny' }],
       ['session.roles.override.clear', 'one', { roleId: 'orchestrator' }],
       ['session.roles.add', 'one', { roleId: 'scout', role: {
-        name: 'Scout', instructions: 'Read and report.', runsAs: { kind: 'session' },
+        name: 'Scout', instructions: roleInstructionsFromTextV1('Read and report.'), runsAs: { kind: 'session' },
         workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
       } }],
       ['session.roles.remove', 'one', { roleId: 'scout' }],

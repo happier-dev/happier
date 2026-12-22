@@ -521,7 +521,7 @@ describe('role Action effects', () => {
       .toEqual({ updatedSessionIds: ['child'] });
     expect(writes).toEqual(['child']);
     expect(child.work).toMatchObject({ sessionRolesV1: { roleId: 'builder', inheritedFrom: 'lead', notes: 'Lead notes',
-      sessionRoles: { builder: { name: 'Builder', instructions: 'Lead instruction' } } } });
+      sessionRoles: { builder: { name: 'Builder', instructions: roleInstructionsFromTextV1('Lead instruction') } } } });
     expect(child.work).not.toHaveProperty('promptStack');
   });
 

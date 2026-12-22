@@ -114,6 +114,16 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const spawnedSessionBirthMetadata = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
 
+function workflowRoleOverridesResponse() {
+  const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
+    writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+    record: { key: 'role-overrides', value: { v: 1, overrides: {} } },
+  });
+  return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
+    rows: [{ key: 'role-overrides', revision: 1, content }],
+  }) };
+}
+
 function installWorkflowRoleAccount(credentials: Readonly<{ token: string; encryption: null }>, settings = accountSettingsParse({})) {
   resetActiveAccountSettingsSnapshotForTests();
   setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
@@ -1090,7 +1100,7 @@ describe('workflow Session step executor', () => {
     const roles = resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
     for (let index = 0; index < 5; index++) {
       const roleId = `plugin:external.roles/role-${index}`;
-      roles[roleId] = { ...roles.builder!, roleId, instructions: `External Role ${index}`, workspaceWrites: 'deny' };
+      roles[roleId] = { ...roles.builder!, roleId, instructions: roleInstructionsFromTextV1(`External Role ${index}`), workspaceWrites: 'deny' };
     }
     const leadRoles = { ...snapshotSessionRolesAtSpawnV1({ leadSessionId: 'prior-lead', roles, notes: 'Lead notes' }),
       overrides: { builder: { roleId: 'builder', instructionsOverride: roleInstructionsFromTextV1('Session-specific builder') } } };
@@ -1102,6 +1112,7 @@ describe('workflow Session step executor', () => {
         metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', flavor: 'claude',
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, work: { sessionRolesV1: leadRoles } }),
       }) } };
+      if (new URL(url).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return workflowRoleOverridesResponse();
       if (url.includes('/v1/artifacts')) {
         roleCatalogReads++;
         expect(new URL(url).searchParams.get('kinds')).toBe(JSON.stringify(['role.v1']));
@@ -1128,7 +1139,7 @@ describe('workflow Session step executor', () => {
         input: { text: '', references: [], attachments: [], values: [] },
         execution: { conversation: { kind: 'fresh' }, agentTarget: { kind: 'agent',
           identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: { v: 2, bindingsByServiceId: {} } },
-        ...(selected ? { role: { ...roles.builder!, instructions: 'Frozen Workflow pin', workspaceWrites: 'deny' } } : {}),
+        ...(selected ? { role: { ...roles.builder!, instructions: roleInstructionsFromTextV1('Frozen Workflow pin'), workspaceWrites: 'deny' } } : {}),
         executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
         beforeInputAdmission: async () => {}, onInputAccepted: async () => { throw new Error('No input'); },
@@ -1145,7 +1156,7 @@ describe('workflow Session step executor', () => {
       expect(snapshot?.inheritedFrom).toBe('workflow-lead');
       expect(Object.keys(snapshot?.sessionRoles ?? {}).sort()).toEqual(Object.keys(roles).sort());
       expect(snapshot?.notes).toBe('Lead notes');
-      expect(snapshot?.sessionRoles.builder).toMatchObject({ instructions: selected ? 'Frozen Workflow pin' : 'Session-specific builder' });
+      expect(snapshot?.sessionRoles.builder).toMatchObject({ instructions: roleInstructionsFromTextV1(selected ? 'Frozen Workflow pin' : 'Session-specific builder') });
       expect(snapshot?.roleId).toBe(selected ? 'builder' : undefined);
       expect(roleCatalogReads).toBe(1);
       for (let index = 0; index < 5; index++) expect(snapshot?.sessionRoles[`plugin:external.roles/role-${index}`]).toMatchObject(roles[`plugin:external.roles/role-${index}`]!);
@@ -1260,13 +1271,7 @@ describe('workflow Session step executor', () => {
         data: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) };
       if (new URL(url).pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
       if ('fromWebhook' in testCase && new URL(url).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
-        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
-          writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
-          record: { key: 'role-overrides', value: { v: 1, overrides: {} } },
-        });
-        return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
-          rows: [{ key: 'role-overrides', revision: 1, content }],
-        }) };
+        return workflowRoleOverridesResponse();
       }
       if ('fromWebhook' in testCase && url.endsWith('/v2/sessions/origin-session')) {
         const session = createSessionRecordFixture({ id: 'origin-session', active: true,
@@ -3927,7 +3932,8 @@ describe('workflow Session step executor', () => {
       'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'origin-non-default' },
     } };
     const read = readiness.get.getMockImplementation()!;
-    readiness.get.mockImplementation(async (url: string) => url.includes('/v1/artifacts')
+    readiness.get.mockImplementation(async (url: string) => new URL(url).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1
+      ? workflowRoleOverridesResponse() : url.includes('/v1/artifacts')
       ? { status: 200, data: artifactKindListResponse([]) } : url.endsWith(`/v2/sessions/${originSessionId}`)
       ? { status: 200, data: { session: createSessionRecordFixture({ id: originSessionId, active: !pending, encryptionMode: 'plain', workDepth: 0,
         metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), share: null,

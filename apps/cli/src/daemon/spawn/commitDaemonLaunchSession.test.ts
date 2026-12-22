@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -783,7 +784,7 @@ describe('commitDaemonLaunchSession', () => {
   it('creates the Session with its Team slot binding before launch, then continues as an attach to it', async () => {
     const initialSessionRolesV1 = { ...snapshotSessionRolesAtSpawnV1({
       leadSessionId: 'lead-1', notes: 'Keep notes',
-      roles: { builder: { roleId: 'builder', name: 'Builder', instructions: 'Resolved instructions',
+      roles: { builder: { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Resolved instructions'),
         engine: { agentTargetKey: 'agent:codex', modelId: 'builder-model' }, runsAs: { kind: 'session' },
         workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } },
     }), roleId: 'builder' };

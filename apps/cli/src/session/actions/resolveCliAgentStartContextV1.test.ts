@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 import { accountSettingsParse, admitAgentStartV1, buildBackendTargetKeyV2, BUILT_IN_ROLES_V1, ConnectedServiceBindingsV2Schema, createRoleSourceReaderV1, resolveRolesSnapshotV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
@@ -175,11 +176,11 @@ describe('host agent-start snapshots', () => {
   it('resolves newly read user/plugin source fields and current overrides instead of a stale dispatch projection', () => {
     const context = requireContext({ ...input,
       roleSourceInventory: { status: 'ready', diagnostics: [], entries: [...input.roleSourceInventory.entries,
-        { roleId: 'user-role', role: { ...BUILT_IN_ROLES_V1.builder, instructions: 'Current Artifact instructions' },
+        { roleId: 'user-role', role: { ...BUILT_IN_ROLES_V1.builder, instructions: roleInstructionsFromTextV1('Current Artifact instructions') },
           shared: false, viewOnly: false, migratedFromV0_2: false }] },
       metadata: { work: { sessionRolesV1: { overrides: { 'user-role': { roleId: 'user-role', workspaceWrites: 'deny' } }, sessionRoles: {}, notes: '' } } },
     });
-    expect(context?.roles['user-role']).toMatchObject({ instructions: 'Current Artifact instructions', workspaceWrites: 'deny',
+    expect(context?.roles['user-role']).toMatchObject({ instructions: roleInstructionsFromTextV1('Current Artifact instructions'), workspaceWrites: 'deny',
       engine: { agentTargetKey: buildBackendTargetKeyV2(backendTarget) } });
   });
   it('uses background Run depth over the hosting Session and refuses the next start at the limit', () => {
