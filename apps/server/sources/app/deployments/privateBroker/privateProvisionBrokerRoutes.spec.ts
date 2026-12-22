@@ -568,7 +568,9 @@ describe('private provision broker arm route', () => {
             });
             const post = (payload: object) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload });
+            const beforeArm = sql.mock.calls.length;
             expect((await post({ arm })).statusCode).toBe(200);
+            expect.soft(sql.mock.calls.length - beforeArm, 'arm reads enrollment, funding grant, and pool credential in one joined query before pinning').toBe(2);
             const withdrawalScope = {
                 v: 1, brokerId, homeId, accountId, armId: arm.armId, automationId: arm.automationId,
                 templateVersion: arm.templateVersion, triggerId: arm.triggerId,
@@ -1077,7 +1079,7 @@ describe('private provision broker arm route', () => {
             const beforeWithdrawal = sql.mock.calls.length;
             const withdrawn = await post({ withdrawal });
             expect(withdrawn.statusCode).toBe(200);
-            expect.soft(sql.mock.calls.length - beforeWithdrawal, 'fresh withdrawal settles without reading back its signed receipt').toBe(4);
+            expect.soft(sql.mock.calls.length - beforeWithdrawal, 'fresh withdrawal uses joined admission read and settles without reading back its signed receipt').toBe(3);
             expect(await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(withdrawn.json(), {
                 ...withdrawalScope, delegatePublicKey: arm.armingDelegation.delegate.mlDsa65Pk,
             })).toBe(true);

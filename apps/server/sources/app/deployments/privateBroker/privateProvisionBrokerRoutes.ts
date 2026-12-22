@@ -248,25 +248,25 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             const arm = parsed.data.arm;
             if (arm.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
             if (arm.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-            const enrollment = await settings.store.readEnrollment({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-                .catch(() => null);
-            if (enrollment === null) return reply.code(503).send(brokerUncertain());
+            const fundingAdmission = await settings.store.readFundingAdmission({
+                brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId, providerId: 'e2b',
+            }).catch(() => null);
+            if (fundingAdmission === null) return reply.code(503).send(brokerUncertain());
+            const enrollment = fundingAdmission?.enrollment;
             if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
                 || !matchesBrokerKey(enrollment, settings.key)
                 || arm.envelope.keyId !== settings.key.keyId
                 || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
                 return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
             }
-            const fundingGrant = await settings.store.readFundingGrant({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-                .catch(() => null);
-            if (fundingGrant === null) return reply.code(503).send(brokerUncertain());
+            const fundingGrant = fundingAdmission.fundingGrant;
             if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId
                 || !await openFundedEscrow({ arm, key: settings.key, fundingGrant })) {
                 return reply.code(400).send(brokerUnavailable());
             }
-            const poolCredential = await settings.store.readProviderCredential(settings.brokerId, 'e2b')
-                .then(credential => openPrivateProvisionBrokerE2bPoolCredential(settings.key, settings.brokerId, credential))
-                .catch(() => undefined);
+            const poolCredential = await openPrivateProvisionBrokerE2bPoolCredential(
+                settings.key, settings.brokerId, fundingAdmission.providerCredential,
+            ).catch(() => undefined);
             if (poolCredential === undefined) return reply.code(503).send(brokerUncertain());
             if (!poolCredential) return reply.code(400).send(brokerUnavailable());
             const pinned = await settings.store.pinVerifiedArm({
@@ -287,16 +287,14 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const withdrawal = parsed.data.withdrawal;
         if (withdrawal.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
         if (withdrawal.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-        const current = await settings.store.readPinnedArm({ brokerId: settings.brokerId, armId: withdrawal.armId }).catch(() => null);
+        const current = await settings.store.readProvisionAdmission({ brokerId: settings.brokerId, armId: withdrawal.armId }).catch(() => null);
         if (current === null) return reply.code(503).send(brokerUncertain());
         if (!current || current.arm.homeId !== withdrawal.homeId || current.arm.accountId !== withdrawal.accountId
             || current.arm.automationId !== withdrawal.automationId || current.arm.templateVersion !== withdrawal.templateVersion
             || current.arm.triggerId !== withdrawal.triggerId) return reply.code(403).send(brokerUnavailable());
         const arm = parsePinnedArm(current.arm.serializedArm);
         if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
-        const enrollment = await settings.store.readEnrollment({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId })
-            .catch(() => null);
-        if (enrollment === null) return reply.code(503).send(brokerUncertain());
+        const enrollment = current.enrollment;
         if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
             || !matchesBrokerKey(enrollment, settings.key)
             || !await verifiesWithdrawal(withdrawal, enrollment.accountSigningPublicKey)) {

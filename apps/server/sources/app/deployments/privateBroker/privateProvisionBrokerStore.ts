@@ -213,6 +213,10 @@ type ProvisionAdmissionRow = ArmRow & {
     funding: FundingRow | null;
     credential: ProviderCredentialRow | null;
 };
+type FundingAdmissionRow = EnrollmentRow & {
+    funding: FundingRow | null;
+    credential: ProviderCredentialRow | null;
+};
 
 /**
  * An admitted operation keeps its sealed arm only while a provider resource may exist for it: until the exact
@@ -434,6 +438,23 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
         }> | undefined> {
             const current = await readArm(input.brokerId, input.armId);
             return current === undefined ? undefined : { arm: armFromRow(current), withdrawn: current.withdrawn };
+        },
+        async readFundingAdmission(input: Readonly<{
+            brokerId: string; fundingGrantId: string; providerId: 'e2b';
+        }>) {
+            const { rows } = await pool.query<FundingAdmissionRow>(`SELECT e.*,
+                row_to_json(f) AS funding, row_to_json(c) AS credential
+                FROM broker_provision_enrollment e
+                LEFT JOIN (${fundedGrantRows}) f ON f.broker_id = e.broker_id AND f.funding_grant_id = e.funding_grant_id
+                LEFT JOIN broker_provision_provider_credential c ON c.broker_id = e.broker_id AND c.provider_id = $3
+                WHERE e.broker_id = $1 AND e.funding_grant_id = $2`, [input.brokerId, input.fundingGrantId, input.providerId]);
+            const row = rows[0];
+            if (!row) return undefined;
+            return {
+                enrollment: enrollmentFromRow(row),
+                fundingGrant: row.funding && !row.funding.withdrawn ? fundingFromRow(row.funding) : undefined,
+                providerCredential: row.credential ? providerCredentialFromRow(row.credential) : undefined,
+            };
         },
         async readProvisionAdmission(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>) {
             const { rows } = await pool.query<ProvisionAdmissionRow>(`SELECT a.*,
