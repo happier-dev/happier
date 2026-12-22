@@ -33,7 +33,7 @@ const noop = () => {};
 
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
-  'profile', 'profileDetach', 'spawnHere'] as const;
+  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -140,6 +140,14 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     } },
     // A child Session on this Home: the placement Home waits in Technical details, the profile leads.
     spawnHere: { actionId: 'session.spawn_new', actionArgs: {
+      executionTarget: { serverId: scope.serverId, machineId: SCRIPT_MACHINE.id },
+      directory: { kind: 'path', path: '/workspace/project' }, title: 'Release notes check',
+      // The Agent the real session.spawn_new producer always sends; without it Approve stays off.
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+    } },
+    // The same request missing its Agent: the card says why Approve is off without opening Details (VC p342).
+    spawnNoAgent: { actionId: 'session.spawn_new', actionArgs: {
       executionTarget: { serverId: scope.serverId, machineId: SCRIPT_MACHINE.id },
       directory: { kind: 'path', path: '/workspace/project' }, title: 'Release notes check',
       approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
@@ -281,7 +289,7 @@ export function ApprovalCardSpecimen(
   const scope = useActiveServerAccountScope();
   const source = useSpecimenTranscriptSource(props.scene === 'question' ? QUESTION_AGENT_STATE : null);
   React.useEffect(() => {
-    if (props.scene !== 'projectCommand' || !scope) return;
+    if (!['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) || !scope) return;
     const machines = Object.values(storage.getState().machines);
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
   }, [props.scene, scope]);
