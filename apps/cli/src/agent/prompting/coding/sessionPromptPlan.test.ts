@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import axios from 'axios';
 import { Session } from 'node:inspector';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
@@ -1031,6 +1032,7 @@ describe('session prompt-plan producer', () => {
     expect(reloaded).not.toContain('QA_PERSONA_CHARLIE');
   });
   it('retains the full-plan identity and advances its revision only when composed instructions change', async () => {
+    const roleInstructions = 'Builder workspace guidance';
     let notes = 'Initial worker boundary';
     const resolve = createSessionPromptPlanResolver({
       opts: {
@@ -1045,12 +1047,12 @@ describe('session prompt-plan producer', () => {
       readNativeSessionId: () => 'native-conversation',
       daemonBridge,
       resolveRoleContext: async () => ({
-        role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder' }, notes,
+        role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', instructions: roleInstructionsFromTextV1(roleInstructions) }, notes,
       }),
     });
     const first = await resolve({ baseOverride: 'Base instructions' });
     expect(first).toContain('Caller startup guidance');
-    expect(first).toContain(BUILT_IN_ROLES_V1.builder.instructions);
+    expect(first).toContain(roleInstructions);
     expect(first).toContain(notes);
     expect(resolve.readStartupInstructions?.()).toEqual({
       v: 1, id: 'happier.coding_session_plan', revision: 9, instructions: first,
