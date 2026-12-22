@@ -125,3 +125,19 @@ test('the required Gate permits empty journey selection but rejects selected jou
   needs['e2e-core'].result = 'failure';
   assert.equal(run().status, 1);
 });
+
+test('the affected group keeps harness checks without replaying the journeys owned by Core E2E', () => {
+  const step = workflow.jobs['gate-unit'].steps.find(candidate => candidate.env?.GATE_SELECTED);
+  const result = spawnSync('bash', ['-c', 'pnpm() { echo "$*"; }\n' + step.run], {
+    env: { ...process.env, GATE_PACKAGES: 'packages/tests packages/sdk', GATE_SELECTED: 'false' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const manifest = JSON.parse(readFileSync(new URL('../../packages/tests/package.json', import.meta.url), 'utf8'));
+  const scripts = [...manifest.scripts['test:local'].matchAll(/pnpm --silent run (\S+?)(?= |;)/g)].map(match => match[1]);
+  assert.ok(scripts.includes('test:core'));
+  assert.deepEqual(result.stdout.trim().split('\n'), [
+    ...scripts.filter(name => name !== 'test:core').map(name => '--dir packages/tests run ' + name),
+    '--dir packages/sdk run test',
+  ]);
+});

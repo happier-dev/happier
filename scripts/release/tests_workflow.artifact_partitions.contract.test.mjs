@@ -14,6 +14,7 @@ test('Gate waits for every independent artifact and compiler partition', () => {
   const expected = {
     cli: [/--compiler-partition=cli\b/, /build:prepared --prepared-declarations/, /verify:native/, /probeCliDistRuntimeImport/],
     'host-rest': [/--compiler-partition=host-rest\b/],
+    'public-packages': [/turbo run api:finite/, /@happier-dev\/channels-protocol run build/],
     server: [/run build:runtime/],
     stack: [/self_host_binary_smoke.integration.test.mjs/],
     web: [/build-ui-web-bundle.mjs/, /web-boot-weight.mjs/],
