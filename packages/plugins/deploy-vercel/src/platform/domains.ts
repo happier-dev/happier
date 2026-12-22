@@ -1,5 +1,5 @@
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
-import { withActionFailureDiagnostic, isPluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import { withActionFailureDiagnostic, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetDomainResultV1ProtocolSchema as output,
   PluginError, settleDeploymentTargetDomainRemovalV1,
   type DeploymentTargetDomainInputV1, type DeploymentTargetDomainResultV1 as Result,
@@ -13,10 +13,10 @@ const fail = (code: string): never => {
   throw code === 'deployment_unavailable' ? withActionFailureDiagnostic(error, { phase: 'deployment.vercel.domain', causeKind: 'not_found' }) : error;
 };
 /** Project Domains v10 add/v9 get+remove and domain config v6, official API inspected 2026-11-10.
- * Verify asks Vercel to re-check DNS; its POST changes no user configuration (owner ruling 2026-11-14).
+ * Read and Verify observe the exact project Domain and its DNS configuration with GETs.
  * A lost configuration write remains unknown and the next explicit Action can recover it.
  */
-async function run(input: Input, ctx: PluginAccountActionContext, operation: 'add' | 'read' | 'verify' | 'remove'): Promise<Result> {
+async function run(input: Input, ctx: PluginAccountActionContext, operation: 'add' | 'read' | 'remove'): Promise<Result> {
   if (!ctx.services.http) return fail('client_required');
   const environment = input.providerEnvironment.selection;
   const gitBranch = environment.kind === 'preview' ? environment.gitBranch : undefined;
@@ -29,7 +29,7 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
   const account = input.providerIdentity.providerAccountId;
   const io = { http: ctx.services.http, signal: ctx.signal, now: () => Date.now() };
   const endpoint = vercelEndpoint(`/v9/projects/${encodeURIComponent(project)}/domains/${encodeURIComponent(hostname)}`, account);
-  async function request(url: string, requestOperation: readonly ['read', 'GET' | 'POST'] | readonly ['write', 'POST' | 'DELETE'], body?: unknown) {
+  async function request(url: string, requestOperation: readonly ['read', 'GET'] | readonly ['write', 'POST' | 'DELETE'], body?: unknown) {
     try { return await vercelRequest(io, url, requestOperation, body === undefined ? undefined
       : { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) }); }
     catch (error) {
@@ -55,31 +55,12 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
   const readConfig = () => request(configUrl.href, ['read', 'GET']);
   let response;
   let configRead: PromiseSettledResult<Awaited<ReturnType<typeof readConfig>>> | undefined;
-  let verificationFailure: PluginError | undefined;
   if (operation === 'add') {
     response = await request(vercelEndpoint(`/v10/projects/${encodeURIComponent(project)}/domains`, account), ['write', 'POST'], {
       name: hostname, ...(gitBranch ? { gitBranch } : {}),
       ...(environment.kind === 'custom' ? { customEnvironmentId: environment.id } : {}) });
     // Repeating the person's Add can recover a prior acknowledged/ambiguous creation without moving the Domain.
     if (response.status === 400) response = await request(endpoint, ['read', 'GET']);
-  } else if (operation === 'verify') {
-    async function verifyDomain() {
-      const verifyUrl = new URL(endpoint);
-      verifyUrl.pathname += '/verify';
-      try {
-        const verified = await request(verifyUrl.href, ['read', 'POST']);
-        if (verified.status !== 400 && verified.status !== 403) return verified;
-        verificationFailure = new PluginError({ code: verified.status === 403 ? 'deployment_access_denied' : 'provider_request_failed',
-          failureCause: { phase: 'deployment.vercel.domain.verify', errorClass: 'Error', errorCode: null, httpStatus: verified.status } });
-      } catch (error) {
-        const cause = projectActionFailureCauseV1(error, 'deployment.vercel.domain.verify');
-        if (!isPluginError(error) || cause.httpStatus !== 400 && cause.httpStatus !== 403) throw error;
-        verificationFailure = error;
-      }
-      // Missing ownership TXT is an ordinary pending Domain. Read its existing challenge without adding it again.
-      return request(endpoint, ['read', 'GET']);
-    }
-    response = await verifyDomain();
   } else if (operation === 'remove') {
     const readCurrent = async () => {
       try {
@@ -110,7 +91,6 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
   }
   const domain = check(response);
   selected(domain);
-  if (verificationFailure && domain.verified) throw verificationFailure;
   const dns: Result['dns'] = [];
   for (const value of Array.isArray(domain.verification) ? domain.verification : []) {
     if (record(value) && typeof value.type === 'string' && typeof value.domain === 'string' && typeof value.value === 'string')
@@ -136,8 +116,7 @@ async function run(input: Input, ctx: PluginAccountActionContext, operation: 'ad
     const preferred = isApex ? addresses : cnames;
     dns.push(...(preferred.length ? preferred : isApex ? cnames : addresses));
   }
-  return { v: 1, hostname, state: !domain.verified || config.misconfigured ? 'pending' : 'active', dns,
-    ...(verificationFailure ? { failureCause: projectActionFailureCauseV1(verificationFailure, 'deployment.vercel.domain.verify') } : {}) };
+  return { v: 1, hostname, state: !domain.verified || config.misconfigured ? 'pending' : 'active', dns };
 }
 const common = { execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [], hostAccess: ['vercel-api', 'deploy.manage'],
@@ -151,7 +130,7 @@ export const domainActions: Readonly<Record<`domains-${'add' | 'read' | 'verify'
   'domains-read': { ...common, title: 'Read the selected Vercel Domain', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs['domains.read'].jsonSchema), run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'read') },
   'domains-verify': { ...common, title: 'Verify the selected Vercel Domain', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
-    inputSchema: vercelRoleSchema(inputs['domains.verify'].jsonSchema), run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'verify') },
+    inputSchema: vercelRoleSchema(inputs['domains.verify'].jsonSchema), run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'read') },
   'domains-remove': { ...common, title: 'Remove the selected Vercel Domain', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Remove this Domain from Vercel?' }, inputSchema: vercelRoleSchema(inputs['domains.remove'].jsonSchema),
     run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'remove') },

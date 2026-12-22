@@ -7091,11 +7091,13 @@ without combining conflicting record families at the same name. A Domain is
 active only when ownership is verified and routing is configured. These are
 unreleased 0.3 source contracts.
 
-Check again asks Vercel to re-check ownership with its verification POST. This
-remains a safe, read-only role because it changes no user configuration. An
-unverified Domain retains its TXT instructions and private native failure cause
-when Vercel reports pending verification; a token denied Domain access remains
-a typed refusal. The existing private provider observation carries the cause.
+Check again reads the selected Vercel Project Domain and its DNS configuration.
+An unverified Domain retains its TXT instructions. A token denied Domain access
+returns a typed refusal with the provider's cause. If Vercel requires ownership
+verification after you publish the challenge, complete it in Vercel, then
+check again in Happier.
+[Vercel Project Domain API](https://vercel.com/docs/rest-api/projects/get-a-project-domain) ·
+[Vercel Domain configuration API](https://vercel.com/docs/rest-api/domains/get-a-domain-s-configuration)
 
 Cloudflare's Pages add and Workers attach responses return the Domain object,
 and a successful Cloudflare or Vercel delete acknowledges removal. The adapter consumes those
