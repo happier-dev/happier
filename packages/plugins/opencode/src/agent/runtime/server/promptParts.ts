@@ -14,7 +14,6 @@ export class OpenCodePromptProjectionError extends Error {
   constructor(
     readonly code:
       | 'opencode_structured_input_invalid'
-      | 'opencode_image_input_untrusted'
       | 'opencode_image_input_unsupported',
     message: string,
   ) {
@@ -40,12 +39,6 @@ export function buildOpenCodePromptParts(params: Readonly<{
   }
 
   const images = structured?.data.imageInputs ?? [];
-  if (images.some((image) => image.kind !== 'localImage')) {
-    throw new OpenCodePromptProjectionError(
-      'opencode_image_input_untrusted',
-      'OpenCode server mode does not accept remote image references',
-    );
-  }
   if (images.length > 0 && !params.inputFiles) {
     throw new OpenCodePromptProjectionError(
       'opencode_image_input_unsupported',

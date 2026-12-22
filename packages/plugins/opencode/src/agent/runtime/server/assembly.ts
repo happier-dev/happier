@@ -442,6 +442,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       : createOpenCodeExecutionRunConversation({
           operations,
           executionRunId: params.executionRunId,
+          ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
           disposeOperations: dispose,
         });
 
