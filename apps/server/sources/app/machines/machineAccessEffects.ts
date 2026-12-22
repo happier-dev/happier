@@ -21,11 +21,9 @@ const captured = Symbol("Machine access impact");
 
 /** Account erasure follows retained grants, including grants authored on foreign Machines. */
 export async function readMachineAccessGrantsForAccountErasureInTx(tx: Tx, accountId: string): Promise<string[]> {
-    const [owned, received, authored] = await Promise.all([
-        tx.machine.findMany({ where: { accountId }, select: { id: true } }),
-        tx.machineGrant.findMany({ where: { accountId }, select: { machineId: true } }),
-        tx.machineGrant.findMany({ where: { createdByAccountId: accountId }, select: { machineId: true } }),
-    ]);
+    const owned = await tx.machine.findMany({ where: { accountId }, select: { id: true } });
+    const received = await tx.machineGrant.findMany({ where: { accountId }, select: { machineId: true } });
+    const authored = await tx.machineGrant.findMany({ where: { createdByAccountId: accountId }, select: { machineId: true } });
     return [...new Set([...owned.map(machine => machine.id), ...received.map(grant => grant.machineId),
         ...authored.map(grant => grant.machineId)])];
 }

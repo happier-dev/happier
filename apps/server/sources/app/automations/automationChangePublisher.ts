@@ -52,11 +52,14 @@ export async function readAutomationAssignmentResidencyChangesInTx(
         excludedAccountByMachine.set(machineId, previous === undefined || previous === exclusion ? exclusion : null);
     }
     const chunks = portableQueryChunks({ values: [...excludedAccountByMachine.keys()], bindingsPerValue: 1, fixedBindings: 2 });
-    const batches = await Promise.all(chunks.map(ids => tx.machine.findMany({
-        where: { id: { in: [...ids] }, revokedAt: null },
-        select: { id: true, accountId: true },
-    })));
-    return batches.flat().flatMap(machine => excludedAccountByMachine.get(machine.id) === machine.accountId ? [] : [{
+    const machines: Array<{ id: string; accountId: string }> = [];
+    for (const ids of chunks) {
+        machines.push(...await tx.machine.findMany({
+            where: { id: { in: [...ids] }, revokedAt: null },
+            select: { id: true, accountId: true },
+        }));
+    }
+    return machines.flatMap(machine => excludedAccountByMachine.get(machine.id) === machine.accountId ? [] : [{
         entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machine.id), accountIds: [machine.accountId],
     }]);
 }

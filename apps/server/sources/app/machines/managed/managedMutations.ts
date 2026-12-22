@@ -940,10 +940,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             fencedPublishers = undefined;
             const scope = endedGuest(row, readManagedIntentReportAuthority(row, canonical)?.intent, canonical.observation);
             if (!scope) return [];
-            const [publisherAudience, guestAccounts] = await Promise.all([
-                readInstalledMachinePublisherAudienceInTx(tx, scope),
-                readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]),
-            ]);
+            const publisherAudience = await readInstalledMachinePublisherAudienceInTx(tx, scope);
+            const guestAccounts = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]);
             fencedPublishers = { tx, scope, publishers: publisherAudience.publishers };
             return [...publisherAudience.accountIds, ...guestAccounts];
         },

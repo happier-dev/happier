@@ -1056,9 +1056,15 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true },
         include: { enrolledMachine: { select: { active: true, lastActiveAt: true } } } });
     // Reserve the Home, controller, custody, policy predicates and pagination binds.
-    const managedRows = input.managedIds
-        ? (await Promise.all(portableQueryChunks({ values: input.managedIds, bindingsPerValue: 1, fixedBindings: 10 }).map(readRows))).flat()
-        : await readRows();
+    let managedRows: Awaited<ReturnType<typeof readRows>>;
+    if (input.managedIds) {
+        managedRows = [];
+        for (const chunk of portableQueryChunks({ values: input.managedIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+            managedRows.push(...await readRows(chunk));
+        }
+    } else {
+        managedRows = await readRows();
+    }
     const settledWakeRevisions = new Map<string, number>();
     const candidateIds = new Set(managedRows.flatMap(row => {
         const projected = projectManagedMachine(row);

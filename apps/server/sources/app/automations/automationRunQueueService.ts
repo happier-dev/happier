@@ -219,29 +219,32 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
 }>): Promise<readonly Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>[]> {
     if (params.candidates.length === 0) return [];
 
-    const triggerRows = (await Promise.all(portableQueryChunks({
+    const triggerRows = [];
+    for (const ids of portableQueryChunks({
         values: [...new Set(params.candidates.map((candidate) => candidate.triggerId))],
         bindingsPerValue: 1,
         fixedBindings: 5,
-    }).map((ids) => params.tx.automationTrigger.findMany({
-        where: {
-            id: { in: [...ids] },
-            kind: "schedule",
-            enabled: true,
-            deletedAt: null,
-            automation: {
-                ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+    })) {
+        triggerRows.push(...await params.tx.automationTrigger.findMany({
+            where: {
+                id: { in: [...ids] },
+                kind: "schedule",
                 enabled: true,
                 deletedAt: null,
+                automation: {
+                    ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
+                    enabled: true,
+                    deletedAt: null,
+                },
             },
-        },
-        select: {
-            id: true, automationId: true, revision: true, scheduleKind: true,
-            scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
-            schedulePolicyEnvelope: true,
-            automation: { select: { accountId: true, scopeSessionId: true } },
-        },
-    })))).flat();
+            select: {
+                id: true, automationId: true, revision: true, scheduleKind: true,
+                scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
+                schedulePolicyEnvelope: true,
+                automation: { select: { accountId: true, scopeSessionId: true } },
+            },
+        }));
+    }
     const triggerById = new Map(triggerRows.map((row) => [row.id, row] as const));
 
     type TriggerRow = (typeof triggerRows)[number];

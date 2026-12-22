@@ -125,19 +125,17 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const [account, hostedPreset] = await Promise.all([
-        tx.account.findUnique({
-            where: { id: input.requesterAccountId },
-            select: { id: true, status: true },
-        }),
-        tx.managedMachinePreset.findFirst({
-            where: {
-                id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
-                teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
-            },
-            select: { launch: true },
-        }),
-    ]);
+    const account = await tx.account.findUnique({
+        where: { id: input.requesterAccountId },
+        select: { id: true, status: true },
+    });
+    const hostedPreset = await tx.managedMachinePreset.findFirst({
+        where: {
+            id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
+            teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
+        },
+        select: { launch: true },
+    });
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
@@ -749,26 +747,23 @@ async function readHostedPresetPlacementPinCoreInTx(
     preloaded?: Readonly<{ loadedManaged?: HostedPresetPlacementPinManagedRow; homeIdVerified?: boolean }>,
 ): Promise<HostedPlacementPinV1 | null> {
     if (!preloaded?.homeIdVerified && await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
-    const [managed, run] = await Promise.all([
-        preloaded?.loadedManaged
-            ? Promise.resolve(preloaded.loadedManaged)
-            : tx.managedMachine.findUnique({
-                where: { id: input.managedId },
-                select: HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT,
-            }),
-        tx.automationRun.findUnique({
-            where: { id: input.runId },
-            select: {
-                id: true,
-                accountId: true,
-                automationId: true,
-                state: true,
-                claimedByMachineId: true,
-                admittedPresetPlacement: true,
-                automation: { select: { templateCiphertext: true } },
-            },
-        }),
-    ]);
+    const managed = preloaded?.loadedManaged
+        ?? await tx.managedMachine.findUnique({
+            where: { id: input.managedId },
+            select: HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT,
+        });
+    const run = await tx.automationRun.findUnique({
+        where: { id: input.runId },
+        select: {
+            id: true,
+            accountId: true,
+            automationId: true,
+            state: true,
+            claimedByMachineId: true,
+            admittedPresetPlacement: true,
+            automation: { select: { templateCiphertext: true } },
+        },
+    });
     const placement = run && readAutomationRunPresetPlacement(run);
     if (
         !managed

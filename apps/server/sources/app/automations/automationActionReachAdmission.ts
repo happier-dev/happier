@@ -52,12 +52,15 @@ export async function resolveAutomationActionReachInTx(tx: Tx, input: Readonly<{
             const serverId = await readCurrentServerIdentityId(process.env, tx);
             if (serverId) {
                 const access = await readArtifactCandidateAccessInTx(tx, input.accountId);
-                const candidates = (await Promise.all([access.owned!, ...artifactReceivedCandidateArms(access, input.accountId, approvalProfileStoredKinds.length + 1)].map(where =>
-                    tx.artifact.findMany({
+                let profile: { id: string } | undefined;
+                for (const where of [access.owned!, ...artifactReceivedCandidateArms(access, input.accountId, approvalProfileStoredKinds.length + 1)]) {
+                    const rows = await tx.artifact.findMany({
                         where: { ...where, ...artifactVisibleWhere, kind: { in: approvalProfileStoredKinds } },
                         select: { id: true },
-                    })))).flat();
-                const profile = candidates.find(({ id: profileId }) => automationSubjectKeyV1({ kind: 'approvalProfile', serverId, profileId }) === subjectKey);
+                    });
+                    profile = rows.find(({ id: profileId }) => automationSubjectKeyV1({ kind: 'approvalProfile', serverId, profileId }) === subjectKey);
+                    if (profile) break;
+                }
                 if (profile) {
                     const access = await resolveArtifactAccessInTx(tx, { actorAccountId: input.accountId, artifactId: profile.id });
                     if (access !== null && hasResourceAccessLevelV1(access.level, 'edit')) return true;

@@ -82,12 +82,10 @@ async function readGrantAccountBindingInTx(
     accountId: string,
     grant: AutomationArmingGrantV1 | AccountArmedWorkflowGrantV1,
 ) {
-    const [homeId, signing, account] = await Promise.all([
-        readCurrentServerIdentityId(process.env, tx),
-        readCurrentAccountPqBindingInTx(tx, accountId),
-        tx.account.findUnique({ where: { id: accountId },
-            select: { tokenEpoch: true, status: true, automationHostedEscrowEnabled: true } }),
-    ]);
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    const signing = await readCurrentAccountPqBindingInTx(tx, accountId);
+    const account = await tx.account.findUnique({ where: { id: accountId },
+        select: { tokenEpoch: true, status: true, automationHostedEscrowEnabled: true } });
     if (!account || account.status !== 'active' || !signing || homeId !== grant.homeId || signing.binding.homeId !== grant.homeId) return null;
     // Scheduled delivery carries its own View consent. Controllerless starts held by Happier, sealed for
     // this Home or for the person's private Broker, require Account opt-in.
@@ -1032,17 +1030,15 @@ export async function readArmedWorkflowStartForRunInTx(
         return rearmRequired;
     }
 
-    const [accountCurrentness, trigger] = await Promise.all([
-        fetchAutomationAccountCurrentnessWitnessTx(tx, accountId),
-        run.triggerId === null || run.causeTriggerRevision === null
-            ? Promise.resolve(null)
-            : tx.automationTrigger.findFirst({
-                where: {
-                    id: run.triggerId, automationId: grant.automationId, deletedAt: null, revision: run.causeTriggerRevision,
-                },
-                select: { definitionEnvelope: true, enabled: true, kind: true },
-            }),
-    ]);
+    const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, accountId);
+    const trigger = run.triggerId === null || run.causeTriggerRevision === null
+        ? null
+        : await tx.automationTrigger.findFirst({
+            where: {
+                id: run.triggerId, automationId: grant.automationId, deletedAt: null, revision: run.causeTriggerRevision,
+            },
+            select: { definitionEnvelope: true, enabled: true, kind: true },
+        });
     if (accountCurrentness?.mode !== 'e2ee' || (run.triggerId !== null && trigger === null)) return rearmRequired;
 
     let triggerOccurrence: AutomationTriggerInstallationOccurrenceV1 | undefined;
@@ -1123,14 +1119,12 @@ export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: 
     });
     if (!arm || arm.armingGrantId !== grant.armingGrantId
         || arm.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun') return false;
-    const [guest, accountSigning] = await Promise.all([
-        tx.machine.findFirst({
-            where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
-                ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
-            select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
-        }),
-        readCurrentAccountPqBindingInTx(tx, target.accountId),
-    ]);
+    const guest = await tx.machine.findFirst({
+        where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
+            ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
+        select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+    });
+    const accountSigning = await readCurrentAccountPqBindingInTx(tx, target.accountId);
     if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
     const installation = { homeId: target.homeId, accountId: target.accountId, machineId: target.machineId,
         installationId: target.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
@@ -1475,14 +1469,12 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
     }, { machineId: grant.machineId, now,
         ...(input.firstAttempt === "initialize" && run?.state === 'running' ? { state: "running" } : {}) });
     if (arm.status !== 'available' || arm.grant.armingGrantId !== grant.armingGrantId) return false;
-    const [guest, accountSigning] = await Promise.all([
-        tx.machine.findFirst({
-            where: { id: grant.machineId, accountId: grant.accountId, installationId: grant.installationId,
-                ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
-            select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
-        }),
-        readCurrentAccountPqBindingInTx(tx, grant.accountId),
-    ]);
+    const guest = await tx.machine.findFirst({
+        where: { id: grant.machineId, accountId: grant.accountId, installationId: grant.installationId,
+            ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
+        select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+    });
+    const accountSigning = await readCurrentAccountPqBindingInTx(tx, grant.accountId);
     if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
     const installation = { homeId: grant.homeId, accountId: grant.accountId, machineId: grant.machineId,
         installationId: grant.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),

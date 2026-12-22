@@ -37,17 +37,19 @@ export async function loadAutomationEventPayloadSchemas(sources: readonly Automa
                 uniqueMaterializationLookups.set(lookupKey, source);
             }
         }
-        const materializations = (await Promise.all(portableQueryChunks({
+        const materializations = [];
+        for (const chunk of portableQueryChunks({
             values: [...uniqueMaterializationLookups.values()],
             bindingsPerValue: 5,
-        }).map(chunk =>
-            tx.pluginMachineMaterialization.findMany({
+        })) {
+            materializations.push(...await tx.pluginMachineMaterialization.findMany({
                 where: { OR: chunk.map(source => ({ accountId: source.accountId, pluginId: source.pluginId,
                     machineId: source.machineId, materializationId: source.materializationId,
                     ...(source.machineInstallationId === undefined ? {} : { machine: { installationId: source.machineInstallationId } }) })) },
                 select: { accountId: true, pluginId: true, machineId: true, materializationId: true, version: true,
                     machine: { select: { installationId: true } } },
-            })))).flat();
+            }));
+        }
         const materializationKey = (value: Readonly<{ accountId: string; pluginId: string; machineId: string; materializationId: string }>) =>
             JSON.stringify([value.accountId, value.pluginId, value.machineId, value.materializationId]);
         const byMaterialization = new Map(materializations.map(value => [materializationKey(value), value]));

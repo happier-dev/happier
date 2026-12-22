@@ -81,13 +81,11 @@ async function machineAssignmentRemovalPublicationScope(tx: Tx,
     params: Readonly<{ accountId: string; machineId: string }>,
 ): Promise<Readonly<{ scope: WorkflowPublicationScope; contentAccountIds: readonly string[] }>> {
     // Exact assigned definitions and open Runs determine their real content-fence owners.
-    const [definitions, runs, additionalAccountIds] = await Promise.all([
-        tx.automation.findMany({ where: { assignments: { some: { machineId: params.machineId } } },
-            select: { id: true, accountId: true } }),
-        tx.automationRun.findMany({ where: { assignments: { some: { machineId: params.machineId } },
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } }, select: { id: true, accountId: true } }),
-        readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]),
-    ]);
+    const definitions = await tx.automation.findMany({ where: { assignments: { some: { machineId: params.machineId } } },
+        select: { id: true, accountId: true } });
+    const runs = await tx.automationRun.findMany({ where: { assignments: { some: { machineId: params.machineId } },
+        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } }, select: { id: true, accountId: true } });
+    const additionalAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]);
     const contentAccountIds = [...new Set([params.accountId, ...definitions.map(row => row.accountId), ...runs.map(row => row.accountId)])].sort();
     return { contentAccountIds, scope: { accountId: params.accountId, additionalAccountIds,
         automationIds: definitions.map(row => row.id), runIds: runs.map(row => row.id),
@@ -117,16 +115,14 @@ export async function readAutomationMachinesAssignmentRemovalPublicationAudience
     // `idList` appears in both the outer `assignments.some` filter and the nested `assignments` select.
     for (const ids of automationPortableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: AUTOMATION_RUN_TERMINAL_STATES.length + 2 })) {
         const idList = [...ids];
-        const [chunkDefs, chunkRuns] = await Promise.all([
-            tx.automation.findMany({
-                where: { assignments: { some: { machineId: { in: idList } } } },
-                select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
-            }),
-            tx.automationRun.findMany({
-                where: { assignments: { some: { machineId: { in: idList } } }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
-                select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
-            }),
-        ]);
+        const chunkDefs = await tx.automation.findMany({
+            where: { assignments: { some: { machineId: { in: idList } } } },
+            select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
+        });
+        const chunkRuns = await tx.automationRun.findMany({
+            where: { assignments: { some: { machineId: { in: idList } } }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+            select: { id: true, accountId: true, assignments: { where: { machineId: { in: idList } }, select: { machineId: true } } },
+        });
         definitions.push(...chunkDefs);
         runs.push(...chunkRuns);
     }
@@ -246,12 +242,10 @@ export async function removeAutomationMachineAssignmentsTx(
         // A definition or Run may commit while this withdrawal's Machine write
         // is uncommitted. Publication orders their shared Account, so replay rather
         // than miss assignments or stranded Runs enumerated before that commit.
-        const [remainingAssignments, current] = await Promise.all([
-            tx.automationAssignment.count({ where: { machineId: params.machineId, automation: { OR: [
-                { deploymentEnvironmentId: null }, { deploymentEnvironmentId: { not: null }, enabled: true, deletedAt: null },
-            ] } } }),
-            machineAssignmentRemovalPublicationScope(tx, params).then(current => getWorkflowPublicationAudienceInTx(tx, current.scope)),
-        ]);
+        const remainingAssignments = await tx.automationAssignment.count({ where: { machineId: params.machineId, automation: { OR: [
+            { deploymentEnvironmentId: null }, { deploymentEnvironmentId: { not: null }, enabled: true, deletedAt: null },
+        ] } } });
+        const current = await getWorkflowPublicationAudienceInTx(tx, (await machineAssignmentRemovalPublicationScope(tx, params)).scope);
         assertAccountChangePublicationAudienceInTx(tx, current.accountIds);
         if (remainingAssignments > 0 || current.runIds.some(runId => !admittedRunIds.has(runId))) {
             throw new TransactionReplayRequiredError("automation-assignment-admission-changed");
@@ -766,19 +760,25 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     if (strandedRefs.length === 0) return;
 
     const candidateRunIds = [...new Set(strandedRefs.map((ref) => ref.runId))];
-    const snapshotRows = (await Promise.all(automationPortableQueryChunks({
-        values: candidateRunIds,
-        bindingsPerValue: 1,
-    }).map((chunk) => params.tx.automationRunAssignment.findMany({
-        where: { runId: { in: [...chunk] } },
-        select: { runId: true, machineId: true },
-    })))).flat();
+    const snapshotRows: Array<{ runId: string; machineId: string }> = [];
+    for (const chunk of automationPortableQueryChunks({ values: candidateRunIds, bindingsPerValue: 1 })) {
+        snapshotRows.push(...await params.tx.automationRunAssignment.findMany({
+            where: { runId: { in: [...chunk] } },
+            select: { runId: true, machineId: true },
+        }));
+    }
 
-    const machinesById = new Map(
-        (await Promise.all(automationPortableQueryChunks({
-            values: [...new Set(snapshotRows.map((row) => row.machineId))],
-            bindingsPerValue: 1,
-        }).map((chunk) => params.tx.machine.findMany({
+    const machinesById = new Map<string, {
+        id: string;
+        accountId: string;
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+    }>();
+    for (const chunk of automationPortableQueryChunks({
+        values: [...new Set(snapshotRows.map((row) => row.machineId))],
+        bindingsPerValue: 1,
+    })) {
+        for (const machine of await params.tx.machine.findMany({
             where: { id: { in: [...chunk] } },
             select: {
                 id: true,
@@ -786,8 +786,10 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                 revokedAt: true,
                 replacedByMachineId: true,
             },
-        })))).flat().map((machine) => [machine.id, machine] as const),
-    );
+        })) {
+            machinesById.set(machine.id, machine);
+        }
+    }
 
     const snapshotsByRunId = new Map<string, typeof snapshotRows>();
     for (const row of snapshotRows) {

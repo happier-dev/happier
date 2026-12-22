@@ -626,19 +626,17 @@ async function projectClaimedRunWithTriggerCurrentness(
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
     assertAutomationClaimRun(run);
-    const [currentTrigger, lastSucceeded] = await Promise.all([
-        run.triggerId === null
-            ? Promise.resolve(null)
-            : tx.automationTrigger.findFirst({
-                where: {
-                    id: run.triggerId,
-                    automationId: run.automationId,
-                    deletedAt: null,
-                },
-                select: { id: true },
-            }),
-        readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
-    ]);
+    const currentTrigger = run.triggerId === null
+        ? null
+        : await tx.automationTrigger.findFirst({
+            where: {
+                id: run.triggerId,
+                automationId: run.automationId,
+                deletedAt: null,
+            },
+            select: { id: true },
+        });
+    const lastSucceeded = await readLastSucceededTriggerRunTx(tx, run, accountCurrentness);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
