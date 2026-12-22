@@ -5,11 +5,11 @@ import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname, loadavg } from 'node:os';
 import { promisify } from 'node:util';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, resolveAdmissionDiskClass, HEAD_RESERVATION_DELAY_MS, isAdmissionOverdue as overdue, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, requiresAdmissionDiskWrite, HEAD_RESERVATION_DELAY_MS, isAdmissionOverdue as overdue, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, diagnosticRequester, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
-import { admitWorkerDiskBudget, createWorkerFilesystemSweep, hasWorkerRotationalDisk, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, createWorkerFilesystemSweep, hasWorkerRotationalDisk, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxWorkerProcesses } from './service_memory.mjs';
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -316,12 +316,8 @@ function resolveOldLockPath(root, legacyRoot) {
 }
 
 const diskClassFor = request => request.resourceClass === 'gate-entry-loads' ? request.resourceClass : request.className;
-const requestsDiskWrite = request => {
-  if (!request.cacheBaseDir) return false;
-  const diskClass = resolveAdmissionDiskClass(diskClassFor(request));
-  return diskClass === 'dependency-install' || diskClass === 'source-replica'
-    || workerDiskAdditionalBytes(diskClass, request.requiredAdditionalBytes, request.resourceClass) > 0;
-};
+const requestsDiskWrite = request => Boolean(request.cacheBaseDir)
+  && requiresAdmissionDiskWrite(diskClassFor(request), request.requiredAdditionalBytes, request.resourceClass);
 const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.recoveringDisk || slot.diskReservations?.length > 0);
 const releasesDiskSpaceWhenIdle = slot => slot.diskRequest?.resourceClass === 'gate-entry-loads';
 const heldDiskBytes = (slot, entry) => entry.bytes - (slot.diskIdle ? entry.installBytes ?? 0 : 0);

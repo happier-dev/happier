@@ -250,6 +250,28 @@ export function resolveAdmissionDiskClass(className) {
     ?? (LEGACY_VALIDATION_ADMISSION_CLASSES.includes(className) ? 'validation' : className);
 }
 
+// Largest of five active exact validation phases sampled on nl3 (2026-12-19).
+// This includes the materialized checkout and preparation outputs.
+const measuredValidationScratchBytes = 2_352_234_496;
+// Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
+const measuredEntryLoadScratchBytes = 1_400_000_000;
+
+export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0, resourceClass = commandClass) {
+  const diskClass = resolveAdmissionDiskClass(commandClass);
+  if (diskClass === 'gate-entry-loads') return Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
+  // Interactive Chromium uses an installed worker, without extracting a test tree.
+  if (diskClass === 'validation' && resourceClass !== QA_BROWSER_ADMISSION_CLASS) {
+    return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
+  }
+  return requiredAdditionalBytes;
+}
+
+export function requiresAdmissionDiskWrite(commandClass, requiredAdditionalBytes, resourceClass) {
+  const diskClass = resolveAdmissionDiskClass(commandClass);
+  return diskClass === 'dependency-install' || diskClass === 'source-replica'
+    || workerDiskAdditionalBytes(diskClass, requiredAdditionalBytes, resourceClass) > 0;
+}
+
 // Consume the compiler resolver's decision, never infer it from flags or host.
 export function resolveTypeScriptAdmissionClass(admissionClass, compiler) {
   if (admissionClass === 'compilation-ui' || admissionClass === 'compilation-ui-tsrs') {

@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
-import { HEAVYWEIGHT_COMMAND_RESOURCES, isAdmissionOverdue } from './command_resources.mjs';
+import { isAdmissionOverdue, requiresAdmissionDiskWrite } from './command_resources.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -428,8 +428,9 @@ function createExactPendingQueue(onIdle) {
       return worker;
     }
     // Rank offers only. The broker owns identity-specific pricing and the grant.
-    const memoryKiB = HEAVYWEIGHT_COMMAND_RESOURCES[call.admission.className]?.memoryKiB;
-    const fits = placement => placement.unreservedMemoryKiB >= memoryKiB;
+    // Older offers omitted the class and preferred the free checkout writer.
+    const { className } = call.admission;
+    const needsWriter = className === undefined || requiresAdmissionDiskWrite(className, 0, className);
     let pressure = first?.pressure;
     for (const candidate of call.workers.keys()) {
       if (candidate === worker || !selectable(candidate)) continue;
@@ -440,10 +441,7 @@ function createExactPendingQueue(onIdle) {
       const other = candidate.session.placement;
       let reason;
       if (current && other) {
-        if (fits(current) !== fits(other)) {
-          if (!fits(other)) continue;
-          reason = 'more-memory';
-        } else if (current.writerBusy !== other.writerBusy) {
+        if (needsWriter && current.writerBusy !== other.writerBusy) {
           if (other.writerBusy) continue;
           reason = 'free-writer';
         } else if (current.unreservedMemoryKiB !== other.unreservedMemoryKiB) {

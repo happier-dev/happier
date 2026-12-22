@@ -6443,6 +6443,8 @@ test('a live QA browser leaves the rotational writer for a checkout while explic
   const session = await (await acquire(root, 10, t, browser)).admit();
   const checkout = await (await acquire(root, 10, t, { noWait: true })).admit();
   const second = await (await acquire(root, 10, t, browser)).admit();
+  const legacy = await acquire(root, 10, t, { ...browser, className: 'qa-browser', resourceClass: undefined });
+  assert.equal((await legacy.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
   const writing = await acquire(root, 10, t, { ...browser, requiredAdditionalBytes: 1024 });
   assert.equal((await writing.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
   await second.release();

@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import { measureColdDependencyBytes } from './dependency_materialization.mjs';
-import { QA_BROWSER_ADMISSION_CLASS, resolveAdmissionDiskClass } from './command_resources.mjs';
+import { resolveAdmissionDiskClass, workerDiskAdditionalBytes } from './command_resources.mjs';
 import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappierTempDirOwnerForDirectory,
   readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+
+export { workerDiskAdditionalBytes };
 
 const writeRootsByClass = {
   validation: ['repoDir'],
@@ -20,22 +22,6 @@ const writeRootsByClass = {
   'source-web-export': ['cacheBaseDir', 'scratchRoot'],
   compilation: ['repoDir'],
 };
-
-// Largest of five active exact validation phases sampled on nl3 (2026-12-19).
-// This includes the materialized checkout and preparation outputs.
-const measuredValidationScratchBytes = 2_352_234_496;
-// Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
-const measuredEntryLoadScratchBytes = 1_400_000_000;
-
-export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0, resourceClass = commandClass) {
-  const diskClass = resolveAdmissionDiskClass(commandClass);
-  if (diskClass === 'gate-entry-loads') return Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
-  // Interactive Chromium uses an installed worker, without extracting a test tree.
-  if (diskClass === 'validation' && resourceClass !== QA_BROWSER_ADMISSION_CLASS) {
-    return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
-  }
-  return requiredAdditionalBytes;
-}
 
 export function hasWorkerRotationalDisk(sysBlock = '/sys/block') {
   try {

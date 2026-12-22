@@ -814,7 +814,12 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   assert.deepEqual(offers, [first, aged, pair, suite, pair, aged + 1, integration]);
 });
 
-for (const [scenario, title] of [
+for (const [scenario, title, className, expectedWorker] of [
+  ['placement', 'a compiler without a checkout write prefers available memory even when the writer is busy', 'compilation-cli', 'primary'],
+  ['placement', 'a dependency install needs a free writer even before its byte demand is measured', 'dependency-install', 'peer'],
+  ['placement', 'an installed QA browser does not need the free checkout writer', 'qa-browser', 'primary'],
+  ['placement', 'an older offer without a resource class still prefers a free writer', undefined, 'peer'],
+  ['placement', 'a held writer cannot win an exact checkout on a class-default memory estimate', 'focused-validation-ui', 'peer'],
   ['terminal', 'a terminal watch settles its interrupted offer while a granted sibling keeps the carrier open'],
   ['successor', 'cancelling an exact phase after broker succession drops its adopted turn and leaves a granted sibling running'],
   ['reopen', 'a later exact arrival reopens a retired worker while an older phase waits on a peer'],
@@ -861,7 +866,7 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const transfers = [];
   const submit = (id, arrivedAt, workers, phase = 'GREEN', signal = t.signal) => {
     const result = runScheduledExactPhase({ repo: fixture.root, signal,
-      request: { id, phase, arrivedAt, workers, admission: {} },
+      request: { id, phase, arrivedAt, workers, admission: { className } },
       preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
     });
     // The test may fail before it reaches every caller's result.
@@ -907,6 +912,35 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const first = scopes.find(scope => scope.name === 'primary');
   const alternate = scopes.find(scope => scope.name === 'peer');
   assert.ok(first && alternate);
+  if (scenario === 'placement') {
+    // Only the peer can write a checkout. It can fit the measured UI case
+    // below the cold default, but the other payloads need primary's memory.
+    for (const [scope, writerBusy] of [[first, true], [alternate, false]]) {
+      scope.send({ kind: 'baseline', offerVersion: 2, capacityWatchId: scope.name, capacityWatchSequence: 0,
+        placement: { writerBusy, unreservedMemoryKiB: (writerBusy ? 24 : 2) * 1024 * 1024 } });
+      park(scope, await offer(scope, 1700000000000, scope.name));
+    }
+    // A settled peer-only offer proves its previous refusal has retired.
+    // Until then the controller legitimately sees only primary as selectable.
+    const barrier = submit('peer-only', 1700000000001, [peer]);
+    const peerAttempt = await offer(alternate, 1700000000001, alternate.name);
+    grant(alternate, peerAttempt);
+    await transfer(alternate, peerAttempt);
+    alternate.send({ kind: 'settled', attemptId: peerAttempt, status: 0 });
+    assert.deepEqual(await barrier, { worker: 'peer', status: 0 });
+    const fresh = submit('fresh', Date.now(), [primary, peer]);
+    const { scope, frame } = await Promise.race(scopes.map(async scope => ({ scope, frame: await scope.next() })));
+    assert.equal(scope.name, expectedWorker);
+    assert.equal(frame.kind, 'offer');
+    grant(scope, frame.attemptId);
+    await transfer(scope, frame.attemptId);
+    scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 0 });
+    assert.deepEqual(await fresh, { worker: expectedWorker, status: 0 });
+    assert.deepEqual(transfers, ['peer-only', 'fresh']);
+    for (const s of scopes) s.send({ kind: 'unknown', terminal: true, code: 'fixture-ended-at-offer' });
+    await original;
+    return;
+  }
   const terminalWatch = scenario === 'terminal';
   const successorWatch = scenario === 'successor';
   baseline(first, 'expired-watch');
