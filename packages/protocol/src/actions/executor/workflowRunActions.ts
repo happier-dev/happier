@@ -2082,18 +2082,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           requester: { serverId: callerBinding.serverIdentityId, accountId: requesterAccountId } }
         : !callerAuthorization ? await deps.resolveLocalAuthenticatedStarter?.(args.context) : undefined
         : undefined;
-      // An admitted own-Account hosted Action can ask for a later approval without
-      // turning its plugin call into a person-started Run or carrying any consent.
-      const requestAttribution = args.context.actionRequestAttributionV1 ?? (
-        originSessionId && args.context.mountedHostedUiEffect
-          && args.context.actionCaller?.kind === 'plugin'
-          && callerBinding?.actionId === ACTION_INVOKE_ACTION_ID_V1
-          && 'authentication' in callerBinding && callerBinding.authentication.kind === 'account'
-          && requesterAccountId && requesterAccount?.accountId === requesterAccountId
-          && await requesterAccount.isCurrent()
-          ? { requestRef: callerBinding.requestId, requester: { serverId: callerBinding.serverIdentityId, accountId: requesterAccountId },
-            persona: { serverId: callerBinding.serverIdentityId, sessionId: originSessionId }, origin: null }
-          : undefined);
       let replaySnapshot = replaySource?.accepted;
       const outsidePolicy = parentOutsideOrigin ?? (previousOrigin?.actionPolicy?.approvalProfileSource === undefined
         ? undefined : previousOrigin.actionPolicy);
@@ -2122,7 +2110,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
             ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }) },
           ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),
-          ...(requestAttribution ? { actionRequestAttributionV1: requestAttribution } : {}) } };
+          ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) } };
       }
       const originActionsSettings = args.context.actionsSettings ? { ...args.context.actionsSettings } : undefined;
       // Profile bodies remain in the held Artifact catalog, never frozen Run rules.
@@ -2161,7 +2149,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
             ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
             ...(originActionsSettings ? { actionsSettings: originActionsSettings } : {}) },
-          ...(requestAttribution ? { actionRequestAttributionV1: requestAttribution } : {}) },
+          ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}) },
         authorization: { principal: controller.principal,
           ...('externalActionExecutionAuthorization' in controller ? {
             externalActionExecutionAuthorization: controller.externalActionExecutionAuthorization,

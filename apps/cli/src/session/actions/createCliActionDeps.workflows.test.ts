@@ -1,3 +1,11 @@
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
+import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionSchemaReader,
+  createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -11,7 +19,7 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/acti
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { cmdSessionActionsExecute } from '@/cli/commands/session/actions/execute';
@@ -1317,15 +1325,10 @@ describe('createCliActionDeps workflow boundary', () => {
         input: { action: { pluginId: 'qa.coord-live4-public', localId: 'save' }, input: { result: 'generated-variant' } },
         required: false,
       });
-      if (runId === addressRunId) {
-        expect(outcome).toEqual({ ok: true, requesterConfirmation: null });
-        expect.soft(step.actionRequestAttributionV1).toMatchObject({ requestRef: signedRoot.binding.requestId,
-          requester: { serverId: 'srv_panel_home', accountId: 'account-1' },
-          persona: { serverId: 'srv_panel_home', sessionId } });
-        expect.soft(step.authority).toBe('account_automation');
-      } else {
-        expect.soft(outcome).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
-      }
+      // Direct child tests do not acquire a requester from hosted effect consent.
+      // Parent Action admission owns that cause and is exercised in Protocol.
+      expect.soft(outcome).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+      expect.soft(step.actionRequestAttributionV1).toBeUndefined();
     }
     const deniedRunId = '77777777-7777-4777-8777-777777777783';
     const sharedAddress = { ...sessionAddress, sessionId: sharedSessionId };
@@ -1377,6 +1380,118 @@ describe('createCliActionDeps workflow boundary', () => {
       requiredSignal.abort();
       await unwaived;
     }
+    // The device reviews the same Action it reissues after Save. This receipt is
+    // owned by the requesting Account, independently of the installed custodian.
+    const reviewedPluginId = 'qa.panel-native';
+    const reviewedRunId = '77777777-7777-4777-8777-777777777784';
+    const nativeSettings = ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'artifact.create': { approvalRequiredSurfaces: ['agent'] } },
+      approvalWaivedSurfaces: { 'workflow.run.start': ['plugin'] },
+    });
+    const nativeOwners = createProductionPluginInvocationServiceOwners({
+      actionExecutor: createActionExecutor({ ...deps, readActionsSettings: () => nativeSettings }),
+      invokeContributedAction: async () => { throw new Error('unexpected_nested_contributed_action'); },
+    });
+    const nativeRuntime = createExternalActionRuntime('global', reviewedPluginId, async ({ services, sessionTargetsV1, signal }) => {
+      const admittedAddress = sessionTargetsV1?.targets[0];
+      if (!admittedAddress) throw new Error('native_panel_session_not_admitted');
+      await services.actions.execute('workflow.run.start', { ...input, runId: reviewedRunId }, { sessionAddress: admittedAddress, signal });
+    }, undefined, undefined, undefined, nativeOwners, 'writesRemote', undefined, {
+      localId: 'start', surfaces: ['ui', 'plugin'], placementBindings: [],
+      sessionTarget: { field: 'sessionId', cardinality: 'one' },
+      inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'], additionalProperties: false },
+      confirmationWhen: { presentUserUi: true },
+    });
+    const nativeDir = await mkdtemp(join(tmpdir(), 'panel-native-review-'));
+    const nativeController = createPluginReloadController({ happyHomeDir: nativeDir });
+    onTestFinished(async () => { await nativeController.shutdown(); await rm(nativeDir, { recursive: true, force: true }); });
+    const nativeLease = await nativeController.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => nativeRuntime });
+    await nativeLease.release();
+    const listNative = createCommittedContributedActionDefinitionLister({
+      tryAcquireRuntimeRegistryLease: () => nativeController.tryAcquireRuntimeRegistry(),
+    });
+    const nativeExecutor = createActionExecutor({ ...deps, readActionsSettings: () => nativeSettings,
+      listContributedActionDefinitions: listNative,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listNative),
+      invokeContributedAction: createCommittedContributedActionInvoker({
+        daemonHoldsApprovalWaiter: true,
+        requestCurrentIntent: async () => { throw new Error('native_start_must_review_in_flow'); },
+        acquireRuntimeRegistryLease: async () => {
+          const acquired = nativeController.tryAcquireRuntimeRegistry();
+          if (!acquired) throw new Error('native_panel_registry_unavailable');
+          return acquired;
+        },
+      }),
+    });
+    const nativeInput = { action: { pluginId: reviewedPluginId, localId: 'start' }, input: { sessionId } };
+    const nativeStart = async (requestId: string, reviewDigest?: string) => {
+      const host: ActionExecutorContext = {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        interactivePresentation: 'unavailable', callerPermissionMode: 'default',
+        serverId: 'profile', serverIdentityId: 'srv_panel_home', runtimeAccountId: 'account-1',
+        actionRequestId: requestId, externalActionTarget: target,
+      };
+      const reviewed = reviewDigest
+        ? bindPresentUserActionConfirmationV1(ACTION_INVOKE_ACTION_ID_V1, nativeInput, host, reviewDigest) : host;
+      const receiver: ActionExecutorContext = reviewDigest ? {
+        ...reviewed, surface: 'plugin', authority: 'account_automation', mountedHostedUiAction: true,
+        actionCaller: { kind: 'plugin', pluginId: reviewedPluginId, contributionLocalId: 'surface',
+          sourceCustody: { kind: 'development', registeredRootId: `fixture-root:${reviewedPluginId}` },
+          initiatingCaller: { kind: 'host' } },
+      } : host;
+      // This fixture supplies the Home-verified authorization at the transport boundary.
+      const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ ...signedRoot,
+        binding: { ...signedRoot.binding, requestId, custodianAccountId: 'account-machine-custodian' },
+      });
+      const requester = await projectRequesterAccountActionAuthorization({ authorization: signed,
+        serverIdentityId: 'srv_panel_home', bootstrap: { credentials, serverHttpBaseUrl: homeUrl, isCurrent: async () => true,
+          attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId } },
+      });
+      if (!requester) throw new Error('native_panel_requester_custody_required');
+      return runWithServerHttpBaseUrl(homeUrl, () => nativeExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, nativeInput, {
+        ...receiver, externalActionExecutionAuthorization: requester,
+        signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1 }) =>
+          signExternalActionApprovalInputV1({ authorizationToken: signed.token, actionId, input, target,
+            ...(requesterConfirmation ? { requesterConfirmation } : {}), ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
+            privateKey: Buffer.from(identity.privateKeyBase64, 'base64url') }),
+      }));
+    };
+    const review = await nativeStart('panel-review');
+    expect(review, JSON.stringify(review)).toMatchObject({
+      ok: false, errorCode: 'action_interactive_review_required', details: { reviewDigest: expect.any(String) },
+    });
+    if (review.ok || !review.details || typeof review.details !== 'object'
+      || !('reviewDigest' in review.details) || typeof review.details.reviewDigest !== 'string') {
+      throw new Error('panel_native_review_digest_unavailable');
+    }
+    const admittedRun = () => http.post.mock.calls.find(([, body]) => body.operation === 'admit' && body.runId === reviewedRunId)?.[1];
+    expect(admittedRun()).toBeUndefined();
+    const confirmed = await nativeStart('panel-confirmed', review.details.reviewDigest);
+    expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ ok: true });
+    const persistedNative = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: reviewedRunId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(admittedRun()?.acceptedEnvelope),
+    });
+    if (persistedNative.kind !== 'available') throw new Error('native_panel_workflow_not_admitted');
+    const nativeStep = buildWorkflowActionContext({
+      runId: reviewedRunId, authorization: persistedNative.content.authorization, origin: persistedNative.content.origin,
+    });
+    const saveArtifactId = '77777777-7777-4777-8777-777777777785';
+    const save = await runWithServerHttpBaseUrl(homeUrl, () => nativeExecutor.execute('artifact.create', {
+      artifactId: saveArtifactId, header: { title: 'Save variant' }, body: '{}',
+    }, { ...nativeStep, surface: 'agent', serverId: 'profile', serverIdentityId: 'srv_panel_home',
+      runtimeAccountId: 'account-1', defaultSessionId: persistedNative.content.origin?.originSessionId }));
+    expect(save, JSON.stringify(save)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    if (!save.ok || !isPluginActionApprovalRequestCreated(save.result)) throw new Error('panel_save_ask_not_created');
+    expect(approvalArtifacts.read(save.result.artifactId)).toMatchObject({ ownerAccountId: 'account-1',
+      encryptionMode: 'plain', access: 'owner' });
+    expect(await deps.approvalsGet!({ artifactId: save.result.artifactId })).toMatchObject({
+      status: 'open', actionId: 'artifact.create', actionArgs: { artifactId: saveArtifactId },
+    });
+    expect(approvalArtifacts.read(saveArtifactId)).toBeUndefined();
+    expect(persistedNative.content.origin?.actionRequestAttributionV1?.requester).toEqual({
+      serverId: 'srv_panel_home', accountId: 'account-1',
+    });
     expect(accepted.content.origin).toEqual({ kind: 'direct', actionPolicy: { surface, authority } });
     expect(synthesis.selection).toMatchObject({
       agentTarget: plannerTargets[1],

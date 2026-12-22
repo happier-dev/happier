@@ -14,7 +14,8 @@ import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
-import { deriveActionActorV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
+import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
 import { actionAutomationAdmissionUnavailableV1 } from './executor/actionAutomationAdmission.js';
@@ -139,7 +140,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemp
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from './invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority } from './invocationAuthority.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1, GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '../plans/githubStarV1.js';
 import { ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
 import type { ReviewCommentV1 } from '../reviews/comments/v1.js';
@@ -4492,6 +4493,31 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(callerPolicyFailure, 'noRunCreated')
         : callerPolicyFailure;
+    }
+    if (!existingAdmission && !hostInternal && !options?.approvalReplay && !ctx.approvedActionReplay
+      && !ctx.actionRequestAttributionV1 && actionId === ACTION_INVOKE_ACTION_ID_V1
+      && sessionTarget?.cardinality === 'one' && sessionTarget.scopeSideEffectClass !== 'read'
+      && ctx.sessionTargetsV1?.targets.length === 1) {
+      const binding = ctx.externalActionExecutionAuthorization?.binding;
+      const [session] = ctx.sessionTargetsV1.targets;
+      const initiator = readInitiatingActionCallerV1(ctx.actionCaller);
+      const accountAppInvocation = ctx.surface === 'ui' && (!initiator || initiator.kind === 'host')
+        || (ctx.surface === 'plugin' || (ctx.surface === 'ui' && ctx.mountedHostedUiAction))
+          && ctx.actionCaller?.kind === 'plugin' && ctx.actionCaller.sourceCustody
+          && (initiator === ctx.actionCaller || initiator?.kind === 'host');
+      // Bind the original requester's cause to its admitted Session. The caller
+      // retains its own authority and any later Workflow Ask applies its policy.
+      if (accountAppInvocation && binding && 'authentication' in binding && binding.authentication.kind === 'account'
+        && binding.actionId === actionId && binding.requestId === ctx.actionRequestId
+        && readExternalActionBindingAuthority(binding) === 'present_user'
+        && isSameHome(session.serverId, binding.serverIdentityId, ctx)) {
+        ctx = { ...ctx, actionRequestAttributionV1: materializeActionRequestAttributionV1({
+          requestRef: binding.requestId,
+          requester: { serverId: binding.serverIdentityId, accountId: binding.accountId },
+          persona: { serverId: binding.serverIdentityId, sessionId: session.sessionId },
+          origin: null,
+        }) };
+      }
     }
     let visualAdmission = existingAdmission?.visualAdmission;
     if (actionId === 'session.board.item.upsert' && !visualAdmission) {

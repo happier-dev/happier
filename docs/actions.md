@@ -13055,11 +13055,12 @@ cannot acquire consent. No Session or Run persona is fabricated.
 A person starting another round or replay starts a new Run with that person's
 authenticated starter; the prior Run's requester and program remain unchanged.
 
-An own-Account hosted Plugin Action that starts a Run in an admitted Session
-retains its signed Account request and Session persona in the existing accepted
-cause. This lets a later Action ask that Account for approval. The Run retains
-plugin execution authority and each effect follows its existing approval policy.
-An unverified or autonomous plugin call does not receive this attribution.
+A Home-admitted Account `action.invoke` from the App keeps the signed requester
+and admitted Session when a contributed Action starts a Workflow. The executor
+captures them before entering the plugin, and the Workflow stores that cause
+for later independent approval requests. Plugin execution authority and
+each effect's approval policy still apply. Autonomous callers retain their
+existing origin and requester custody.
 
 Scheduled, triggered and Agent-started Runs without an admitted person retain
 unknown requester attribution. When their Workflow Action block or Agent Action
