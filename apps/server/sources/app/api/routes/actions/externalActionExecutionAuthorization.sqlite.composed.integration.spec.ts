@@ -28,7 +28,7 @@ import { Server as SocketServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
 import { WorkspaceSyncSeedCarrierV1Schema, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
-import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
+import { isServerFeatureEnabledForHome, resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
 import { createWorkspaceMachineCarrierTunnelOpen } from '../../../../../../cli/src/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
 import { createDaemonMachineIrohRuntime } from '../../../../../../cli/src/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { prepareSignedWorkspaceSyncSeed } from '../../../../../../cli/src/workspaces/sync/workspaceSyncSeedTransfer';
@@ -17179,7 +17179,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('authenticates an ordinary same-Account handoff receiver without an external Action root', async () => {
+    it('keeps ordinary same-Account Handoff on the finite carrier when generic Machine relay is enabled', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const receiverKeys = tweetnacl.sign.keyPair();
         const endpoint = (key: Uint8Array) => ({ protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
@@ -17195,7 +17195,9 @@ describe("external Action execution authorization", () => {
             operationProtocolCapabilities: { irohMachineEndpoint: endpoint(fixture.keyPair.publicKey) },
         } });
         const { app } = await createApp(fixture.team.id);
+        vi.stubEnv('HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__ENABLED', 'true');
         try {
+            await expect(isServerFeatureEnabledForHome('machines.transfer.serverRouted')).resolves.toBe(true);
             const token = await auth.createToken(fixture.account.id, undefined,
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
             const method = 'session.handoff.prepare_target';
@@ -17237,8 +17239,14 @@ describe("external Action execution authorization", () => {
                 ephemeralPublicKeyBase64Url: claim.carrierPublicKey, iroh: { initiator: { machineId: receiver.id },
                     target: { machineId: fixture.machine.id }, operationKind: 'finite_transfer' },
             } } });
+            await db.machine.update({ where: { id: receiver.id }, data: { operationProtocolCapabilities: {} } });
+            const unavailable = await redeem(receiverKeys.secretKey);
+            expect(unavailable.statusCode, unavailable.body).toBe(503);
+            expect(unavailable.json()).toMatchObject({ error: 'transport_unavailable' });
             expect(sourceEffect).toHaveBeenCalledTimes(1);
+            expect([response.json().allowServerRelay, unavailable.json().allowServerRelay]).toEqual([false, false]);
         } finally {
+            vi.unstubAllEnvs();
             eventRouter.clearIo();
             await app.close();
         }
