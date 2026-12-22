@@ -139,6 +139,10 @@ describe('PierreDiffViewer (web)', () => {
         const previousCaret = Object.getOwnPropertyDescriptor(document, 'caretPositionFromPoint');
         Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() {} });
         vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+        // Use Pierre's main-thread renderer in jsdom. The separate Worker readiness
+        // witness covers the transition out of the interim React Native renderer.
+        const animationFrame = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+        Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: undefined });
         realDomRenderer.enabled = true;
         try {
             await React.act(async () => root.render(<FocusedChanges />));
@@ -169,6 +173,8 @@ describe('PierreDiffViewer (web)', () => {
             expect(host.textContent).not.toContain('current note');
         } finally {
             await React.act(async () => root.unmount()); host.remove(); realDomRenderer.enabled = false;
+            if (animationFrame) Object.defineProperty(globalThis, 'requestAnimationFrame', animationFrame);
+            else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
             if (replaceSync) Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync);
             else Reflect.deleteProperty(CSSStyleSheet.prototype, 'replaceSync');
             if (previousCaret) Object.defineProperty(document, 'caretPositionFromPoint', previousCaret);
