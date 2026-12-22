@@ -10,11 +10,14 @@ import test from 'node:test';
 import { runCaptureResult } from '../proc/proc.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
+import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import { resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
 import { readyDevTargetSyncResult as readyListResult } from '../../testkit/core/dev_target_sync.mjs';
 
 import {
+  DevTargetSourceNotReadyError,
   inspectDevTargetSync,
+  prepareDevTargetSourceCommand,
   openDevTargetExactAdmission,
   runDevTargetDependencyBootstrap,
   runDevTargetWorkspacePreparation,
@@ -1046,6 +1049,55 @@ test('sync status and explicit sync use the target session in the stack Mutagen 
   assert.ok(flushCall);
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: '/tmp/stack', env: { PATH: '/test/bin' } });
   assert.ok(calls.every((call) => call.env.MUTAGEN_DATA_DIRECTORY === runtime.dataDir));
+});
+
+test('explicit repository sync lists and flushes the same scoped session', async () => {
+  const sessionName = resolveMutagenSessionName(target.name, sourceFixtureDir);
+  const flushed = [];
+  const result = await syncDevTarget({
+    target,
+    stackName: 'lane-stack',
+    stackBaseDir: '/tmp/stack',
+    sourceDir: sourceFixtureDir,
+    env: { HAPPIER_STACK_SYNC_SOURCE_DIR: sourceFixtureDir + '-other' },
+  }, {
+    runCaptureResult: async ({ args }) => {
+      const [, operation, selectedSession] = args.slice(args.indexOf('sync'));
+      if (operation === 'list') {
+        assert.equal(selectedSession, sessionName);
+        return readyListResult(sessionName);
+      }
+      assert.equal(operation, 'flush');
+      flushed.push(selectedSession);
+      return { ok: true, exitCode: 0, out: '', err: '' };
+    },
+  });
+  assert.equal(result.sessionName, sessionName);
+  assert.deepEqual(flushed, [sessionName]);
+});
+
+test('missing scoped synchronization names the Stack and source in its recovery command', async () => {
+  const sessionName = resolveMutagenSessionName(target.name, sourceFixtureDir);
+  await assert.rejects(prepareDevTargetSourceCommand({
+    target,
+    stackBaseDir: '/tmp/producer-stack',
+    env: { HAPPIER_STACK_STACK: 'invoking-stack', HAPPIER_STACK_SYNC_SOURCE_DIR: sourceFixtureDir },
+  }, {
+    runCaptureResult: async ({ args }) => {
+      assert.equal(args[args.indexOf('sync') + 1], 'list');
+      assert.ok(args.includes(sessionName));
+      return {
+        ok: false,
+        exitCode: 1,
+        err: `Error: unable to locate requested sessions: specification "${sessionName}" did not match any sessions`,
+      };
+    },
+  }), error => {
+    assert.ok(error instanceof DevTargetSourceNotReadyError);
+    assert.ok(error.message.includes(`${sessionName} synchronization is missing`));
+    assert.ok(error.message.includes(`hstack dev-targets sync-service start --detached --stack='invoking-stack' --repo='${sourceFixtureDir}'`));
+    return true;
+  });
 });
 
 test('sync inspection reports a missing named session as missing rather than unavailable', async () => {

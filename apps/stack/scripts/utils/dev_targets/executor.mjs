@@ -21,7 +21,7 @@ import {
 } from './mutagen_runtime.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import { appendExecutionProvenance, readExecutionDurationP99 } from './execution_provenance.mjs';
-import { buildDevTargetControlLaunch } from './sync_project.mjs';
+import { buildDevTargetControlLaunch, formatDevTargetSyncServiceScope } from './sync_project.mjs';
 import { classifyDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
 
 async function defaultRunCaptureResult({ command, args, env, streamLabel = '', stdoutDiagnosticStream, timeoutMs, forwardParentSignals }) {
@@ -46,17 +46,22 @@ export class DevTargetSourceNotReadyError extends Error {
   name = 'DevTargetSourceNotReadyError';
 }
 
-function assertReadySyncStatus(status, { targetName, allowSynchronizing = false, allowRescan = false, allowNeedsFlush = false } = {}) {
+function assertReadySyncStatus(status, options, { allowSynchronizing = false, allowRescan = false, allowNeedsFlush = false } = {}) {
   if (status.state === 'ready' || (allowSynchronizing && status.state === 'synchronizing')) return;
   if (allowNeedsFlush && status.state === 'needs-flush') return;
   if (allowRescan && status.recovery === 'rescan') return;
   const reason = status.lastError || status.error;
   const detail = reason ? `: ${reason}` : '';
-  const recovery = describeDevTargetSyncRecovery(status, targetName);
+  const { target, env = process.env, stackName = env.HAPPIER_STACK_STACK } = options;
+  let recovery = describeDevTargetSyncRecovery(status, target.name);
+  if (!recovery) {
+    const { sourceDir } = resolveDevTargetMutagenRuntime(options);
+    const scope = formatDevTargetSyncServiceScope({ stackName, sourceDir, targetNames: [target.name] });
+    recovery = `run hstack dev-targets sync-service start --detached${scope} to resume synchronization, `
+      + `or run hstack dev-targets sync-service status${scope} for details`;
+  }
   throw new DevTargetSourceNotReadyError(
-    `[dev-targets] ${status.sessionName} synchronization is ${status.state}${detail}; `
-      + (recovery || 'run hstack dev-targets sync-service start --detached to resume synchronization, '
-        + `or run hstack dev-targets status ${targetName} for details`),
+    `[dev-targets] ${status.sessionName} synchronization is ${status.state}${detail}; ${recovery}`,
   );
 }
 
@@ -108,18 +113,15 @@ export async function inspectDevTargetSync(
 /** Shared source admission for commands and finite SSH control helpers. The
  * synchronization owner repairs missing/paused mirrors; consumers only admit
  * a ready mirror and use its existing causal flush barrier. */
-export async function prepareDevTargetSourceCommand(
-  { target, stackBaseDir, sourceDir, syncAlreadyVerified = false, flush = null, env = process.env },
-  { runCaptureResult: runCaptureResultImpl = defaultRunCaptureResult } = {},
-) {
-  const syncEnv = sourceDir ? { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: sourceDir } : env;
+export async function prepareDevTargetSourceCommand(options, dependencies = {}) {
+  const { syncAlreadyVerified = false, flush = null } = options;
   let status = { state: 'unknown', successfulCycles: 0 };
   if (!syncAlreadyVerified) {
-    status = await inspectDevTargetSync({ target, stackBaseDir, sourceDir, env: syncEnv }, { runCaptureResult: runCaptureResultImpl });
-    assertReadySyncStatus(status, { targetName: target.name, allowRescan: flush !== false, allowNeedsFlush: flush !== false });
+    status = await inspectDevTargetSync(options, dependencies);
+    assertReadySyncStatus(status, options, { allowRescan: flush !== false, allowNeedsFlush: flush !== false });
   }
   if (flush === true || (flush === null && !syncAlreadyVerified)) {
-    await flushDevTarget({ target, stackBaseDir, env: syncEnv }, { runCaptureResult: runCaptureResultImpl });
+    await flushDevTarget(options, dependencies);
   }
   return status;
 }
@@ -369,10 +371,11 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
 }
 
 async function flushDevTarget(
-  { target, stackBaseDir, env = process.env, timeoutMs = null },
+  options,
   { runCaptureResult: runCaptureResultImpl = defaultRunCaptureResult } = {},
 ) {
-  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, env });
+  const { target, timeoutMs = null } = options;
+  const runtime = resolveDevTargetMutagenRuntime(options);
   const sessionName = resolveMutagenSessionName(target.name, runtime.sourceDir);
   const launch = buildDevTargetControlLaunch({
     command: 'mutagen',
@@ -397,14 +400,14 @@ async function flushDevTarget(
     }
     if (process.platform === 'win32') {
       const postFlushStatus = await inspectDevTargetSync(
-        { target, stackBaseDir, env, timeoutMs },
+        options,
         { runCaptureResult: runCaptureResultImpl },
       );
       if (postFlushStatus.recovery === 'rescan' && !recoveryUsed) {
         console.error(`[dev-targets] ${target.name} rescanning reported problems through one fresh flush`);
         continue;
       }
-      assertReadySyncStatus(postFlushStatus, { targetName: target.name });
+      assertReadySyncStatus(postFlushStatus, options);
     }
     return { state: 'ready', sessionName, flushed: true };
   }
@@ -415,7 +418,7 @@ export async function syncDevTarget(
   dependencies = {},
 ) {
   const status = await inspectDevTargetSync(options, dependencies);
-  assertReadySyncStatus(status, { targetName: options.target.name, allowSynchronizing: true, allowRescan: true, allowNeedsFlush: true });
+  assertReadySyncStatus(status, options, { allowSynchronizing: true, allowRescan: true, allowNeedsFlush: true });
   return await flushDevTarget(options, dependencies);
 }
 

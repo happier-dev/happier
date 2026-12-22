@@ -370,7 +370,7 @@ async function main() {
         '    --extension loads an unpacked extension from an absolute worker directory in headed Chromium.',
         '  hstack dev-targets capacity show NAME [--stack=NAME]',
         '  hstack dev-targets capacity set NAME shared|dedicated [--shared-cpus=N --shared-memory-gib=N --dedicated-cpus=N --dedicated-memory-gib=N] [--force] [--stack=NAME]',
-        '  hstack dev-targets sync NAME [--stack=NAME]',
+        '  hstack dev-targets sync NAME [--stack=NAME] [--repo=SOURCE]',
         '  hstack dev-targets sync-service start [--detached] [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service status [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service stop [--stack=NAME]',
@@ -706,7 +706,9 @@ async function main() {
     const { syncDevTarget } = await import('./utils/dev_targets/executor.mjs');
     const sync = await syncDevTarget({
       target,
+      stackName,
       stackBaseDir: dirname(loaded.path),
+      sourceDir: kv.has('--repo') ? commandRepoRoot : undefined,
       env: process.env,
     });
     printResult({

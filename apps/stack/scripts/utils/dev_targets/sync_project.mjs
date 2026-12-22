@@ -218,6 +218,13 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'"'"'`)}'`;
 }
 
+export function formatDevTargetSyncServiceScope({ stackName = 'main', sourceDir, targetNames }) {
+  const repository = resolveMutagenRepositoryKey(sourceDir);
+  return ` --stack=${shellQuote(stackName)}`
+    + (repository ? ` --repo=${shellQuote(resolve(sourceDir))}` : '')
+    + ` --targets=${targetNames.join(',')}`;
+}
+
 async function canonicalReplicaPath(path) {
   try { return await realpath(path); }
   catch (error) {
@@ -380,9 +387,9 @@ async function ensureDevTargetSyncProjectUnlocked(
   if (borrowOnly || allowIndependentBorrow || (ownerId !== INDEPENDENT_DEV_TARGET_SYNC_OWNER && !candidateProducer)) {
     const project = await readFile(runtime.projectFile, 'utf8').catch(() => null);
     if (!project) {
-      const scope = stackName && resolveMutagenRepositoryKey(sourceDir)
-        ? ` --stack=${shellQuote(stackName)} --repo=${shellQuote(sourceDir)} --targets=${requiredTargets.map(target => target.name).join(',')}`
-        : '';
+      const scope = formatDevTargetSyncServiceScope({
+        stackName, sourceDir, targetNames: requiredTargets.map(target => target.name),
+      });
       throw new Error(`[dev-targets] controlled runtime requires the producer synchronization; run hstack dev-targets sync-service start --detached${scope}`);
     }
     const unhealthyTargets = await inspectBorrowedIndependentDevTargetSyncProject({ requiredTargets, mutagenRuntime: runtime }, { runProcess });
