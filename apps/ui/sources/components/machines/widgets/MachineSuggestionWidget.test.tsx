@@ -42,6 +42,7 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   createMachineFixture,
@@ -256,24 +257,22 @@ const calls = (method: string) =>
     .map(([call]) => call)
     .filter((call) => call.method === method);
 
-/** The widget reads the Home's approval Artifacts from the one artifacts store, as the Inbox does. */
-function putArtifact(request: ApprovalRequestV2) {
-  storage.setState({
-    isDataReady: true,
-    artifacts: {
-      'approval-1': {
-        id: 'approval-1',
-        header: buildApprovalRequestArtifactHeaderV1(request),
-        body: JSON.stringify(request),
-        title: null,
-        headerVersion: 1,
-        seq: 1,
-        createdAt: Date.now() - 12 * 60_000,
-        updatedAt: Date.now(),
-        isDecrypted: true,
-      } as never,
-    },
-  });
+function putArtifact(request: ApprovalRequestV2, id = 'approval-1', createdAt = Date.now() - 12 * 60_000) {
+  storage.setState({ isDataReady: true });
+  storage.getState().applyArtifacts([{
+    id,
+    header: buildApprovalRequestArtifactHeaderV1(request),
+    body: JSON.stringify(request),
+    title: null,
+    headerVersion: 1,
+    bodyVersion: 1,
+    seq: 1,
+    createdAt,
+    updatedAt: Date.now(),
+    isDecrypted: true,
+    storageMode: 'plain',
+    sourceServerId: homeId,
+  }]);
 }
 
 async function render(size: 'small' | 'full', request: ApprovalRequestV2 | null) {
@@ -315,9 +314,12 @@ describe('MachineSuggestionWidget', () => {
     storage.setState({
       sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: homeId }) },
       machines: {},
-      machineListByServerId: { [homeId]: [createMachineFixture({ id: MACHINE, activeAt: Date.now(), storageMode: 'plain', isShared: false })] },
-      machineListStatusByServerId: { [homeId]: 'idle' },
+      machineListByServerId: {},
+      machineListStatusByServerId: {},
     });
+    await publishMachineInventoryForTest({ serverId: homeId, accountId: 'account-1' }, [
+      createMachineFixture({ id: MACHINE, activeAt: Date.now(), storageMode: 'plain', isShared: false }),
+    ]);
     daemonRpc.mockReset();
     daemonRpc.mockImplementation(async (call) => {
       const payload = (call.payload ?? {}) as { refs?: ReadonlyArray<{ itemId: string }>; items?: unknown[] };
@@ -363,8 +365,8 @@ describe('MachineSuggestionWidget', () => {
       const artifacts = storage.getState().artifacts;
       const selected = artifacts['approval-1']!;
       if (!selected.isDecrypted) throw new Error('Selected proposal is not readable');
-      storage.setState({ artifacts: { ...artifacts, unrelated: { ...selected, id: 'unrelated',
-        isDecrypted: true, header: { title: null, kind: 'note' }, body: 'An unrelated note changed', updatedAt: Date.now() } } });
+      storage.getState().applyArtifacts([{ ...selected, id: 'unrelated',
+        header: { title: null, kind: 'note' }, body: 'An unrelated note changed', updatedAt: Date.now() }]);
     });
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1);
     expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false);
@@ -372,8 +374,7 @@ describe('MachineSuggestionWidget', () => {
       const artifacts = storage.getState().artifacts;
       const selected = artifacts['approval-1']!;
       if (!selected.isDecrypted) throw new Error('Selected proposal is not readable');
-      storage.setState({ artifacts: { ...artifacts, 'approval-1': { ...selected,
-        header: { ...selected.header! }, updatedAt: Date.now() } } });
+      storage.getState().updateArtifact({ ...selected, header: { ...selected.header! }, updatedAt: Date.now() });
     });
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1);
     const changed = signed({ ...request, updatedAtMs: 2,
@@ -381,14 +382,7 @@ describe('MachineSuggestionWidget', () => {
       actionArgs: { ...proposalArgs, items: proposalArgs.items.slice(0, 2) } });
     // Admitted operands stay immutable: a genuine changed proposal is a new approval Artifact.
     await seed(changed, 'approval-2');
-    await act(async () => {
-      const artifacts = storage.getState().artifacts;
-      const selected = artifacts['approval-1']!;
-      if (!selected.isDecrypted) throw new Error('Selected proposal is not readable');
-      storage.setState({ artifacts: { ...artifacts, 'approval-2': { ...selected, id: 'approval-2',
-        header: { ...selected.header!, ...buildApprovalRequestArtifactHeaderV1(changed) },
-        body: JSON.stringify(changed), createdAt: Date.now(), updatedAt: Date.now() } } });
-    });
+    await act(async () => putArtifact(changed, 'approval-2', Date.now()));
     await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(2));
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)[1]?.payload).toMatchObject({ refs: proposalArgs.items.slice(0, 2).map(item => ({ itemId: item.ref.itemId, path: item.ref.path })) });
     await screen.unmount();
@@ -430,6 +424,25 @@ describe('MachineSuggestionWidget', () => {
     expect(screen.findByTestId('widget.approve')).toBeNull();
     expect(screen.findByTestId('widget.review')).toBeTruthy();
     expect(readApproval().status).toBe('open');
+  });
+
+  it('does not enumerate retained Account artifacts when no approval is open', async () => {
+    putArtifact(proposal({ status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } }), 'closed-approval');
+    const before = storage.getState();
+    expect(before.artifactOpenApprovalEntries).toEqual({});
+    let enumerations = 0;
+    storage.setState({ artifacts: new Proxy(before.artifacts, {
+      ownKeys(record) {
+        enumerations++;
+        return Reflect.ownKeys(record);
+      },
+    }) });
+    enumerations = 0;
+    const screen = await render('small', null);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('widget.empty')).toBeTruthy());
+      expect(enumerations).toBe(0);
+    } finally { await screen.unmount(); }
   });
 
   it('with nothing proposed and nothing verified, invites an agent instead of drawing zero', async () => {
