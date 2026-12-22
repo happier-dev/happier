@@ -63,6 +63,10 @@ export async function getLastNotificationResponseAsync(): Promise<unknown> {
     return null;
 }
 
+export async function clearLastNotificationResponseAsync(): Promise<void> {
+    // no-op
+}
+
 export async function getPresentedNotificationsAsync(): Promise<unknown[]> {
     return [];
 }
