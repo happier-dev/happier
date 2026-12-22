@@ -45,6 +45,7 @@ const resultSchema = defineProtocolUnion([
 export const openWorkbenchActions = {
     [localId]: {
         ...databaseActionMetadata[UI_DATABASE_OPEN_ACTION_ID_V1],
+        title: { key: 'plugins.database.actions.ui.open', fallback: databaseActionMetadata[UI_DATABASE_OPEN_ACTION_ID_V1].title },
         ...client,
         // The palette and toolbar invoke it directly; descriptor and target are for callers that name a database.
         inputHints: { fields: [] },

@@ -293,7 +293,7 @@ function createDiscordPlugin() {
       run: receiveDiscordHomeGatewayDelivery,
     },
     [DISCORD_CHANNEL_ACTION_IDS.notificationSetup]: {
-      title: 'Choose Discord notification destination',
+      title: { key: 'plugins.channel.discord.actions.notifications.setup', fallback: 'Choose Discord notification destination' },
       surfaces: discordProviderOperations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: discordProviderOperations.notificationDestinationSetup.declaration.dangerLevel,
       inputSchema: discordProviderOperations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
@@ -351,7 +351,7 @@ function createDiscordPlugin() {
       run: readDiscordMessageObservationSources,
     },
     [DISCORD_CHANNEL_ACTION_IDS.setup]: {
-      title: 'Set up Discord Channels',
+      title: { key: 'plugins.channel.discord.actions.discord.prepare-bot', fallback: 'Set up Discord Channels' },
       description: 'Verifies the selected Discord bot for Channels setup.',
       surfaces: discordProviderOperations.setup.declaration.surfaces,
       dangerLevel: discordProviderOperations.setup.declaration.dangerLevel,
@@ -384,7 +384,7 @@ function createDiscordPlugin() {
       run: setupDiscordChannels,
     },
     [DISCORD_CHANNEL_ACTION_IDS.connectionTest]: {
-      title: 'Test Discord connection',
+      title: { key: 'plugins.channel.discord.actions.discord.inspect-connection', fallback: 'Test Discord connection' },
       description: 'Tests the selected Discord Channel connection.',
       surfaces: connectionTestOperation.declaration.surfaces,
       dangerLevel: connectionTestOperation.declaration.dangerLevel,
@@ -398,7 +398,7 @@ function createDiscordPlugin() {
       run: testDiscordConnection,
     },
     [DISCORD_CHANNEL_ACTION_IDS.endpointResolve]: {
-      title: 'Resolve Discord destination',
+      title: { key: 'plugins.channel.discord.actions.discord.choose-channel', fallback: 'Resolve Discord destination' },
       description: 'Resolves a Discord channel destination for delivery.',
       surfaces: endpointResolveOperation.declaration.surfaces,
       dangerLevel: endpointResolveOperation.declaration.dangerLevel,
@@ -412,7 +412,7 @@ function createDiscordPlugin() {
       run: resolveDiscordEndpoint,
     },
     [DISCORD_CHANNEL_ACTION_IDS.principalResolve]: {
-      title: 'Resolve Discord member',
+      title: { key: 'plugins.channel.discord.actions.discord.resolve-user', fallback: 'Resolve Discord member' },
       surfaces: principalResolveOperation.declaration.surfaces,
       dangerLevel: principalResolveOperation.declaration.dangerLevel,
       inputSchema: principalResolveOperation.declaration.input.schema.jsonSchema,

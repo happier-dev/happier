@@ -21,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "Использовать этот чат",
   "channels.telegram.automation.setup.credential": "Учётная запись бота Telegram",
   "channels.telegram.automation.setup.chat": "Идентификатор чата",
-  "channels.telegram.automation.setup.chat.description": "Числовой идентификатор чата Telegram или @имяпользователя канала, доступного боту."
+  "channels.telegram.automation.setup.chat.description": "Числовой идентификатор чата Telegram или @имяпользователя канала, доступного боту.",
+  "plugins.channel.telegram.actions.notifications.setup": "Выбрать получателя уведомлений Telegram",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "Настроить каналы Telegram",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "Удалить вебхук Telegram",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "Проверить подключение канала Telegram",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Определить чат получателя в Telegram"
 }

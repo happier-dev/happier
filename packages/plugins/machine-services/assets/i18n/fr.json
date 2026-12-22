@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "Le premier échec",
   "machineServices.healthSetup.failures.consecutive": "{count} échecs consécutifs",
   "machineServices.healthSetup.failures.five": "5 échecs consécutifs",
-  "machineServices.healthSetup.add": "Ajouter la vérification"
+  "machineServices.healthSetup.add": "Ajouter la vérification",
+  "plugins.machine.services.actions.http.request": "Envoyer une requête HTTP",
+  "plugins.machine.services.actions.health.uptime-kuma": "Consulter l’entrée Uptime Kuma enregistrée",
+  "plugins.machine.services.actions.health.gatus": "Consulter l’entrée Gatus enregistrée",
+  "plugins.machine.services.actions.health.kinds": "Lister les types de contrôle d’état disponibles",
+  "plugins.machine.services.actions.health.source": "Consulter les contrôles d’état enregistrés",
+  "plugins.machine.services.actions.health.results": "Consulter les résultats de contrôle d’état conservés",
+  "plugins.machine.services.actions.health.environment.read": "Consulter les résultats des contrôles d’état de l’environnement",
+  "plugins.machine.services.actions.health.remove": "Supprimer un contrôle d’état enregistré",
+  "plugins.machine.services.actions.health.http": "Lancer le contrôle HTTP enregistré",
+  "plugins.machine.services.actions.health.certificate": "Lancer le contrôle de certificat enregistré",
+  "plugins.machine.services.actions.health.tcp": "Lancer le contrôle TCP enregistré",
+  "plugins.machine.services.actions.health.dns": "Lancer le contrôle DNS enregistré",
+  "plugins.machine.services.actions.health.heartbeat": "Lancer le contrôle de signal de vie enregistré",
+  "plugins.machine.services.actions.saved-check.run": "Lancer le contrôle d’état enregistré maintenant",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gérer l’adresse du signal de vie"
 }

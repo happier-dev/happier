@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Kommentare zu diesem Linear-Issue",
   "plugins.linear.activity.empty.description": "Kommentare zu diesem Issue in Linear erscheinen hier.",
   "plugins.linear.activity.more": "Weitere Kommentare anzeigen",
-  "plugins.linear.activity.refresh": "Kommentare erneut aus Linear lesen"
+  "plugins.linear.activity.refresh": "Kommentare erneut aus Linear lesen",
+  "plugins.linear.actions.linear.list-issue-subjects": "Linear-Issue-Titel auflisten"
 }

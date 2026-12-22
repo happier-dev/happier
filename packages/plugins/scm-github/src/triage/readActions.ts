@@ -59,7 +59,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits]: {
       readOnly: true,
-      title: 'List GitHub repository choices for PRs & Issues',
+      title: { key: 'plugins.scm.forge.github.actions.triage.list-github-scope-units', fallback: 'List GitHub repository choices for PRs & Issues' },
       description: 'Shows available repositories or the saved repository selection for a PRs & Issues source.',
       nativePresentation: {
         title: 'List GitHub repositories with a Machine login',

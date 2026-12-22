@@ -229,7 +229,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     ...BITBUCKET_HOSTING_OPERATION_ACTIONS_V1,
     ...BITBUCKET_ACCOUNT_ACTIONS,
     [BITBUCKET_TRIAGE_ACTION_IDS.prepareReviewWorkspace]: {
-      title: 'Prepare a Bitbucket Cloud pull-request review workspace',
+      title: { key: 'plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace', fallback: 'Prepare a Bitbucket Cloud pull-request review workspace' },
       description: 'Reauthorizes and rereads one Bitbucket Cloud pull request before preparing its selected local workspace.',
       surfaces: sources.operations.prepareReviewWorkspace.declaration.surfaces,
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,

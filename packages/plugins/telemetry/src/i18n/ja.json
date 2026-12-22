@@ -193,5 +193,13 @@
   "plugins.triage.detailStory.runningSoFar.one": "現時点で {count} 件実行中",
   "plugins.triage.detailStory.runningSoFar.few": "現時点で {count} 件実行中",
   "plugins.triage.detailStory.runningSoFar.many": "現時点で {count} 件実行中",
-  "plugins.triage.detailStory.runningSoFar.other": "現時点で {count} 件実行中"
+  "plugins.triage.detailStory.runningSoFar.other": "現時点で {count} 件実行中",
+  "plugins.telemetry.actions.exceptions.list-instances-v1": "Happier の例外を検出",
+  "plugins.telemetry.actions.exceptions.scan-v1": "Happier の例外一覧を表示",
+  "plugins.telemetry.actions.exceptions.get-v1": "Happier の例外の詳細を表示",
+  "plugins.telemetry.actions.events.web-vitals": "Web Vitals を表示",
+  "plugins.telemetry.actions.events.referral-channels": "流入チャネルを表示",
+  "plugins.telemetry.actions.events.delete-actor": "アクターの製品利用イベントを削除",
+  "plugins.telemetry.actions.funnel.set": "製品利用のファネルを保存",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents": "デプロイ後のインシデントを解決"
 }

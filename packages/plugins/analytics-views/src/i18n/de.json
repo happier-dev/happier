@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Analyseansicht erstellen",
+  "plugins.analytics-views.actions.list": "Analyseansichten auflisten",
+  "plugins.analytics-views.actions.read": "Analyseansicht abrufen",
+  "plugins.analytics-views.actions.read-series": "Datenreihen der Analyseansicht abrufen",
+  "plugins.analytics-views.actions.update": "Analyseansicht aktualisieren",
+  "plugins.analytics-views.actions.hosted-consent": "Hosting der Analyseansicht erlauben",
+  "plugins.analytics-views.actions.board-place": "Analyseansicht zum Arbeitsboard hinzufügen",
+  "plugins.analytics-views.actions.open-view": "Gespeicherte Ansicht öffnen"
+}

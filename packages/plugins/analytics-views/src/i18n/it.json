@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Crea una vista di analisi",
+  "plugins.analytics-views.actions.list": "Elenca le viste di analisi",
+  "plugins.analytics-views.actions.read": "Consulta una vista di analisi",
+  "plugins.analytics-views.actions.read-series": "Consulta le serie di una vista di analisi",
+  "plugins.analytics-views.actions.update": "Aggiorna una vista di analisi",
+  "plugins.analytics-views.actions.hosted-consent": "Autorizza l’hosting di una vista di analisi",
+  "plugins.analytics-views.actions.board-place": "Aggiungi una vista di analisi alla bacheca di lavoro",
+  "plugins.analytics-views.actions.open-view": "Apri una vista salvata"
+}

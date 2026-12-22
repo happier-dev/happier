@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Comentario",
   "plugins.triage.sourceWrite.comment.placeholder": "Responder en {source}…",
   "plugins.triage.sourceWrite.comment.publish": "Publicar en {source}",
-  "plugins.triage.sourceWrite.comment.published": "Comentario publicado"
+  "plugins.triage.sourceWrite.comment.published": "Comentario publicado",
+  "plugins.jira.actions.issues.list-subjects": "Listar títulos de incidencias de Jira",
+  "plugins.jira.actions.issues.create": "Crear una incidencia de Jira",
+  "plugins.jira.actions.issues.edit": "Editar una incidencia de Jira",
+  "plugins.jira.actions.issues.transition": "Cambiar el estado de una incidencia de Jira",
+  "plugins.jira.actions.issues.comment": "Comentar una incidencia de Jira"
 }

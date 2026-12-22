@@ -23,7 +23,7 @@ import {
   definePlugin,
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
-import type { ActionInputHints } from '@happier-dev/plugin-sdk/actions';
+import type { ActionInputHints, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { GITHUB_PREVIEW_STATUS_WORKFLOW_ID_V1, GITHUB_PREVIEW_STATUS_WORKFLOW_V1 } from './triage/previewStatusWorkflow.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { connectedAccountActionFormSelectionV1JsonSchema, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -291,7 +291,7 @@ type GithubActionSchemas = {
 
 type GithubActionDeclarations = {
   readonly [TLocalId in keyof GithubActionSchemas]: {
-    readonly title: string;
+    readonly title: PluginActionDefinition['title'];
     readonly inputSchema: GithubActionSchemas[TLocalId][0];
     readonly resultSchema: GithubActionSchemas[TLocalId][1];
   };
@@ -630,7 +630,7 @@ function createGithubPlugin(): GithubPlugin {
     ...GITHUB_DEPLOYMENT_MONITORING_ACTIONS_V1,
     
     [GITHUB_TRIAGE_ACTION_IDS_V1.prepareReviewWorkspace]: {
-      title: 'Prepare a GitHub pull-request review workspace',
+      title: { key: 'plugins.scm.forge.github.actions.triage.prepare-github-review-workspace', fallback: 'Prepare a GitHub pull-request review workspace' },
       description: 'Rereads one GitHub pull request and prepares its source branch in the selected workspace.',
       surfaces: sources.operations.prepareReviewWorkspace.declaration.surfaces,
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,
@@ -745,7 +745,7 @@ function createGithubPlugin(): GithubPlugin {
         },
         required: ['repository'],
       },
-      title: 'Set up GitHub Channels',
+      title: { key: 'plugins.scm.forge.github.actions.github.prepare-repository', fallback: 'Set up GitHub Channels' },
       description: 'Verifies the selected GitHub repository for Channels setup.',
       resultSchema: providers.operations.setup.declaration.resultSchema.jsonSchema,
       surfaces: providers.operations.setup.declaration.surfaces,
@@ -759,7 +759,7 @@ function createGithubPlugin(): GithubPlugin {
       run: setupGithubChannels,
     },
     [GITHUB_CHECKS_WAIT_ACTION_ID]: {
-      title: 'Wait for GitHub pull request checks',
+      title: { key: 'plugins.scm.forge.github.actions.wait.pull-request-checks-v1', fallback: 'Wait for GitHub pull request checks' },
       description: 'Observes an admitted GitHub checks source checkpoint. Cancellation and timeout stop observation only.',
       surfaces: ['plugin', 'cli', 'mcp', 'agent'], inputSchema: GITHUB_CHECKS_WAIT_INPUT_SCHEMA, resultSchema: GITHUB_CHECKS_WAIT_RESULT_SCHEMA,
       hostAccess: ['automation-event-checkpoint-storage'], run: waitGithubChecksSource,
@@ -848,7 +848,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_CHANNEL_ACTION_IDS.connectionTest]: {
       inputSchema: providers.operations.connectionTest.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.connectionTest.declaration.resultSchema.jsonSchema,
-      title: 'Test GitHub Channel connection',
+      title: { key: 'plugins.scm.forge.github.actions.github.inspect-connection', fallback: 'Test GitHub Channel connection' },
       description: 'Tests the selected GitHub Channel connection.',
       surfaces: providers.operations.connectionTest.declaration.surfaces,
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
@@ -862,7 +862,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_CHANNEL_ACTION_IDS.endpointResolve]: {
       inputSchema: providers.operations.endpointResolve.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.endpointResolve.declaration.resultSchema.jsonSchema,
-      title: 'Resolve GitHub issue or pull request',
+      title: { key: 'plugins.scm.forge.github.actions.github.choose-thread', fallback: 'Resolve GitHub issue or pull request' },
       description: 'Resolves a GitHub issue or pull request destination.',
       surfaces: providers.operations.endpointResolve.declaration.surfaces,
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
@@ -876,7 +876,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_CHANNEL_ACTION_IDS.principalResolve]: {
       inputSchema: providers.operations.principalResolve.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.principalResolve.declaration.resultSchema.jsonSchema,
-      title: 'Resolve GitHub principal',
+      title: { key: 'plugins.scm.forge.github.actions.github.inspect-principal', fallback: 'Resolve GitHub principal' },
       description: 'Resolves a GitHub principal for the selected repository.',
       surfaces: providers.operations.principalResolve.declaration.surfaces,
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],

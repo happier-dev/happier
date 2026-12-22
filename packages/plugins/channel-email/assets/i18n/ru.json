@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "Доверять результатам SPF, DKIM и DMARC, которые добавляет ваш принимающий сервер.",
   "channels.email.setup.domainsDescription": "К разговору могут присоединиться только адреса этих доменов. Разделяйте запятыми; оставьте пустым, чтобы разрешить любой домен.",
   "channels.email.setup.historyDescription": "Что оставлять из процитированных предыдущих писем в ответе.",
-  "channels.email.setup.bodyFormatDescription": "Как пишутся ответы. Markdown, если не выбран обычный текст."
+  "channels.email.setup.bodyFormatDescription": "Как пишутся ответы. Markdown, если не выбран обычный текст.",
+  "plugins.channel.email.actions.notifications.setup": "Выбрать адрес для уведомлений по почте",
+  "plugins.channel.email.actions.channel.setup-v1": "Настроить каналы электронной почты",
+  "plugins.channel.email.actions.channel.connection-test-v1": "Проверить подключение к электронной почте",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Определить почтовый ящик получателя",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "Определить учётную запись по адресу почты"
 }

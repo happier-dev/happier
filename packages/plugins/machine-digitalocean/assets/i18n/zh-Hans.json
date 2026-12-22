@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "账户已连接",
   "machineDigitalOcean.presentation.unavailable": "账户不可用",
   "machineDigitalOcean.network.ipv4": "仅 IPv4",
-  "machineDigitalOcean.network.dual": "IPv4 和 IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 和 IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "构建 DigitalOcean 预置快照",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "检查 DigitalOcean 预置快照",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "删除 DigitalOcean 预置资源",
+  "plugins.machine.digitalocean.actions.snapshot": "为指定的 DigitalOcean Droplet 创建快照",
+  "plugins.machine.digitalocean.actions.reconcile": "恢复指定的 DigitalOcean 资源",
+  "plugins.machine.digitalocean.actions.check": "检查 DigitalOcean API 访问权限",
+  "plugins.machine.digitalocean.actions.options": "查找 DigitalOcean 选项",
+  "plugins.machine.digitalocean.actions.acquire": "获取 DigitalOcean 资源",
+  "plugins.machine.digitalocean.actions.bootstrap": "确定 DigitalOcean 的受保护初始化方式",
+  "plugins.machine.digitalocean.actions.inspect": "检查指定的 DigitalOcean 资源",
+  "plugins.machine.digitalocean.actions.power": "更改 DigitalOcean 电源状态",
+  "plugins.machine.digitalocean.actions.destroy": "删除指定的 DigitalOcean 资源"
 }

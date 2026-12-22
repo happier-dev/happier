@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Vérifier l’accès à Upstash Box",
+  "plugins.machine.upstash-box.actions.options": "Choisir la taille d’Upstash Box",
+  "plugins.machine.upstash-box.actions.acquire": "Créer un bac à sable Upstash Box",
+  "plugins.machine.upstash-box.actions.reconcile": "Récupérer un bac à sable Upstash Box",
+  "plugins.machine.upstash-box.actions.bootstrap": "Préparer l’instance invitée Upstash Box",
+  "plugins.machine.upstash-box.actions.inspect": "Inspecter un bac à sable Upstash Box",
+  "plugins.machine.upstash-box.actions.power": "Gérer l’alimentation d’un bac à sable Upstash Box",
+  "plugins.machine.upstash-box.actions.destroy": "Supprimer un bac à sable Upstash Box",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Suivre la suppression du bac à sable Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-build": "Créer un instantané préconfiguré Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Inspecter un instantané préconfiguré Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Supprimer un instantané préconfiguré Upstash Box",
+  "plugins.machine.upstash-box.actions.exec": "Exécuter une commande dans l’instance invitée Upstash Box",
+  "plugins.machine.upstash-box.actions.put-file": "Écrire un fichier dans l’instance invitée Upstash Box"
+}

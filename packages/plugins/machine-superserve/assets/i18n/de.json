@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Superserve-Zugriff prüfen",
+  "plugins.machine.superserve.actions.options": "Superserve-Vorlage auswählen",
+  "plugins.machine.superserve.actions.acquire": "Superserve-Sandbox erstellen",
+  "plugins.machine.superserve.actions.reconcile": "Superserve-Sandbox wiederherstellen",
+  "plugins.machine.superserve.actions.bootstrap": "Superserve-Gast vorbereiten",
+  "plugins.machine.superserve.actions.inspect": "Superserve-Sandbox prüfen",
+  "plugins.machine.superserve.actions.power": "Betriebszustand der Superserve-Sandbox ändern",
+  "plugins.machine.superserve.actions.destroy": "Superserve-Sandbox löschen",
+  "plugins.machine.superserve.actions.prepare-build": "Vorbereiteten Superserve-Snapshot erstellen",
+  "plugins.machine.superserve.actions.prepare-inspect": "Vorbereiteten Superserve-Snapshot prüfen",
+  "plugins.machine.superserve.actions.prepare-destroy": "Vorbereiteten Superserve-Snapshot löschen",
+  "plugins.machine.superserve.actions.exec": "Im Superserve-Gast ausführen",
+  "plugins.machine.superserve.actions.put-file": "Datei im Superserve-Gast schreiben"
+}

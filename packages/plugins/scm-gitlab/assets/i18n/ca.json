@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "altres comptes",
   "plugins.triage.reviewSkip.reviewAnyway": "Revisa igualment",
-  "plugins.triage.reviewSkip.editAutomation": "Edita l’automatització"
+  "plugins.triage.reviewSkip.editAutomation": "Edita l’automatització",
+  "plugins.gitlab.actions.listProjects": "Mostra els projectes de GitLab",
+  "plugins.gitlab.actions.listDeployments": "Mostra els desplegaments de GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Consulta una sol·licitud de fusió o una incidència de GitLab",
+  "plugins.gitlab.actions.listNotes": "Consulta una pàgina de notes de GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Actualitza una vista general de GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Consulta una pàgina d’activitat de GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Consulta una pàgina de debats de GitLab",
+  "plugins.gitlab.actions.readApprovals": "Consulta les aprovacions d’una sol·licitud de fusió de GitLab",
+  "plugins.gitlab.actions.listPipelines": "Consulta una pàgina de pipelines de GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Consulta una pàgina de fitxers modificats de GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Consulta les diferències en brut de GitLab",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Prepara un espai de treball per revisar una sol·licitud de fusió de GitLab"
 }

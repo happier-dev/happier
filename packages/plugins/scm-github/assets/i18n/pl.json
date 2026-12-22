@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Włącz wybrane",
   "plugins.github.actions.bulk.disable": "Wyłącz wybrane",
   "plugins.github.actions.bulk.disableConfirm": "Wyłączyć wybrane przepływy pracy ({count})?",
-  "plugins.github.releases.assets.downloadSelected": "Pobierz wybrane"
+  "plugins.github.releases.assets.downloadSelected": "Pobierz wybrane",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Wyświetl repozytoria GitHub dostępne dla pull requestów i zgłoszeń",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Przygotuj obszar roboczy do przeglądu pull requesta w GitHubie",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Skonfiguruj kanały GitHuba",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Poczekaj na wyniki kontroli pull requesta w GitHubie",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Sprawdź połączenie kanału GitHuba",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Znajdź zgłoszenie lub pull request w GitHubie",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Ustal konto GitHub"
 }

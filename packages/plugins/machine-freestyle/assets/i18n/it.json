@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Verifica l’accesso a Freestyle",
+  "plugins.machine.freestyle.actions.options": "Scegli uno snapshot Freestyle",
+  "plugins.machine.freestyle.actions.acquire": "Crea una VM Freestyle",
+  "plugins.machine.freestyle.actions.reconcile": "Recupera una VM Freestyle",
+  "plugins.machine.freestyle.actions.bootstrap": "Prepara l’istanza guest Freestyle",
+  "plugins.machine.freestyle.actions.inspect": "Ispeziona una VM Freestyle",
+  "plugins.machine.freestyle.actions.power": "Gestisci l’alimentazione di una VM Freestyle",
+  "plugins.machine.freestyle.actions.destroy": "Elimina una VM Freestyle",
+  "plugins.machine.freestyle.actions.prepare-build": "Crea uno snapshot preconfigurato Freestyle",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Freestyle",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Freestyle",
+  "plugins.machine.freestyle.actions.exec": "Esegui un comando nell’istanza guest Freestyle",
+  "plugins.machine.freestyle.actions.put-file": "Scrivi un file nell’istanza guest Freestyle"
+}

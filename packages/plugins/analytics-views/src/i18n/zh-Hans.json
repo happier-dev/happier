@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "创建分析视图",
+  "plugins.analytics-views.actions.list": "列出分析视图",
+  "plugins.analytics-views.actions.read": "查看分析视图",
+  "plugins.analytics-views.actions.read-series": "查看分析视图的数据序列",
+  "plugins.analytics-views.actions.update": "更新分析视图",
+  "plugins.analytics-views.actions.hosted-consent": "同意托管分析视图",
+  "plugins.analytics-views.actions.board-place": "将分析视图添加到工作看板",
+  "plugins.analytics-views.actions.open-view": "打开已保存的视图"
+}

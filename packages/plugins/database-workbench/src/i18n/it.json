@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "{n} h fa",
   "plugins.database.time.justNow": "proprio ora",
   "plugins.database.time.minutesAgo": "{n} min fa",
-  "plugins.database.console.explainCostValue": "costo {cost}"
+  "plugins.database.console.explainCostValue": "costo {cost}",
+  "plugins.database.actions.read-access.attach": "Collega credenziali di sola lettura per il database",
+  "plugins.database.actions.read-access.create": "Crea credenziali di sola lettura per il database",
+  "plugins.database.actions.ui.open": "Apri un database",
+  "plugins.database.actions.connections.migrate": "Migra le connessioni salvate ai database",
+  "plugins.database.actions.connections.read-personal-secret": "Consulta il riferimento al segreto salvato della connessione",
+  "plugins.database.actions.connections.save-for-team": "Salva la connessione per il team",
+  "plugins.database.actions.connections.share-read-only": "Condividi la connessione in sola lettura con il team",
+  "plugins.database.actions.connections.unshare": "Interrompi la condivisione della connessione con il team",
+  "plugins.database.actions.queries.read": "Consulta una query salvata",
+  "plugins.database.actions.queries.list": "Elenca le query salvate",
+  "plugins.database.actions.queries.save": "Salva una versione di bozza della query",
+  "plugins.database.actions.queries.share": "Condividi la query salvata in sola lettura",
+  "plugins.database.actions.queries.deprecate": "Contrassegna una versione della query come obsoleta",
+  "plugins.database.actions.queries.verify": "Verifica una versione della query salvata"
 }

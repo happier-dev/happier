@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Vérifier l’accès à Freestyle",
+  "plugins.machine.freestyle.actions.options": "Choisir un instantané Freestyle",
+  "plugins.machine.freestyle.actions.acquire": "Créer une VM Freestyle",
+  "plugins.machine.freestyle.actions.reconcile": "Récupérer une VM Freestyle",
+  "plugins.machine.freestyle.actions.bootstrap": "Préparer l’instance invitée Freestyle",
+  "plugins.machine.freestyle.actions.inspect": "Inspecter une VM Freestyle",
+  "plugins.machine.freestyle.actions.power": "Gérer l’alimentation d’une VM Freestyle",
+  "plugins.machine.freestyle.actions.destroy": "Supprimer une VM Freestyle",
+  "plugins.machine.freestyle.actions.prepare-build": "Créer un instantané préconfiguré Freestyle",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Inspecter un instantané préconfiguré Freestyle",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Supprimer un instantané préconfiguré Freestyle",
+  "plugins.machine.freestyle.actions.exec": "Exécuter une commande dans l’instance invitée Freestyle",
+  "plugins.machine.freestyle.actions.put-file": "Écrire un fichier dans l’instance invitée Freestyle"
+}

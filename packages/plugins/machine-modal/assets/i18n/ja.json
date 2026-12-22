@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "オンデマンドのクラウドサンドボックス",
   "machineModal.presentation.ready": "アカウント接続済み",
   "machineModal.presentation.unavailable": "アカウント利用不可",
-  "machineModal.presentation.customSize": "カスタムサイズ"
+  "machineModal.presentation.customSize": "カスタムサイズ",
+  "plugins.machine.modal.actions.check": "Modal の利用可否を確認",
+  "plugins.machine.modal.actions.options": "Modal の選択肢を表示",
+  "plugins.machine.modal.actions.acquire": "利用時間が限られた Modal Sandbox を確保",
+  "plugins.machine.modal.actions.reconcile": "保持済みの Modal Sandbox を復旧",
+  "plugins.machine.modal.actions.bootstrap": "Modal の非公開の初期化用通信経路を特定",
+  "plugins.machine.modal.actions.inspect": "保持済みの Modal Sandbox を確認",
+  "plugins.machine.modal.actions.destroy": "指定の Modal Sandbox を終了",
+  "plugins.machine.modal.actions.prepare-build": "Modal のイメージを準備",
+  "plugins.machine.modal.actions.prepare-inspect": "Modal の準備済みイメージを確認",
+  "plugins.machine.modal.actions.prepare-destroy": "Modal の準備済みイメージを削除",
+  "plugins.machine.modal.actions.exec": "Modal の非公開の初期化 I/O を実行",
+  "plugins.machine.modal.actions.put-file": "Modal の非公開の初期化ファイルを書き込む"
 }

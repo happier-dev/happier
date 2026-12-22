@@ -209,7 +209,7 @@ export const CRABBOX_PLUGIN = definePlugin({
       confirmation: { title: 'Delete this prepared Crabbox cloud image?' },
       inputSchema: CRABBOX_CLOUD_PREPARATION.destroyInput, resultSchema: CRABBOX_CLOUD_PREPARATION.destroyResult,
       async run(input, context) { return (await cloudPreparation(context)).destroy((input.artifact ?? input.nativeOperation!).value); } },
-    install: { scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: 'Install Crabbox', dangerLevel: 'writesLocal',
+    install: { scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: { key: 'plugins.machine.crabbox.actions.install', fallback: 'Install Crabbox' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Crabbox on this computer?', body: 'Download the complete verified Crabbox distribution for this computer.', confirmLabel: 'Install' },
       inputSchema: CRABBOX_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {

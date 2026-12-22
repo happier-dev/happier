@@ -258,7 +258,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
 }
 
 export const designBlockActions = {
-    [ids.list]: defineDesignAccountAction(ids.list, 'List reusable Design blocks', z.strictObject({
+    [ids.list]: defineDesignAccountAction(ids.list, { key: 'plugins.design.actions.system.blocks.list', fallback: 'List reusable Design blocks' }, z.strictObject({
         ref,
         includeLayerTrees: z.boolean().optional(),
     }), false, async (input, context) => {
@@ -279,7 +279,7 @@ export const designBlockActions = {
         }
         return { revision: artifact.revision, blocks };
     }, { invokingUi: true }),
-    [ids.put]: defineDesignAccountAction(ids.put, 'Save reusable Design block', putInput, true, async (input, context) => {
+    [ids.put]: defineDesignAccountAction(ids.put, { key: 'plugins.design.actions.system.blocks.put', fallback: 'Save reusable Design block' }, putInput, true, async (input, context) => {
         const target: SystemBasis | NewSystem = 'createSystem' in input
             ? { title: input.createSystem.title, ...(input.createSystem.forkFrom
                 ? { from: await openSystem(context, input.createSystem.forkFrom) } : {}) }
@@ -314,13 +314,13 @@ export const designBlockActions = {
         const saved = await saveSystem(context, target, prior ? blocks.map(entry => entry === prior ? block : entry) : [...blocks, block], added);
         return { ...saved, block };
     }, { invokingUi: true }),
-    [ids.delete]: defineDesignAccountAction(ids.delete, 'Delete reusable Design block', z.strictObject(blockMutation), true,
+    [ids.delete]: defineDesignAccountAction(ids.delete, { key: 'plugins.design.actions.system.blocks.delete', fallback: 'Delete reusable Design block' }, z.strictObject(blockMutation), true,
         async (input, context) => {
             const basis = await openSystemMutation(context, input);
             const block = readBlock(basis, input.blockId);
             return saveSystem(context, basis, basis.system.blocks!.filter(entry => entry.id !== block.id));
         }, { invokingUi: true }),
-    [ids.insert]: defineDesignAccountAction(ids.insert, 'Insert reusable Design block', z.strictObject({
+    [ids.insert]: defineDesignAccountAction(ids.insert, { key: 'plugins.design.actions.work.insert-block', fallback: 'Insert reusable Design block' }, z.strictObject({
         ...workMutation, blockId: designId, ...placement,
     }), true, async (input, context) => {
         const { basis, system } = await openBlockInsertion(context, input);
@@ -334,7 +334,7 @@ export const designBlockActions = {
         const saved = await saveEditedWork(context, basis, system, edited.work, operations);
         return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }, { invokingUi: true }),
-    [ids.insertImage]: defineDesignAccountAction(ids.insertImage, 'Insert an image from a Design System', z.strictObject({
+    [ids.insertImage]: defineDesignAccountAction(ids.insertImage, { key: 'plugins.design.actions.work.insert-image', fallback: 'Insert an image from a Design System' }, z.strictObject({
         ...workMutation, ...placement, assetId: designId, alt: z.string(),
     }), true, async (input, context) => {
         const { basis, system } = await openBlockInsertion(context, input);
@@ -350,7 +350,7 @@ export const designBlockActions = {
         const saved = await saveEditedWork(context, basis, system, edited.work, operations);
         return { ...saved, insertedRootIds: layerTree.roots, inverse: edited.inverse, frameRevision: edited.work.frames[input.frameId]!.frameRevision };
     }, { invokingUi: true }),
-    [ids.refresh]: defineDesignAccountAction(ids.refresh, 'Refresh reusable Design block', z.union([
+    [ids.refresh]: defineDesignAccountAction(ids.refresh, { key: 'plugins.design.actions.work.refresh-block', fallback: 'Refresh reusable Design block' }, z.union([
         z.strictObject({ ...mutation, ...refreshPlacement,
             mode: z.enum(['update', 'reset', 'detach', 'swap']).optional(), blockId: z.optional(designId) }),
         z.strictObject({ ...mutation, placements: z.array(z.strictObject(refreshPlacement)).min(1) }),

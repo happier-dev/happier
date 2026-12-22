@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "机器人",
   "plugins.triage.reviewSkip.authors.unsupported": "其他账号",
   "plugins.triage.reviewSkip.reviewAnyway": "仍然审查",
-  "plugins.triage.reviewSkip.editAutomation": "编辑自动化"
+  "plugins.triage.reviewSkip.editAutomation": "编辑自动化",
+  "plugins.gitlab.actions.listProjects": "列出 GitLab 项目",
+  "plugins.gitlab.actions.listDeployments": "列出 GitLab 部署实例",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "读取 GitLab 合并请求或议题",
+  "plugins.gitlab.actions.listNotes": "读取一页 GitLab 备注",
+  "plugins.gitlab.actions.refreshOverview": "刷新 GitLab 概览",
+  "plugins.gitlab.actions.listActivityEvents": "读取一页 GitLab 活动事件",
+  "plugins.gitlab.actions.listDiscussions": "读取一页 GitLab 讨论",
+  "plugins.gitlab.actions.readApprovals": "读取 GitLab 合并请求的审批",
+  "plugins.gitlab.actions.listPipelines": "读取一页 GitLab 流水线",
+  "plugins.gitlab.actions.listChangedFiles": "读取一页 GitLab 已更改文件",
+  "plugins.gitlab.actions.readRawDiff": "读取 GitLab 原始差异",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "准备 GitLab 合并请求的评审工作区"
 }

@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Sprawdź dostęp do Railway",
+  "plugins.machine.railway.actions.options": "Wybierz środowisko Railway",
+  "plugins.machine.railway.actions.acquire": "Utwórz piaskownicę Railway",
+  "plugins.machine.railway.actions.reconcile": "Odzyskaj piaskownicę Railway",
+  "plugins.machine.railway.actions.bootstrap": "Przygotuj system gościa Railway",
+  "plugins.machine.railway.actions.inspect": "Sprawdź piaskownicę Railway",
+  "plugins.machine.railway.actions.power": "Zmień stan zasilania piaskownicy Railway",
+  "plugins.machine.railway.actions.destroy": "Usuń piaskownicę Railway",
+  "plugins.machine.railway.actions.observe-cleanup": "Monitoruj usuwanie piaskownicy Railway",
+  "plugins.machine.railway.actions.prepare-build": "Utwórz punkt kontrolny Railway",
+  "plugins.machine.railway.actions.prepare-inspect": "Sprawdź przygotowany punkt kontrolny Railway",
+  "plugins.machine.railway.actions.prepare-destroy": "Usuń przygotowany punkt kontrolny Railway",
+  "plugins.machine.railway.actions.exec": "Wykonaj polecenie w systemie gościa Railway",
+  "plugins.machine.railway.actions.put-file": "Zapisz plik w systemie gościa Railway"
+}

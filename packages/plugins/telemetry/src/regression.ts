@@ -28,7 +28,7 @@ function isAnalyticsComparison(input: ComparisonInput): input is Extract<Compari
 
 export const telemetryRegressionActions = {
     [SETTLE_INCIDENTS_LOCAL_ID]: {
-        title: 'Settle incidents after a deployment',
+        title: { key: 'plugins.telemetry.actions.capture.regressions.settle-incidents', fallback: 'Settle incidents after a deployment' },
         description: 'Settle linked incident Tasks using the deployment comparison and their verified pull requests.',
         scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'cli', 'agent'] as const,
         execution: { target: 'daemon' as const }, dangerLevel: 'writesLocal' as const, readOnly: false,

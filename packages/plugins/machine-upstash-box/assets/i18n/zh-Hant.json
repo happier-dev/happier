@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "檢查 Upstash Box 存取權",
+  "plugins.machine.upstash-box.actions.options": "選擇 Upstash Box 規格",
+  "plugins.machine.upstash-box.actions.acquire": "建立 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.reconcile": "復原 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.bootstrap": "準備 Upstash Box 客體系統",
+  "plugins.machine.upstash-box.actions.inspect": "檢查 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.power": "變更 Upstash Box 電源狀態",
+  "plugins.machine.upstash-box.actions.destroy": "刪除 Upstash Box 沙盒",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "追蹤 Upstash Box 刪除進度",
+  "plugins.machine.upstash-box.actions.prepare-build": "建置 Upstash Box 預備快照",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "檢查 Upstash Box 預備快照",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "刪除 Upstash Box 預備快照",
+  "plugins.machine.upstash-box.actions.exec": "在 Upstash Box 客體系統中執行",
+  "plugins.machine.upstash-box.actions.put-file": "寫入 Upstash Box 客體系統檔案"
+}

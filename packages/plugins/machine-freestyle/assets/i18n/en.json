@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Check Freestyle access",
+  "plugins.machine.freestyle.actions.options": "Choose Freestyle snapshot",
+  "plugins.machine.freestyle.actions.acquire": "Create Freestyle VM",
+  "plugins.machine.freestyle.actions.reconcile": "Recover Freestyle VM",
+  "plugins.machine.freestyle.actions.bootstrap": "Prepare Freestyle guest",
+  "plugins.machine.freestyle.actions.inspect": "Inspect Freestyle VM",
+  "plugins.machine.freestyle.actions.power": "Change Freestyle power",
+  "plugins.machine.freestyle.actions.destroy": "Delete Freestyle VM",
+  "plugins.machine.freestyle.actions.prepare-build": "Build Freestyle prepared snapshot",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Inspect Freestyle prepared snapshot",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Delete Freestyle prepared snapshot",
+  "plugins.machine.freestyle.actions.exec": "Run in Freestyle guest",
+  "plugins.machine.freestyle.actions.put-file": "Write Freestyle guest file"
+}

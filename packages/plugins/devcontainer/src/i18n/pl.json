@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Przygotuj obraz kontenera",
+  "plugins.devcontainer.actions.prepare-inspect": "Sprawdź przygotowany obraz kontenera",
+  "plugins.devcontainer.actions.prepare-destroy": "Usuń własny przygotowany obraz kontenera",
+  "plugins.devcontainer.actions.install-runtime": "Zainstaluj środowisko uruchomieniowe kontenerów",
+  "plugins.devcontainer.actions.runtime-install-docs": "Zainstaluj środowisko uruchomieniowe kontenerów",
+  "plugins.devcontainer.actions.install-cli": "Zainstaluj Dev Containers CLI",
+  "plugins.devcontainer.actions.options": "Sprawdź skutki konfiguracji Devcontainer",
+  "plugins.devcontainer.actions.check": "Sprawdź dostępność Devcontainer",
+  "plugins.devcontainer.actions.acquire": "Utwórz podrzędny Devcontainer",
+  "plugins.devcontainer.actions.bootstrap": "Ustal prywatny kanał rejestracji środowiska podrzędnego",
+  "plugins.devcontainer.actions.inspect": "Sprawdź zachowany Devcontainer",
+  "plugins.devcontainer.actions.resize": "Zmień rozmiar kontenera",
+  "plugins.devcontainer.actions.power": "Zmień stan zasilania Devcontainer",
+  "plugins.devcontainer.actions.destroy": "Usuń wskazaną instalację Devcontainer",
+  "plugins.devcontainer.actions.rebuild": "Przebuduj wskazaną instalację Devcontainer",
+  "plugins.devcontainer.actions.reconcile": "Monitoruj wymianę Devcontainer",
+  "plugins.devcontainer.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji środowiska podrzędnego",
+  "plugins.devcontainer.actions.stream": "Otwórz prywatny kanał do środowiska podrzędnego",
+  "plugins.devcontainer.actions.put-file": "Zapisz dane prywatnej inicjalizacji środowiska podrzędnego"
+}

@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "outras contas",
   "plugins.triage.reviewSkip.reviewAnyway": "Revisar mesmo assim",
-  "plugins.triage.reviewSkip.editAutomation": "Editar a automação"
+  "plugins.triage.reviewSkip.editAutomation": "Editar a automação",
+  "plugins.gitlab.actions.listProjects": "Listar projetos do GitLab",
+  "plugins.gitlab.actions.listDeployments": "Listar instâncias do GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Consultar um pedido de junção ou um problema do GitLab",
+  "plugins.gitlab.actions.listNotes": "Consultar uma página de notas do GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Atualizar uma vista geral do GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Consultar uma página de eventos de atividade do GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Consultar uma página de discussões do GitLab",
+  "plugins.gitlab.actions.readApprovals": "Consultar as aprovações de um pedido de junção do GitLab",
+  "plugins.gitlab.actions.listPipelines": "Consultar uma página de pipelines do GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Consultar uma página de ficheiros alterados no GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Consultar um diff em bruto do GitLab",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Preparar um espaço de trabalho para rever um pedido de junção do GitLab"
 }

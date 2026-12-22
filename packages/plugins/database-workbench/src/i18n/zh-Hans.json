@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "{n} 小时前",
   "plugins.database.time.justNow": "刚刚",
   "plugins.database.time.minutesAgo": "{n} 分钟前",
-  "plugins.database.console.explainCostValue": "成本 {cost}"
+  "plugins.database.console.explainCostValue": "成本 {cost}",
+  "plugins.database.actions.read-access.attach": "关联只读数据库登录凭据",
+  "plugins.database.actions.read-access.create": "创建只读数据库登录凭据",
+  "plugins.database.actions.ui.open": "打开数据库",
+  "plugins.database.actions.connections.migrate": "迁移已保存的数据库连接",
+  "plugins.database.actions.connections.read-personal-secret": "查看连接引用的已保存密钥",
+  "plugins.database.actions.connections.save-for-team": "为团队保存连接",
+  "plugins.database.actions.connections.share-read-only": "以只读方式向团队共享连接",
+  "plugins.database.actions.connections.unshare": "停止向团队共享连接",
+  "plugins.database.actions.queries.read": "查看已保存的数据库查询",
+  "plugins.database.actions.queries.list": "列出已保存的数据库查询",
+  "plugins.database.actions.queries.save": "保存查询修订草稿",
+  "plugins.database.actions.queries.share": "分享已保存的查询供查看",
+  "plugins.database.actions.queries.deprecate": "弃用查询修订版",
+  "plugins.database.actions.queries.verify": "验证查询修订版"
 }

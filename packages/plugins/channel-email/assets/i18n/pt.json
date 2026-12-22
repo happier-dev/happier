@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "Confiar nos resultados de SPF, DKIM e DMARC que o seu servidor de recebimento adiciona.",
   "channels.email.setup.domainsDescription": "Só endereços destes domínios podem entrar numa conversa. Separe-os por vírgulas; deixe vazio para permitir qualquer domínio.",
   "channels.email.setup.historyDescription": "O que manter das mensagens anteriores citadas numa resposta.",
-  "channels.email.setup.bodyFormatDescription": "Como as respostas são escritas. Markdown, a menos que você escolha texto simples."
+  "channels.email.setup.bodyFormatDescription": "Como as respostas são escritas. Markdown, a menos que você escolha texto simples.",
+  "plugins.channel.email.actions.notifications.setup": "Escolher destino das notificações por e-mail",
+  "plugins.channel.email.actions.channel.setup-v1": "Configurar canais de e-mail",
+  "plugins.channel.email.actions.channel.connection-test-v1": "Testar conexão de e-mail",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Identificar caixa de correio de destino",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "Identificar conta de e-mail"
 }

@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "檢查 Railway 存取權",
+  "plugins.machine.railway.actions.options": "選擇 Railway 環境",
+  "plugins.machine.railway.actions.acquire": "建立 Railway 沙盒",
+  "plugins.machine.railway.actions.reconcile": "復原 Railway 沙盒",
+  "plugins.machine.railway.actions.bootstrap": "準備 Railway 客體系統",
+  "plugins.machine.railway.actions.inspect": "檢查 Railway 沙盒",
+  "plugins.machine.railway.actions.power": "變更 Railway 電源狀態",
+  "plugins.machine.railway.actions.destroy": "刪除 Railway 沙盒",
+  "plugins.machine.railway.actions.observe-cleanup": "追蹤 Railway 刪除進度",
+  "plugins.machine.railway.actions.prepare-build": "建置 Railway 預備檢查點",
+  "plugins.machine.railway.actions.prepare-inspect": "檢查 Railway 預備檢查點",
+  "plugins.machine.railway.actions.prepare-destroy": "刪除 Railway 預備檢查點",
+  "plugins.machine.railway.actions.exec": "在 Railway 客體系統中執行",
+  "plugins.machine.railway.actions.put-file": "寫入 Railway 客體系統檔案"
+}

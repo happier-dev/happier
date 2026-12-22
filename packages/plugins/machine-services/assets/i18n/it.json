@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "Il primo errore",
   "machineServices.healthSetup.failures.consecutive": "{count} errori consecutivi",
   "machineServices.healthSetup.failures.five": "5 errori consecutivi",
-  "machineServices.healthSetup.add": "Aggiungi controllo"
+  "machineServices.healthSetup.add": "Aggiungi controllo",
+  "plugins.machine.services.actions.http.request": "Invia una richiesta HTTP",
+  "plugins.machine.services.actions.health.uptime-kuma": "Consulta la voce Uptime Kuma salvata",
+  "plugins.machine.services.actions.health.gatus": "Consulta la voce Gatus salvata",
+  "plugins.machine.services.actions.health.kinds": "Elenca i tipi di controllo di stato disponibili",
+  "plugins.machine.services.actions.health.source": "Consulta i controlli di stato salvati",
+  "plugins.machine.services.actions.health.results": "Consulta i risultati conservati dei controlli di stato",
+  "plugins.machine.services.actions.health.environment.read": "Consulta i risultati dei controlli di stato dell’ambiente",
+  "plugins.machine.services.actions.health.remove": "Rimuovi un controllo di stato salvato",
+  "plugins.machine.services.actions.health.http": "Esegui il controllo HTTP salvato",
+  "plugins.machine.services.actions.health.certificate": "Esegui il controllo del certificato salvato",
+  "plugins.machine.services.actions.health.tcp": "Esegui il controllo TCP salvato",
+  "plugins.machine.services.actions.health.dns": "Esegui il controllo DNS salvato",
+  "plugins.machine.services.actions.health.heartbeat": "Esegui il controllo heartbeat salvato",
+  "plugins.machine.services.actions.saved-check.run": "Esegui subito il controllo di stato salvato",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gestisci l’indirizzo heartbeat"
 }

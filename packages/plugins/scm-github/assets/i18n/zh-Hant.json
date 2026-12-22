@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "啟用所選項目",
   "plugins.github.actions.bulk.disable": "停用所選項目",
   "plugins.github.actions.bulk.disableConfirm": "停用所選的 {count} 個工作流程？",
-  "plugins.github.releases.assets.downloadSelected": "下載所選項目"
+  "plugins.github.releases.assets.downloadSelected": "下載所選項目",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "列出可用於 PR 與議題的 GitHub 存放庫",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "準備 GitHub 提取要求審查工作區",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "設定 GitHub 通道",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "等待 GitHub 提取要求檢查完成",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "測試 GitHub 通道連線",
+  "plugins.scm.forge.github.actions.github.choose-thread": "尋找 GitHub 議題或提取要求",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "尋找 GitHub 使用者身分"
 }

@@ -1,0 +1,7 @@
+{
+  "plugins.channel.slack.actions.notifications.setup": "Выбрать получателя уведомлений Slack",
+  "plugins.channel.slack.actions.slack.prepare-bot": "Настроить каналы Slack",
+  "plugins.channel.slack.actions.slack.inspect-connection": "Проверить подключение к Slack",
+  "plugins.channel.slack.actions.slack.choose-channel": "Найти беседу в Slack",
+  "plugins.channel.slack.actions.slack.resolve-user": "Найти пользователя Slack"
+}

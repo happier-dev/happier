@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Verbindung nicht verfügbar",
   "machineLume.presentation.lume_response": "Laufzeitantwort nicht verfügbar",
 "machineLume.configure.keepPasswordLogin": "Passwortanmeldung beibehalten",
-"machineLume.configure.keepPasswordLoginDescription": "SSH-Anmeldung mit dem Image-Passwort zulassen. Deaktiviert lassen, um nur SSH-Schlüssel zu verwenden. Gilt für macOS-Gäste."
+"machineLume.configure.keepPasswordLoginDescription": "SSH-Anmeldung mit dem Image-Passwort zulassen. Deaktiviert lassen, um nur SSH-Schlüssel zu verwenden. Gilt für macOS-Gäste.",
+  "plugins.machine.lume.actions.prepare-build": "Lume-Basis-VM vorbereiten",
+  "plugins.machine.lume.actions.prepare-inspect": "Vorbereitetes Lume-Image prüfen",
+  "plugins.machine.lume.actions.prepare-destroy": "Vorbereitetes Lume-Image löschen",
+  "plugins.machine.lume.actions.install": "Lume installieren",
+  "plugins.machine.lume.actions.check": "Lume-Verfügbarkeit prüfen",
+  "plugins.machine.lume.actions.options": "Image- und Speicheroptionen für Lume abrufen",
+  "plugins.machine.lume.actions.acquire": "Lume-Gast erstellen",
+  "plugins.machine.lume.actions.reconcile": "Bestimmte Lume-Gastbereitstellung wiederherstellen",
+  "plugins.machine.lume.actions.bootstrap": "Geschützten Lume-SSH-Bootstrap ermitteln",
+  "plugins.machine.lume.actions.inspect": "Bestimmten Lume-Gast prüfen",
+  "plugins.machine.lume.actions.power": "Betriebszustand des Lume-Gasts ändern",
+  "plugins.machine.lume.actions.destroy": "Bestimmten Lume-Gast löschen"
 }

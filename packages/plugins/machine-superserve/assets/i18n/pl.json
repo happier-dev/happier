@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Sprawdź dostęp do Superserve",
+  "plugins.machine.superserve.actions.options": "Wybierz szablon Superserve",
+  "plugins.machine.superserve.actions.acquire": "Utwórz piaskownicę Superserve",
+  "plugins.machine.superserve.actions.reconcile": "Odzyskaj piaskownicę Superserve",
+  "plugins.machine.superserve.actions.bootstrap": "Przygotuj system gościa Superserve",
+  "plugins.machine.superserve.actions.inspect": "Sprawdź piaskownicę Superserve",
+  "plugins.machine.superserve.actions.power": "Zmień stan zasilania piaskownicy Superserve",
+  "plugins.machine.superserve.actions.destroy": "Usuń piaskownicę Superserve",
+  "plugins.machine.superserve.actions.prepare-build": "Utwórz migawkę Superserve",
+  "plugins.machine.superserve.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Superserve",
+  "plugins.machine.superserve.actions.prepare-destroy": "Usuń przygotowaną migawkę Superserve",
+  "plugins.machine.superserve.actions.exec": "Wykonaj polecenie w systemie gościa Superserve",
+  "plugins.machine.superserve.actions.put-file": "Zapisz plik w systemie gościa Superserve"
+}

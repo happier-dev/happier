@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "连接不可用",
   "machineLume.presentation.lume_response": "运行环境响应不可用",
 "machineLume.configure.keepPasswordLogin": "保留密码登录",
-"machineLume.configure.keepPasswordLoginDescription": "允许使用镜像密码通过 SSH 登录。关闭后仅使用 SSH 密钥。适用于 macOS 客户机。"
+"machineLume.configure.keepPasswordLoginDescription": "允许使用镜像密码通过 SSH 登录。关闭后仅使用 SSH 密钥。适用于 macOS 客户机。",
+  "plugins.machine.lume.actions.prepare-build": "准备 Lume 基础 VM",
+  "plugins.machine.lume.actions.prepare-inspect": "检查 Lume 预置镜像",
+  "plugins.machine.lume.actions.prepare-destroy": "删除 Lume 预置镜像",
+  "plugins.machine.lume.actions.install": "安装 Lume",
+  "plugins.machine.lume.actions.check": "检查 Lume 是否可用",
+  "plugins.machine.lume.actions.options": "查看 Lume 镜像和存储选项",
+  "plugins.machine.lume.actions.acquire": "创建 Lume 客户机",
+  "plugins.machine.lume.actions.reconcile": "恢复已分配的指定 Lume 客户机",
+  "plugins.machine.lume.actions.bootstrap": "确定 Lume 的受保护 SSH 初始化方式",
+  "plugins.machine.lume.actions.inspect": "检查指定的 Lume 客户机",
+  "plugins.machine.lume.actions.power": "更改 Lume 客户机的电源状态",
+  "plugins.machine.lume.actions.destroy": "删除指定的 Lume 客户机"
 }

@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "vor {n} Std.",
   "plugins.database.time.justNow": "gerade eben",
   "plugins.database.time.minutesAgo": "vor {n} Min.",
-  "plugins.database.console.explainCostValue": "Kosten {cost}"
+  "plugins.database.console.explainCostValue": "Kosten {cost}",
+  "plugins.database.actions.read-access.attach": "Datenbankzugang mit Leserechten verknüpfen",
+  "plugins.database.actions.read-access.create": "Datenbankzugang mit Leserechten erstellen",
+  "plugins.database.actions.ui.open": "Datenbank öffnen",
+  "plugins.database.actions.connections.migrate": "Gespeicherte Datenbankverbindungen migrieren",
+  "plugins.database.actions.connections.read-personal-secret": "Verweis der Verbindung auf das gespeicherte Geheimnis abrufen",
+  "plugins.database.actions.connections.save-for-team": "Verbindung für das Team speichern",
+  "plugins.database.actions.connections.share-read-only": "Verbindung mit Leserechten für das Team freigeben",
+  "plugins.database.actions.connections.unshare": "Freigabe der Verbindung für das Team aufheben",
+  "plugins.database.actions.queries.read": "Gespeicherte Datenbankabfrage abrufen",
+  "plugins.database.actions.queries.list": "Gespeicherte Datenbankabfragen auflisten",
+  "plugins.database.actions.queries.save": "Entwurf einer Abfrageversion speichern",
+  "plugins.database.actions.queries.share": "Gespeicherte Abfrage zur Ansicht freigeben",
+  "plugins.database.actions.queries.deprecate": "Abfrageversion als veraltet markieren",
+  "plugins.database.actions.queries.verify": "Gespeicherte Abfrageversion überprüfen"
 }

@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU no disponible",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU no disponible",
   "machineLima.presentation.vz_driver_unavailable": "Virtualización no disponible",
-  "machineLima.presentation.agent_session_memory_too_small": "Memoria insuficiente para una sesión de agente. Elige al menos {minimumGiB} GiB. Recomendamos {recommendedGiB} GiB."
+  "machineLima.presentation.agent_session_memory_too_small": "Memoria insuficiente para una sesión de agente. Elige al menos {minimumGiB} GiB. Recomendamos {recommendedGiB} GiB.",
+  "plugins.machine.lima.actions.prepare-build": "Generar base preparada de Lima",
+  "plugins.machine.lima.actions.prepare-inspect": "Inspeccionar base preparada de Lima",
+  "plugins.machine.lima.actions.prepare-destroy": "Eliminar base preparada de Lima",
+  "plugins.machine.lima.actions.install": "Instalar Lima",
+  "plugins.machine.lima.actions.check": "Comprobar disponibilidad de Lima",
+  "plugins.machine.lima.actions.options": "Consultar opciones de inicio de Lima",
+  "plugins.machine.lima.actions.acquire": "Aprovisionar instancia invitada de Lima",
+  "plugins.machine.lima.actions.reconcile": "Recuperar la instancia invitada específica de Lima",
+  "plugins.machine.lima.actions.bootstrap": "Resolver el transporte privado de arranque de Lima",
+  "plugins.machine.lima.actions.inspect": "Inspeccionar instancia invitada de Lima",
+  "plugins.machine.lima.actions.resize": "Cambiar tamaño de la instancia invitada de Lima",
+  "plugins.machine.lima.actions.power": "Cambiar estado de encendido de la instancia invitada de Lima",
+  "plugins.machine.lima.actions.destroy": "Eliminar la instancia invitada específica de Lima",
+  "plugins.machine.lima.actions.exec": "Ejecutar E/S privada de arranque de Lima",
+  "plugins.machine.lima.actions.stream": "Abrir un canal privado con la instancia invitada de Lima",
+  "plugins.machine.lima.actions.put-file": "Escribir el archivo privado de arranque de Lima"
 }

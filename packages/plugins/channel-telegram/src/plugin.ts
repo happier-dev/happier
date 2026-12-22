@@ -185,7 +185,7 @@ function createTelegramPluginDefinition() {
       run: receiveTelegramWebhook,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup]: {
-      title: 'Choose Telegram notification destination',
+      title: { key: 'plugins.channel.telegram.actions.notifications.setup', fallback: 'Choose Telegram notification destination' },
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
       inputSchema: providers.operations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
@@ -198,7 +198,7 @@ function createTelegramPluginDefinition() {
       run: setupTelegramNotificationDestination,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setup]: {
-      title: 'Set up Telegram Channels',
+      title: { key: 'plugins.channel.telegram.actions.telegram.prepare-bot', fallback: 'Set up Telegram Channels' },
       description: 'Verifies the selected Telegram bot for Channels setup.',
       inputSchema: TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setup.declaration.resultSchema.jsonSchema,
@@ -267,7 +267,7 @@ function createTelegramPluginDefinition() {
       run: poller.setup,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation]: {
-      title: 'Remove Telegram webhook',
+      title: { key: 'plugins.channel.telegram.actions.telegram.remove-webhook', fallback: 'Remove Telegram webhook' },
       description: 'Remove the selected bot’s webhook so Happier can use checkpointed polling.',
       inputSchema: TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setupRemediation.declaration.resultSchema.jsonSchema,
@@ -307,7 +307,7 @@ function createTelegramPluginDefinition() {
       run: remediateTelegramWebhook,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.connectionTest]: {
-      title: 'Test Telegram Channel connection',
+      title: { key: 'plugins.channel.telegram.actions.telegram.inspect-connection', fallback: 'Test Telegram Channel connection' },
       description: 'Tests the selected Telegram Channel connection.',
       inputSchema: providers.operations.connectionTest.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.connectionTest.declaration.resultSchema.jsonSchema,
@@ -321,7 +321,7 @@ function createTelegramPluginDefinition() {
       run: poller.testConnection,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve]: {
-      title: 'Resolve Telegram chat destination',
+      title: { key: 'plugins.channel.telegram.actions.telegram.choose-chat', fallback: 'Resolve Telegram chat destination' },
       description: 'Resolves a Telegram direct chat, group, supergroup, or topic for delivery; broadcast channels are unsupported.',
       inputSchema: providers.operations.endpointResolve.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.endpointResolve.declaration.resultSchema.jsonSchema,

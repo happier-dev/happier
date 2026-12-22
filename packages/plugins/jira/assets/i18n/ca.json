@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Comentari",
   "plugins.triage.sourceWrite.comment.placeholder": "Respon a {source}…",
   "plugins.triage.sourceWrite.comment.publish": "Publica a {source}",
-  "plugins.triage.sourceWrite.comment.published": "Comentari publicat"
+  "plugins.triage.sourceWrite.comment.published": "Comentari publicat",
+  "plugins.jira.actions.issues.list-subjects": "Llista els títols de les incidències de Jira",
+  "plugins.jira.actions.issues.create": "Crea una incidència de Jira",
+  "plugins.jira.actions.issues.edit": "Edita una incidència de Jira",
+  "plugins.jira.actions.issues.transition": "Canvia l'estat d'una incidència de Jira",
+  "plugins.jira.actions.issues.comment": "Comenta una incidència de Jira"
 }

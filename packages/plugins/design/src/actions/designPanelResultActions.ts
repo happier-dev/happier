@@ -178,7 +178,7 @@ export const designPanelResultActions = {
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),
     },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {
-        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelJudgeCandidates, 'Read available Design panel candidates',
+        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelJudgeCandidates, { key: 'plugins.design.actions.panel.judge-candidates', fallback: 'Read available Design panel candidates' },
             z.union([z.strictObject({ variants: panelWorkflowVariantOutcomes }), improveBestInput, improveDraftInput, judgeCapturesInput]), false, async (input, context): Promise<JsonValue> => {
                 if ('draft' in input) {
                     const { source, best, draft: { html, title } } = input;
@@ -256,7 +256,7 @@ export const designPanelResultActions = {
         resultSchema: designPanelJsonSchema(z.union([DesignPanelJudgeCandidatesResultSchema, improveBestResult, improveDraftResult, DesignPanelJudgeImagesResultSchema])),
     },
     [DESIGN_ACTION_IDS.panelSummary]: {
-        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSummary, 'Summarize the Design panel', z.strictObject({
+        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSummary, { key: 'plugins.design.actions.panel.summary', fallback: 'Summarize the Design panel' }, z.strictObject({
             variants: panelWorkflowVariantOutcomes,
             judgeOutcomes: DesignPanelJudgeOutcomesSchema,
         }), false, ({ variants, judgeOutcomes: [judgeOutcome] }): JsonValue => {

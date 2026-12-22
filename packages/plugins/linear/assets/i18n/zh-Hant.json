@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "此 Linear 議題的留言",
   "plugins.linear.activity.empty.description": "此議題在 Linear 中的留言會顯示在這裡。",
   "plugins.linear.activity.more": "顯示更多留言",
-  "plugins.linear.activity.refresh": "從 Linear 重新讀取留言"
+  "plugins.linear.activity.refresh": "從 Linear 重新讀取留言",
+  "plugins.linear.actions.linear.list-issue-subjects": "列出 Linear 議題標題"
 }

@@ -87,7 +87,7 @@ export const plugin = definePlugin({
                 displayLabel: 'Saved health checks' };
         },
     }, 'health/heartbeat/manage': {
-        title: 'Manage heartbeat address', execution: { target: 'daemon' }, scopes: ['global', 'machine'],
+        title: { key: 'plugins.machine.services.actions.health.heartbeat.manage', fallback: 'Manage heartbeat address' }, execution: { target: 'daemon' }, scopes: ['global', 'machine'],
         approvalScope: 'healthCheck',
         description: 'Inspect status, rotate or revoke one saved heartbeat. Ask the person to reveal and copy its replacement address in saved-check setup; addresses are never returned here.',
         surfaces: ['plugin', 'ui', 'cli', 'agent', 'mcp'], dangerLevel: 'writesRemote',

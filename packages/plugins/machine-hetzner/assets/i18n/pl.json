@@ -8,5 +8,17 @@
   "machineHetzner.presentation.unavailable": "Konto niedostępne",
   "machineHetzner.network.ipv4": "Tylko IPv4",
   "machineHetzner.network.ipv6": "Tylko IPv6",
-  "machineHetzner.network.dual": "IPv4 i IPv6"
+  "machineHetzner.network.dual": "IPv4 i IPv6",
+  "plugins.machine.hetzner.actions.prepare-build": "Zbuduj obraz Hetzner",
+  "plugins.machine.hetzner.actions.prepare-inspect": "Sprawdź przygotowany obraz Hetzner",
+  "plugins.machine.hetzner.actions.prepare-destroy": "Usuń przygotowany obraz Hetzner",
+  "plugins.machine.hetzner.actions.snapshot": "Utwórz migawkę dysku serwera Hetzner",
+  "plugins.machine.hetzner.actions.reconcile": "Odzyskaj wskazany zasób Hetzner",
+  "plugins.machine.hetzner.actions.check": "Sprawdź dostęp do API Hetzner",
+  "plugins.machine.hetzner.actions.options": "Znajdź dostępne opcje Hetzner",
+  "plugins.machine.hetzner.actions.acquire": "Przydziel zasób Hetzner",
+  "plugins.machine.hetzner.actions.bootstrap": "Ustal parametry zabezpieczonej inicjalizacji Hetzner",
+  "plugins.machine.hetzner.actions.inspect": "Sprawdź wskazany zasób Hetzner",
+  "plugins.machine.hetzner.actions.power": "Zmień stan zasilania zasobu Hetzner",
+  "plugins.machine.hetzner.actions.destroy": "Usuń wskazany zasób Hetzner"
 }

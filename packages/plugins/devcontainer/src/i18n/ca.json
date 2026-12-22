@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Prepara una imatge de contenidor",
+  "plugins.devcontainer.actions.prepare-inspect": "Inspecciona la imatge de contenidor preparada",
+  "plugins.devcontainer.actions.prepare-destroy": "Suprimeix la imatge pròpia de contenidor preparada",
+  "plugins.devcontainer.actions.install-runtime": "Instal·la l'entorn d'execució de contenidors",
+  "plugins.devcontainer.actions.runtime-install-docs": "Instal·la un entorn d'execució de contenidors",
+  "plugins.devcontainer.actions.install-cli": "Instal·la la CLI de Dev Containers",
+  "plugins.devcontainer.actions.options": "Revisa els efectes del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.check": "Comprova la disponibilitat del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.acquire": "Aprovisiona el contenidor de desenvolupament secundari",
+  "plugins.devcontainer.actions.bootstrap": "Resol el transport privat per registrar la instància secundària",
+  "plugins.devcontainer.actions.inspect": "Inspecciona el contenidor de desenvolupament conservat",
+  "plugins.devcontainer.actions.resize": "Canvia la mida del contenidor",
+  "plugins.devcontainer.actions.power": "Canvia l'estat d'engegada del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.destroy": "Suprimeix la instal·lació concreta del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.rebuild": "Reconstrueix la instal·lació concreta del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.reconcile": "Segueix la substitució del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.exec": "Executa l'E/S privada d'arrencada de la instància secundària",
+  "plugins.devcontainer.actions.stream": "Obre un canal privat amb la instància secundària",
+  "plugins.devcontainer.actions.put-file": "Escriu les dades d'arrencada privades de la instància secundària"
+}

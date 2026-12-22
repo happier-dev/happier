@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "hace {n} h",
   "plugins.database.time.justNow": "ahora mismo",
   "plugins.database.time.minutesAgo": "hace {n} min",
-  "plugins.database.console.explainCostValue": "coste {cost}"
+  "plugins.database.console.explainCostValue": "coste {cost}",
+  "plugins.database.actions.read-access.attach": "Vincular credenciales de solo lectura para la base de datos",
+  "plugins.database.actions.read-access.create": "Crear credenciales de solo lectura para la base de datos",
+  "plugins.database.actions.ui.open": "Abrir base de datos",
+  "plugins.database.actions.connections.migrate": "Migrar conexiones guardadas de bases de datos",
+  "plugins.database.actions.connections.read-personal-secret": "Consultar la referencia al secreto guardado de la conexión",
+  "plugins.database.actions.connections.save-for-team": "Guardar conexión para el equipo",
+  "plugins.database.actions.connections.share-read-only": "Compartir conexión con el equipo en modo de solo lectura",
+  "plugins.database.actions.connections.unshare": "Dejar de compartir la conexión con el equipo",
+  "plugins.database.actions.queries.read": "Ver una consulta guardada de la base de datos",
+  "plugins.database.actions.queries.list": "Listar consultas guardadas de la base de datos",
+  "plugins.database.actions.queries.save": "Guardar borrador de una revisión de consulta",
+  "plugins.database.actions.queries.share": "Compartir consulta guardada en modo de solo lectura",
+  "plugins.database.actions.queries.deprecate": "Marcar una revisión de consulta como obsoleta",
+  "plugins.database.actions.queries.verify": "Verificar revisión guardada de una consulta"
 }

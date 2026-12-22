@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "botów",
   "plugins.triage.reviewSkip.authors.unsupported": "innych kont",
   "plugins.triage.reviewSkip.reviewAnyway": "Przejrzyj mimo to",
-  "plugins.triage.reviewSkip.editAutomation": "Edytuj automatyzację"
+  "plugins.triage.reviewSkip.editAutomation": "Edytuj automatyzację",
+  "plugins.gitlab.actions.listProjects": "Wyświetl projekty GitLab",
+  "plugins.gitlab.actions.listDeployments": "Wyświetl instancje GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Odczytaj żądanie scalenia lub zgłoszenie GitLab",
+  "plugins.gitlab.actions.listNotes": "Odczytaj stronę notatek GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Odśwież przegląd GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Odczytaj stronę zdarzeń aktywności GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Odczytaj stronę dyskusji GitLab",
+  "plugins.gitlab.actions.readApprovals": "Odczytaj zatwierdzenia żądania scalenia GitLab",
+  "plugins.gitlab.actions.listPipelines": "Odczytaj stronę potoków GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Odczytaj stronę zmienionych plików GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Odczytaj surowe różnice GitLab",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Przygotuj przestrzeń roboczą do sprawdzenia żądania scalenia GitLab"
 }

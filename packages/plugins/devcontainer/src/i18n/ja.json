@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "コンテナイメージを準備",
+  "plugins.devcontainer.actions.prepare-inspect": "準備済みのコンテナイメージを確認",
+  "plugins.devcontainer.actions.prepare-destroy": "所有する準備済みコンテナイメージを削除",
+  "plugins.devcontainer.actions.install-runtime": "コンテナランタイムをインストール",
+  "plugins.devcontainer.actions.runtime-install-docs": "コンテナランタイムをインストール",
+  "plugins.devcontainer.actions.install-cli": "Dev Containers CLI をインストール",
+  "plugins.devcontainer.actions.options": "Devcontainer の変更内容を確認",
+  "plugins.devcontainer.actions.check": "Devcontainer の利用可否を確認",
+  "plugins.devcontainer.actions.acquire": "Devcontainer の子環境を作成",
+  "plugins.devcontainer.actions.bootstrap": "非公開の子環境登録経路を特定",
+  "plugins.devcontainer.actions.inspect": "保持済みの Devcontainer を確認",
+  "plugins.devcontainer.actions.resize": "コンテナのサイズを変更",
+  "plugins.devcontainer.actions.power": "Devcontainer の稼働状態を変更",
+  "plugins.devcontainer.actions.destroy": "指定の Devcontainer 環境を削除",
+  "plugins.devcontainer.actions.rebuild": "指定の Devcontainer 環境を再構築",
+  "plugins.devcontainer.actions.reconcile": "Devcontainer の置き換え状況を確認",
+  "plugins.devcontainer.actions.exec": "非公開の子環境の初期化 I/O を実行",
+  "plugins.devcontainer.actions.stream": "非公開の子環境チャンネルを開く",
+  "plugins.devcontainer.actions.put-file": "非公開の子環境の初期化データを書き込む"
+}

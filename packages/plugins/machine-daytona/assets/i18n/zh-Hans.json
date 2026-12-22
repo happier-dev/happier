@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "检查 Daytona 访问权限",
+  "plugins.machine.daytona.actions.options": "选择 Daytona 快照",
+  "plugins.machine.daytona.actions.acquire": "创建 Daytona 沙盒",
+  "plugins.machine.daytona.actions.reconcile": "恢复 Daytona 沙盒",
+  "plugins.machine.daytona.actions.bootstrap": "准备 Daytona 客户机",
+  "plugins.machine.daytona.actions.inspect": "检查 Daytona 沙盒",
+  "plugins.machine.daytona.actions.power": "更改 Daytona 电源状态",
+  "plugins.machine.daytona.actions.renew": "保持 Daytona 沙盒可用",
+  "plugins.machine.daytona.actions.destroy": "删除 Daytona 沙盒",
+  "plugins.machine.daytona.actions.observe-cleanup": "监控 Daytona 删除进度",
+  "plugins.machine.daytona.actions.prepare-build": "构建 Daytona 预置快照",
+  "plugins.machine.daytona.actions.prepare-inspect": "检查 Daytona 预置快照",
+  "plugins.machine.daytona.actions.prepare-destroy": "删除 Daytona 预置快照",
+  "plugins.machine.daytona.actions.exec": "在 Daytona 客户机中运行",
+  "plugins.machine.daytona.actions.put-file": "写入 Daytona 客户机文件"
+}

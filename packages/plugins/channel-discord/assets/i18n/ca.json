@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "Selecciona el compte connectat del bot de Discord per verificar-lo.",
   "channels.discord.setup.submit": "Verifica el bot",
   "channels.discord.setup.credential": "Compte del bot de Discord",
-  "channels.discord.setup.credential.description": "Tria el compte connectat existent del bot de Discord; els testimonis del bot no s’introdueixen mai aquí."
+  "channels.discord.setup.credential.description": "Tria el compte connectat existent del bot de Discord; els testimonis del bot no s’introdueixen mai aquí.",
+  "plugins.channel.discord.actions.notifications.setup": "Tria la destinació de les notificacions de Discord",
+  "plugins.channel.discord.actions.discord.prepare-bot": "Configura els canals de Discord",
+  "plugins.channel.discord.actions.discord.inspect-connection": "Prova la connexió amb Discord",
+  "plugins.channel.discord.actions.discord.choose-channel": "Resol la destinació de Discord",
+  "plugins.channel.discord.actions.discord.resolve-user": "Identifica un membre de Discord"
 }

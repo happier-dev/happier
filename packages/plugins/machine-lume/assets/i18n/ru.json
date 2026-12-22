@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "Соединение недоступно",
   "machineLume.presentation.lume_response": "Ответ среды недоступен",
 "machineLume.configure.keepPasswordLogin": "Сохранить вход по паролю",
-"machineLume.configure.keepPasswordLoginDescription": "Разрешить вход по SSH с паролем образа. Отключите, чтобы использовать только ключи SSH. Применяется к гостевым системам macOS."
+"machineLume.configure.keepPasswordLoginDescription": "Разрешить вход по SSH с паролем образа. Отключите, чтобы использовать только ключи SSH. Применяется к гостевым системам macOS.",
+  "plugins.machine.lume.actions.prepare-build": "Подготовить базовую виртуальную машину Lume",
+  "plugins.machine.lume.actions.prepare-inspect": "Проверить подготовленный образ Lume",
+  "plugins.machine.lume.actions.prepare-destroy": "Удалить подготовленный образ Lume",
+  "plugins.machine.lume.actions.install": "Установить Lume",
+  "plugins.machine.lume.actions.check": "Проверить доступность Lume",
+  "plugins.machine.lume.actions.options": "Прочитать варианты образов и хранилищ Lume",
+  "plugins.machine.lume.actions.acquire": "Создать гостевую систему Lume",
+  "plugins.machine.lume.actions.reconcile": "Восстановить указанную выделенную гостевую систему Lume",
+  "plugins.machine.lume.actions.bootstrap": "Определить параметры защищённой настройки Lume по SSH",
+  "plugins.machine.lume.actions.inspect": "Посмотреть сведения об указанной гостевой системе Lume",
+  "plugins.machine.lume.actions.power": "Изменить состояние питания гостевой системы Lume",
+  "plugins.machine.lume.actions.destroy": "Удалить указанную гостевую систему Lume"
 }

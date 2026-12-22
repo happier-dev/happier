@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "检查 Railway 访问权限",
+  "plugins.machine.railway.actions.options": "选择 Railway 环境",
+  "plugins.machine.railway.actions.acquire": "创建 Railway 沙盒",
+  "plugins.machine.railway.actions.reconcile": "恢复 Railway 沙盒",
+  "plugins.machine.railway.actions.bootstrap": "准备 Railway 客户机",
+  "plugins.machine.railway.actions.inspect": "检查 Railway 沙盒",
+  "plugins.machine.railway.actions.power": "更改 Railway 电源状态",
+  "plugins.machine.railway.actions.destroy": "删除 Railway 沙盒",
+  "plugins.machine.railway.actions.observe-cleanup": "监控 Railway 删除进度",
+  "plugins.machine.railway.actions.prepare-build": "构建 Railway 预置检查点",
+  "plugins.machine.railway.actions.prepare-inspect": "检查 Railway 预置检查点",
+  "plugins.machine.railway.actions.prepare-destroy": "删除 Railway 预置检查点",
+  "plugins.machine.railway.actions.exec": "在 Railway 客户机中运行",
+  "plugins.machine.railway.actions.put-file": "写入 Railway 客户机文件"
+}

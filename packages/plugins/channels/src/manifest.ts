@@ -10,7 +10,7 @@ import { DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1, DiscussionReplyDestinationIn
   DiscussionReplyDestinationResultV1Schema, NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
   NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
 import { readConversationDiscussionReplyDestinationForInvocation } from './discussionReplyDestination.js';
-import type { ActionHandler, InputPredicate } from '@happier-dev/plugin-sdk/actions';
+import type { ActionHandler, InputPredicate, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import {
   MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1,
@@ -354,7 +354,7 @@ type ChannelsPluginActivationRuntime = Readonly<{
  */
 /** Named schema references retain exact Action payloads in portable declarations. */
 const sessionPullRequestRelationsRead = {
-  title: 'Read session pull request relationships',
+  title: { key: 'plugins.channels.actions.session-pull-request-relations-v1', fallback: 'Read session pull request relationships' },
   description: 'Reads retained pull request links for an entry or an admitted Session set.',
   inputSchema: SessionPullRequestRelationsInputV1Schema,
   resultSchema: SessionPullRequestBindingResultV1Schema,
@@ -414,7 +414,7 @@ type ChannelsActionSchemas = {
 };
 
 type ChannelsActionDeclarations = {
-  readonly [TLocalId in keyof ChannelsActionSchemas]: ChannelsActionSchemas[TLocalId] & { readonly title: string };
+  readonly [TLocalId in keyof ChannelsActionSchemas]: Omit<ChannelsActionSchemas[TLocalId], 'title'> & { readonly title: PluginActionDefinition['title'] };
 };
 
 type ChannelsPlugin = DefinedPlugin<
@@ -696,27 +696,27 @@ function createChannelsPlugin(): ChannelsPlugin {
     actions: {
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionList,
-        title: 'List conversation connections', description: 'Reads a page of safe Account connection status and current revisions.',
+        title: { key: 'plugins.channels.actions.connection.list-v1', fallback: 'List conversation connections' }, description: 'Reads a page of safe Account connection status and current revisions.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationConnectionsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.bindingList,
-        title: 'List conversation bindings', description: 'Reads a page of bindings, including router children and current revisions.',
+        title: { key: 'plugins.channels.actions.binding.list-v1', fallback: 'List conversation bindings' }, description: 'Reads a page of bindings, including router children and current revisions.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: listConversationBindingsForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention,
-        title: 'Read conversation ingress attention', description: 'Reads content-free ingress attention and retry revision witnesses.',
+        title: { key: 'plugins.channels.actions.ingress.attention-v1', fallback: 'Read conversation ingress attention' }, description: 'Reads content-free ingress attention and retry revision witnesses.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationIngressAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryAttention,
-        title: 'Read conversation delivery attention', description: 'Reads a page of current delivery recovery facts for a connection.',
+        title: { key: 'plugins.channels.actions.delivery.attention-v1', fallback: 'Read conversation delivery attention' }, description: 'Reads a page of current delivery recovery facts for a connection.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryAttentionForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead,
-        title: 'Read conversation delivery', description: 'Reads exact custody status and current recovery revision without message content.',
+        title: { key: 'plugins.channels.actions.delivery.read-v1', fallback: 'Read conversation delivery' }, description: 'Reads exact custody status and current recovery revision without message content.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: {
@@ -730,7 +730,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
-        title: 'Read conversation pairing',
+        title: { key: 'plugins.channels.actions.connection.pairing-read-v1', fallback: 'Read conversation pairing' },
         description: 'Reads the exact live challenge and authenticated proposal within the current Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         dangerLevel: 'safe',
@@ -839,7 +839,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['plugin'],
       },
       [SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1]: {
-        title: 'Manage session pull request binding',
+        title: { key: 'plugins.channels.actions.session-pull-request-binding-v1', fallback: 'Manage session pull request binding' },
         description: 'Attaches native SCM PR links and scoped triggers through conversation bindings.',
         inputSchema: SessionPullRequestBindingInputV1Schema,
         resultSchema: SessionPullRequestBindingResultV1Schema,
@@ -911,7 +911,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         observeRead: observeSessionPullRequestLinks,
       },
       [SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1]: {
-        title: 'Manage pull request watch',
+        title: { key: 'plugins.channels.actions.session-pull-request-watch-v1', fallback: 'Manage pull request watch' },
         description: 'Reads linked pull requests, configures their Session response loop, or delivers a configured Fix request.',
         inputSchema: SessionPullRequestWatchInputV1Schema,
         resultSchema: SessionPullRequestWatchResultV1Schema,

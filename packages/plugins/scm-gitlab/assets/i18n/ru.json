@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "ботов",
   "plugins.triage.reviewSkip.authors.unsupported": "других аккаунтов",
   "plugins.triage.reviewSkip.reviewAnyway": "Всё равно проверить",
-  "plugins.triage.reviewSkip.editAutomation": "Изменить автоматизацию"
+  "plugins.triage.reviewSkip.editAutomation": "Изменить автоматизацию",
+  "plugins.gitlab.actions.listProjects": "Показать проекты GitLab",
+  "plugins.gitlab.actions.listDeployments": "Показать экземпляры GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Прочитать запрос на слияние или задачу GitLab",
+  "plugins.gitlab.actions.listNotes": "Прочитать страницу заметок GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Обновить обзор GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Прочитать страницу событий активности GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Прочитать страницу обсуждений GitLab",
+  "plugins.gitlab.actions.readApprovals": "Прочитать одобрения запроса на слияние GitLab",
+  "plugins.gitlab.actions.listPipelines": "Прочитать страницу конвейеров GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Прочитать страницу изменённых файлов GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Прочитать необработанный diff GitLab",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Подготовить рабочее пространство для проверки запроса на слияние GitLab"
 }

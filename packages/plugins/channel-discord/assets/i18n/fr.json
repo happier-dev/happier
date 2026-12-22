@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "Sélectionne le compte connecté du bot Discord à vérifier.",
   "channels.discord.setup.submit": "Vérifier le bot",
   "channels.discord.setup.credential": "Compte du bot Discord",
-  "channels.discord.setup.credential.description": "Choisis le compte connecté existant du bot Discord ; les jetons du bot ne sont jamais saisis ici."
+  "channels.discord.setup.credential.description": "Choisis le compte connecté existant du bot Discord ; les jetons du bot ne sont jamais saisis ici.",
+  "plugins.channel.discord.actions.notifications.setup": "Choisir où envoyer les notifications Discord",
+  "plugins.channel.discord.actions.discord.prepare-bot": "Configurer les canaux Discord",
+  "plugins.channel.discord.actions.discord.inspect-connection": "Tester la connexion à Discord",
+  "plugins.channel.discord.actions.discord.choose-channel": "Rechercher une destination Discord",
+  "plugins.channel.discord.actions.discord.resolve-user": "Rechercher un membre Discord"
 }

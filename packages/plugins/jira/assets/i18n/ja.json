@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "コメント",
   "plugins.triage.sourceWrite.comment.placeholder": "{source} で返信…",
   "plugins.triage.sourceWrite.comment.publish": "{source} に投稿",
-  "plugins.triage.sourceWrite.comment.published": "コメントを投稿しました"
+  "plugins.triage.sourceWrite.comment.published": "コメントを投稿しました",
+  "plugins.jira.actions.issues.list-subjects": "Jira の課題一覧を表示",
+  "plugins.jira.actions.issues.create": "Jira の課題を作成",
+  "plugins.jira.actions.issues.edit": "Jira の課題を編集",
+  "plugins.jira.actions.issues.transition": "Jira の課題のステータスを変更",
+  "plugins.jira.actions.issues.comment": "Jira の課題にコメント"
 }

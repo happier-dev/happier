@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "VMs mit persistenten Volumes",
   "machineFly.presentation.ready": "Konto verbunden",
   "machineFly.presentation.unavailable": "Konto nicht verfügbar",
-  "machineFly.presentation.customSize": "Eigene Größe"
+  "machineFly.presentation.customSize": "Eigene Größe",
+  "plugins.machine.fly.actions.prepare-build": "Vorbereitetes Fly-Image erstellen",
+  "plugins.machine.fly.actions.prepare-inspect": "Vorbereitetes Fly-Image prüfen",
+  "plugins.machine.fly.actions.prepare-destroy": "Vorbereitetes Fly-Image löschen",
+  "plugins.machine.fly.actions.check": "Zugriff auf die Fly-API prüfen",
+  "plugins.machine.fly.actions.options": "Fly-Optionen ermitteln",
+  "plugins.machine.fly.actions.acquire": "Fly Machine bereitstellen",
+  "plugins.machine.fly.actions.reconcile": "Bestimmte Fly-Bereitstellung wiederherstellen",
+  "plugins.machine.fly.actions.bootstrap": "Privaten Fly-Bootstrap ermitteln",
+  "plugins.machine.fly.actions.inspect": "Bestimmte Fly Machine prüfen",
+  "plugins.machine.fly.actions.power": "Betriebszustand der Fly Machine ändern",
+  "plugins.machine.fly.actions.destroy": "Bestimmte Fly Machine samt eigenen Ressourcen löschen",
+  "plugins.machine.fly.actions.observe-cleanup": "Bestimmte ausstehende Fly-Bereinigung beobachten",
+  "plugins.machine.fly.actions.exec": "Private Fly-Bootstrap-E/A ausführen",
+  "plugins.machine.fly.actions.put-file": "Private Fly-Bootstrap-Datei schreiben"
 }

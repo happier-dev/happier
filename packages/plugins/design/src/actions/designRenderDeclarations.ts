@@ -61,7 +61,7 @@ export const renderInput = {
         ({ ...workTarget(target), scale, filledValues, operation: { kind: 'lint/geometry' } as const })),
 };
 
-function declaration(title: string, cli: string[], input: typeof lintInput | typeof stylesInput | typeof captureInput) {
+function declaration(title: PluginActionDeclaration['title'], cli: string[], input: typeof lintInput | typeof stylesInput | typeof captureInput) {
     return {
         title, cli: { path: ['design', ...cli] }, execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
@@ -77,13 +77,13 @@ function declaration(title: string, cli: string[], input: typeof lintInput | typ
 const pdfRead = { op: 'eq', path: 'format', value: 'pdf' } as const;
 export const designRenderActions = {
     [DESIGN_ACTION_IDS.screenshot]: {
-        ...declaration('Capture a Design frame', ['screenshot'], captureInput),
+        ...declaration({ key: 'plugins.design.actions.screenshot', fallback: 'Capture a Design frame' }, ['screenshot'], captureInput),
         returnsContent: 'screen_capture',
         resultSchema: { type: 'object', additionalProperties: true },
         readOnly: pdfRead, dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false, default: { op: 'not', predicate: pdfRead }, cli: { op: 'not', predicate: pdfRead } },
         confirmation: { title: 'Save a Design screenshot?' },
     },
-    [DESIGN_ACTION_IDS.stylesRead]: declaration('Read computed Design styles', ['styles', 'read'], stylesInput),
-    [DESIGN_ACTION_IDS.lint]: declaration('Check a rendered Design frame', ['lint'], lintInput),
+    [DESIGN_ACTION_IDS.stylesRead]: declaration({ key: 'plugins.design.actions.styles.read', fallback: 'Read computed Design styles' }, ['styles', 'read'], stylesInput),
+    [DESIGN_ACTION_IDS.lint]: declaration({ key: 'plugins.design.actions.lint', fallback: 'Check a rendered Design frame' }, ['lint'], lintInput),
 } satisfies Record<RenderActionId, PluginActionDeclaration>;

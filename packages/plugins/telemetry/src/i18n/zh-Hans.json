@@ -193,5 +193,13 @@
   "plugins.triage.detailStory.runningSoFar.one": "目前 {count} 项进行中",
   "plugins.triage.detailStory.runningSoFar.few": "目前 {count} 项进行中",
   "plugins.triage.detailStory.runningSoFar.many": "目前 {count} 项进行中",
-  "plugins.triage.detailStory.runningSoFar.other": "目前 {count} 项进行中"
+  "plugins.triage.detailStory.runningSoFar.other": "目前 {count} 项进行中",
+  "plugins.telemetry.actions.exceptions.list-instances-v1": "发现 Happier 异常",
+  "plugins.telemetry.actions.exceptions.scan-v1": "查看 Happier 异常列表",
+  "plugins.telemetry.actions.exceptions.get-v1": "查看单个 Happier 异常",
+  "plugins.telemetry.actions.events.web-vitals": "查看 Web Vitals",
+  "plugins.telemetry.actions.events.referral-channels": "查看流量来源渠道",
+  "plugins.telemetry.actions.events.delete-actor": "删除指定主体的产品事件",
+  "plugins.telemetry.actions.funnel.set": "保存产品转化漏斗",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents": "结清部署后的故障事件"
 }

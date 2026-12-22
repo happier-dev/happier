@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "連結到你的工作階段的聊天",
   "plugins.channels.settings.conversationsNoneYet": "連線後，在頻道中將其聊天和議題連結到工作階段。",
   "plugins.channels.surface.connectionFix": "修正",
-  "plugins.channels.settings.conversationsMore": "頻道中還有 {count} 個"
+  "plugins.channels.settings.conversationsMore": "頻道中還有 {count} 個",
+  "plugins.channels.actions.connection.list-v1": "列出對話連線",
+  "plugins.channels.actions.binding.list-v1": "列出對話綁定",
+  "plugins.channels.actions.ingress.attention-v1": "查看需要處理的傳入訊息",
+  "plugins.channels.actions.delivery.attention-v1": "查看待處理的訊息傳送",
+  "plugins.channels.actions.delivery.read-v1": "查看對話訊息傳送",
+  "plugins.channels.actions.connection.pairing-read-v1": "查看對話配對",
+  "plugins.channels.actions.session-pull-request-relations-v1": "查看工作階段的提取要求關聯",
+  "plugins.channels.actions.session-pull-request-binding-v1": "管理工作階段的提取要求綁定",
+  "plugins.channels.actions.session-pull-request-watch-v1": "管理提取要求追蹤"
 }

@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "il y a {n} h",
   "plugins.database.time.justNow": "à l’instant",
   "plugins.database.time.minutesAgo": "il y a {n} min",
-  "plugins.database.console.explainCostValue": "coût {cost}"
+  "plugins.database.console.explainCostValue": "coût {cost}",
+  "plugins.database.actions.read-access.attach": "Associer des identifiants de base de données en lecture seule",
+  "plugins.database.actions.read-access.create": "Créer des identifiants de base de données en lecture seule",
+  "plugins.database.actions.ui.open": "Ouvrir une base de données",
+  "plugins.database.actions.connections.migrate": "Migrer les connexions aux bases de données enregistrées",
+  "plugins.database.actions.connections.read-personal-secret": "Consulter la référence au secret enregistré de la connexion",
+  "plugins.database.actions.connections.save-for-team": "Enregistrer la connexion pour l’équipe",
+  "plugins.database.actions.connections.share-read-only": "Partager la connexion en lecture seule avec l’équipe",
+  "plugins.database.actions.connections.unshare": "Arrêter de partager la connexion avec l’équipe",
+  "plugins.database.actions.queries.read": "Consulter une requête enregistrée",
+  "plugins.database.actions.queries.list": "Lister les requêtes enregistrées",
+  "plugins.database.actions.queries.save": "Enregistrer une version brouillon de la requête",
+  "plugins.database.actions.queries.share": "Partager la requête enregistrée en lecture seule",
+  "plugins.database.actions.queries.deprecate": "Marquer une version de la requête comme obsolète",
+  "plugins.database.actions.queries.verify": "Vérifier une version de la requête enregistrée"
 }

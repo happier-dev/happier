@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Check Railway access",
+  "plugins.machine.railway.actions.options": "Choose Railway environment",
+  "plugins.machine.railway.actions.acquire": "Create Railway sandbox",
+  "plugins.machine.railway.actions.reconcile": "Recover Railway sandbox",
+  "plugins.machine.railway.actions.bootstrap": "Prepare Railway guest",
+  "plugins.machine.railway.actions.inspect": "Inspect Railway sandbox",
+  "plugins.machine.railway.actions.power": "Change Railway power",
+  "plugins.machine.railway.actions.destroy": "Delete Railway sandbox",
+  "plugins.machine.railway.actions.observe-cleanup": "Observe Railway deletion",
+  "plugins.machine.railway.actions.prepare-build": "Build Railway prepared checkpoint",
+  "plugins.machine.railway.actions.prepare-inspect": "Inspect Railway prepared checkpoint",
+  "plugins.machine.railway.actions.prepare-destroy": "Delete Railway prepared checkpoint",
+  "plugins.machine.railway.actions.exec": "Run in Railway guest",
+  "plugins.machine.railway.actions.put-file": "Write Railway guest file"
+}

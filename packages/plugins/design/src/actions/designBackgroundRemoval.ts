@@ -19,7 +19,7 @@ const inputSchema = z.strictObject({
 
 export const designBackgroundRemovalActions = {
     [DESIGN_ACTION_IDS.assetsRemoveBackground]: {
-        title: 'Remove image background',
+        title: { key: 'plugins.design.actions.assets.remove-background', fallback: 'Remove image background' },
         execution: { target: 'daemon' },
         cli: { path: ['design', 'assets', 'remove-background'] },
         scopes: ['global', 'session'],

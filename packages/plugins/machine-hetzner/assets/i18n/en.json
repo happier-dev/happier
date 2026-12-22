@@ -8,5 +8,17 @@
   "machineHetzner.presentation.unavailable": "Account unavailable",
   "machineHetzner.network.ipv4": "IPv4 only",
   "machineHetzner.network.ipv6": "IPv6 only",
-  "machineHetzner.network.dual": "IPv4 and IPv6"
+  "machineHetzner.network.dual": "IPv4 and IPv6",
+  "plugins.machine.hetzner.actions.prepare-build": "Build Hetzner prepared image",
+  "plugins.machine.hetzner.actions.prepare-inspect": "Inspect Hetzner prepared image",
+  "plugins.machine.hetzner.actions.prepare-destroy": "Delete Hetzner prepared image",
+  "plugins.machine.hetzner.actions.snapshot": "Snapshot Hetzner server disk",
+  "plugins.machine.hetzner.actions.reconcile": "Recover exact Hetzner resource",
+  "plugins.machine.hetzner.actions.check": "Check Hetzner API access",
+  "plugins.machine.hetzner.actions.options": "Discover Hetzner options",
+  "plugins.machine.hetzner.actions.acquire": "Acquire Hetzner resource",
+  "plugins.machine.hetzner.actions.bootstrap": "Resolve protected Hetzner bootstrap",
+  "plugins.machine.hetzner.actions.inspect": "Inspect exact Hetzner resource",
+  "plugins.machine.hetzner.actions.power": "Change Hetzner power",
+  "plugins.machine.hetzner.actions.destroy": "Delete exact Hetzner resource"
 }

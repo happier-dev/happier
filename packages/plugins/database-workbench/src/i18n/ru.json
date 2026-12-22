@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "{n} ч назад",
   "plugins.database.time.justNow": "только что",
   "plugins.database.time.minutesAgo": "{n} мин назад",
-  "plugins.database.console.explainCostValue": "стоимость {cost}"
+  "plugins.database.console.explainCostValue": "стоимость {cost}",
+  "plugins.database.actions.read-access.attach": "Привязать учётную запись базы данных с доступом на чтение",
+  "plugins.database.actions.read-access.create": "Создать учётную запись базы данных с доступом на чтение",
+  "plugins.database.actions.ui.open": "Открыть базу данных",
+  "plugins.database.actions.connections.migrate": "Перенести сохранённые подключения к базам данных",
+  "plugins.database.actions.connections.read-personal-secret": "Прочитать ссылку подключения на сохранённый секрет",
+  "plugins.database.actions.connections.save-for-team": "Сохранить подключение для команды",
+  "plugins.database.actions.connections.share-read-only": "Дать команде доступ к подключению на чтение",
+  "plugins.database.actions.connections.unshare": "Закрыть команде доступ к подключению",
+  "plugins.database.actions.queries.read": "Прочитать сохранённый запрос к базе данных",
+  "plugins.database.actions.queries.list": "Показать сохранённые запросы к базе данных",
+  "plugins.database.actions.queries.save": "Сохранить черновую версию запроса",
+  "plugins.database.actions.queries.share": "Поделиться сохранённым запросом для просмотра",
+  "plugins.database.actions.queries.deprecate": "Пометить версию запроса как устаревшую",
+  "plugins.database.actions.queries.verify": "Проверить сохранённую версию запроса"
 }

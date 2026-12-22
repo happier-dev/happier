@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "アカウント接続済み",
   "machineDigitalOcean.presentation.unavailable": "アカウント利用不可",
   "machineDigitalOcean.network.ipv4": "IPv4 のみ",
-  "machineDigitalOcean.network.dual": "IPv4 と IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 と IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "DigitalOcean の準備済みスナップショットを作成",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "DigitalOcean の準備済みスナップショットを確認",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "DigitalOcean の準備済みリソースを削除",
+  "plugins.machine.digitalocean.actions.snapshot": "指定の DigitalOcean Droplet のスナップショットを作成",
+  "plugins.machine.digitalocean.actions.reconcile": "指定の DigitalOcean リソースを復旧",
+  "plugins.machine.digitalocean.actions.check": "DigitalOcean API へのアクセスを確認",
+  "plugins.machine.digitalocean.actions.options": "DigitalOcean の利用可能なオプションを探す",
+  "plugins.machine.digitalocean.actions.acquire": "DigitalOcean のリソースを確保",
+  "plugins.machine.digitalocean.actions.bootstrap": "DigitalOcean の保護された初期化方法を特定",
+  "plugins.machine.digitalocean.actions.inspect": "指定の DigitalOcean リソースを確認",
+  "plugins.machine.digitalocean.actions.power": "DigitalOcean リソースの稼働状態を変更",
+  "plugins.machine.digitalocean.actions.destroy": "指定の DigitalOcean リソースを削除"
 }

@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "VMs com volumes persistentes",
   "machineFly.presentation.ready": "Conta conectada",
   "machineFly.presentation.unavailable": "Conta indisponível",
-  "machineFly.presentation.customSize": "Tamanho personalizado"
+  "machineFly.presentation.customSize": "Tamanho personalizado",
+  "plugins.machine.fly.actions.prepare-build": "Gerar imagem pré-configurada da Fly",
+  "plugins.machine.fly.actions.prepare-inspect": "Inspecionar imagem pré-configurada da Fly",
+  "plugins.machine.fly.actions.prepare-destroy": "Excluir imagem pré-configurada da Fly",
+  "plugins.machine.fly.actions.check": "Verificar acesso à API da Fly",
+  "plugins.machine.fly.actions.options": "Encontrar opções da Fly",
+  "plugins.machine.fly.actions.acquire": "Obter Fly Machine",
+  "plugins.machine.fly.actions.reconcile": "Recuperar alocação específica da Fly",
+  "plugins.machine.fly.actions.bootstrap": "Identificar inicialização privada da Fly",
+  "plugins.machine.fly.actions.inspect": "Inspecionar Fly Machine específica",
+  "plugins.machine.fly.actions.power": "Alterar estado de energia da Fly Machine",
+  "plugins.machine.fly.actions.destroy": "Excluir Fly Machine específica e seus próprios recursos vinculados",
+  "plugins.machine.fly.actions.observe-cleanup": "Acompanhar limpeza pendente específica da Fly",
+  "plugins.machine.fly.actions.exec": "Executar I/O de inicialização privada da Fly",
+  "plugins.machine.fly.actions.put-file": "Gravar arquivo de inicialização privada da Fly"
 }

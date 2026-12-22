@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Les chats liés à vos sessions",
   "plugins.channels.settings.conversationsNoneYet": "Une fois une app connectée, liez ses chats et tickets à une session dans Canaux.",
   "plugins.channels.surface.connectionFix": "Corriger",
-  "plugins.channels.settings.conversationsMore": "{count} de plus dans Canaux"
+  "plugins.channels.settings.conversationsMore": "{count} de plus dans Canaux",
+  "plugins.channels.actions.connection.list-v1": "Lister les connexions aux conversations",
+  "plugins.channels.actions.binding.list-v1": "Lister les associations de conversations",
+  "plugins.channels.actions.ingress.attention-v1": "Consulter les alertes de réception des conversations",
+  "plugins.channels.actions.delivery.attention-v1": "Consulter les alertes d’envoi des conversations",
+  "plugins.channels.actions.delivery.read-v1": "Consulter l’état de livraison d’une conversation",
+  "plugins.channels.actions.connection.pairing-read-v1": "Consulter l’association d’une conversation",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Consulter les pull requests liées à une session",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Gérer le lien entre une session et une pull request",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gérer le suivi d’une pull request"
 }

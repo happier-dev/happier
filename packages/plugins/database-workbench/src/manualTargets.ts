@@ -154,7 +154,7 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
 
 export const migrateManualDatabaseTargetsAction = {
     hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
-    title: 'Migrate saved database connections', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.migrate', fallback: 'Migrate saved database connections' }, dangerLevel: 'writesRemote',
     confirmation: { title: 'Migrate saved database connections?', body: 'Move your saved associations on this Machine into your Account.' },
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     inputSchema: defineProtocolObject({}, { policy: 'closed' }),

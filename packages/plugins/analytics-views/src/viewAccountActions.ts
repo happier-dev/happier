@@ -21,7 +21,7 @@ export const runViewStatement = {
 
 const createViewAction = {
     ...accountAction,
-    dangerLevel: 'writesRemote', title: 'Create analytics view',
+    dangerLevel: 'writesRemote', title: { key: 'plugins.analytics-views.actions.create', fallback: 'Create analytics view' },
     confirmation: { title: 'Create this analytics view?' },
     inputSchema: AnalyticsViewDefinitionInputV1Schema,
     async run(input: AnalyticsViewDefinitionInputV1, { services, signal }: PluginAccountActionContext) {
@@ -35,7 +35,7 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
     return {
         [ANALYTICS_VIEW_ACTION_IDS.create]: createViewAction,
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {
-            ...accountAction, title: 'Read analytics view series', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+            ...accountAction, title: { key: 'plugins.analytics-views.actions.read-series', fallback: 'Read analytics view series' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
             inputSchema: AnalyticsViewSeriesInputV1Schema,
             resultSchema: defineProtocolUnion([WorkflowMetricSeriesResultV1ProtocolSchema, AnalyticsViewSourceEstimateV1Schema]),
             run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext) {

@@ -35,11 +35,38 @@ export const MACHINE_PROVISIONER = {
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const PLUGIN = definePlugin({
+  ui: { translations: [
+    { locale: 'en', resourceId: 'i18n-en' },
+    { locale: 'de', resourceId: 'i18n-de' },
+    { locale: 'es', resourceId: 'i18n-es' },
+    { locale: 'fr', resourceId: 'i18n-fr' },
+    { locale: 'it', resourceId: 'i18n-it' },
+    { locale: 'pt', resourceId: 'i18n-pt' },
+    { locale: 'ca', resourceId: 'i18n-ca' },
+    { locale: 'ru', resourceId: 'i18n-ru' },
+    { locale: 'pl', resourceId: 'i18n-pl' },
+    { locale: 'ja', resourceId: 'i18n-ja' },
+    { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+    { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+  ] },
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Coder Machines', description: MACHINE_PROVISIONER.description,
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   // The provider's own mark beside its name in Machines: Coder's mark from Simple Icons 13.21.0 (CC0-1.0), monochrome so the host draws it in ink.
   brand: { iconResourceId: 'brand-icon', monochrome: true },
-  resources: { 'brand-icon': { kind: 'asset' as const, path: 'assets/brand.png', contentType: 'image/png' } },
+  resources: {
+    'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
+    'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
+    'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+    'i18n-it': { kind: 'asset', path: 'assets/i18n/it.json', contentType: 'application/json' },
+    'i18n-pt': { kind: 'asset', path: 'assets/i18n/pt.json', contentType: 'application/json' },
+    'i18n-ca': { kind: 'asset', path: 'assets/i18n/ca.json', contentType: 'application/json' },
+    'i18n-ru': { kind: 'asset', path: 'assets/i18n/ru.json', contentType: 'application/json' },
+    'i18n-pl': { kind: 'asset', path: 'assets/i18n/pl.json', contentType: 'application/json' },
+    'i18n-ja': { kind: 'asset', path: 'assets/i18n/ja.json', contentType: 'application/json' },
+    'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
+    'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
+   'brand-icon': { kind: 'asset' as const, path: 'assets/brand.png', contentType: 'image/png' } },
   hostAccess: { required: [
     { id: networkAccess, capability: 'network', reason: 'Manage workspaces on the selected Coder deployment.',
       scope: { targets: [{ kind: 'connectedAccountOrigin', service: ACCOUNT_SERVICE.localId }], methods: ['GET', 'POST'] } },
@@ -98,7 +125,7 @@ export const PLUGIN = definePlugin({
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
   actions: {
-    [CODER_CLI_INSTALL_ACTION]: { title: 'Install Coder CLI', scopes: ['machine'],
+    [CODER_CLI_INSTALL_ACTION]: { title: { key: 'plugins.machine.coder.actions.install-cli', fallback: 'Install Coder CLI' }, scopes: ['machine'],
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], dangerLevel: 'writesLocal', execution: { target: 'daemon' },
       confirmation: { title: 'Install Coder CLI on this computer?' },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }),

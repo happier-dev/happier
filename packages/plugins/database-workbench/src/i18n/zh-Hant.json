@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "{n} 小時前",
   "plugins.database.time.justNow": "剛剛",
   "plugins.database.time.minutesAgo": "{n} 分鐘前",
-  "plugins.database.console.explainCostValue": "成本 {cost}"
+  "plugins.database.console.explainCostValue": "成本 {cost}",
+  "plugins.database.actions.read-access.attach": "關聯唯讀資料庫登入憑證",
+  "plugins.database.actions.read-access.create": "建立唯讀資料庫登入憑證",
+  "plugins.database.actions.ui.open": "開啟資料庫",
+  "plugins.database.actions.connections.migrate": "遷移已儲存的資料庫連線",
+  "plugins.database.actions.connections.read-personal-secret": "查看連線參照的已儲存密鑰",
+  "plugins.database.actions.connections.save-for-team": "為團隊儲存連線",
+  "plugins.database.actions.connections.share-read-only": "以唯讀方式向團隊共用連線",
+  "plugins.database.actions.connections.unshare": "停止向團隊共用連線",
+  "plugins.database.actions.queries.read": "查看已儲存的資料庫查詢",
+  "plugins.database.actions.queries.list": "列出已儲存的資料庫查詢",
+  "plugins.database.actions.queries.save": "儲存查詢修訂草稿",
+  "plugins.database.actions.queries.share": "分享已儲存的查詢供查看",
+  "plugins.database.actions.queries.deprecate": "淘汰查詢修訂版本",
+  "plugins.database.actions.queries.verify": "驗證查詢修訂版"
 }

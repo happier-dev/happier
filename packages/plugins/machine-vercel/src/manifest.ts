@@ -171,15 +171,15 @@ export const PLUGIN = definePlugin({
           }) }));
         }
       } },
-    'prepare-build': { ...defaults, title: 'Build Vercel prepared snapshot', dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-build', fallback: 'Build Vercel prepared snapshot' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Build this Vercel snapshot?', body: 'Provider charges apply for runtime and snapshot storage. See https://vercel.com/docs/sandbox/pricing for current pricing.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); } },
-    'prepare-inspect': { ...defaults, title: 'Inspect Vercel prepared snapshot', dangerLevel: 'safe',
+    'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-inspect', fallback: 'Inspect Vercel prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: 'Delete Vercel prepared snapshot', dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-destroy', fallback: 'Delete Vercel prepared snapshot' }, dangerLevel: 'destructive',
       confirmation: { title: label('deleteTitle'), body: label('deleteBody') },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({

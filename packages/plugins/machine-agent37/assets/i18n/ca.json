@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "Comprova l'accés a Agent37",
+  "plugins.machine.agent37.actions.options": "Opcions de màquina d'Agent37",
+  "plugins.machine.agent37.actions.acquire": "Crea una màquina d'Agent37",
+  "plugins.machine.agent37.actions.reconcile": "Recupera la màquina d'Agent37",
+  "plugins.machine.agent37.actions.bootstrap": "Prepara la instància convidada d'Agent37",
+  "plugins.machine.agent37.actions.inspect": "Inspecciona la màquina d'Agent37",
+  "plugins.machine.agent37.actions.power": "Atura o inicia la màquina d'Agent37",
+  "plugins.machine.agent37.actions.destroy": "Suprimeix la màquina d'Agent37",
+  "plugins.machine.agent37.actions.prepare-build": "Genera una plantilla preparada d'Agent37",
+  "plugins.machine.agent37.actions.prepare-inspect": "Inspecciona la plantilla preparada d'Agent37",
+  "plugins.machine.agent37.actions.prepare-destroy": "Suprimeix la plantilla preparada d'Agent37",
+  "plugins.machine.agent37.actions.exec": "Executa una ordre a la instància convidada d'Agent37",
+  "plugins.machine.agent37.actions.put-file": "Escriu un fitxer a la instància convidada d'Agent37"
+}

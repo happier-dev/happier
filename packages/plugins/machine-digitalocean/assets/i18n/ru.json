@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "Аккаунт подключён",
   "machineDigitalOcean.presentation.unavailable": "Аккаунт недоступен",
   "machineDigitalOcean.network.ipv4": "Только IPv4",
-  "machineDigitalOcean.network.dual": "IPv4 и IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 и IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "Создать снимок DigitalOcean",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "Проверить подготовленный снимок DigitalOcean",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "Удалить подготовленные ресурсы DigitalOcean",
+  "plugins.machine.digitalocean.actions.snapshot": "Сделать снимок указанного DigitalOcean Droplet",
+  "plugins.machine.digitalocean.actions.reconcile": "Восстановить указанный ресурс DigitalOcean",
+  "plugins.machine.digitalocean.actions.check": "Проверить доступ к API DigitalOcean",
+  "plugins.machine.digitalocean.actions.options": "Найти доступные варианты DigitalOcean",
+  "plugins.machine.digitalocean.actions.acquire": "Выделить ресурс DigitalOcean",
+  "plugins.machine.digitalocean.actions.bootstrap": "Определить параметры защищённой настройки DigitalOcean",
+  "plugins.machine.digitalocean.actions.inspect": "Посмотреть сведения об указанном ресурсе DigitalOcean",
+  "plugins.machine.digitalocean.actions.power": "Изменить состояние питания ресурса DigitalOcean",
+  "plugins.machine.digitalocean.actions.destroy": "Удалить указанный ресурс DigitalOcean"
 }

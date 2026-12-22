@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "Aucun fichier modifié",
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket indique que cette demande de fusion ne modifie aucun fichier",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket n’a pas de diff pour ce fichier.",
-  "plugins.bitbucket.ui.fileDiffShortened": "Ce diff est trop long pour être affiché ici. La suite est sur Bitbucket."
+  "plugins.bitbucket.ui.fileDiffShortened": "Ce diff est trop long pour être affiché ici. La suite est sur Bitbucket.",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Préparer un espace de revue pour une pull request Bitbucket Cloud"
 }

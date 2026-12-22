@@ -193,5 +193,13 @@
   "plugins.triage.detailStory.runningSoFar.one": "{count} running so far",
   "plugins.triage.detailStory.runningSoFar.few": "{count} running so far",
   "plugins.triage.detailStory.runningSoFar.many": "{count} running so far",
-  "plugins.triage.detailStory.runningSoFar.other": "{count} running so far"
+  "plugins.triage.detailStory.runningSoFar.other": "{count} running so far",
+  "plugins.telemetry.actions.exceptions.list-instances-v1": "Discover Happier exceptions",
+  "plugins.telemetry.actions.exceptions.scan-v1": "Read Happier exceptions",
+  "plugins.telemetry.actions.exceptions.get-v1": "Read a Happier exception",
+  "plugins.telemetry.actions.events.web-vitals": "Read Web Vitals",
+  "plugins.telemetry.actions.events.referral-channels": "Read Referral Channels",
+  "plugins.telemetry.actions.events.delete-actor": "Delete an actor’s product events",
+  "plugins.telemetry.actions.funnel.set": "Save the product funnel",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents": "Settle incidents after a deployment"
 }

@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "No hi ha fitxers modificats",
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket informa que aquesta petició de pujada no modifica cap fitxer.",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket no té diff per a aquest fitxer.",
-  "plugins.bitbucket.ui.fileDiffShortened": "Aquest diff és massa llarg per mostrar-lo aquí. La resta és a Bitbucket."
+  "plugins.bitbucket.ui.fileDiffShortened": "Aquest diff és massa llarg per mostrar-lo aquí. La resta és a Bitbucket.",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Prepara l'espai de treball per revisar una sol·licitud de fusió a Bitbucket Cloud"
 }

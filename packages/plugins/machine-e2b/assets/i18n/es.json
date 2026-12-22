@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Comprobar acceso a E2B",
+  "plugins.machine.e2b.actions.options": "Opciones de entornos aislados de E2B",
+  "plugins.machine.e2b.actions.acquire": "Crear entorno aislado de E2B",
+  "plugins.machine.e2b.actions.reconcile": "Recuperar entorno aislado de E2B",
+  "plugins.machine.e2b.actions.bootstrap": "Preparar instancia invitada de E2B",
+  "plugins.machine.e2b.actions.inspect": "Inspeccionar entorno aislado de E2B",
+  "plugins.machine.e2b.actions.power": "Pausar o reanudar entorno aislado de E2B",
+  "plugins.machine.e2b.actions.destroy": "Eliminar entorno aislado de E2B",
+  "plugins.machine.e2b.actions.prepare-build": "Generar plantilla preparada de E2B",
+  "plugins.machine.e2b.actions.prepare-inspect": "Inspeccionar plantilla preparada de E2B",
+  "plugins.machine.e2b.actions.prepare-destroy": "Eliminar plantilla preparada de E2B",
+  "plugins.machine.e2b.actions.exec": "Ejecutar un comando en la instancia invitada de E2B",
+  "plugins.machine.e2b.actions.put-file": "Escribir un archivo en la instancia invitada de E2B"
+}

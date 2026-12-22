@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "Check Agent37 access",
+  "plugins.machine.agent37.actions.options": "Agent37 machine options",
+  "plugins.machine.agent37.actions.acquire": "Create Agent37 machine",
+  "plugins.machine.agent37.actions.reconcile": "Recover Agent37 machine",
+  "plugins.machine.agent37.actions.bootstrap": "Prepare Agent37 guest",
+  "plugins.machine.agent37.actions.inspect": "Inspect Agent37 machine",
+  "plugins.machine.agent37.actions.power": "Stop or start Agent37 machine",
+  "plugins.machine.agent37.actions.destroy": "Delete Agent37 machine",
+  "plugins.machine.agent37.actions.prepare-build": "Build Agent37 prepared template",
+  "plugins.machine.agent37.actions.prepare-inspect": "Inspect Agent37 prepared template",
+  "plugins.machine.agent37.actions.prepare-destroy": "Delete Agent37 prepared template",
+  "plugins.machine.agent37.actions.exec": "Execute Agent37 guest command",
+  "plugins.machine.agent37.actions.put-file": "Write Agent37 guest file"
+}

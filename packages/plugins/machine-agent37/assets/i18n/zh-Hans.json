@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "检查 Agent37 访问权限",
+  "plugins.machine.agent37.actions.options": "Agent37 机器选项",
+  "plugins.machine.agent37.actions.acquire": "创建 Agent37 机器",
+  "plugins.machine.agent37.actions.reconcile": "恢复 Agent37 机器",
+  "plugins.machine.agent37.actions.bootstrap": "准备 Agent37 客户机",
+  "plugins.machine.agent37.actions.inspect": "检查 Agent37 机器",
+  "plugins.machine.agent37.actions.power": "停止或启动 Agent37 机器",
+  "plugins.machine.agent37.actions.destroy": "删除 Agent37 机器",
+  "plugins.machine.agent37.actions.prepare-build": "构建 Agent37 预置模板",
+  "plugins.machine.agent37.actions.prepare-inspect": "检查 Agent37 预置模板",
+  "plugins.machine.agent37.actions.prepare-destroy": "删除 Agent37 预置模板",
+  "plugins.machine.agent37.actions.exec": "在 Agent37 客户机中执行命令",
+  "plugins.machine.agent37.actions.put-file": "写入 Agent37 客户机文件"
+}

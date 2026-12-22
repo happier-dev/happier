@@ -21,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "このチャットを使用",
   "channels.telegram.automation.setup.credential": "Telegram Bot アカウント",
   "channels.telegram.automation.setup.chat": "チャット ID",
-  "channels.telegram.automation.setup.chat.description": "Telegram チャットの数値 ID、またはボットが到達できる @チャンネルユーザー名。"
+  "channels.telegram.automation.setup.chat.description": "Telegram チャットの数値 ID、またはボットが到達できる @チャンネルユーザー名。",
+  "plugins.channel.telegram.actions.notifications.setup": "Telegram の通知先を選択",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "Telegram Channels を設定",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "Telegram の Webhook を削除",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "Telegram チャンネルへの接続をテスト",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Telegram のチャット送信先を特定"
 }

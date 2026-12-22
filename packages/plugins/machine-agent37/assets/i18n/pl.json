@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "Sprawdź dostęp do Agent37",
+  "plugins.machine.agent37.actions.options": "Opcje maszyn Agent37",
+  "plugins.machine.agent37.actions.acquire": "Utwórz maszynę Agent37",
+  "plugins.machine.agent37.actions.reconcile": "Odzyskaj maszynę Agent37",
+  "plugins.machine.agent37.actions.bootstrap": "Przygotuj system gościa Agent37",
+  "plugins.machine.agent37.actions.inspect": "Sprawdź maszynę Agent37",
+  "plugins.machine.agent37.actions.power": "Zatrzymaj lub uruchom maszynę Agent37",
+  "plugins.machine.agent37.actions.destroy": "Usuń maszynę Agent37",
+  "plugins.machine.agent37.actions.prepare-build": "Zbuduj szablon Agent37",
+  "plugins.machine.agent37.actions.prepare-inspect": "Sprawdź przygotowany szablon Agent37",
+  "plugins.machine.agent37.actions.prepare-destroy": "Usuń przygotowany szablon Agent37",
+  "plugins.machine.agent37.actions.exec": "Wykonaj polecenie w systemie gościa Agent37",
+  "plugins.machine.agent37.actions.put-file": "Zapisz plik w systemie gościa Agent37"
+}

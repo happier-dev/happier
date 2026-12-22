@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "セッションにリンクされたチャット",
   "plugins.channels.settings.conversationsNoneYet": "何かを接続したら、そのチャットや Issue をチャネルでセッションにリンクしてください。",
   "plugins.channels.surface.connectionFix": "修正",
-  "plugins.channels.settings.conversationsMore": "チャネルにあと {count} 件"
+  "plugins.channels.settings.conversationsMore": "チャネルにあと {count} 件",
+  "plugins.channels.actions.connection.list-v1": "会話の接続一覧を表示",
+  "plugins.channels.actions.binding.list-v1": "会話の紐付け一覧を表示",
+  "plugins.channels.actions.ingress.attention-v1": "会話の受信に関する要対応事項を確認",
+  "plugins.channels.actions.delivery.attention-v1": "会話の配信に関する要対応事項を確認",
+  "plugins.channels.actions.delivery.read-v1": "会話の配信状況を確認",
+  "plugins.channels.actions.connection.pairing-read-v1": "会話のペアリングを確認",
+  "plugins.channels.actions.session-pull-request-relations-v1": "セッションに関連するプルリクエストを確認",
+  "plugins.channels.actions.session-pull-request-binding-v1": "セッションとプルリクエストの紐付けを管理",
+  "plugins.channels.actions.session-pull-request-watch-v1": "プルリクエストの監視を管理"
 }

@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Auswahl aktivieren",
   "plugins.github.actions.bulk.disable": "Auswahl deaktivieren",
   "plugins.github.actions.bulk.disableConfirm": "{count} ausgewählte Workflows deaktivieren?",
-  "plugins.github.releases.assets.downloadSelected": "Auswahl herunterladen"
+  "plugins.github.releases.assets.downloadSelected": "Auswahl herunterladen",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "GitHub-Repositories für Pull Requests und Issues auflisten",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Arbeitsbereich für Pull-Request-Review in GitHub vorbereiten",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "GitHub-Kanäle einrichten",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Auf GitHub-Pull-Request-Prüfungen warten",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "GitHub-Kanalverbindung testen",
+  "plugins.scm.forge.github.actions.github.choose-thread": "GitHub-Issue oder Pull Request ermitteln",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "GitHub-Identität ermitteln"
 }

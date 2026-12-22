@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "首次失敗",
   "machineServices.healthSetup.failures.consecutive": "連續失敗 {count} 次",
   "machineServices.healthSetup.failures.five": "連續失敗 5 次",
-  "machineServices.healthSetup.add": "新增檢查"
+  "machineServices.healthSetup.add": "新增檢查",
+  "plugins.machine.services.actions.http.request": "發送 HTTP 請求",
+  "plugins.machine.services.actions.health.uptime-kuma": "查看已儲存的 Uptime Kuma 設定",
+  "plugins.machine.services.actions.health.gatus": "查看已儲存的 Gatus 設定",
+  "plugins.machine.services.actions.health.kinds": "列出可用的健康檢查類型",
+  "plugins.machine.services.actions.health.source": "查看已儲存的健康檢查",
+  "plugins.machine.services.actions.health.results": "查看保留的健康檢查結果",
+  "plugins.machine.services.actions.health.environment.read": "查看環境的健康檢查結果",
+  "plugins.machine.services.actions.health.remove": "移除已儲存的健康檢查",
+  "plugins.machine.services.actions.health.http": "執行已儲存的 HTTP 檢查",
+  "plugins.machine.services.actions.health.certificate": "執行已儲存的憑證檢查",
+  "plugins.machine.services.actions.health.tcp": "執行已儲存的 TCP 檢查",
+  "plugins.machine.services.actions.health.dns": "執行已儲存的 DNS 檢查",
+  "plugins.machine.services.actions.health.heartbeat": "查看已儲存的心跳檢查狀態",
+  "plugins.machine.services.actions.saved-check.run": "立即執行已儲存的健康檢查",
+  "plugins.machine.services.actions.health.heartbeat.manage": "管理心跳位址"
 }

@@ -63,7 +63,7 @@ function associatedWork({ repo, workArtifactId }: Readonly<{ repo?: unknown; wor
 
 export const designPreviewActions = {
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
-    [ids.previewList]: defineDesignAccountAction(ids.previewList, 'List Design previews', z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
+    [ids.previewList]: defineDesignAccountAction(ids.previewList, { key: 'plugins.design.actions.preview.list', fallback: 'List Design previews' }, z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
         async ({ ref }, context): Promise<DesignPreviewListResult> => {
             const serverId = context.accountScope?.serverId;
             if (!serverId || ('serverId' in ref && ref.serverId !== serverId)) unavailableSource();
@@ -101,7 +101,7 @@ export const designPreviewActions = {
             return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
         }, { invokingUi: true }),
     [ids.previewPublish]: {
-        ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
+        ...defineDesignAccountAction(ids.previewPublish, { key: 'plugins.design.actions.preview.publish', fallback: 'Publish Design preview' }, publishInput, true, async (input, context) => {
             const { existingPreviewRef, cloudDestination, cloudShareId, unsplashPhotoDelivery = 'embedded' } = input;
             const serverId = context.accountScope?.serverId;
             if (!serverId) unavailableSource();

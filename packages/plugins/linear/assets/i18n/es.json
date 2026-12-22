@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Comentarios de esta incidencia de Linear",
   "plugins.linear.activity.empty.description": "Aquí aparecen los comentarios de esta incidencia en Linear.",
   "plugins.linear.activity.more": "Mostrar más comentarios",
-  "plugins.linear.activity.refresh": "Volver a leer los comentarios de Linear"
+  "plugins.linear.activity.refresh": "Volver a leer los comentarios de Linear",
+  "plugins.linear.actions.linear.list-issue-subjects": "Listar títulos de incidencias de Linear"
 }

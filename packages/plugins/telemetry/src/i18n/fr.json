@@ -193,5 +193,13 @@
   "plugins.triage.detailStory.runningSoFar.one": "{count} en cours pour l’instant",
   "plugins.triage.detailStory.runningSoFar.few": "{count} en cours pour l’instant",
   "plugins.triage.detailStory.runningSoFar.many": "{count} en cours pour l’instant",
-  "plugins.triage.detailStory.runningSoFar.other": "{count} en cours pour l’instant"
+  "plugins.triage.detailStory.runningSoFar.other": "{count} en cours pour l’instant",
+  "plugins.telemetry.actions.exceptions.list-instances-v1": "Rechercher des exceptions Happier",
+  "plugins.telemetry.actions.exceptions.scan-v1": "Consulter les exceptions Happier",
+  "plugins.telemetry.actions.exceptions.get-v1": "Consulter une exception Happier",
+  "plugins.telemetry.actions.events.web-vitals": "Consulter les Web Vitals",
+  "plugins.telemetry.actions.events.referral-channels": "Consulter les canaux d’acquisition",
+  "plugins.telemetry.actions.events.delete-actor": "Supprimer les événements produit d’un acteur",
+  "plugins.telemetry.actions.funnel.set": "Enregistrer l’entonnoir de conversion du produit",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents": "Clore les incidents après un déploiement"
 }

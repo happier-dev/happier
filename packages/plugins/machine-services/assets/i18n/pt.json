@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "A primeira falha",
   "machineServices.healthSetup.failures.consecutive": "{count} falhas consecutivas",
   "machineServices.healthSetup.failures.five": "5 falhas consecutivas",
-  "machineServices.healthSetup.add": "Adicionar verificação"
+  "machineServices.healthSetup.add": "Adicionar verificação",
+  "plugins.machine.services.actions.http.request": "Enviar solicitação HTTP",
+  "plugins.machine.services.actions.health.uptime-kuma": "Consultar configuração salva do Uptime Kuma",
+  "plugins.machine.services.actions.health.gatus": "Consultar configuração salva do Gatus",
+  "plugins.machine.services.actions.health.kinds": "Listar tipos disponíveis de verificação de integridade",
+  "plugins.machine.services.actions.health.source": "Consultar verificações de integridade salvas",
+  "plugins.machine.services.actions.health.results": "Consultar resultados de integridade armazenados",
+  "plugins.machine.services.actions.health.environment.read": "Consultar resultados de integridade do ambiente",
+  "plugins.machine.services.actions.health.remove": "Remover verificação de integridade salva",
+  "plugins.machine.services.actions.health.http": "Executar verificação HTTP salva",
+  "plugins.machine.services.actions.health.certificate": "Executar verificação de certificado salva",
+  "plugins.machine.services.actions.health.tcp": "Executar verificação TCP salva",
+  "plugins.machine.services.actions.health.dns": "Executar verificação DNS salva",
+  "plugins.machine.services.actions.health.heartbeat": "Executar verificação de heartbeat salva",
+  "plugins.machine.services.actions.saved-check.run": "Executar verificação de integridade salva agora",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gerenciar endereço de heartbeat"
 }

@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Comprobar acceso a Daytona",
+  "plugins.machine.daytona.actions.options": "Elegir instantánea de Daytona",
+  "plugins.machine.daytona.actions.acquire": "Crear entorno aislado de Daytona",
+  "plugins.machine.daytona.actions.reconcile": "Recuperar entorno aislado de Daytona",
+  "plugins.machine.daytona.actions.bootstrap": "Preparar instancia invitada de Daytona",
+  "plugins.machine.daytona.actions.inspect": "Inspeccionar entorno aislado de Daytona",
+  "plugins.machine.daytona.actions.power": "Cambiar estado de encendido en Daytona",
+  "plugins.machine.daytona.actions.renew": "Mantener disponible un entorno aislado activo de Daytona",
+  "plugins.machine.daytona.actions.destroy": "Eliminar entorno aislado de Daytona",
+  "plugins.machine.daytona.actions.observe-cleanup": "Seguir la eliminación en Daytona",
+  "plugins.machine.daytona.actions.prepare-build": "Generar instantánea preparada de Daytona",
+  "plugins.machine.daytona.actions.prepare-inspect": "Inspeccionar instantánea preparada de Daytona",
+  "plugins.machine.daytona.actions.prepare-destroy": "Eliminar instantánea preparada de Daytona",
+  "plugins.machine.daytona.actions.exec": "Ejecutar en la instancia invitada de Daytona",
+  "plugins.machine.daytona.actions.put-file": "Escribir un archivo en la instancia invitada de Daytona"
+}

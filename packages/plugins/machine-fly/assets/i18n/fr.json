@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "VM avec volumes persistants",
   "machineFly.presentation.ready": "Compte connecté",
   "machineFly.presentation.unavailable": "Compte indisponible",
-  "machineFly.presentation.customSize": "Taille personnalisée"
+  "machineFly.presentation.customSize": "Taille personnalisée",
+  "plugins.machine.fly.actions.prepare-build": "Créer une image préconfigurée Fly",
+  "plugins.machine.fly.actions.prepare-inspect": "Inspecter une image préconfigurée Fly",
+  "plugins.machine.fly.actions.prepare-destroy": "Supprimer une image préconfigurée Fly",
+  "plugins.machine.fly.actions.check": "Vérifier l’accès à l’API Fly",
+  "plugins.machine.fly.actions.options": "Voir les options Fly disponibles",
+  "plugins.machine.fly.actions.acquire": "Allouer une Fly Machine",
+  "plugins.machine.fly.actions.reconcile": "Récupérer l’allocation Fly ciblée",
+  "plugins.machine.fly.actions.bootstrap": "Déterminer les paramètres d’initialisation privée de Fly",
+  "plugins.machine.fly.actions.inspect": "Inspecter la Fly Machine ciblée",
+  "plugins.machine.fly.actions.power": "Gérer l’alimentation d’une Fly Machine",
+  "plugins.machine.fly.actions.destroy": "Supprimer la Fly Machine ciblée et les ressources rattachées dont elle est propriétaire",
+  "plugins.machine.fly.actions.observe-cleanup": "Suivre le nettoyage Fly ciblé en attente",
+  "plugins.machine.fly.actions.exec": "Exécuter les E/S d’initialisation privées de Fly",
+  "plugins.machine.fly.actions.put-file": "Écrire un fichier d’initialisation privé de Fly"
 }

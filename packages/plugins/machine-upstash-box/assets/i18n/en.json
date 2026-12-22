@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Check Upstash Box access",
+  "plugins.machine.upstash-box.actions.options": "Choose Upstash Box size",
+  "plugins.machine.upstash-box.actions.acquire": "Create Upstash Box sandbox",
+  "plugins.machine.upstash-box.actions.reconcile": "Recover Upstash Box sandbox",
+  "plugins.machine.upstash-box.actions.bootstrap": "Prepare Upstash Box guest",
+  "plugins.machine.upstash-box.actions.inspect": "Inspect Upstash Box sandbox",
+  "plugins.machine.upstash-box.actions.power": "Change Upstash Box power",
+  "plugins.machine.upstash-box.actions.destroy": "Delete Upstash Box sandbox",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Observe Upstash Box deletion",
+  "plugins.machine.upstash-box.actions.prepare-build": "Build Upstash Box prepared snapshot",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Inspect Upstash Box prepared snapshot",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Delete Upstash Box prepared snapshot",
+  "plugins.machine.upstash-box.actions.exec": "Run in Upstash Box guest",
+  "plugins.machine.upstash-box.actions.put-file": "Write Upstash Box guest file"
+}

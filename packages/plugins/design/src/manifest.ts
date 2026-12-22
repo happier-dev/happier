@@ -54,6 +54,20 @@ const evidenceExtractionProtocol = defineContributionProtocol({
 });
 
 export const plugin = definePlugin({
+    resources: {
+      'i18n-en': { kind: 'asset', path: 'src/i18n/en.json', contentType: 'application/json' },
+      'i18n-de': { kind: 'asset', path: 'src/i18n/de.json', contentType: 'application/json' },
+      'i18n-es': { kind: 'asset', path: 'src/i18n/es.json', contentType: 'application/json' },
+      'i18n-fr': { kind: 'asset', path: 'src/i18n/fr.json', contentType: 'application/json' },
+      'i18n-it': { kind: 'asset', path: 'src/i18n/it.json', contentType: 'application/json' },
+      'i18n-pt': { kind: 'asset', path: 'src/i18n/pt.json', contentType: 'application/json' },
+      'i18n-ca': { kind: 'asset', path: 'src/i18n/ca.json', contentType: 'application/json' },
+      'i18n-ru': { kind: 'asset', path: 'src/i18n/ru.json', contentType: 'application/json' },
+      'i18n-pl': { kind: 'asset', path: 'src/i18n/pl.json', contentType: 'application/json' },
+      'i18n-ja': { kind: 'asset', path: 'src/i18n/ja.json', contentType: 'application/json' },
+      'i18n-zh-hans': { kind: 'asset', path: 'src/i18n/zh-Hans.json', contentType: 'application/json' },
+      'i18n-zh-hant': { kind: 'asset', path: 'src/i18n/zh-Hant.json', contentType: 'application/json' },
+    },
     id: DESIGN_PLUGIN_ID,
     version: '0.0.0',
     displayName: 'Design',
@@ -85,7 +99,7 @@ export const plugin = definePlugin({
         ...designBlockActions,
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
-            title: 'Read the Design guide',
+            title: { key: 'plugins.design.actions.guide', fallback: 'Read the Design guide' },
             description: 'Ask one Needs You decision question before designing if an open choice about the audience, desired feeling, or trade-off would change the design. Read the guide for Design work and branded social or Open Graph presets and capture.',
             surfaces: ['cli', 'mcp', 'agent', 'plugin'],
             cli: { path: ['design', 'guide'] },
@@ -136,7 +150,20 @@ export const plugin = definePlugin({
         },
     },
     composer: { attachments: { [DESIGN_MIX_ATTACHMENT_ID]: DESIGN_MIX_ATTACHMENT } },
-    ui: {
+    ui: { translations: [
+      { locale: 'en', resourceId: 'i18n-en' },
+      { locale: 'de', resourceId: 'i18n-de' },
+      { locale: 'es', resourceId: 'i18n-es' },
+      { locale: 'fr', resourceId: 'i18n-fr' },
+      { locale: 'it', resourceId: 'i18n-it' },
+      { locale: 'pt', resourceId: 'i18n-pt' },
+      { locale: 'ca', resourceId: 'i18n-ca' },
+      { locale: 'ru', resourceId: 'i18n-ru' },
+      { locale: 'pl', resourceId: 'i18n-pl' },
+      { locale: 'ja', resourceId: 'i18n-ja' },
+      { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+      { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+    ],
         views: designPlacements,
         settingsGroups: [{ id: 'design', title: 'Design', icon: 'settings' }],
         settingsPages: [{ id: 'preferences', title: 'Design', group: { kind: 'plugin', localId: 'design' },

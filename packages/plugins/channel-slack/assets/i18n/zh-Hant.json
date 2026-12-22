@@ -1,0 +1,7 @@
+{
+  "plugins.channel.slack.actions.notifications.setup": "選擇 Slack 通知目標",
+  "plugins.channel.slack.actions.slack.prepare-bot": "設定 Slack 通道",
+  "plugins.channel.slack.actions.slack.inspect-connection": "測試 Slack 連線",
+  "plugins.channel.slack.actions.slack.choose-channel": "尋找 Slack 對話",
+  "plugins.channel.slack.actions.slack.resolve-user": "尋找 Slack 使用者"
+}

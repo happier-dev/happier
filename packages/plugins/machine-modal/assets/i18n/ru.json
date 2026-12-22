@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Облачные песочницы по запросу",
   "machineModal.presentation.ready": "Аккаунт подключён",
   "machineModal.presentation.unavailable": "Аккаунт недоступен",
-  "machineModal.presentation.customSize": "Свой размер"
+  "machineModal.presentation.customSize": "Свой размер",
+  "plugins.machine.modal.actions.check": "Проверить доступность Modal",
+  "plugins.machine.modal.actions.options": "Прочитать доступные параметры Modal",
+  "plugins.machine.modal.actions.acquire": "Выделить песочницу Modal с ограниченным сроком работы",
+  "plugins.machine.modal.actions.reconcile": "Восстановить сохранённую песочницу Modal",
+  "plugins.machine.modal.actions.bootstrap": "Определить закрытый канал начальной настройки Modal",
+  "plugins.machine.modal.actions.inspect": "Посмотреть сведения о сохранённой песочнице Modal",
+  "plugins.machine.modal.actions.destroy": "Завершить работу указанной песочницы Modal",
+  "plugins.machine.modal.actions.prepare-build": "Подготовить образ Modal",
+  "plugins.machine.modal.actions.prepare-inspect": "Проверить подготовленный образ Modal",
+  "plugins.machine.modal.actions.prepare-destroy": "Удалить подготовленный образ Modal",
+  "plugins.machine.modal.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Modal",
+  "plugins.machine.modal.actions.put-file": "Записать файл закрытой настройки Modal"
 }

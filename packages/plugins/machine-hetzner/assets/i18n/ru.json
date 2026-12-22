@@ -8,5 +8,17 @@
   "machineHetzner.presentation.unavailable": "Аккаунт недоступен",
   "machineHetzner.network.ipv4": "Только IPv4",
   "machineHetzner.network.ipv6": "Только IPv6",
-  "machineHetzner.network.dual": "IPv4 и IPv6"
+  "machineHetzner.network.dual": "IPv4 и IPv6",
+  "plugins.machine.hetzner.actions.prepare-build": "Собрать образ Hetzner",
+  "plugins.machine.hetzner.actions.prepare-inspect": "Проверить подготовленный образ Hetzner",
+  "plugins.machine.hetzner.actions.prepare-destroy": "Удалить подготовленный образ Hetzner",
+  "plugins.machine.hetzner.actions.snapshot": "Сделать снимок диска сервера Hetzner",
+  "plugins.machine.hetzner.actions.reconcile": "Восстановить указанный ресурс Hetzner",
+  "plugins.machine.hetzner.actions.check": "Проверить доступ к API Hetzner",
+  "plugins.machine.hetzner.actions.options": "Найти доступные варианты Hetzner",
+  "plugins.machine.hetzner.actions.acquire": "Выделить ресурс Hetzner",
+  "plugins.machine.hetzner.actions.bootstrap": "Определить параметры защищённой настройки Hetzner",
+  "plugins.machine.hetzner.actions.inspect": "Посмотреть сведения об указанном ресурсе Hetzner",
+  "plugins.machine.hetzner.actions.power": "Изменить состояние питания ресурса Hetzner",
+  "plugins.machine.hetzner.actions.destroy": "Удалить указанный ресурс Hetzner"
 }

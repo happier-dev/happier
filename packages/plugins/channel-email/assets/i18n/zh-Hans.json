@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "信任你的收件服务器添加的 SPF、DKIM 和 DMARC 结果。",
   "channels.email.setup.domainsDescription": "只有这些域名下的地址可以加入对话。用逗号分隔；留空则允许任何域名。",
   "channels.email.setup.historyDescription": "回复中引用的早期邮件要保留哪些内容。",
-  "channels.email.setup.bodyFormatDescription": "回复的书写格式。除非选择纯文本，否则使用 Markdown。"
+  "channels.email.setup.bodyFormatDescription": "回复的书写格式。除非选择纯文本，否则使用 Markdown。",
+  "plugins.channel.email.actions.notifications.setup": "选择邮件通知目标",
+  "plugins.channel.email.actions.channel.setup-v1": "设置邮件通道",
+  "plugins.channel.email.actions.channel.connection-test-v1": "测试邮件连接",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "查找邮箱目标",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "查找邮件账户"
 }

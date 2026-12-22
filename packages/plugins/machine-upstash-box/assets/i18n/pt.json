@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Verificar acesso ao Upstash Box",
+  "plugins.machine.upstash-box.actions.options": "Escolher tamanho do Upstash Box",
+  "plugins.machine.upstash-box.actions.acquire": "Criar sandbox no Upstash Box",
+  "plugins.machine.upstash-box.actions.reconcile": "Recuperar sandbox do Upstash Box",
+  "plugins.machine.upstash-box.actions.bootstrap": "Preparar sistema convidado do Upstash Box",
+  "plugins.machine.upstash-box.actions.inspect": "Inspecionar sandbox do Upstash Box",
+  "plugins.machine.upstash-box.actions.power": "Alterar estado de energia do sandbox do Upstash Box",
+  "plugins.machine.upstash-box.actions.destroy": "Excluir sandbox do Upstash Box",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Acompanhar exclusão do sandbox do Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-build": "Gerar snapshot pré-configurado do Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Inspecionar snapshot pré-configurado do Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Excluir snapshot pré-configurado do Upstash Box",
+  "plugins.machine.upstash-box.actions.exec": "Executar no sistema convidado do Upstash Box",
+  "plugins.machine.upstash-box.actions.put-file": "Gravar arquivo no sistema convidado do Upstash Box"
+}

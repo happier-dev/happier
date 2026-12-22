@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Vérifier l’accès à E2B",
+  "plugins.machine.e2b.actions.options": "Options de bac à sable E2B",
+  "plugins.machine.e2b.actions.acquire": "Créer un bac à sable E2B",
+  "plugins.machine.e2b.actions.reconcile": "Récupérer un bac à sable E2B",
+  "plugins.machine.e2b.actions.bootstrap": "Préparer l’instance invitée E2B",
+  "plugins.machine.e2b.actions.inspect": "Inspecter un bac à sable E2B",
+  "plugins.machine.e2b.actions.power": "Suspendre ou reprendre un bac à sable E2B",
+  "plugins.machine.e2b.actions.destroy": "Supprimer un bac à sable E2B",
+  "plugins.machine.e2b.actions.prepare-build": "Créer un modèle préconfiguré E2B",
+  "plugins.machine.e2b.actions.prepare-inspect": "Inspecter un modèle préconfiguré E2B",
+  "plugins.machine.e2b.actions.prepare-destroy": "Supprimer un modèle préconfiguré E2B",
+  "plugins.machine.e2b.actions.exec": "Exécuter une commande dans l’instance invitée E2B",
+  "plugins.machine.e2b.actions.put-file": "Écrire un fichier dans l’instance invitée E2B"
+}

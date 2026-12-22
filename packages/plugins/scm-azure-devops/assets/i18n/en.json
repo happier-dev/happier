@@ -333,5 +333,6 @@
   "plugins.azureDevops.ui.files.added": "Added",
   "plugins.azureDevops.ui.files.deleted": "Deleted",
   "plugins.azureDevops.ui.files.renamed": "Renamed",
-  "plugins.azureDevops.ui.files.folder": "Folder"
+  "plugins.azureDevops.ui.files.folder": "Folder",
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace": "Prepare Azure DevOps review workspace"
 }

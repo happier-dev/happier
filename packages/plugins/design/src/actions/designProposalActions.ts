@@ -51,13 +51,13 @@ async function decideCanvasEdit(input: z.infer<typeof CanvasEditDecisionInputV1S
 
 export const designProposalActions = {
     [ids.proposalsDecide]: {
-        ...defineDesignAccountAction(ids.proposalsDecide, 'Decide a Design proposal', CanvasEditDecisionInputV1Schema, true, decideCanvasEdit,
+        ...defineDesignAccountAction(ids.proposalsDecide, { key: 'plugins.design.actions.proposals.decide', fallback: 'Decide a Design proposal' }, CanvasEditDecisionInputV1Schema, true, decideCanvasEdit,
             { invokingUi: true, personOnly: true }),
         confirmVerb: 'Decide',
         confirmation: { title: 'Decide this proposal?', body: 'Accept applies the proposed scene operations. Decline closes the proposal.', confirmLabel: 'Decide' },
     },
     [ids.proposalsCreate]: {
-        ...defineDesignAccountAction(ids.proposalsCreate, 'Propose a Design edit', DesignProposalCreateInputSchema, true,
+        ...defineDesignAccountAction(ids.proposalsCreate, { key: 'plugins.design.actions.proposals.create', fallback: 'Propose a Design edit' }, DesignProposalCreateInputSchema, true,
             ({ designName, ...input }, context) => proposeCanvasEdit(input, context, { designName }), { invokingUi: true }),
         confirmation: { title: 'Share this proposal?', body: 'Reviewers can choose whether to apply it.', confirmLabel: 'Propose' },
         resultSchema: designActionJsonSchema(DesignProposalCreateResultSchema),

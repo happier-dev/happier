@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Railway-Zugriff prüfen",
+  "plugins.machine.railway.actions.options": "Railway-Umgebung auswählen",
+  "plugins.machine.railway.actions.acquire": "Railway-Sandbox erstellen",
+  "plugins.machine.railway.actions.reconcile": "Railway-Sandbox wiederherstellen",
+  "plugins.machine.railway.actions.bootstrap": "Railway-Gast vorbereiten",
+  "plugins.machine.railway.actions.inspect": "Railway-Sandbox prüfen",
+  "plugins.machine.railway.actions.power": "Betriebszustand der Railway-Sandbox ändern",
+  "plugins.machine.railway.actions.destroy": "Railway-Sandbox löschen",
+  "plugins.machine.railway.actions.observe-cleanup": "Railway-Löschung beobachten",
+  "plugins.machine.railway.actions.prepare-build": "Vorbereiteten Railway-Checkpoint erstellen",
+  "plugins.machine.railway.actions.prepare-inspect": "Vorbereiteten Railway-Checkpoint prüfen",
+  "plugins.machine.railway.actions.prepare-destroy": "Vorbereiteten Railway-Checkpoint löschen",
+  "plugins.machine.railway.actions.exec": "Im Railway-Gast ausführen",
+  "plugins.machine.railway.actions.put-file": "Datei im Railway-Gast schreiben"
+}

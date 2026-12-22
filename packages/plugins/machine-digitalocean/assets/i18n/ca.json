@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "Compte connectat",
   "machineDigitalOcean.presentation.unavailable": "Compte no disponible",
   "machineDigitalOcean.network.ipv4": "Només IPv4",
-  "machineDigitalOcean.network.dual": "IPv4 i IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 i IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "Genera una instantània preparada de DigitalOcean",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "Inspecciona la instantània preparada de DigitalOcean",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "Suprimeix els recursos preparats de DigitalOcean",
+  "plugins.machine.digitalocean.actions.snapshot": "Crea una instantània del Droplet concret de DigitalOcean",
+  "plugins.machine.digitalocean.actions.reconcile": "Recupera el recurs concret de DigitalOcean",
+  "plugins.machine.digitalocean.actions.check": "Comprova l'accés a l'API de DigitalOcean",
+  "plugins.machine.digitalocean.actions.options": "Cerca opcions de DigitalOcean",
+  "plugins.machine.digitalocean.actions.acquire": "Aprovisiona un recurs de DigitalOcean",
+  "plugins.machine.digitalocean.actions.bootstrap": "Resol l'arrencada protegida de DigitalOcean",
+  "plugins.machine.digitalocean.actions.inspect": "Inspecciona el recurs concret de DigitalOcean",
+  "plugins.machine.digitalocean.actions.power": "Canvia l'estat d'engegada a DigitalOcean",
+  "plugins.machine.digitalocean.actions.destroy": "Suprimeix el recurs concret de DigitalOcean"
 }

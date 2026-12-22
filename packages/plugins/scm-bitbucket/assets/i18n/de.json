@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "Keine geänderten Dateien",
   "plugins.bitbucket.ui.noFiles.description": "Laut Bitbucket ändert dieser Pull Request keine Dateien.",
   "plugins.bitbucket.ui.fileDiffNone": "Bitbucket hat keinen Diff für diese Datei.",
-  "plugins.bitbucket.ui.fileDiffShortened": "Dieser Diff ist zu lang, um ihn hier zu zeigen. Der Rest ist auf Bitbucket."
+  "plugins.bitbucket.ui.fileDiffShortened": "Dieser Diff ist zu lang, um ihn hier zu zeigen. Der Rest ist auf Bitbucket.",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Arbeitsbereich für Pull-Request-Review in Bitbucket Cloud vorbereiten"
 }

@@ -1,0 +1,7 @@
+{
+  "plugins.channel.slack.actions.notifications.setup": "Slack の通知先を選択",
+  "plugins.channel.slack.actions.slack.prepare-bot": "Slack Channels を設定",
+  "plugins.channel.slack.actions.slack.inspect-connection": "Slack への接続をテスト",
+  "plugins.channel.slack.actions.slack.choose-channel": "Slack の会話を特定",
+  "plugins.channel.slack.actions.slack.resolve-user": "Slack のユーザーを特定"
+}

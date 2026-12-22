@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Chats vinculados às suas sessões",
   "plugins.channels.settings.conversationsNoneYet": "Quando algo estiver conectado, vincule seus chats e issues a uma sessão em Canais.",
   "plugins.channels.surface.connectionFix": "Corrigir",
-  "plugins.channels.settings.conversationsMore": "Mais {count} em Canais"
+  "plugins.channels.settings.conversationsMore": "Mais {count} em Canais",
+  "plugins.channels.actions.connection.list-v1": "Listar conexões de conversas",
+  "plugins.channels.actions.binding.list-v1": "Listar vínculos de conversas",
+  "plugins.channels.actions.ingress.attention-v1": "Consultar pendências de recebimento da conversa",
+  "plugins.channels.actions.delivery.attention-v1": "Consultar pendências de entrega da conversa",
+  "plugins.channels.actions.delivery.read-v1": "Consultar entrega da conversa",
+  "plugins.channels.actions.connection.pairing-read-v1": "Consultar pareamento da conversa",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Consultar pull requests associados à sessão",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Gerenciar vínculo entre sessão e pull request",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gerenciar acompanhamento do pull request"
 }

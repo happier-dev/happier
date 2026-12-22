@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "Bots",
   "plugins.triage.reviewSkip.authors.unsupported": "anderen Konten",
   "plugins.triage.reviewSkip.reviewAnyway": "Trotzdem prüfen",
-  "plugins.triage.reviewSkip.editAutomation": "Automatisierung bearbeiten"
+  "plugins.triage.reviewSkip.editAutomation": "Automatisierung bearbeiten",
+  "plugins.gitlab.actions.listProjects": "GitLab-Projekte auflisten",
+  "plugins.gitlab.actions.listDeployments": "GitLab-Installationen auflisten",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "GitLab-Merge-Request oder -Issue abrufen",
+  "plugins.gitlab.actions.listNotes": "Eine Seite GitLab-Notizen abrufen",
+  "plugins.gitlab.actions.refreshOverview": "GitLab-Übersicht aktualisieren",
+  "plugins.gitlab.actions.listActivityEvents": "Eine Seite GitLab-Aktivitätsereignisse abrufen",
+  "plugins.gitlab.actions.listDiscussions": "Eine Seite GitLab-Diskussionen abrufen",
+  "plugins.gitlab.actions.readApprovals": "Freigaben eines GitLab-Merge-Requests abrufen",
+  "plugins.gitlab.actions.listPipelines": "Eine Seite GitLab-Pipelines abrufen",
+  "plugins.gitlab.actions.listChangedFiles": "Eine Seite geänderter GitLab-Dateien abrufen",
+  "plugins.gitlab.actions.readRawDiff": "GitLab-Diff als Rohtext abrufen",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Workspace für das Review eines GitLab-Merge-Requests vorbereiten"
 }

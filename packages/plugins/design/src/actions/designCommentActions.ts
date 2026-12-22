@@ -298,7 +298,7 @@ async function writeComment(input: unknown, context: PluginAccountActionContext,
 
 export const designCommentActions = {
     [ids.commentsList]: {
-        ...defineDesignAccountAction(ids.commentsList, 'List Design comments', CanvasCommentListInputV1Schema, false,
+        ...defineDesignAccountAction(ids.commentsList, { key: 'plugins.design.actions.comments.list', fallback: 'List Design comments' }, CanvasCommentListInputV1Schema, false,
             async ({ ref, cursor }, context) => {
                 if (ref.serverId !== currentHome(context)) {
                     throw new PluginError({ code: 'server_target_mismatch', message: 'Select a Design work on this Home.' });
@@ -310,11 +310,11 @@ export const designCommentActions = {
             }, { invokingUi: true }),
     },
     [ids.commentsReply]: {
-        ...defineDesignAccountAction(ids.commentsReply, 'Post a Design comment', CanvasCommentReplyInputV1Schema, true, writeComment, { invokingUi: true }),
+        ...defineDesignAccountAction(ids.commentsReply, { key: 'plugins.design.actions.comments.reply', fallback: 'Post a Design comment' }, CanvasCommentReplyInputV1Schema, true, writeComment, { invokingUi: true }),
         confirmation: { title: 'Post this comment?', body: 'Share it in the Design discussion.', confirmLabel: 'Post' },
     },
     [ids.commentsAskAgent]: {
-        ...defineDesignAccountAction(ids.commentsAskAgent, 'Ask an agent about this Design', CanvasCommentAskAgentInputV1Schema, true,
+        ...defineDesignAccountAction(ids.commentsAskAgent, { key: 'plugins.design.actions.comments.ask-agent', fallback: 'Ask an agent about this Design' }, CanvasCommentAskAgentInputV1Schema, true,
             ({ sessionId, ...input }, context) => writeComment(input, context, sessionId)),
         confirmation: { title: 'Ask this agent?', body: 'Send the comment to the selected Session.', confirmLabel: 'Ask' },
     },

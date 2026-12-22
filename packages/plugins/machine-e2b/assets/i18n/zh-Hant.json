@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "檢查 E2B 存取權",
+  "plugins.machine.e2b.actions.options": "E2B 沙盒選項",
+  "plugins.machine.e2b.actions.acquire": "建立 E2B 沙盒",
+  "plugins.machine.e2b.actions.reconcile": "復原 E2B 沙盒",
+  "plugins.machine.e2b.actions.bootstrap": "準備 E2B 客體系統",
+  "plugins.machine.e2b.actions.inspect": "檢查 E2B 沙盒",
+  "plugins.machine.e2b.actions.power": "暫停或繼續執行 E2B 沙盒",
+  "plugins.machine.e2b.actions.destroy": "刪除 E2B 沙盒",
+  "plugins.machine.e2b.actions.prepare-build": "建置 E2B 預備範本",
+  "plugins.machine.e2b.actions.prepare-inspect": "檢查 E2B 預備範本",
+  "plugins.machine.e2b.actions.prepare-destroy": "刪除 E2B 預備範本",
+  "plugins.machine.e2b.actions.exec": "在 E2B 客體系統中執行指令",
+  "plugins.machine.e2b.actions.put-file": "寫入 E2B 客體系統檔案"
+}

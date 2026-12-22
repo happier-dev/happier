@@ -1,0 +1,16 @@
+{
+  "plugins.machine.railway.actions.check": "Verifica l’accesso a Railway",
+  "plugins.machine.railway.actions.options": "Scegli un ambiente Railway",
+  "plugins.machine.railway.actions.acquire": "Crea una sandbox Railway",
+  "plugins.machine.railway.actions.reconcile": "Recupera una sandbox Railway",
+  "plugins.machine.railway.actions.bootstrap": "Prepara l’istanza guest Railway",
+  "plugins.machine.railway.actions.inspect": "Ispeziona una sandbox Railway",
+  "plugins.machine.railway.actions.power": "Gestisci l’alimentazione di una sandbox Railway",
+  "plugins.machine.railway.actions.destroy": "Elimina una sandbox Railway",
+  "plugins.machine.railway.actions.observe-cleanup": "Monitora l’eliminazione della sandbox Railway",
+  "plugins.machine.railway.actions.prepare-build": "Crea un checkpoint preconfigurato Railway",
+  "plugins.machine.railway.actions.prepare-inspect": "Ispeziona un checkpoint preconfigurato Railway",
+  "plugins.machine.railway.actions.prepare-destroy": "Elimina un checkpoint preconfigurato Railway",
+  "plugins.machine.railway.actions.exec": "Esegui un comando nell’istanza guest Railway",
+  "plugins.machine.railway.actions.put-file": "Scrivi un file nell’istanza guest Railway"
+}

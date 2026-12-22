@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "附永久磁碟區的虛擬機器",
   "machineFly.presentation.ready": "帳戶已連接",
   "machineFly.presentation.unavailable": "帳戶不可用",
-  "machineFly.presentation.customSize": "自訂規格"
+  "machineFly.presentation.customSize": "自訂規格",
+  "plugins.machine.fly.actions.prepare-build": "建置 Fly 預備映像",
+  "plugins.machine.fly.actions.prepare-inspect": "檢查 Fly 預備映像",
+  "plugins.machine.fly.actions.prepare-destroy": "刪除 Fly 預備映像",
+  "plugins.machine.fly.actions.check": "檢查 Fly API 存取權",
+  "plugins.machine.fly.actions.options": "尋找 Fly 選項",
+  "plugins.machine.fly.actions.acquire": "取得 Fly Machine",
+  "plugins.machine.fly.actions.reconcile": "復原指定的 Fly 資源",
+  "plugins.machine.fly.actions.bootstrap": "判定 Fly 的私有初始化方式",
+  "plugins.machine.fly.actions.inspect": "檢查指定的 Fly Machine",
+  "plugins.machine.fly.actions.power": "變更 Fly Machine 電源狀態",
+  "plugins.machine.fly.actions.destroy": "刪除指定的 Fly Machine 及其自有附加資源",
+  "plugins.machine.fly.actions.observe-cleanup": "追蹤指定 Fly 資源的待處理清理操作",
+  "plugins.machine.fly.actions.exec": "執行 Fly 的私有初始化 I/O",
+  "plugins.machine.fly.actions.put-file": "寫入 Fly 的私有初始化檔案"
 }

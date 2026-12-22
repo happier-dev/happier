@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Crear vista de analítica",
+  "plugins.analytics-views.actions.list": "Listar vistas de analítica",
+  "plugins.analytics-views.actions.read": "Consultar vista de analítica",
+  "plugins.analytics-views.actions.read-series": "Consultar series de una vista de analítica",
+  "plugins.analytics-views.actions.update": "Actualizar vista de analítica",
+  "plugins.analytics-views.actions.hosted-consent": "Autorizar el alojamiento de la vista de analítica",
+  "plugins.analytics-views.actions.board-place": "Añadir vista de analítica al tablero de trabajo",
+  "plugins.analytics-views.actions.open-view": "Abrir vista guardada"
+}

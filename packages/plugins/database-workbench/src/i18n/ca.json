@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "fa {n} h",
   "plugins.database.time.justNow": "ara mateix",
   "plugins.database.time.minutesAgo": "fa {n} min",
-  "plugins.database.console.explainCostValue": "cost {cost}"
+  "plugins.database.console.explainCostValue": "cost {cost}",
+  "plugins.database.actions.read-access.attach": "Vincula credencials de només lectura per a la base de dades",
+  "plugins.database.actions.read-access.create": "Crea credencials de només lectura per a la base de dades",
+  "plugins.database.actions.ui.open": "Obre la base de dades",
+  "plugins.database.actions.connections.migrate": "Migra les connexions desades de bases de dades",
+  "plugins.database.actions.connections.read-personal-secret": "Consulta la referència al secret desat de la connexió",
+  "plugins.database.actions.connections.save-for-team": "Desa la connexió per a l'equip",
+  "plugins.database.actions.connections.share-read-only": "Comparteix la connexió amb l'equip en mode de només lectura",
+  "plugins.database.actions.connections.unshare": "Deixa de compartir la connexió amb l'equip",
+  "plugins.database.actions.queries.read": "Mostra una consulta desada de la base de dades",
+  "plugins.database.actions.queries.list": "Llista les consultes desades de la base de dades",
+  "plugins.database.actions.queries.save": "Desa l'esborrany d'una revisió de consulta",
+  "plugins.database.actions.queries.share": "Comparteix la consulta desada en mode de només lectura",
+  "plugins.database.actions.queries.deprecate": "Marca una revisió de consulta com a obsoleta",
+  "plugins.database.actions.queries.verify": "Verifica la revisió desada d'una consulta"
 }

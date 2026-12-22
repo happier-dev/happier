@@ -293,5 +293,6 @@
   "plugins.bitbucket.ui.noFiles": "Нет измененных файлов",
   "plugins.bitbucket.ui.noFiles.description": "Bitbucket сообщает, что этот запрос на слияние не изменяет никаких файлов.",
   "plugins.bitbucket.ui.fileDiffNone": "У Bitbucket нет diff для этого файла.",
-  "plugins.bitbucket.ui.fileDiffShortened": "Этот diff слишком длинный, чтобы показать его здесь. Остальное — на Bitbucket."
+  "plugins.bitbucket.ui.fileDiffShortened": "Этот diff слишком длинный, чтобы показать его здесь. Остальное — на Bitbucket.",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace": "Подготовить рабочую область для проверки пул-реквеста в Bitbucket Cloud"
 }

@@ -1,0 +1,16 @@
+{
+  "plugins.machine.upstash-box.actions.check": "Sprawdź dostęp do Upstash Box",
+  "plugins.machine.upstash-box.actions.options": "Wybierz rozmiar Upstash Box",
+  "plugins.machine.upstash-box.actions.acquire": "Utwórz piaskownicę Upstash Box",
+  "plugins.machine.upstash-box.actions.reconcile": "Odzyskaj piaskownicę Upstash Box",
+  "plugins.machine.upstash-box.actions.bootstrap": "Przygotuj system gościa Upstash Box",
+  "plugins.machine.upstash-box.actions.inspect": "Sprawdź piaskownicę Upstash Box",
+  "plugins.machine.upstash-box.actions.power": "Zmień stan zasilania piaskownicy Upstash Box",
+  "plugins.machine.upstash-box.actions.destroy": "Usuń piaskownicę Upstash Box",
+  "plugins.machine.upstash-box.actions.observe-cleanup": "Monitoruj usuwanie piaskownicy Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-build": "Utwórz migawkę Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-inspect": "Sprawdź przygotowaną migawkę Upstash Box",
+  "plugins.machine.upstash-box.actions.prepare-destroy": "Usuń przygotowaną migawkę Upstash Box",
+  "plugins.machine.upstash-box.actions.exec": "Wykonaj polecenie w systemie gościa Upstash Box",
+  "plugins.machine.upstash-box.actions.put-file": "Zapisz plik w systemie gościa Upstash Box"
+}

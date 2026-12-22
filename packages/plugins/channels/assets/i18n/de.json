@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Chats, die mit deinen Sessions verknüpft sind",
   "plugins.channels.settings.conversationsNoneYet": "Sobald etwas verbunden ist, verknüpfe seine Chats und Issues in Channels mit einer Session.",
   "plugins.channels.surface.connectionFix": "Beheben",
-  "plugins.channels.settings.conversationsMore": "{count} weitere in Channels"
+  "plugins.channels.settings.conversationsMore": "{count} weitere in Channels",
+  "plugins.channels.actions.connection.list-v1": "Unterhaltungsverbindungen auflisten",
+  "plugins.channels.actions.binding.list-v1": "Unterhaltungszuordnungen auflisten",
+  "plugins.channels.actions.ingress.attention-v1": "Handlungsbedarf beim Nachrichteneingang abrufen",
+  "plugins.channels.actions.delivery.attention-v1": "Handlungsbedarf bei der Nachrichtenzustellung abrufen",
+  "plugins.channels.actions.delivery.read-v1": "Nachrichtenzustellung abrufen",
+  "plugins.channels.actions.connection.pairing-read-v1": "Kopplung der Unterhaltung abrufen",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Pull-Request-Verknüpfungen der Session abrufen",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Pull-Request-Zuordnung der Session verwalten",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Pull-Request-Beobachtung verwalten"
 }

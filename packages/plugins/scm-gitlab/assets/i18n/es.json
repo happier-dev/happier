@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "otras cuentas",
   "plugins.triage.reviewSkip.reviewAnyway": "Revisar de todos modos",
-  "plugins.triage.reviewSkip.editAutomation": "Editar la automatización"
+  "plugins.triage.reviewSkip.editAutomation": "Editar la automatización",
+  "plugins.gitlab.actions.listProjects": "Enumerar proyectos de GitLab",
+  "plugins.gitlab.actions.listDeployments": "Enumerar instancias de GitLab",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Consultar una solicitud de fusión o una incidencia de GitLab",
+  "plugins.gitlab.actions.listNotes": "Consultar una página de notas de GitLab",
+  "plugins.gitlab.actions.refreshOverview": "Actualizar una vista general de GitLab",
+  "plugins.gitlab.actions.listActivityEvents": "Consultar una página de eventos de actividad de GitLab",
+  "plugins.gitlab.actions.listDiscussions": "Consultar una página de conversaciones de GitLab",
+  "plugins.gitlab.actions.readApprovals": "Consultar las aprobaciones de una solicitud de fusión de GitLab",
+  "plugins.gitlab.actions.listPipelines": "Consultar una página de pipelines de GitLab",
+  "plugins.gitlab.actions.listChangedFiles": "Consultar una página de archivos modificados de GitLab",
+  "plugins.gitlab.actions.readRawDiff": "Consultar las diferencias sin procesar de GitLab",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Preparar un espacio de trabajo para revisar una solicitud de fusión de GitLab"
 }

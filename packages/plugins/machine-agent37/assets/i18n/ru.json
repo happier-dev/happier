@@ -1,0 +1,15 @@
+{
+  "plugins.machine.agent37.actions.check": "Проверить доступ к Agent37",
+  "plugins.machine.agent37.actions.options": "Параметры машин Agent37",
+  "plugins.machine.agent37.actions.acquire": "Создать машину Agent37",
+  "plugins.machine.agent37.actions.reconcile": "Восстановить машину Agent37",
+  "plugins.machine.agent37.actions.bootstrap": "Подготовить гостевую систему Agent37",
+  "plugins.machine.agent37.actions.inspect": "Посмотреть сведения о машине Agent37",
+  "plugins.machine.agent37.actions.power": "Остановить или запустить машину Agent37",
+  "plugins.machine.agent37.actions.destroy": "Удалить машину Agent37",
+  "plugins.machine.agent37.actions.prepare-build": "Собрать шаблон Agent37",
+  "plugins.machine.agent37.actions.prepare-inspect": "Проверить подготовленный шаблон Agent37",
+  "plugins.machine.agent37.actions.prepare-destroy": "Удалить подготовленный шаблон Agent37",
+  "plugins.machine.agent37.actions.exec": "Выполнить команду в гостевой системе Agent37",
+  "plugins.machine.agent37.actions.put-file": "Записать файл в гостевую систему Agent37"
+}

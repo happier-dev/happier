@@ -193,5 +193,13 @@
   "plugins.triage.detailStory.runningSoFar.one": "{count} en curs de moment",
   "plugins.triage.detailStory.runningSoFar.few": "{count} en curs de moment",
   "plugins.triage.detailStory.runningSoFar.many": "{count} en curs de moment",
-  "plugins.triage.detailStory.runningSoFar.other": "{count} en curs de moment"
+  "plugins.triage.detailStory.runningSoFar.other": "{count} en curs de moment",
+  "plugins.telemetry.actions.exceptions.list-instances-v1": "Detecta les excepcions de Happier",
+  "plugins.telemetry.actions.exceptions.scan-v1": "Consulta les excepcions de Happier",
+  "plugins.telemetry.actions.exceptions.get-v1": "Consulta una excepció de Happier",
+  "plugins.telemetry.actions.events.web-vitals": "Consulta les Web Vitals",
+  "plugins.telemetry.actions.events.referral-channels": "Consulta els canals de referència",
+  "plugins.telemetry.actions.events.delete-actor": "Suprimeix els esdeveniments de producte d'un actor",
+  "plugins.telemetry.actions.funnel.set": "Desa l'embut de producte",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents": "Resol les incidències després d'un desplegament"
 }

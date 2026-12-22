@@ -1,7 +1,7 @@
 import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
     DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -91,7 +91,7 @@ const write = { ...common, dangerLevel: 'writesRemote' } as const;
 
 type ReadInput = ProtocolSchemaOutput<typeof AnalyticsViewReadInputV1Schema>;
 type OrdinaryReadAction = typeof readOnly & {
-    title: string;
+    title: PluginActionDefinition['title'];
     inputSchema: typeof AnalyticsViewReadInputV1Schema;
     resultSchema: ReadResultSchema;
     observeRead: PluginActionReadObserver<ReadInput>;
@@ -100,7 +100,7 @@ type OrdinaryReadAction = typeof readOnly & {
 
 function createOrdinaryReadAction(queryReadAction: PluginContributionRef): OrdinaryReadAction {
     return {
-        ...readOnly, title: 'Read analytics view',
+        ...readOnly, title: { key: 'plugins.analytics-views.actions.read', fallback: 'Read analytics view' },
         inputSchema: AnalyticsViewReadInputV1Schema,
         resultSchema: readResult,
         observeRead(input, invalidate, context) {
@@ -170,7 +170,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
     return {
         [ANALYTICS_VIEW_ACTION_IDS.create]: accountActions[ANALYTICS_VIEW_ACTION_IDS.create],
         [ANALYTICS_VIEW_ACTION_IDS.list]: {
-            ...readOnly, title: 'List analytics views', inputSchema: listInput,
+            ...readOnly, title: { key: 'plugins.analytics-views.actions.list', fallback: 'List analytics views' }, inputSchema: listInput,
             async run(input: ReturnType<typeof listInput.parse>, context: ActionContext) {
                 return projectNativeJsonValueForTransport(await listAnalyticsViews(context, input));
             },
@@ -178,7 +178,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.read]: createOrdinaryReadAction(queryReadAction),
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readSeries],
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
-            ...write, title: 'Update analytics view', confirmation: { title: 'Update this analytics view?' },
+            ...write, title: { key: 'plugins.analytics-views.actions.update', fallback: 'Update analytics view' }, confirmation: { title: 'Update this analytics view?' },
             inputSchema: AnalyticsViewUpdateInputV1Schema,
             resultSchema: AnalyticsViewUpdateResultV1Schema,
             run(input: AnalyticsViewUpdateInputV1, context: PluginInvocationContext) {
@@ -187,7 +187,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         },
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {
             ...common, surfaces: ['ui'] as const, personOnly: true as const,
-            dangerLevel: 'externalSideEffect' as const, title: 'Consent to host analytics view',
+            dangerLevel: 'externalSideEffect' as const, title: { key: 'plugins.analytics-views.actions.hosted-consent', fallback: 'Consent to host analytics view' },
             confirmation: { title: 'Let Happier Cloud read this View’s source and any database login you approve?' },
             inputSchema: AnalyticsViewHostedConsentInputV1Schema,
             resultSchema: AnalyticsViewHostedConsentResultV1Schema,
@@ -196,7 +196,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.place]: {
-            ...write, title: 'Add analytics view to work board',
+            ...write, title: { key: 'plugins.analytics-views.actions.board-place', fallback: 'Add analytics view to work board' },
             confirmation: { title: 'Add this view to the work board?' }, inputSchema: placeInput,
             async run({ artifactId, accountId, serverId, boardId, instanceId }: ReturnType<typeof placeInput.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);

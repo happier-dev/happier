@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "The first failure",
   "machineServices.healthSetup.failures.consecutive": "{count} failures in a row",
   "machineServices.healthSetup.failures.five": "5 failures in a row",
-  "machineServices.healthSetup.add": "Add check"
+  "machineServices.healthSetup.add": "Add check",
+  "plugins.machine.services.actions.http.request": "Send an HTTP request",
+  "plugins.machine.services.actions.health.uptime-kuma": "Read saved Uptime Kuma",
+  "plugins.machine.services.actions.health.gatus": "Read saved Gatus",
+  "plugins.machine.services.actions.health.kinds": "List available health check kinds",
+  "plugins.machine.services.actions.health.source": "Read saved health checks",
+  "plugins.machine.services.actions.health.results": "Read retained health results",
+  "plugins.machine.services.actions.health.environment.read": "Read Environment health results",
+  "plugins.machine.services.actions.health.remove": "Remove saved health check",
+  "plugins.machine.services.actions.health.http": "Check saved HTTP",
+  "plugins.machine.services.actions.health.certificate": "Check saved certificate",
+  "plugins.machine.services.actions.health.tcp": "Check saved TCP",
+  "plugins.machine.services.actions.health.dns": "Check saved DNS",
+  "plugins.machine.services.actions.health.heartbeat": "Check saved heartbeat",
+  "plugins.machine.services.actions.saved-check.run": "Run saved health check now",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Manage heartbeat address"
 }

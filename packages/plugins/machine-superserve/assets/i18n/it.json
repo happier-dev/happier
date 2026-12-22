@@ -1,0 +1,15 @@
+{
+  "plugins.machine.superserve.actions.check": "Verifica l’accesso a Superserve",
+  "plugins.machine.superserve.actions.options": "Scegli un modello Superserve",
+  "plugins.machine.superserve.actions.acquire": "Crea una sandbox Superserve",
+  "plugins.machine.superserve.actions.reconcile": "Recupera una sandbox Superserve",
+  "plugins.machine.superserve.actions.bootstrap": "Prepara l’istanza guest Superserve",
+  "plugins.machine.superserve.actions.inspect": "Ispeziona una sandbox Superserve",
+  "plugins.machine.superserve.actions.power": "Gestisci l’alimentazione di una sandbox Superserve",
+  "plugins.machine.superserve.actions.destroy": "Elimina una sandbox Superserve",
+  "plugins.machine.superserve.actions.prepare-build": "Crea uno snapshot preconfigurato Superserve",
+  "plugins.machine.superserve.actions.prepare-inspect": "Ispeziona uno snapshot preconfigurato Superserve",
+  "plugins.machine.superserve.actions.prepare-destroy": "Elimina uno snapshot preconfigurato Superserve",
+  "plugins.machine.superserve.actions.exec": "Esegui un comando nell’istanza guest Superserve",
+  "plugins.machine.superserve.actions.put-file": "Scrivi un file nell’istanza guest Superserve"
+}

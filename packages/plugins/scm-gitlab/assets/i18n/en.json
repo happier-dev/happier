@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "bots",
   "plugins.triage.reviewSkip.authors.unsupported": "other accounts",
   "plugins.triage.reviewSkip.reviewAnyway": "Review anyway",
-  "plugins.triage.reviewSkip.editAutomation": "Edit the automation"
+  "plugins.triage.reviewSkip.editAutomation": "Edit the automation",
+  "plugins.gitlab.actions.listProjects": "List GitLab projects",
+  "plugins.gitlab.actions.listDeployments": "List GitLab deployments",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "Read one GitLab merge request or issue",
+  "plugins.gitlab.actions.listNotes": "Read a GitLab note page",
+  "plugins.gitlab.actions.refreshOverview": "Refresh a GitLab overview",
+  "plugins.gitlab.actions.listActivityEvents": "Read a GitLab activity event page",
+  "plugins.gitlab.actions.listDiscussions": "Read a GitLab discussion page",
+  "plugins.gitlab.actions.readApprovals": "Read the GitLab approvals of a merge request",
+  "plugins.gitlab.actions.listPipelines": "Read a GitLab pipeline page",
+  "plugins.gitlab.actions.listChangedFiles": "Read a GitLab changed-file page",
+  "plugins.gitlab.actions.readRawDiff": "Read a GitLab raw diff",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "Prepare a GitLab merge-request review workspace"
 }

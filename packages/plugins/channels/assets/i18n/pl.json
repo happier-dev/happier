@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Czaty połączone z Twoimi sesjami",
   "plugins.channels.settings.conversationsNoneYet": "Gdy coś będzie połączone, połącz jego czaty i zgłoszenia z sesją w Kanałach.",
   "plugins.channels.surface.connectionFix": "Napraw",
-  "plugins.channels.settings.conversationsMore": "Jeszcze {count} w Kanałach"
+  "plugins.channels.settings.conversationsMore": "Jeszcze {count} w Kanałach",
+  "plugins.channels.actions.connection.list-v1": "Wyświetl połączenia z rozmowami",
+  "plugins.channels.actions.binding.list-v1": "Wyświetl powiązania rozmów",
+  "plugins.channels.actions.ingress.attention-v1": "Odczytaj zgłoszenia dotyczące odbioru wiadomości",
+  "plugins.channels.actions.delivery.attention-v1": "Odczytaj zgłoszenia dotyczące dostarczania wiadomości",
+  "plugins.channels.actions.delivery.read-v1": "Odczytaj informacje o dostarczeniu wiadomości w rozmowie",
+  "plugins.channels.actions.connection.pairing-read-v1": "Odczytaj informacje o sparowaniu rozmowy",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Odczytaj powiązania sesji z pull requestami",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Zarządzaj powiązaniem pull requesta z sesją",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Zarządzaj obserwowaniem pull requesta"
 }

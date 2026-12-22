@@ -193,5 +193,13 @@
   "plugins.triage.detailStory.runningSoFar.one": "Dotąd w toku: {count}",
   "plugins.triage.detailStory.runningSoFar.few": "Dotąd w toku: {count}",
   "plugins.triage.detailStory.runningSoFar.many": "Dotąd w toku: {count}",
-  "plugins.triage.detailStory.runningSoFar.other": "Dotąd w toku: {count}"
+  "plugins.triage.detailStory.runningSoFar.other": "Dotąd w toku: {count}",
+  "plugins.telemetry.actions.exceptions.list-instances-v1": "Znajdź wyjątki Happier",
+  "plugins.telemetry.actions.exceptions.scan-v1": "Odczytaj wyjątki Happier",
+  "plugins.telemetry.actions.exceptions.get-v1": "Odczytaj wyjątek Happier",
+  "plugins.telemetry.actions.events.web-vitals": "Odczytaj wskaźniki Web Vitals",
+  "plugins.telemetry.actions.events.referral-channels": "Odczytaj kanały poleceń",
+  "plugins.telemetry.actions.events.delete-actor": "Usuń zdarzenia produktowe wskazanego podmiotu",
+  "plugins.telemetry.actions.funnel.set": "Zapisz lejek produktowy",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents": "Rozwiąż incydenty po wdrożeniu"
 }

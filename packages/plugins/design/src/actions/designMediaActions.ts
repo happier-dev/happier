@@ -147,7 +147,7 @@ const mutation = {
 
 export const designMediaActions = {
     // Own-Account write like `layers/edit`: a mounted Studio press saves directly; agents and automations are asked.
-    [DESIGN_ACTION_IDS.assetsAdd]: defineDesignAccountAction(DESIGN_ACTION_IDS.assetsAdd, 'Add Design image', addImage, true,
+    [DESIGN_ACTION_IDS.assetsAdd]: defineDesignAccountAction(DESIGN_ACTION_IDS.assetsAdd, { key: 'plugins.design.actions.assets.add', fallback: 'Add Design image' }, addImage, true,
         async (input, context) => {
             const asset = decodeDesignImageAsset(input);
             if ('repoSaveBasis' in input) {
@@ -157,13 +157,13 @@ export const designMediaActions = {
         }, { invokingUi: true }),
     // The Studio's selected checkout can differ from the Machine hosting the mounted page.
     [DESIGN_ACTION_IDS.assetsImportRepoFolder]: defineDesignAccountAction(
-        DESIGN_ACTION_IDS.assetsImportRepoFolder, 'Import a repository folder into Design', importRepoFolder, true,
+        DESIGN_ACTION_IDS.assetsImportRepoFolder, { key: 'plugins.design.actions.assets.import-repo-folder', fallback: 'Import a repository folder into Design' }, importRepoFolder, true,
         async (input, context) => await context.services.actions.execute({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsImport }, input, {
             signal: context.signal, machineId: 'ref' in input ? input.ref.machineId : input.source.machineId, machineAvailability: 'current',
         }) ?? null, { surfaces: ['ui'] },
     ),
     [DESIGN_ACTION_IDS.assetsImport]: {
-        ...mutation, title: 'Import Design assets', cli: { path: ['design', 'assets', 'import'] },
+        ...mutation, title: { key: 'plugins.design.actions.assets.import', fallback: 'Import Design assets' }, cli: { path: ['design', 'assets', 'import'] },
         confirmation: { title: 'Import assets?', body: 'Save the selected media in this Design Work.', confirmLabel: 'Import' },
         hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(importImage),
         async run(value: JsonValue, context: PluginInvocationContext) {
@@ -180,7 +180,7 @@ export const designMediaActions = {
         },
     },
     [DESIGN_ACTION_IDS.fontsAdd]: {
-        ...mutation, title: 'Add Google Font to Design', cli: { path: ['design', 'fonts', 'add'] },
+        ...mutation, title: { key: 'plugins.design.actions.fonts.add', fallback: 'Add Google Font to Design' }, cli: { path: ['design', 'fonts', 'add'] },
         confirmation: { title: 'Add font?', body: 'Save the selected font in this Design Work.', confirmLabel: 'Add' },
         hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(addFont),
         async run(value: JsonValue, context: PluginInvocationContext) {

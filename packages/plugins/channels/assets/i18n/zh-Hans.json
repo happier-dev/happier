@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "关联到你的会话的聊天",
   "plugins.channels.settings.conversationsNoneYet": "连接后，在渠道中将其聊天和议题关联到会话。",
   "plugins.channels.surface.connectionFix": "修复",
-  "plugins.channels.settings.conversationsMore": "渠道中还有 {count} 个"
+  "plugins.channels.settings.conversationsMore": "渠道中还有 {count} 个",
+  "plugins.channels.actions.connection.list-v1": "列出对话连接",
+  "plugins.channels.actions.binding.list-v1": "列出对话绑定",
+  "plugins.channels.actions.ingress.attention-v1": "查看需要处理的传入消息",
+  "plugins.channels.actions.delivery.attention-v1": "查看需要处理的消息投递",
+  "plugins.channels.actions.delivery.read-v1": "查看对话消息投递",
+  "plugins.channels.actions.connection.pairing-read-v1": "查看对话配对",
+  "plugins.channels.actions.session-pull-request-relations-v1": "查看会话的拉取请求关联",
+  "plugins.channels.actions.session-pull-request-binding-v1": "管理会话的拉取请求绑定",
+  "plugins.channels.actions.session-pull-request-watch-v1": "管理拉取请求关注"
 }

@@ -377,4 +377,20 @@ describe('GitLab merge-request mutation Actions', () => {
       }
     }
   });
+
+  it('localizes every GitLab Action declared for Search in every packaged locale', () => {
+    const actions = PLUGIN_MANIFEST.contributes.actions.filter(action =>
+      action.placementBindings?.includes('commandPalette'),
+    );
+    expect(actions.length).toBeGreaterThan(0);
+    for (const { id, title } of actions) {
+      if (typeof title === 'string') throw new Error(`Search Action ${id} needs a localized title`);
+      for (const [locale, messages] of Object.entries(PACKAGED_UI_TRANSLATIONS)) {
+        const label = messages[title.key];
+        expect(label, `${locale}: ${id}`).toEqual(expect.any(String));
+        expect(label.trim(), `${locale}: ${id}`).not.toBe('');
+        if (locale !== 'en') expect(label, `${locale}: ${id}`).not.toBe(title.fallback);
+      }
+    }
+  });
 });

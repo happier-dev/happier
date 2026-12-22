@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "há {n} h",
   "plugins.database.time.justNow": "agora mesmo",
   "plugins.database.time.minutesAgo": "há {n} min",
-  "plugins.database.console.explainCostValue": "custo {cost}"
+  "plugins.database.console.explainCostValue": "custo {cost}",
+  "plugins.database.actions.read-access.attach": "Vincular credencial de banco de dados somente para leitura",
+  "plugins.database.actions.read-access.create": "Criar credencial de banco de dados somente para leitura",
+  "plugins.database.actions.ui.open": "Abrir banco de dados",
+  "plugins.database.actions.connections.migrate": "Migrar conexões salvas de banco de dados",
+  "plugins.database.actions.connections.read-personal-secret": "Consultar referência ao segredo salvo da conexão",
+  "plugins.database.actions.connections.save-for-team": "Salvar conexão para a equipe",
+  "plugins.database.actions.connections.share-read-only": "Compartilhar conexão com a equipe para leitura",
+  "plugins.database.actions.connections.unshare": "Parar de compartilhar conexão com a equipe",
+  "plugins.database.actions.queries.read": "Ler consulta salva do banco de dados",
+  "plugins.database.actions.queries.list": "Listar consultas salvas do banco de dados",
+  "plugins.database.actions.queries.save": "Salvar rascunho de revisão da consulta",
+  "plugins.database.actions.queries.share": "Compartilhar consulta salva para visualização",
+  "plugins.database.actions.queries.deprecate": "Marcar revisão da consulta como obsoleta",
+  "plugins.database.actions.queries.verify": "Verificar revisão salva da consulta"
 }

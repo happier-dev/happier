@@ -1,0 +1,17 @@
+{
+  "plugins.machine.daytona.actions.check": "Проверить доступ к Daytona",
+  "plugins.machine.daytona.actions.options": "Выбрать снимок Daytona",
+  "plugins.machine.daytona.actions.acquire": "Создать песочницу Daytona",
+  "plugins.machine.daytona.actions.reconcile": "Восстановить песочницу Daytona",
+  "plugins.machine.daytona.actions.bootstrap": "Подготовить гостевую систему Daytona",
+  "plugins.machine.daytona.actions.inspect": "Посмотреть сведения о песочнице Daytona",
+  "plugins.machine.daytona.actions.power": "Изменить состояние питания песочницы Daytona",
+  "plugins.machine.daytona.actions.renew": "Поддерживать доступность активной песочницы Daytona",
+  "plugins.machine.daytona.actions.destroy": "Удалить песочницу Daytona",
+  "plugins.machine.daytona.actions.observe-cleanup": "Отслеживать удаление песочницы Daytona",
+  "plugins.machine.daytona.actions.prepare-build": "Создать снимок Daytona",
+  "plugins.machine.daytona.actions.prepare-inspect": "Проверить подготовленный снимок Daytona",
+  "plugins.machine.daytona.actions.prepare-destroy": "Удалить подготовленный снимок Daytona",
+  "plugins.machine.daytona.actions.exec": "Выполнить команду в гостевой системе Daytona",
+  "plugins.machine.daytona.actions.put-file": "Записать файл в гостевую систему Daytona"
+}

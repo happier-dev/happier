@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "首次失败",
   "machineServices.healthSetup.failures.consecutive": "连续失败 {count} 次",
   "machineServices.healthSetup.failures.five": "连续失败 5 次",
-  "machineServices.healthSetup.add": "添加检查"
+  "machineServices.healthSetup.add": "添加检查",
+  "plugins.machine.services.actions.http.request": "发送 HTTP 请求",
+  "plugins.machine.services.actions.health.uptime-kuma": "查看已保存的 Uptime Kuma 配置",
+  "plugins.machine.services.actions.health.gatus": "查看已保存的 Gatus 配置",
+  "plugins.machine.services.actions.health.kinds": "列出可用的健康检查类型",
+  "plugins.machine.services.actions.health.source": "查看已保存的健康检查",
+  "plugins.machine.services.actions.health.results": "查看保留的健康检查结果",
+  "plugins.machine.services.actions.health.environment.read": "查看环境的健康检查结果",
+  "plugins.machine.services.actions.health.remove": "移除已保存的健康检查",
+  "plugins.machine.services.actions.health.http": "运行已保存的 HTTP 检查",
+  "plugins.machine.services.actions.health.certificate": "运行已保存的证书检查",
+  "plugins.machine.services.actions.health.tcp": "运行已保存的 TCP 检查",
+  "plugins.machine.services.actions.health.dns": "运行已保存的 DNS 检查",
+  "plugins.machine.services.actions.health.heartbeat": "查看已保存的心跳检查状态",
+  "plugins.machine.services.actions.saved-check.run": "立即运行已保存的健康检查",
+  "plugins.machine.services.actions.health.heartbeat.manage": "管理心跳地址"
 }

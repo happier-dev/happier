@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Activar la selección",
   "plugins.github.actions.bulk.disable": "Desactivar la selección",
   "plugins.github.actions.bulk.disableConfirm": "¿Desactivar los {count} flujos seleccionados?",
-  "plugins.github.releases.assets.downloadSelected": "Descargar la selección"
+  "plugins.github.releases.assets.downloadSelected": "Descargar la selección",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Listar repositorios de GitHub para PR e incidencias",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Preparar espacio de trabajo para revisar una solicitud de incorporación en GitHub",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Configurar canales de GitHub",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Esperar las comprobaciones de una solicitud de incorporación de GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Probar conexión del canal de GitHub",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Identificar incidencia o solicitud de incorporación de GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Identificar cuenta de GitHub"
 }

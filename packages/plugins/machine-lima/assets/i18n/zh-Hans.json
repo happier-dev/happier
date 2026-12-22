@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU 不可用",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU 不可用",
   "machineLima.presentation.vz_driver_unavailable": "虚拟化不可用",
-  "machineLima.presentation.agent_session_memory_too_small": "内存不足，无法启动代理会话。请选择至少 {minimumGiB} GiB，建议配置 {recommendedGiB} GiB。"
+  "machineLima.presentation.agent_session_memory_too_small": "内存不足，无法启动代理会话。请选择至少 {minimumGiB} GiB，建议配置 {recommendedGiB} GiB。",
+  "plugins.machine.lima.actions.prepare-build": "构建 Lima 预置基础环境",
+  "plugins.machine.lima.actions.prepare-inspect": "检查 Lima 预置基础环境",
+  "plugins.machine.lima.actions.prepare-destroy": "删除 Lima 预置基础环境",
+  "plugins.machine.lima.actions.install": "安装 Lima",
+  "plugins.machine.lima.actions.check": "检查 Lima 是否可用",
+  "plugins.machine.lima.actions.options": "查看 Lima 启动选项",
+  "plugins.machine.lima.actions.acquire": "获取 Lima 客户机",
+  "plugins.machine.lima.actions.reconcile": "恢复指定的 Lima 客户机",
+  "plugins.machine.lima.actions.bootstrap": "确定 Lima 私有初始化的传输方式",
+  "plugins.machine.lima.actions.inspect": "检查 Lima 客户机",
+  "plugins.machine.lima.actions.resize": "调整 Lima 客户机规格",
+  "plugins.machine.lima.actions.power": "更改 Lima 客户机的电源状态",
+  "plugins.machine.lima.actions.destroy": "删除指定的 Lima 客户机",
+  "plugins.machine.lima.actions.exec": "执行 Lima 的私有初始化 I/O",
+  "plugins.machine.lima.actions.stream": "打开 Lima 客户机的私有通道",
+  "plugins.machine.lima.actions.put-file": "写入 Lima 的私有初始化文件"
 }

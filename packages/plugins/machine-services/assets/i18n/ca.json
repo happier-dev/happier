@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "El primer error",
   "machineServices.healthSetup.failures.consecutive": "{count} errors consecutius",
   "machineServices.healthSetup.failures.five": "5 errors consecutius",
-  "machineServices.healthSetup.add": "Afegeix la comprovació"
+  "machineServices.healthSetup.add": "Afegeix la comprovació",
+  "plugins.machine.services.actions.http.request": "Envia una sol·licitud HTTP",
+  "plugins.machine.services.actions.health.uptime-kuma": "Consulta la configuració desada d'Uptime Kuma",
+  "plugins.machine.services.actions.health.gatus": "Consulta la configuració desada de Gatus",
+  "plugins.machine.services.actions.health.kinds": "Llista els tipus de comprovació d'estat disponibles",
+  "plugins.machine.services.actions.health.source": "Consulta les comprovacions d'estat desades",
+  "plugins.machine.services.actions.health.results": "Consulta els resultats d'estat conservats",
+  "plugins.machine.services.actions.health.environment.read": "Consulta els resultats d'estat de l'entorn",
+  "plugins.machine.services.actions.health.remove": "Suprimeix la comprovació d'estat desada",
+  "plugins.machine.services.actions.health.http": "Executa la comprovació HTTP desada",
+  "plugins.machine.services.actions.health.certificate": "Executa la comprovació de certificat desada",
+  "plugins.machine.services.actions.health.tcp": "Executa la comprovació TCP desada",
+  "plugins.machine.services.actions.health.dns": "Executa la comprovació DNS desada",
+  "plugins.machine.services.actions.health.heartbeat": "Executa la comprovació de senyal d'activitat desada",
+  "plugins.machine.services.actions.saved-check.run": "Executa ara la comprovació d'estat desada",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gestiona l'adreça del senyal d'activitat"
 }

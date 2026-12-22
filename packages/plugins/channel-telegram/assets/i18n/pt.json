@@ -21,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "Usar este chat",
   "channels.telegram.automation.setup.credential": "Conta do bot do Telegram",
   "channels.telegram.automation.setup.chat": "ID do chat",
-  "channels.telegram.automation.setup.chat.description": "O ID numérico do chat do Telegram ou um @nomedeusuario de canal que o bot possa alcançar."
+  "channels.telegram.automation.setup.chat.description": "O ID numérico do chat do Telegram ou um @nomedeusuario de canal que o bot possa alcançar.",
+  "plugins.channel.telegram.actions.notifications.setup": "Escolher destino das notificações do Telegram",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "Configurar canais do Telegram",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "Remover webhook do Telegram",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "Testar conexão do canal do Telegram",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "Identificar chat de destino no Telegram"
 }

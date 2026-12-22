@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "Freestyle へのアクセスを確認",
+  "plugins.machine.freestyle.actions.options": "Freestyle のスナップショットを選択",
+  "plugins.machine.freestyle.actions.acquire": "Freestyle のVMを作成",
+  "plugins.machine.freestyle.actions.reconcile": "Freestyle のVMを復旧",
+  "plugins.machine.freestyle.actions.bootstrap": "Freestyle のゲスト環境を準備",
+  "plugins.machine.freestyle.actions.inspect": "Freestyle のVMを確認",
+  "plugins.machine.freestyle.actions.power": "Freestyle のVMの稼働状態を変更",
+  "plugins.machine.freestyle.actions.destroy": "Freestyle のVMを削除",
+  "plugins.machine.freestyle.actions.prepare-build": "Freestyle の準備済みスナップショットを作成",
+  "plugins.machine.freestyle.actions.prepare-inspect": "Freestyle の準備済みスナップショットを確認",
+  "plugins.machine.freestyle.actions.prepare-destroy": "Freestyle の準備済みスナップショットを削除",
+  "plugins.machine.freestyle.actions.exec": "Freestyle のゲスト環境で実行",
+  "plugins.machine.freestyle.actions.put-file": "Freestyle のゲスト環境にファイルを書き込む"
+}

@@ -1,0 +1,15 @@
+{
+  "plugins.machine.freestyle.actions.check": "检查 Freestyle 访问权限",
+  "plugins.machine.freestyle.actions.options": "选择 Freestyle 快照",
+  "plugins.machine.freestyle.actions.acquire": "创建 Freestyle VM",
+  "plugins.machine.freestyle.actions.reconcile": "恢复 Freestyle VM",
+  "plugins.machine.freestyle.actions.bootstrap": "准备 Freestyle 客户机",
+  "plugins.machine.freestyle.actions.inspect": "检查 Freestyle VM",
+  "plugins.machine.freestyle.actions.power": "更改 Freestyle 电源状态",
+  "plugins.machine.freestyle.actions.destroy": "删除 Freestyle VM",
+  "plugins.machine.freestyle.actions.prepare-build": "构建 Freestyle 预置快照",
+  "plugins.machine.freestyle.actions.prepare-inspect": "检查 Freestyle 预置快照",
+  "plugins.machine.freestyle.actions.prepare-destroy": "删除 Freestyle 预置快照",
+  "plugins.machine.freestyle.actions.exec": "在 Freestyle 客户机中运行",
+  "plugins.machine.freestyle.actions.put-file": "写入 Freestyle 客户机文件"
+}

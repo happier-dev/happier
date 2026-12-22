@@ -164,5 +164,6 @@
   "plugins.linear.activity.label": "Comentaris d’aquesta incidència de Linear",
   "plugins.linear.activity.empty.description": "Aquí apareixen els comentaris d’aquesta incidència a Linear.",
   "plugins.linear.activity.more": "Mostra més comentaris",
-  "plugins.linear.activity.refresh": "Torna a llegir els comentaris de Linear"
+  "plugins.linear.activity.refresh": "Torna a llegir els comentaris de Linear",
+  "plugins.linear.actions.linear.list-issue-subjects": "Llista els títols de les incidències de Linear"
 }

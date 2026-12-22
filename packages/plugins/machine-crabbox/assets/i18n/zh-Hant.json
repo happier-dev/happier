@@ -24,5 +24,6 @@
   "machineCrabbox.presentation.ready": "就緒",
   "machineCrabbox.presentation.unavailable": "帳戶不可用",
   "machineCrabbox.presentation.provider_unavailable": "此電腦上無法使用 Crabbox",
-  "machineCrabbox.presentation.coordinatorDescription": "由你的協調器提供的伺服器"
+  "machineCrabbox.presentation.coordinatorDescription": "由你的協調器提供的伺服器",
+  "plugins.machine.crabbox.actions.install": "安裝 Crabbox"
 }

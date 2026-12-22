@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Chats linked to your sessions",
   "plugins.channels.settings.conversationsNoneYet": "Once something is connected, link its chats and issues to a session in Channels.",
   "plugins.channels.surface.connectionFix": "Fix",
-  "plugins.channels.settings.conversationsMore": "{count} more in Channels"
+  "plugins.channels.settings.conversationsMore": "{count} more in Channels",
+  "plugins.channels.actions.connection.list-v1": "List conversation connections",
+  "plugins.channels.actions.binding.list-v1": "List conversation bindings",
+  "plugins.channels.actions.ingress.attention-v1": "Read conversation ingress attention",
+  "plugins.channels.actions.delivery.attention-v1": "Read conversation delivery attention",
+  "plugins.channels.actions.delivery.read-v1": "Read conversation delivery",
+  "plugins.channels.actions.connection.pairing-read-v1": "Read conversation pairing",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Read session pull request relationships",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Manage session pull request binding",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Manage pull request watch"
 }

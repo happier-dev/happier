@@ -5,5 +5,17 @@
   "machineDigitalOcean.presentation.ready": "Cuenta conectada",
   "machineDigitalOcean.presentation.unavailable": "Cuenta no disponible",
   "machineDigitalOcean.network.ipv4": "Solo IPv4",
-  "machineDigitalOcean.network.dual": "IPv4 e IPv6"
+  "machineDigitalOcean.network.dual": "IPv4 e IPv6",
+  "plugins.machine.digitalocean.actions.prepare-build": "Generar instantánea preparada de DigitalOcean",
+  "plugins.machine.digitalocean.actions.prepare-inspect": "Inspeccionar instantánea preparada de DigitalOcean",
+  "plugins.machine.digitalocean.actions.prepare-destroy": "Eliminar recursos preparados de DigitalOcean",
+  "plugins.machine.digitalocean.actions.snapshot": "Crear una instantánea del Droplet específico de DigitalOcean",
+  "plugins.machine.digitalocean.actions.reconcile": "Recuperar el recurso específico de DigitalOcean",
+  "plugins.machine.digitalocean.actions.check": "Comprobar acceso a la API de DigitalOcean",
+  "plugins.machine.digitalocean.actions.options": "Buscar opciones de DigitalOcean",
+  "plugins.machine.digitalocean.actions.acquire": "Aprovisionar recurso de DigitalOcean",
+  "plugins.machine.digitalocean.actions.bootstrap": "Resolver el arranque protegido de DigitalOcean",
+  "plugins.machine.digitalocean.actions.inspect": "Inspeccionar el recurso específico de DigitalOcean",
+  "plugins.machine.digitalocean.actions.power": "Cambiar estado de encendido en DigitalOcean",
+  "plugins.machine.digitalocean.actions.destroy": "Eliminar el recurso específico de DigitalOcean"
 }

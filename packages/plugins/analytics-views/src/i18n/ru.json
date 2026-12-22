@@ -1,0 +1,10 @@
+{
+  "plugins.analytics-views.actions.create": "Создать аналитическое представление",
+  "plugins.analytics-views.actions.list": "Показать аналитические представления",
+  "plugins.analytics-views.actions.read": "Прочитать аналитическое представление",
+  "plugins.analytics-views.actions.read-series": "Прочитать ряды данных аналитического представления",
+  "plugins.analytics-views.actions.update": "Обновить аналитическое представление",
+  "plugins.analytics-views.actions.hosted-consent": "Разрешить размещение аналитического представления",
+  "plugins.analytics-views.actions.board-place": "Добавить аналитическое представление на рабочую доску",
+  "plugins.analytics-views.actions.open-view": "Открыть сохранённое представление"
+}

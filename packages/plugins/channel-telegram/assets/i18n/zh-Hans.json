@@ -21,5 +21,10 @@
   "channels.telegram.automation.setup.submit": "使用此聊天",
   "channels.telegram.automation.setup.credential": "Telegram 机器人账户",
   "channels.telegram.automation.setup.chat": "聊天 ID",
-  "channels.telegram.automation.setup.chat.description": "Telegram 聊天的数字 ID，或机器人可触达的 @频道用户名。"
+  "channels.telegram.automation.setup.chat.description": "Telegram 聊天的数字 ID，或机器人可触达的 @频道用户名。",
+  "plugins.channel.telegram.actions.notifications.setup": "选择 Telegram 通知目标",
+  "plugins.channel.telegram.actions.telegram.prepare-bot": "设置 Telegram 通道",
+  "plugins.channel.telegram.actions.telegram.remove-webhook": "移除 Telegram Webhook",
+  "plugins.channel.telegram.actions.telegram.inspect-connection": "测试 Telegram 通道连接",
+  "plugins.channel.telegram.actions.telegram.choose-chat": "查找 Telegram 聊天目标"
 }

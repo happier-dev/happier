@@ -183,7 +183,7 @@ const queryAction = {
 
 export const readSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Read saved database query',
+    title: { key: 'plugins.database.actions.queries.read', fallback: 'Read saved database query' },
     description: 'Read one revision of a saved query that you can access.',
     dangerLevel: 'safe',
     readOnly: true,
@@ -216,7 +216,7 @@ const listQueriesResult = defineProtocolObject({
 
 export const saveSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Save a draft query revision',
+    title: { key: 'plugins.database.actions.queries.save', fallback: 'Save a draft query revision' },
     dangerLevel: 'writesRemote',
     confirmation: { title: 'Save this query revision?' },
     confirmationWhen: { presentUserUi: false },
@@ -254,7 +254,7 @@ export function createVerifySavedDatabaseQueryAction(
 ) {
     return {
         ...queryAction,
-        title: 'Verify saved query revision',
+        title: { key: 'plugins.database.actions.queries.verify', fallback: 'Verify saved query revision' },
         dangerLevel: 'writesRemote',
         confirmation: { title: 'Verify this query revision?' },
         inputSchema: SavedDatabaseQueryRefV1Schema,
@@ -270,7 +270,7 @@ export function createVerifySavedDatabaseQueryAction(
 
 export const deprecateSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Deprecate a query revision',
+    title: { key: 'plugins.database.actions.queries.deprecate', fallback: 'Deprecate a query revision' },
     dangerLevel: 'writesRemote',
     confirmation: { title: 'Deprecate this query revision?' },
     inputSchema: SavedDatabaseQueryRefV1Schema,
@@ -292,7 +292,7 @@ const shareQueryInput = defineProtocolObject({
 
 export const shareSavedDatabaseQueryAction = {
     ...queryAction,
-    title: 'Share saved query for viewing', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.queries.share', fallback: 'Share saved query for viewing' }, dangerLevel: 'writesRemote',
     confirmation: { title: 'Share this saved query for viewing?', inputFields: [{ path: 'audience', title: 'Audience' }] },
     inputSchema: shareQueryInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
@@ -309,7 +309,7 @@ export const shareSavedDatabaseQueryAction = {
 
 export const listSavedDatabaseQueriesAction = {
     ...queryAction,
-    title: 'List saved database queries',
+    title: { key: 'plugins.database.actions.queries.list', fallback: 'List saved database queries' },
     dangerLevel: 'safe',
     readOnly: true,
     returnsContent: 'none',

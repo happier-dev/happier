@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "{n} 時間前",
   "plugins.database.time.justNow": "たった今",
   "plugins.database.time.minutesAgo": "{n} 分前",
-  "plugins.database.console.explainCostValue": "コスト {cost}"
+  "plugins.database.console.explainCostValue": "コスト {cost}",
+  "plugins.database.actions.read-access.attach": "読み取り専用のデータベースログインを紐付け",
+  "plugins.database.actions.read-access.create": "読み取り専用のデータベースログインを作成",
+  "plugins.database.actions.ui.open": "データベースを開く",
+  "plugins.database.actions.connections.migrate": "保存済みのデータベース接続を移行",
+  "plugins.database.actions.connections.read-personal-secret": "接続の保存済みシークレット参照を確認",
+  "plugins.database.actions.connections.save-for-team": "チーム用に接続を保存",
+  "plugins.database.actions.connections.share-read-only": "読み取り専用でチームに接続を共有",
+  "plugins.database.actions.connections.unshare": "チームへの接続共有を停止",
+  "plugins.database.actions.queries.read": "保存済みのデータベースクエリを表示",
+  "plugins.database.actions.queries.list": "保存済みのデータベースクエリ一覧を表示",
+  "plugins.database.actions.queries.save": "クエリの改訂版を下書きとして保存",
+  "plugins.database.actions.queries.share": "保存済みクエリを閲覧用に共有",
+  "plugins.database.actions.queries.deprecate": "クエリの改訂版を非推奨に設定",
+  "plugins.database.actions.queries.verify": "保存済みクエリの改訂版を検証"
 }

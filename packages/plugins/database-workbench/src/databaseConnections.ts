@@ -169,7 +169,7 @@ const connectionAdministration = {
 
 export const readConnectionSavedSecretAction = {
     ...connectionAdministration,
-    title: 'Read the connection’s Saved Secret reference', dangerLevel: 'safe', readOnly: true, personOnly: true,
+    title: { key: 'plugins.database.actions.connections.read-personal-secret', fallback: 'Read the connection’s Saved Secret reference' }, dangerLevel: 'safe', readOnly: true, personOnly: true,
     inputSchema: DatabaseConnectionRefV1Schema,
     resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
     async run(input: JsonValue, context: PluginInvocationContext) {
@@ -183,7 +183,7 @@ export const readConnectionSavedSecretAction = {
 
 export const saveDatabaseConnectionForTeamAction = {
     ...connectionAdministration,
-    title: 'Save connection for Team', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.save-for-team', fallback: 'Save connection for Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Share the database login and its current privileges with the Team?',
@@ -279,7 +279,7 @@ async function createTeamReadLogin(record: DatabaseConnectionV1, context: Plugin
 
 export const shareDatabaseConnectionReadOnlyAction = {
     ...connectionAdministration,
-    title: 'Share connection read-only with Team', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Create a read-only database login and share it with the Team?',
@@ -319,7 +319,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
 
 export const unshareDatabaseConnectionAction = {
     ...connectionAdministration,
-    title: 'Stop sharing connection with Team', dangerLevel: 'writesRemote',
+    title: { key: 'plugins.database.actions.connections.unshare', fallback: 'Stop sharing connection with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: 'Stop sharing this connection with the Team?',

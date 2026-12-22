@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Activer la sélection",
   "plugins.github.actions.bulk.disable": "Désactiver la sélection",
   "plugins.github.actions.bulk.disableConfirm": "Désactiver les {count} workflows sélectionnés ?",
-  "plugins.github.releases.assets.downloadSelected": "Télécharger la sélection"
+  "plugins.github.releases.assets.downloadSelected": "Télécharger la sélection",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Lister les dépôts GitHub disponibles pour les PR et les tickets",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Préparer un espace de revue pour une pull request GitHub",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Configurer les canaux GitHub",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Attendre la fin des vérifications de la pull request GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Tester la connexion du canal GitHub",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Retrouver un ticket ou une pull request GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Identifier un compte GitHub"
 }

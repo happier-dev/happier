@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU 利用不可",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU 利用不可",
   "machineLima.presentation.vz_driver_unavailable": "仮想化利用不可",
-  "machineLima.presentation.agent_session_memory_too_small": "エージェントセッションに必要なメモリが不足しています。{minimumGiB} GiB 以上を選んでください。推奨は {recommendedGiB} GiB です。"
+  "machineLima.presentation.agent_session_memory_too_small": "エージェントセッションに必要なメモリが不足しています。{minimumGiB} GiB 以上を選んでください。推奨は {recommendedGiB} GiB です。",
+  "plugins.machine.lima.actions.prepare-build": "Lima の準備済みベース環境を作成",
+  "plugins.machine.lima.actions.prepare-inspect": "Lima の準備済みベース環境を確認",
+  "plugins.machine.lima.actions.prepare-destroy": "Lima の準備済みベース環境を削除",
+  "plugins.machine.lima.actions.install": "Lima をインストール",
+  "plugins.machine.lima.actions.check": "Lima の利用可否を確認",
+  "plugins.machine.lima.actions.options": "Lima の起動オプションを表示",
+  "plugins.machine.lima.actions.acquire": "Lima のゲスト環境を確保",
+  "plugins.machine.lima.actions.reconcile": "指定の Lima ゲスト環境を復旧",
+  "plugins.machine.lima.actions.bootstrap": "Lima の非公開の初期化用通信経路を特定",
+  "plugins.machine.lima.actions.inspect": "Lima のゲスト環境を確認",
+  "plugins.machine.lima.actions.resize": "Lima のゲスト環境のサイズを変更",
+  "plugins.machine.lima.actions.power": "Lima のゲスト環境の稼働状態を変更",
+  "plugins.machine.lima.actions.destroy": "指定の Lima ゲスト環境を削除",
+  "plugins.machine.lima.actions.exec": "Lima の非公開の初期化 I/O を実行",
+  "plugins.machine.lima.actions.stream": "Lima のゲスト環境への非公開チャンネルを開く",
+  "plugins.machine.lima.actions.put-file": "Lima の非公開の初期化ファイルを書き込む"
 }

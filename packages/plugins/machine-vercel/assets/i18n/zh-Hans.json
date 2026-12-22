@@ -27,5 +27,8 @@
   "machineVercel.customSize": "自定义规格",
   "machineVercel.signIn": "使用 Vercel 登录",
   "machineVercel.signInTeamIdDescription": "留空，登录后从你的团队中选择。",
-  "machineVercel.projectRequired": "为沙盒选择一个 Vercel 项目"
+  "machineVercel.projectRequired": "为沙盒选择一个 Vercel 项目",
+  "plugins.machine.vercel.actions.prepare-build": "构建 Vercel 预置快照",
+  "plugins.machine.vercel.actions.prepare-inspect": "检查 Vercel 预置快照",
+  "plugins.machine.vercel.actions.prepare-destroy": "删除 Vercel 预置快照"
 }

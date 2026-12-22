@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "Beim ersten Fehler",
   "machineServices.healthSetup.failures.consecutive": "{count} Fehler in Folge",
   "machineServices.healthSetup.failures.five": "5 Fehler in Folge",
-  "machineServices.healthSetup.add": "Prüfung hinzufügen"
+  "machineServices.healthSetup.add": "Prüfung hinzufügen",
+  "plugins.machine.services.actions.http.request": "HTTP-Anfrage senden",
+  "plugins.machine.services.actions.health.uptime-kuma": "Gespeicherten Status aus Uptime Kuma abrufen",
+  "plugins.machine.services.actions.health.gatus": "Gespeicherten Status aus Gatus abrufen",
+  "plugins.machine.services.actions.health.kinds": "Verfügbare Prüfarten auflisten",
+  "plugins.machine.services.actions.health.source": "Gespeicherte Zustandsprüfungen abrufen",
+  "plugins.machine.services.actions.health.results": "Aufbewahrte Prüfergebnisse abrufen",
+  "plugins.machine.services.actions.health.environment.read": "Prüfergebnisse der Umgebung abrufen",
+  "plugins.machine.services.actions.health.remove": "Gespeicherte Zustandsprüfung entfernen",
+  "plugins.machine.services.actions.health.http": "Gespeicherte HTTP-Prüfung ausführen",
+  "plugins.machine.services.actions.health.certificate": "Gespeicherte Zertifikatsprüfung ausführen",
+  "plugins.machine.services.actions.health.tcp": "Gespeicherte TCP-Prüfung ausführen",
+  "plugins.machine.services.actions.health.dns": "Gespeicherte DNS-Prüfung ausführen",
+  "plugins.machine.services.actions.health.heartbeat": "Gespeicherte Heartbeat-Prüfung ausführen",
+  "plugins.machine.services.actions.saved-check.run": "Gespeicherte Zustandsprüfung jetzt ausführen",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Heartbeat-Adresse verwalten"
 }

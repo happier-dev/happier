@@ -8,5 +8,17 @@
   "machineHetzner.presentation.unavailable": "Compte no disponible",
   "machineHetzner.network.ipv4": "Només IPv4",
   "machineHetzner.network.ipv6": "Només IPv6",
-  "machineHetzner.network.dual": "IPv4 i IPv6"
+  "machineHetzner.network.dual": "IPv4 i IPv6",
+  "plugins.machine.hetzner.actions.prepare-build": "Genera una imatge preparada de Hetzner",
+  "plugins.machine.hetzner.actions.prepare-inspect": "Inspecciona la imatge preparada de Hetzner",
+  "plugins.machine.hetzner.actions.prepare-destroy": "Suprimeix la imatge preparada de Hetzner",
+  "plugins.machine.hetzner.actions.snapshot": "Crea una instantània del disc del servidor de Hetzner",
+  "plugins.machine.hetzner.actions.reconcile": "Recupera el recurs concret de Hetzner",
+  "plugins.machine.hetzner.actions.check": "Comprova l'accés a l'API de Hetzner",
+  "plugins.machine.hetzner.actions.options": "Cerca opcions de Hetzner",
+  "plugins.machine.hetzner.actions.acquire": "Aprovisiona un recurs de Hetzner",
+  "plugins.machine.hetzner.actions.bootstrap": "Resol l'arrencada protegida de Hetzner",
+  "plugins.machine.hetzner.actions.inspect": "Inspecciona el recurs concret de Hetzner",
+  "plugins.machine.hetzner.actions.power": "Canvia l'estat d'engegada a Hetzner",
+  "plugins.machine.hetzner.actions.destroy": "Suprimeix el recurs concret de Hetzner"
 }

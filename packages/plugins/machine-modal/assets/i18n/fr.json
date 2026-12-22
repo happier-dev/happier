@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Bacs à sable cloud à la demande",
   "machineModal.presentation.ready": "Compte connecté",
   "machineModal.presentation.unavailable": "Compte indisponible",
-  "machineModal.presentation.customSize": "Taille personnalisée"
+  "machineModal.presentation.customSize": "Taille personnalisée",
+  "plugins.machine.modal.actions.check": "Vérifier la disponibilité de Modal",
+  "plugins.machine.modal.actions.options": "Consulter les options de Modal",
+  "plugins.machine.modal.actions.acquire": "Allouer un Modal Sandbox à durée limitée",
+  "plugins.machine.modal.actions.reconcile": "Récupérer le Modal Sandbox conservé",
+  "plugins.machine.modal.actions.bootstrap": "Identifier le transport privé d’initialisation de Modal",
+  "plugins.machine.modal.actions.inspect": "Inspecter le Modal Sandbox conservé",
+  "plugins.machine.modal.actions.destroy": "Arrêter le Modal Sandbox ciblé",
+  "plugins.machine.modal.actions.prepare-build": "Préparer une image Modal",
+  "plugins.machine.modal.actions.prepare-inspect": "Inspecter l’image Modal préparée",
+  "plugins.machine.modal.actions.prepare-destroy": "Supprimer l’image Modal préparée",
+  "plugins.machine.modal.actions.exec": "Exécuter les E/S d’initialisation privées de Modal",
+  "plugins.machine.modal.actions.put-file": "Écrire un fichier d’initialisation privé de Modal"
 }

@@ -247,7 +247,7 @@ function proposalAnchor(frame: DesignFrameV1, input: MixInput): string {
 
 export const designMixActions = {
     [ids.mixApply]: {
-        ...defineDesignAccountAction(ids.mixApply, 'Apply Design mix', applyInput, true, async (input, context): Promise<JsonValue> => {
+        ...defineDesignAccountAction(ids.mixApply, { key: 'plugins.design.actions.mix.apply', fallback: 'Apply Design mix' }, applyInput, true, async (input, context): Promise<JsonValue> => {
             const { ref } = input.destination;
             const opening = openMix(context, input, 'apply');
             const readingAudience = Promise.allSettled([ref.serverId === context.accountScope?.serverId
@@ -280,7 +280,7 @@ export const designMixActions = {
         confirmation: { title: 'Apply these parts?', body: 'The design gets a new revision. In a shared design it becomes a proposal instead.', confirmLabel: 'Apply' },
     },
     [ids.mixHandoff]: {
-        ...defineDesignAccountAction(ids.mixHandoff, 'Send Design mix to agent', handoffInput, true, async (input, context) => {
+        ...defineDesignAccountAction(ids.mixHandoff, { key: 'plugins.design.actions.mix.handoff', fallback: 'Send Design mix to agent' }, handoffInput, true, async (input, context) => {
             const targets = context.sessionTargetsV1?.targets;
             const session = targets?.length === 1 ? targets[0] : undefined;
             if (!session || session.serverId !== input.destination.ref.serverId) {

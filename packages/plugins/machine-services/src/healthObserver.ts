@@ -516,7 +516,7 @@ export async function runHealthCheckObserver(context: BackgroundServiceContext):
 
 export const checkNowHealthActions = {
     [HEALTH_CHECK_NOW_ACTION_ID]: {
-        title: 'Run saved health check now',
+        title: { key: 'plugins.machine.services.actions.saved-check.run', fallback: 'Run saved health check now' },
         scopes: ['machine', 'global'] as const, surfaces: ['ui', 'plugin'] as const,
         dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
         inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
@@ -529,7 +529,7 @@ export const checkNowHealthActions = {
 };
 
 export const savedHealthActions = Object.fromEntries(HEALTH_CHECK_KINDS_V1.map(kind => [savedBuiltinHealthCheckActionId(kind), {
-    title: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}`,
+    title: { key: `plugins.machine.services.actions.health.${kind}`, fallback: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}` },
     scopes: ['machine', 'global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
     dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const, execution: { target: 'daemon' as const },
     inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,

@@ -1,6 +1,6 @@
 import { setupEmailNotificationDestination, sendEmailNotification } from './channelActions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
+import type { ActionHandler, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ConversationProvidersContributionProtocolV1 as providers, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import { EmailTransportsContributionPointV1 } from './transports.js';
@@ -16,7 +16,7 @@ import { RESEND_API_ACCESS_ID, RESEND_API_ORIGIN, RESEND_RECEIPT_READ_INPUT, RES
   verifyResendReceipt } from './transports/resend/client.js';
 
 function providerAction(
-  title: string,
+  title: PluginActionDefinition['title'],
   declaration: { surfaces: readonly ('plugin' | 'ui' | 'cli' | 'agent' | 'mcp' | 'voice')[]; dangerLevel: 'safe' | 'writesLocal' | 'writesRemote' | 'externalSideEffect' | 'destructive'; resultSchema: { jsonSchema: PluginJsonSchema } },
   inputSchema: PluginJsonSchema,
   run: ActionHandler,
@@ -71,7 +71,7 @@ export const emailPlugin = definePlugin({
   notificationChannels: { alerts: { declaration: { title: 'Email', kind: 'plugin', metadata: { destinationSetup: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: ids.notificationSetup } } }, sender: sendEmailNotification } },
   actions: {
     [ids.notificationSetup]: {
-      title: 'Choose Email notification destination',
+      title: { key: 'plugins.channel.email.actions.notifications.setup', fallback: 'Choose Email notification destination' },
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
       dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
       inputSchema: providers.operations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
@@ -84,12 +84,12 @@ export const emailPlugin = definePlugin({
     },
     ...imapSmtpActions,
     [ids.setup]: {
-      ...providerAction('Set up Email Channels', providers.operations.setup.declaration, EMAIL_SETUP_INPUT_SCHEMA.jsonSchema, setupEmailChannels),
+      ...providerAction({ key: 'plugins.channel.email.actions.channel.setup-v1', fallback: 'Set up Email Channels' }, providers.operations.setup.declaration, EMAIL_SETUP_INPUT_SCHEMA.jsonSchema, setupEmailChannels),
       inputHints: EMAIL_SETUP_INPUT_HINTS,
       hostAccess: [IMAP_SMTP_CREDENTIAL_PURPOSE],
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
     },
-    [ids.connectionTest]: providerAction('Test email connection', providers.operations.connectionTest.declaration, providers.operations.connectionTest.declaration.input.schema.jsonSchema, testEmailConnection),
+    [ids.connectionTest]: providerAction({ key: 'plugins.channel.email.actions.channel.connection-test-v1', fallback: 'Test email connection' }, providers.operations.connectionTest.declaration, providers.operations.connectionTest.declaration.input.schema.jsonSchema, testEmailConnection),
     [ids.resendWebhook]: {
       title: 'Receive Resend email', inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       surfaces: ['plugin'], dangerLevel: 'safe',
@@ -101,8 +101,8 @@ export const emailPlugin = definePlugin({
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
       run: verifyResendReceipt,
     },
-    [ids.endpointResolve]: providerAction('Resolve mailbox destination', providers.operations.endpointResolve.declaration, providers.operations.endpointResolve.declaration.input.schema.jsonSchema, resolveEmailEndpoint),
-    [ids.principalResolve]: providerAction('Resolve email principal', providers.operations.principalResolve.declaration, providers.operations.principalResolve.declaration.input.schema.jsonSchema, resolveEmailPrincipal),
+    [ids.endpointResolve]: providerAction({ key: 'plugins.channel.email.actions.channel.endpoint-resolve-v1', fallback: 'Resolve mailbox destination' }, providers.operations.endpointResolve.declaration, providers.operations.endpointResolve.declaration.input.schema.jsonSchema, resolveEmailEndpoint),
+    [ids.principalResolve]: providerAction({ key: 'plugins.channel.email.actions.channel.principal-resolve-v1', fallback: 'Resolve email principal' }, providers.operations.principalResolve.declaration, providers.operations.principalResolve.declaration.input.schema.jsonSchema, resolveEmailPrincipal),
     [ids.observationsPoll]: providerAction('Poll mailbox observations', providers.operations.observationsPoll.declaration, providers.operations.observationsPoll.declaration.input.schema.jsonSchema, pollEmailObservations),
     [ids.messageDeliver]: providerAction('Deliver email message', providers.operations.messageDeliver.declaration, providers.operations.messageDeliver.declaration.input.schema.jsonSchema, deliverEmailMessage),
     [ids.deliveryReconcile]: providerAction('Reconcile email delivery', providers.operations.deliveryReconcile.declaration, providers.operations.deliveryReconcile.declaration.input.schema.jsonSchema, reconcileEmailDelivery),

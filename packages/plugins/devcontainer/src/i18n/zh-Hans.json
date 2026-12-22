@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "准备容器镜像",
+  "plugins.devcontainer.actions.prepare-inspect": "检查已准备的容器镜像",
+  "plugins.devcontainer.actions.prepare-destroy": "删除自有的已准备容器镜像",
+  "plugins.devcontainer.actions.install-runtime": "安装容器运行时",
+  "plugins.devcontainer.actions.runtime-install-docs": "安装容器运行时",
+  "plugins.devcontainer.actions.install-cli": "安装 Dev Containers CLI",
+  "plugins.devcontainer.actions.options": "审核开发容器的影响",
+  "plugins.devcontainer.actions.check": "检查开发容器是否可用",
+  "plugins.devcontainer.actions.acquire": "创建子开发容器",
+  "plugins.devcontainer.actions.bootstrap": "确定子容器私有注册传输方式",
+  "plugins.devcontainer.actions.inspect": "检查保留的开发容器",
+  "plugins.devcontainer.actions.resize": "调整容器规格",
+  "plugins.devcontainer.actions.power": "更改开发容器电源状态",
+  "plugins.devcontainer.actions.destroy": "删除指定的开发容器安装",
+  "plugins.devcontainer.actions.rebuild": "重建指定的开发容器安装",
+  "plugins.devcontainer.actions.reconcile": "监控开发容器替换进度",
+  "plugins.devcontainer.actions.exec": "执行子容器的私有初始化 I/O",
+  "plugins.devcontainer.actions.stream": "打开子容器的私有通道",
+  "plugins.devcontainer.actions.put-file": "写入子容器的私有初始化数据"
+}

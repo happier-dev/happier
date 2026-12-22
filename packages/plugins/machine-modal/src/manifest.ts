@@ -88,12 +88,12 @@ export const MODAL_PLUGIN = definePlugin({
   } },
   machineProvisioners: { [MODAL_PROVISIONER_ID]: MODAL_MACHINE_PROVISIONER },
   actions: {
-    check: { ...defaults, title: 'Check Modal availability', dangerLevel: 'safe', inputSchema: MODAL_ROLE_SCHEMAS.checkInput,
+    check: { ...defaults, title: { key: 'plugins.machine.modal.actions.check', fallback: 'Check Modal availability' }, dangerLevel: 'safe', inputSchema: MODAL_ROLE_SCHEMAS.checkInput,
       resultSchema: MachineProvisionerCheckResultV1Schema, async run(input, context) {
         try { return machineCheckPresentation(MachineProvisionerCheckResultV1Schema.parse(await invokeScopedModalRole('check', input, context))); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => machineCheckPresentation({ available: false, code: code(error) })); }
       } },
-    options: { ...defaults, title: 'Read Modal choices', dangerLevel: 'safe', inputSchema: ModalOptionsInputV1Schema,
+    options: { ...defaults, title: { key: 'plugins.machine.modal.actions.options', fallback: 'Read Modal choices' }, dangerLevel: 'safe', inputSchema: ModalOptionsInputV1Schema,
       inputHints: { fields: [
         { path: 'appReference', title: configurationLabel('appReference'), widget: 'text', required: true },
         { path: 'imageReference', title: configurationLabel('imageReference'), widget: 'text', required: true },
@@ -110,7 +110,7 @@ export const MODAL_PLUGIN = definePlugin({
           return projectMachineProvisionerActionFailure(error, () => projectMachineProvisionerOptionsFailure(reason));
         }
       } },
-    acquire: { ...defaults, ...effectConfirmation, title: 'Acquire finite Modal Sandbox', dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.acquireInput,
+    acquire: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.acquire', fallback: 'Acquire finite Modal Sandbox' }, dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.acquireInput,
       resultSchema: MODAL_RECONCILIATION_SCHEMAS.result, async run(input, context) {
         try { return MODAL_RECONCILIATION_SCHEMAS.result.parse(await invokeScopedModalRole('acquire', input, context)); }
         catch (error) { const reason = code(error);
@@ -125,39 +125,39 @@ export const MODAL_PLUGIN = definePlugin({
           });
         }
       } },
-    reconcile: { ...defaults, title: 'Recover retained Modal Sandbox', dangerLevel: 'safe',
+    reconcile: { ...defaults, title: { key: 'plugins.machine.modal.actions.reconcile', fallback: 'Recover retained Modal Sandbox' }, dangerLevel: 'safe',
       inputSchema: MODAL_RECONCILIATION_SCHEMAS.input, resultSchema: MODAL_RECONCILIATION_SCHEMAS.result,
       async run(input, context) { return MODAL_RECONCILIATION_SCHEMAS.result.parse(await invokeScopedModalRole('reconcile', input, context)); } },
-    bootstrap: { ...defaults, ...effectConfirmation, title: 'Resolve private Modal bootstrap transport', dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.bootstrapInput,
+    bootstrap: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.bootstrap', fallback: 'Resolve private Modal bootstrap transport' }, dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.bootstrapInput,
       resultSchema: MachineProvisionerBootstrapCarrierV1Schema, async run(input, context) {
         return MachineProvisionerBootstrapCarrierV1Schema.parse(await invokeScopedModalRole('bootstrap', input, context));
       } },
-    inspect: { ...defaults, title: 'Inspect retained Modal Sandbox', dangerLevel: 'safe', inputSchema: MODAL_ROLE_SCHEMAS.resourceInput,
+    inspect: { ...defaults, title: { key: 'plugins.machine.modal.actions.inspect', fallback: 'Inspect retained Modal Sandbox' }, dangerLevel: 'safe', inputSchema: MODAL_ROLE_SCHEMAS.resourceInput,
       resultSchema: MachineProvisionerObservationV1Schema, async run(input, context) {
         try { return MachineProvisionerObservationV1Schema.parse(await invokeScopedModalRole('inspect', input, context)); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: code(error) })); }
       } },
-    destroy: { ...defaults, ...destroyConfirmation, title: 'Terminate exact Modal Sandbox', dangerLevel: 'destructive', inputSchema: MODAL_RECONCILIATION_SCHEMAS.destroyInput,
+    destroy: { ...defaults, ...destroyConfirmation, title: { key: 'plugins.machine.modal.actions.destroy', fallback: 'Terminate exact Modal Sandbox' }, dangerLevel: 'destructive', inputSchema: MODAL_RECONCILIATION_SCHEMAS.destroyInput,
       resultSchema: MODAL_RECONCILIATION_SCHEMAS.destroyResult, async run(input, context) {
         try { return MODAL_RECONCILIATION_SCHEMAS.destroyResult.parse(await invokeScopedModalRole('destroy', input, context)); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: code(error) })); }
       } },
-    'prepare-build': { ...defaults, title: 'Prepare Modal image', dangerLevel: 'writesRemote',
+    'prepare-build': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-build', fallback: 'Prepare Modal image' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Prepare this Modal image?', body: 'Provider charges apply for compute and image storage. See https://modal.com/pricing. Exit images expire after 30 days.' },
       inputSchema: MODAL_PREPARATION_SCHEMAS.buildInput, resultSchema: MODAL_PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.buildResult.parse(await invokeScopedModalRole('prepareBuild', input, context)); } },
-    'prepare-inspect': { ...defaults, title: 'Inspect prepared Modal image', dangerLevel: 'safe',
+    'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-inspect', fallback: 'Inspect prepared Modal image' }, dangerLevel: 'safe',
       inputSchema: MODAL_PREPARATION_SCHEMAS.inspectInput, resultSchema: MODAL_PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.inspectResult.parse(await invokeScopedModalRole('prepareInspect', input, context)); } },
-    'prepare-destroy': { ...defaults, title: 'Delete prepared Modal image', dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-destroy', fallback: 'Delete prepared Modal image' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this Modal image?', body: 'Stop its build and permanently delete this owned prepared image.' },
       inputSchema: MODAL_PREPARATION_SCHEMAS.destroyInput, resultSchema: MODAL_PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.destroyResult.parse(await invokeScopedModalRole('prepareDestroy', input, context)); } },
-    exec: { ...defaults, ...effectConfirmation, title: 'Execute private Modal bootstrap IO', dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.execInput,
+    exec: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.exec', fallback: 'Execute private Modal bootstrap IO' }, dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.execInput,
       resultSchema: MachineProvisionerNativeExecResultV1Schema, async run(input, context) {
         return MachineProvisionerNativeExecResultV1Schema.parse(await invokeScopedModalRole('exec', input, context));
       } },
-    'put-file': { ...defaults, ...effectConfirmation, title: 'Write private Modal bootstrap file', dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.putFileInput,
+    'put-file': { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.put-file', fallback: 'Write private Modal bootstrap file' }, dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.putFileInput,
       resultSchema: MachineProvisionerPutFileResultV1Schema, async run(input, context) {
         try { return MachineProvisionerPutFileResultV1Schema.parse(await invokeScopedModalRole('putFile', input, context)); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: code(error) })); }

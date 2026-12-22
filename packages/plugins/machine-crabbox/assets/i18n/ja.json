@@ -24,5 +24,6 @@
   "machineCrabbox.presentation.ready": "準備完了",
   "machineCrabbox.presentation.unavailable": "アカウント利用不可",
   "machineCrabbox.presentation.provider_unavailable": "このコンピューターでは Crabbox を利用できません",
-  "machineCrabbox.presentation.coordinatorDescription": "コーディネーター経由のサーバー"
+  "machineCrabbox.presentation.coordinatorDescription": "コーディネーター経由のサーバー",
+  "plugins.machine.crabbox.actions.install": "Crabbox をインストール"
 }

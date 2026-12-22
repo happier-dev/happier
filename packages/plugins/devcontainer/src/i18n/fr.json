@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Préparer une image de conteneur",
+  "plugins.devcontainer.actions.prepare-inspect": "Inspecter l’image de conteneur préparée",
+  "plugins.devcontainer.actions.prepare-destroy": "Supprimer l’image de conteneur préparée dont vous êtes propriétaire",
+  "plugins.devcontainer.actions.install-runtime": "Installer le moteur de conteneurs",
+  "plugins.devcontainer.actions.runtime-install-docs": "Installer un moteur de conteneurs",
+  "plugins.devcontainer.actions.install-cli": "Installer la CLI de Dev Containers",
+  "plugins.devcontainer.actions.options": "Examiner les effets de Devcontainer",
+  "plugins.devcontainer.actions.check": "Vérifier la disponibilité de Devcontainer",
+  "plugins.devcontainer.actions.acquire": "Provisionner un Devcontainer enfant",
+  "plugins.devcontainer.actions.bootstrap": "Identifier le transport privé d’inscription de l’instance enfant",
+  "plugins.devcontainer.actions.inspect": "Inspecter le Devcontainer conservé",
+  "plugins.devcontainer.actions.resize": "Redimensionner le conteneur",
+  "plugins.devcontainer.actions.power": "Gérer l’alimentation du Devcontainer",
+  "plugins.devcontainer.actions.destroy": "Supprimer l’installation Devcontainer ciblée",
+  "plugins.devcontainer.actions.rebuild": "Reconstruire l’installation Devcontainer ciblée",
+  "plugins.devcontainer.actions.reconcile": "Suivre le remplacement du Devcontainer",
+  "plugins.devcontainer.actions.exec": "Exécuter les E/S d’initialisation privées de l’instance enfant",
+  "plugins.devcontainer.actions.stream": "Ouvrir un canal privé vers l’instance enfant",
+  "plugins.devcontainer.actions.put-file": "Écrire les données d’initialisation privées de l’instance enfant"
+}

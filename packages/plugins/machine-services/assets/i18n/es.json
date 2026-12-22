@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "El primer fallo",
   "machineServices.healthSetup.failures.consecutive": "{count} fallos consecutivos",
   "machineServices.healthSetup.failures.five": "5 fallos consecutivos",
-  "machineServices.healthSetup.add": "Añadir comprobación"
+  "machineServices.healthSetup.add": "Añadir comprobación",
+  "plugins.machine.services.actions.http.request": "Enviar una solicitud HTTP",
+  "plugins.machine.services.actions.health.uptime-kuma": "Consultar configuración guardada de Uptime Kuma",
+  "plugins.machine.services.actions.health.gatus": "Consultar configuración guardada de Gatus",
+  "plugins.machine.services.actions.health.kinds": "Listar tipos de comprobación de estado disponibles",
+  "plugins.machine.services.actions.health.source": "Consultar comprobaciones de estado guardadas",
+  "plugins.machine.services.actions.health.results": "Consultar resultados de estado conservados",
+  "plugins.machine.services.actions.health.environment.read": "Consultar resultados de estado del entorno",
+  "plugins.machine.services.actions.health.remove": "Eliminar comprobación de estado guardada",
+  "plugins.machine.services.actions.health.http": "Ejecutar comprobación HTTP guardada",
+  "plugins.machine.services.actions.health.certificate": "Ejecutar comprobación de certificado guardada",
+  "plugins.machine.services.actions.health.tcp": "Ejecutar comprobación TCP guardada",
+  "plugins.machine.services.actions.health.dns": "Ejecutar comprobación DNS guardada",
+  "plugins.machine.services.actions.health.heartbeat": "Ejecutar comprobación de señal de actividad guardada",
+  "plugins.machine.services.actions.saved-check.run": "Ejecutar ahora la comprobación de estado guardada",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Gestionar dirección de la señal de actividad"
 }

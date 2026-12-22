@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Activa la selecció",
   "plugins.github.actions.bulk.disable": "Desactiva la selecció",
   "plugins.github.actions.bulk.disableConfirm": "Vols desactivar els {count} fluxos seleccionats?",
-  "plugins.github.releases.assets.downloadSelected": "Baixa la selecció"
+  "plugins.github.releases.assets.downloadSelected": "Baixa la selecció",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Llista els repositoris de GitHub per a PR i incidències",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Prepara l'espai de treball per revisar una sol·licitud de fusió a GitHub",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Configura els canals de GitHub",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Espera les comprovacions d'una sol·licitud de fusió de GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Prova la connexió del canal de GitHub",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Identifica una incidència o una sol·licitud de fusió de GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Identifica el compte de GitHub"
 }

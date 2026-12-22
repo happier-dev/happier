@@ -159,5 +159,10 @@
   "plugins.triage.sourceWrite.comment.label": "Kommentar",
   "plugins.triage.sourceWrite.comment.placeholder": "Auf {source} antworten…",
   "plugins.triage.sourceWrite.comment.publish": "Auf {source} veröffentlichen",
-  "plugins.triage.sourceWrite.comment.published": "Kommentar veröffentlicht"
+  "plugins.triage.sourceWrite.comment.published": "Kommentar veröffentlicht",
+  "plugins.jira.actions.issues.list-subjects": "Jira-Vorgangstitel auflisten",
+  "plugins.jira.actions.issues.create": "Jira-Vorgang erstellen",
+  "plugins.jira.actions.issues.edit": "Jira-Vorgang bearbeiten",
+  "plugins.jira.actions.issues.transition": "Status eines Jira-Vorgangs ändern",
+  "plugins.jira.actions.issues.comment": "Jira-Vorgang kommentieren"
 }

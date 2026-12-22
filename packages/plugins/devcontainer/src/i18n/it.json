@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Prepara un’immagine di container",
+  "plugins.devcontainer.actions.prepare-inspect": "Ispeziona l’immagine di container preparata",
+  "plugins.devcontainer.actions.prepare-destroy": "Elimina l’immagine di container preparata di tua proprietà",
+  "plugins.devcontainer.actions.install-runtime": "Installa il runtime dei container",
+  "plugins.devcontainer.actions.runtime-install-docs": "Installa un runtime per container",
+  "plugins.devcontainer.actions.install-cli": "Installa la CLI di Dev Containers",
+  "plugins.devcontainer.actions.options": "Esamina gli effetti di Devcontainer",
+  "plugins.devcontainer.actions.check": "Verifica la disponibilità di Devcontainer",
+  "plugins.devcontainer.actions.acquire": "Esegui il provisioning del Devcontainer figlio",
+  "plugins.devcontainer.actions.bootstrap": "Individua il trasporto privato per la registrazione dell’istanza figlia",
+  "plugins.devcontainer.actions.inspect": "Ispeziona il Devcontainer conservato",
+  "plugins.devcontainer.actions.resize": "Ridimensiona il container",
+  "plugins.devcontainer.actions.power": "Gestisci l’alimentazione del Devcontainer",
+  "plugins.devcontainer.actions.destroy": "Elimina l’installazione Devcontainer specifica",
+  "plugins.devcontainer.actions.rebuild": "Ricostruisci l’installazione Devcontainer specifica",
+  "plugins.devcontainer.actions.reconcile": "Monitora la sostituzione del Devcontainer",
+  "plugins.devcontainer.actions.exec": "Esegui l’I/O di bootstrap privato dell’istanza figlia",
+  "plugins.devcontainer.actions.stream": "Apri un canale privato verso l’istanza figlia",
+  "plugins.devcontainer.actions.put-file": "Scrivi i dati di bootstrap privati dell’istanza figlia"
+}

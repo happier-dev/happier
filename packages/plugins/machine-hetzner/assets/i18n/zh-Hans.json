@@ -8,5 +8,17 @@
   "machineHetzner.presentation.unavailable": "账户不可用",
   "machineHetzner.network.ipv4": "仅 IPv4",
   "machineHetzner.network.ipv6": "仅 IPv6",
-  "machineHetzner.network.dual": "IPv4 和 IPv6"
+  "machineHetzner.network.dual": "IPv4 和 IPv6",
+  "plugins.machine.hetzner.actions.prepare-build": "构建 Hetzner 预置镜像",
+  "plugins.machine.hetzner.actions.prepare-inspect": "检查 Hetzner 预置镜像",
+  "plugins.machine.hetzner.actions.prepare-destroy": "删除 Hetzner 预置镜像",
+  "plugins.machine.hetzner.actions.snapshot": "为 Hetzner 服务器磁盘创建快照",
+  "plugins.machine.hetzner.actions.reconcile": "恢复指定的 Hetzner 资源",
+  "plugins.machine.hetzner.actions.check": "检查 Hetzner API 访问权限",
+  "plugins.machine.hetzner.actions.options": "查找 Hetzner 选项",
+  "plugins.machine.hetzner.actions.acquire": "获取 Hetzner 资源",
+  "plugins.machine.hetzner.actions.bootstrap": "确定 Hetzner 的受保护初始化方式",
+  "plugins.machine.hetzner.actions.inspect": "检查指定的 Hetzner 资源",
+  "plugins.machine.hetzner.actions.power": "更改 Hetzner 电源状态",
+  "plugins.machine.hetzner.actions.destroy": "删除指定的 Hetzner 资源"
 }

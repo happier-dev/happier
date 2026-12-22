@@ -318,7 +318,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
       run: receiveAzureDevOpsWebhook,
     },
     [AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace]: {
-      title: 'Prepare Azure DevOps review workspace',
+      title: { key: 'plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace', fallback: 'Prepare Azure DevOps review workspace' },
       description: 'Revalidates one selected pull request and materializes its source tip locally.',
       surfaces: sources.operations.prepareReviewWorkspace.declaration.surfaces,
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,

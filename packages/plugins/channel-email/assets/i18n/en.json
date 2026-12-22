@@ -25,5 +25,10 @@
   "channels.email.setup.authResultsDescription": "Trust the SPF, DKIM and DMARC results your receiving server adds.",
   "channels.email.setup.domainsDescription": "Only addresses at these domains can join a conversation. Separate them with commas; leave empty to allow any domain.",
   "channels.email.setup.historyDescription": "What to keep from earlier messages quoted in a reply.",
-  "channels.email.setup.bodyFormatDescription": "How replies are written. Markdown unless you choose plain text."
+  "channels.email.setup.bodyFormatDescription": "How replies are written. Markdown unless you choose plain text.",
+  "plugins.channel.email.actions.notifications.setup": "Choose Email notification destination",
+  "plugins.channel.email.actions.channel.setup-v1": "Set up Email Channels",
+  "plugins.channel.email.actions.channel.connection-test-v1": "Test email connection",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1": "Resolve mailbox destination",
+  "plugins.channel.email.actions.channel.principal-resolve-v1": "Resolve email principal"
 }

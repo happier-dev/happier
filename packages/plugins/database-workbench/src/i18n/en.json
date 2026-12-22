@@ -668,5 +668,19 @@
   "plugins.database.time.hoursAgo": "{n} h ago",
   "plugins.database.time.justNow": "just now",
   "plugins.database.time.minutesAgo": "{n} min ago",
-  "plugins.database.console.explainCostValue": "cost {cost}"
+  "plugins.database.console.explainCostValue": "cost {cost}",
+  "plugins.database.actions.read-access.attach": "Attach read-only database login",
+  "plugins.database.actions.read-access.create": "Create read-only database login",
+  "plugins.database.actions.ui.open": "Open database",
+  "plugins.database.actions.connections.migrate": "Migrate saved database connections",
+  "plugins.database.actions.connections.read-personal-secret": "Read the connection’s Saved Secret reference",
+  "plugins.database.actions.connections.save-for-team": "Save connection for Team",
+  "plugins.database.actions.connections.share-read-only": "Share connection read-only with Team",
+  "plugins.database.actions.connections.unshare": "Stop sharing connection with Team",
+  "plugins.database.actions.queries.read": "Read saved database query",
+  "plugins.database.actions.queries.list": "List saved database queries",
+  "plugins.database.actions.queries.save": "Save a draft query revision",
+  "plugins.database.actions.queries.share": "Share saved query for viewing",
+  "plugins.database.actions.queries.deprecate": "Deprecate a query revision",
+  "plugins.database.actions.queries.verify": "Verify saved query revision"
 }

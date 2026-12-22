@@ -8,5 +8,21 @@
   "machineLima.presentation.qemu_unavailable": "QEMU unavailable",
   "machineLima.presentation.qemu_driver_unavailable": "QEMU unavailable",
   "machineLima.presentation.vz_driver_unavailable": "VZ needs macOS 13 or later",
-  "machineLima.presentation.agent_session_memory_too_small": "Too little memory for an agent Session. Choose at least {minimumGiB} GiB. We recommend {recommendedGiB} GiB."
+  "machineLima.presentation.agent_session_memory_too_small": "Too little memory for an agent Session. Choose at least {minimumGiB} GiB. We recommend {recommendedGiB} GiB.",
+  "plugins.machine.lima.actions.prepare-build": "Build Lima prepared base",
+  "plugins.machine.lima.actions.prepare-inspect": "Inspect Lima prepared base",
+  "plugins.machine.lima.actions.prepare-destroy": "Delete Lima prepared base",
+  "plugins.machine.lima.actions.install": "Install Lima",
+  "plugins.machine.lima.actions.check": "Check Lima availability",
+  "plugins.machine.lima.actions.options": "Read Lima launch choices",
+  "plugins.machine.lima.actions.acquire": "Acquire Lima guest",
+  "plugins.machine.lima.actions.reconcile": "Recover exact Lima guest",
+  "plugins.machine.lima.actions.bootstrap": "Resolve private Lima bootstrap transport",
+  "plugins.machine.lima.actions.inspect": "Inspect Lima guest",
+  "plugins.machine.lima.actions.resize": "Resize Lima guest",
+  "plugins.machine.lima.actions.power": "Change Lima guest power",
+  "plugins.machine.lima.actions.destroy": "Delete exact Lima guest",
+  "plugins.machine.lima.actions.exec": "Execute private Lima bootstrap IO",
+  "plugins.machine.lima.actions.stream": "Open a private Lima guest channel",
+  "plugins.machine.lima.actions.put-file": "Write private Lima bootstrap file"
 }

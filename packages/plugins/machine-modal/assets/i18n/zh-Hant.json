@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "隨需使用的雲端沙盒",
   "machineModal.presentation.ready": "帳戶已連接",
   "machineModal.presentation.unavailable": "帳戶不可用",
-  "machineModal.presentation.customSize": "自訂規格"
+  "machineModal.presentation.customSize": "自訂規格",
+  "plugins.machine.modal.actions.check": "檢查 Modal 是否可用",
+  "plugins.machine.modal.actions.options": "查看 Modal 選項",
+  "plugins.machine.modal.actions.acquire": "取得限時的 Modal Sandbox",
+  "plugins.machine.modal.actions.reconcile": "復原保留的 Modal Sandbox",
+  "plugins.machine.modal.actions.bootstrap": "判定 Modal 私有初始化的傳輸方式",
+  "plugins.machine.modal.actions.inspect": "檢查保留的 Modal Sandbox",
+  "plugins.machine.modal.actions.destroy": "終止指定的 Modal Sandbox",
+  "plugins.machine.modal.actions.prepare-build": "準備 Modal 映像",
+  "plugins.machine.modal.actions.prepare-inspect": "檢查已準備的 Modal 映像",
+  "plugins.machine.modal.actions.prepare-destroy": "刪除已準備的 Modal 映像",
+  "plugins.machine.modal.actions.exec": "執行 Modal 的私有初始化 I/O",
+  "plugins.machine.modal.actions.put-file": "寫入 Modal 的私有初始化檔案"
 }

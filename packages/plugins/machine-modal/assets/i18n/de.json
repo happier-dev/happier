@@ -9,5 +9,17 @@
   "machineModal.presentation.description": "Cloud-Sandboxes auf Abruf",
   "machineModal.presentation.ready": "Konto verbunden",
   "machineModal.presentation.unavailable": "Konto nicht verfügbar",
-  "machineModal.presentation.customSize": "Eigene Größe"
+  "machineModal.presentation.customSize": "Eigene Größe",
+  "plugins.machine.modal.actions.check": "Modal-Verfügbarkeit prüfen",
+  "plugins.machine.modal.actions.options": "Modal-Optionen abrufen",
+  "plugins.machine.modal.actions.acquire": "Zeitlich begrenzte Modal-Sandbox bereitstellen",
+  "plugins.machine.modal.actions.reconcile": "Beibehaltene Modal-Sandbox wiederherstellen",
+  "plugins.machine.modal.actions.bootstrap": "Privaten Modal-Bootstrap-Transport ermitteln",
+  "plugins.machine.modal.actions.inspect": "Beibehaltene Modal-Sandbox prüfen",
+  "plugins.machine.modal.actions.destroy": "Bestimmte Modal-Sandbox beenden",
+  "plugins.machine.modal.actions.prepare-build": "Modal-Image vorbereiten",
+  "plugins.machine.modal.actions.prepare-inspect": "Vorbereitetes Modal-Image prüfen",
+  "plugins.machine.modal.actions.prepare-destroy": "Vorbereitetes Modal-Image löschen",
+  "plugins.machine.modal.actions.exec": "Private Modal-Bootstrap-E/A ausführen",
+  "plugins.machine.modal.actions.put-file": "Private Modal-Bootstrap-Datei schreiben"
 }

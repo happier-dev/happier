@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "Pierwsze niepowodzenie",
   "machineServices.healthSetup.failures.consecutive": "{count} niepowodzenia z rzędu",
   "machineServices.healthSetup.failures.five": "5 niepowodzeń z rzędu",
-  "machineServices.healthSetup.add": "Dodaj kontrolę"
+  "machineServices.healthSetup.add": "Dodaj kontrolę",
+  "plugins.machine.services.actions.http.request": "Wyślij żądanie HTTP",
+  "plugins.machine.services.actions.health.uptime-kuma": "Odczytaj zapisaną konfigurację Uptime Kuma",
+  "plugins.machine.services.actions.health.gatus": "Odczytaj zapisaną konfigurację Gatus",
+  "plugins.machine.services.actions.health.kinds": "Wyświetl dostępne rodzaje kontroli stanu",
+  "plugins.machine.services.actions.health.source": "Odczytaj zapisane kontrole stanu",
+  "plugins.machine.services.actions.health.results": "Odczytaj zachowane wyniki kontroli stanu",
+  "plugins.machine.services.actions.health.environment.read": "Odczytaj wyniki kontroli stanu środowiska",
+  "plugins.machine.services.actions.health.remove": "Usuń zapisaną kontrolę stanu",
+  "plugins.machine.services.actions.health.http": "Wykonaj zapisaną kontrolę HTTP",
+  "plugins.machine.services.actions.health.certificate": "Wykonaj zapisaną kontrolę certyfikatu",
+  "plugins.machine.services.actions.health.tcp": "Wykonaj zapisaną kontrolę TCP",
+  "plugins.machine.services.actions.health.dns": "Wykonaj zapisaną kontrolę DNS",
+  "plugins.machine.services.actions.health.heartbeat": "Sprawdź zapisany sygnał aktywności",
+  "plugins.machine.services.actions.saved-check.run": "Uruchom teraz zapisaną kontrolę stanu",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Zarządzaj adresem do przesyłania sygnałów aktywności"
 }

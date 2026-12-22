@@ -1,0 +1,21 @@
+{
+  "plugins.devcontainer.actions.prepare-build": "Prepare container image",
+  "plugins.devcontainer.actions.prepare-inspect": "Inspect prepared container image",
+  "plugins.devcontainer.actions.prepare-destroy": "Delete owned prepared container image",
+  "plugins.devcontainer.actions.install-runtime": "Install container runtime",
+  "plugins.devcontainer.actions.runtime-install-docs": "Install a container runtime",
+  "plugins.devcontainer.actions.install-cli": "Install Dev Containers CLI",
+  "plugins.devcontainer.actions.options": "Review Devcontainer effects",
+  "plugins.devcontainer.actions.check": "Check Devcontainer availability",
+  "plugins.devcontainer.actions.acquire": "Realize Devcontainer child",
+  "plugins.devcontainer.actions.bootstrap": "Resolve private child enrollment transport",
+  "plugins.devcontainer.actions.inspect": "Inspect retained Devcontainer",
+  "plugins.devcontainer.actions.resize": "Resize container",
+  "plugins.devcontainer.actions.power": "Change Devcontainer power",
+  "plugins.devcontainer.actions.destroy": "Delete exact Devcontainer installation",
+  "plugins.devcontainer.actions.rebuild": "Rebuild exact Devcontainer installation",
+  "plugins.devcontainer.actions.reconcile": "Observe Devcontainer replacement",
+  "plugins.devcontainer.actions.exec": "Execute private child bootstrap IO",
+  "plugins.devcontainer.actions.stream": "Open a private child channel",
+  "plugins.devcontainer.actions.put-file": "Write private child bootstrap payload"
+}

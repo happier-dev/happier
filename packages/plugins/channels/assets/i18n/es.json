@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Chats vinculados a tus sesiones",
   "plugins.channels.settings.conversationsNoneYet": "Cuando algo esté conectado, vincula sus chats e incidencias a una sesión en Canales.",
   "plugins.channels.surface.connectionFix": "Arreglar",
-  "plugins.channels.settings.conversationsMore": "{count} más en Canales"
+  "plugins.channels.settings.conversationsMore": "{count} más en Canales",
+  "plugins.channels.actions.connection.list-v1": "Listar conexiones de conversación",
+  "plugins.channels.actions.binding.list-v1": "Listar vinculaciones de conversación",
+  "plugins.channels.actions.ingress.attention-v1": "Consultar alertas de recepción de mensajes",
+  "plugins.channels.actions.delivery.attention-v1": "Consultar alertas de entrega de mensajes",
+  "plugins.channels.actions.delivery.read-v1": "Consultar entrega de mensajes de la conversación",
+  "plugins.channels.actions.connection.pairing-read-v1": "Consultar emparejamiento de la conversación",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Consultar solicitudes de incorporación vinculadas a la sesión",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Gestionar el vínculo de la sesión con una solicitud de incorporación",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gestionar seguimiento de solicitudes de incorporación"
 }

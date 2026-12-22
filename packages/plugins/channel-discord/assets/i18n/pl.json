@@ -10,5 +10,10 @@
   "channels.discord.setup.description": "Wybierz połączone konto bota Discord, aby je zweryfikować.",
   "channels.discord.setup.submit": "Zweryfikuj bota",
   "channels.discord.setup.credential": "Konto bota Discord",
-  "channels.discord.setup.credential.description": "Wybierz istniejące połączone konto bota Discord; tokenów bota nie wpisuje się tutaj."
+  "channels.discord.setup.credential.description": "Wybierz istniejące połączone konto bota Discord; tokenów bota nie wpisuje się tutaj.",
+  "plugins.channel.discord.actions.notifications.setup": "Wybierz miejsce dostarczania powiadomień w Discordzie",
+  "plugins.channel.discord.actions.discord.prepare-bot": "Skonfiguruj kanały Discorda",
+  "plugins.channel.discord.actions.discord.inspect-connection": "Sprawdź połączenie z Discordem",
+  "plugins.channel.discord.actions.discord.choose-channel": "Ustal miejsce dostarczania w Discordzie",
+  "plugins.channel.discord.actions.discord.resolve-user": "Znajdź członka serwera Discord"
 }

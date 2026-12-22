@@ -21,20 +21,20 @@ export function remoteRoles() {
     const run = async (role: CuaRemoteRole, input: unknown, context: PluginInvocationContext) =>
         (await import('./remoteProvisioner.js')).invokeCuaRemoteRole(role, input, context);
     return {
-        check: { ...defaults, title: `Check Cua ${id} access`, dangerLevel: 'safe' as const, inputSchema: schemas.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
+        check: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-check', fallback: `Check Cua ${id} access` }, dangerLevel: 'safe' as const, inputSchema: schemas.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return machineCheckPresentation(MachineProvisionerCheckResultV1Schema.parse(await run('check', input, context))); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => machineCheckPresentation({ available: false, code: byocCheckFailureCode(error) })); } } },
-        options: { ...defaults, title: `Read Cua ${id} native choices`, dangerLevel: 'safe' as const,
+        options: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-options', fallback: `Read Cua ${id} native choices` }, dangerLevel: 'safe' as const,
             inputSchema: ByocOptionsQueryV1Schema, resultSchema: MachineProvisionerOptionsResultV1Schema,
             inputHints: { fields: [
                 { path: 'cloud', title: configurationLabel('cloud'), widget: 'text' as const, required: true },
             ] },
             async run(input: unknown, context: PluginInvocationContext) { return MachineProvisionerOptionsResultV1Schema.parse(await run('options', input, context)); } },
-        acquire: { ...defaults, title: `Acquire Cua ${id} compute`, dangerLevel: 'destructive' as const,
+        acquire: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-acquire', fallback: `Acquire Cua ${id} compute` }, dangerLevel: 'destructive' as const,
             confirmation: { title: `Create this Cua ${id} resource?`, body: 'Creates the reviewed paid native resource.' },
             inputSchema: schemas.acquireInput, resultSchema: schemas.acquireResult,
             async run(input: unknown, context: PluginInvocationContext) { return schemas.acquireResult.parse(await run('acquire', input, context)); } },
-        reconcile: { ...defaults, title: `Recover exact Cua ${id} acquisition`, dangerLevel: 'safe' as const,
+        reconcile: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-reconcile', fallback: `Recover exact Cua ${id} acquisition` }, dangerLevel: 'safe' as const,
             inputSchema: reconciliation.input, resultSchema: reconciliation.result,
             async run(input: unknown, context: PluginInvocationContext) {
                 try { return reconciliation.result.parse(await run('reconcile', input, context)); }
@@ -42,25 +42,25 @@ export function remoteRoles() {
                     contributionRef: { pluginId: 'happier.machine.cua', localId: id }, schemaVersion: 1,
                     value: byocReconciliationOperation(input) } })); }
             } },
-        bootstrap: { ...defaults, title: `Resolve private Cua ${id} bootstrap`, dangerLevel: 'writesLocal' as const, confirmation: { title: 'Prepare this Cua resource for Happier?' },
+        bootstrap: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-bootstrap', fallback: `Resolve private Cua ${id} bootstrap` }, dangerLevel: 'writesLocal' as const, confirmation: { title: 'Prepare this Cua resource for Happier?' },
             inputSchema: schemas.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { return MachineProvisionerBootstrapCarrierV1Schema.parse(await run('bootstrap', input, context)); } },
-        inspect: { ...defaults, title: `Inspect exact Cua ${id} resource`, dangerLevel: 'safe' as const, inputSchema: schemas.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
+        inspect: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-inspect', fallback: `Inspect exact Cua ${id} resource` }, dangerLevel: 'safe' as const, inputSchema: schemas.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerObservationV1Schema.parse(await run('inspect', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: 'cua_native_resource_unknown' })); } } },
-        power: { ...defaults, title: 'Change exact Cua BYOC power', dangerLevel: 'destructive' as const, confirmation: { title: 'Change this Cua resource’s power?' },
+        power: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-power', fallback: 'Change exact Cua BYOC power' }, dangerLevel: 'destructive' as const, confirmation: { title: 'Change this Cua resource’s power?' },
             inputSchema: schemas.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerPowerResultV1Schema.parse(await run('power', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_native_power_unknown' })); } } },
-        destroy: { ...defaults, title: 'Delete exact created Cua BYOC resource', dangerLevel: 'destructive' as const,
+        destroy: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-destroy', fallback: 'Delete exact created Cua BYOC resource' }, dangerLevel: 'destructive' as const,
             confirmation: { title: 'Delete this Cua BYOC resource?', body: 'Deletes only the exact created native resource.' },
             inputSchema: reconciliation.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerPowerResultV1Schema.parse(await run('destroy', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_cleanup_incomplete' })); } } },
-        exec: { ...defaults, title: `Execute private Cua ${id} bootstrap IO`, dangerLevel: 'writesLocal' as const, confirmation: { title: 'Run private Cua bootstrap command?' },
+        exec: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-exec', fallback: `Execute private Cua ${id} bootstrap IO` }, dangerLevel: 'writesLocal' as const, confirmation: { title: 'Run private Cua bootstrap command?' },
             inputSchema: schemas.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { return MachineProvisionerNativeExecResultV1Schema.parse(await run('exec', input, context)); } },
-        putFile: { ...defaults, title: `Write private Cua ${id} bootstrap file`, dangerLevel: 'writesLocal' as const, confirmation: { title: 'Write this private Cua bootstrap file?' },
+        putFile: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-put-file', fallback: `Write private Cua ${id} bootstrap file` }, dangerLevel: 'writesLocal' as const, confirmation: { title: 'Write this private Cua bootstrap file?' },
             inputSchema: schemas.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerPutFileResultV1Schema.parse(await run('putFile', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_native_file_unavailable' })); } } },

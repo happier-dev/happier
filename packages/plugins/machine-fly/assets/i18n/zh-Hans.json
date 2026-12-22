@@ -27,5 +27,19 @@
   "machineFly.presentation.description": "带持久卷的虚拟机",
   "machineFly.presentation.ready": "账户已连接",
   "machineFly.presentation.unavailable": "账户不可用",
-  "machineFly.presentation.customSize": "自定义规格"
+  "machineFly.presentation.customSize": "自定义规格",
+  "plugins.machine.fly.actions.prepare-build": "构建 Fly 预置镜像",
+  "plugins.machine.fly.actions.prepare-inspect": "检查 Fly 预置镜像",
+  "plugins.machine.fly.actions.prepare-destroy": "删除 Fly 预置镜像",
+  "plugins.machine.fly.actions.check": "检查 Fly API 访问权限",
+  "plugins.machine.fly.actions.options": "查找 Fly 选项",
+  "plugins.machine.fly.actions.acquire": "获取 Fly Machine",
+  "plugins.machine.fly.actions.reconcile": "恢复指定的 Fly 资源",
+  "plugins.machine.fly.actions.bootstrap": "确定 Fly 的私有初始化方式",
+  "plugins.machine.fly.actions.inspect": "检查指定的 Fly Machine",
+  "plugins.machine.fly.actions.power": "更改 Fly Machine 电源状态",
+  "plugins.machine.fly.actions.destroy": "删除指定的 Fly Machine 及其自有附件",
+  "plugins.machine.fly.actions.observe-cleanup": "监控指定 Fly 资源的待处理清理操作",
+  "plugins.machine.fly.actions.exec": "执行 Fly 的私有初始化 I/O",
+  "plugins.machine.fly.actions.put-file": "写入 Fly 的私有初始化文件"
 }

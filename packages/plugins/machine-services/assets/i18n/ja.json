@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "最初の失敗",
   "machineServices.healthSetup.failures.consecutive": "{count} 回連続で失敗",
   "machineServices.healthSetup.failures.five": "5 回連続で失敗",
-  "machineServices.healthSetup.add": "チェックを追加"
+  "machineServices.healthSetup.add": "チェックを追加",
+  "plugins.machine.services.actions.http.request": "HTTP リクエストを送信",
+  "plugins.machine.services.actions.health.uptime-kuma": "保存済みの Uptime Kuma 設定を表示",
+  "plugins.machine.services.actions.health.gatus": "保存済みの Gatus 設定を表示",
+  "plugins.machine.services.actions.health.kinds": "利用可能なヘルスチェックの種類を表示",
+  "plugins.machine.services.actions.health.source": "保存済みヘルスチェックを表示",
+  "plugins.machine.services.actions.health.results": "保持済みのヘルスチェック結果を表示",
+  "plugins.machine.services.actions.health.environment.read": "環境のヘルスチェック結果を表示",
+  "plugins.machine.services.actions.health.remove": "保存済みヘルスチェックを削除",
+  "plugins.machine.services.actions.health.http": "保存済みの HTTP チェックを実行",
+  "plugins.machine.services.actions.health.certificate": "保存済みの証明書チェックを実行",
+  "plugins.machine.services.actions.health.tcp": "保存済みの TCP チェックを実行",
+  "plugins.machine.services.actions.health.dns": "保存済みの DNS チェックを実行",
+  "plugins.machine.services.actions.health.heartbeat": "保存済みのハートビートを確認",
+  "plugins.machine.services.actions.saved-check.run": "保存済みヘルスチェックを今すぐ実行",
+  "plugins.machine.services.actions.health.heartbeat.manage": "ハートビートのアドレスを管理"
 }

@@ -919,5 +919,14 @@
   "plugins.channels.settings.conversationsDescription": "Чаты, связанные с вашими сессиями",
   "plugins.channels.settings.conversationsNoneYet": "Когда что-то будет подключено, свяжите его чаты и задачи с сессией в Каналах.",
   "plugins.channels.surface.connectionFix": "Исправить",
-  "plugins.channels.settings.conversationsMore": "Ещё {count} в Каналах"
+  "plugins.channels.settings.conversationsMore": "Ещё {count} в Каналах",
+  "plugins.channels.actions.connection.list-v1": "Показать подключения к беседам",
+  "plugins.channels.actions.binding.list-v1": "Показать привязки бесед",
+  "plugins.channels.actions.ingress.attention-v1": "Прочитать сведения о проблемах с приёмом сообщений",
+  "plugins.channels.actions.delivery.attention-v1": "Прочитать сведения о проблемах с доставкой сообщений",
+  "plugins.channels.actions.delivery.read-v1": "Прочитать сведения о доставке сообщений беседы",
+  "plugins.channels.actions.connection.pairing-read-v1": "Прочитать сведения о сопряжении беседы",
+  "plugins.channels.actions.session-pull-request-relations-v1": "Прочитать связи сеанса с пул-реквестами",
+  "plugins.channels.actions.session-pull-request-binding-v1": "Управлять привязкой пул-реквеста к сеансу",
+  "plugins.channels.actions.session-pull-request-watch-v1": "Управлять отслеживанием пул-реквеста"
 }

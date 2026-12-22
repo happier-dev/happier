@@ -92,7 +92,7 @@ function selectEngine(engine: z.infer<typeof engineSelection>) {
 }
 
 export const designPanelStartAction = {
-    ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, 'Start a Design panel', input, true,
+    ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelStart, { key: 'plugins.design.actions.panel.start', fallback: 'Start a Design panel' }, input, true,
         async ({ runId, sessionId, previous, note, improve, engineLabels, ...explicit }, context) => {
             const targets = context.sessionTargetsV1?.targets;
             const session = sessionId && targets?.length === 1 ? targets[0] : undefined;

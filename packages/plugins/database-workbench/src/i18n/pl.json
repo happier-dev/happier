@@ -654,5 +654,19 @@
   "plugins.database.time.hoursAgo": "{n} godz. temu",
   "plugins.database.time.justNow": "przed chwilą",
   "plugins.database.time.minutesAgo": "{n} min temu",
-  "plugins.database.console.explainCostValue": "koszt {cost}"
+  "plugins.database.console.explainCostValue": "koszt {cost}",
+  "plugins.database.actions.read-access.attach": "Powiąż konto bazy danych z dostępem tylko do odczytu",
+  "plugins.database.actions.read-access.create": "Utwórz konto bazy danych z dostępem tylko do odczytu",
+  "plugins.database.actions.ui.open": "Otwórz bazę danych",
+  "plugins.database.actions.connections.migrate": "Migruj zapisane połączenia z bazami danych",
+  "plugins.database.actions.connections.read-personal-secret": "Odczytaj odwołanie połączenia do zapisanego sekretu",
+  "plugins.database.actions.connections.save-for-team": "Zapisz połączenie dla zespołu",
+  "plugins.database.actions.connections.share-read-only": "Udostępnij zespołowi połączenie tylko do odczytu",
+  "plugins.database.actions.connections.unshare": "Cofnij zespołowi dostęp do połączenia",
+  "plugins.database.actions.queries.read": "Odczytaj zapisane zapytanie do bazy danych",
+  "plugins.database.actions.queries.list": "Wyświetl zapisane zapytania do baz danych",
+  "plugins.database.actions.queries.save": "Zapisz wersję roboczą zapytania",
+  "plugins.database.actions.queries.share": "Udostępnij zapisane zapytanie do wglądu",
+  "plugins.database.actions.queries.deprecate": "Oznacz wersję zapytania jako przestarzałą",
+  "plugins.database.actions.queries.verify": "Zweryfikuj zapisaną wersję zapytania"
 }

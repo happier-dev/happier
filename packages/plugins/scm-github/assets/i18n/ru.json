@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Включить выбранные",
   "plugins.github.actions.bulk.disable": "Отключить выбранные",
   "plugins.github.actions.bulk.disableConfirm": "Отключить выбранные рабочие процессы ({count})?",
-  "plugins.github.releases.assets.downloadSelected": "Скачать выбранные"
+  "plugins.github.releases.assets.downloadSelected": "Скачать выбранные",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "Показать репозитории GitHub для пул-реквестов и задач",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Подготовить рабочую область для проверки пул-реквеста на GitHub",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Настроить каналы GitHub",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Дождаться проверок пул-реквеста на GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Проверить подключение канала GitHub",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Найти задачу или пул-реквест на GitHub",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Определить учётную запись GitHub"
 }

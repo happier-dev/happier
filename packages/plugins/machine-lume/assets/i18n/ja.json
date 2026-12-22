@@ -31,5 +31,17 @@
   "machineLume.presentation.lume_http": "接続利用不可",
   "machineLume.presentation.lume_response": "ランタイムの応答を取得できません",
 "machineLume.configure.keepPasswordLogin": "パスワードログインを維持",
-"machineLume.configure.keepPasswordLoginDescription": "イメージのパスワードでの SSH ログインを許可します。SSH キーのみを使う場合はオフにしてください。macOS ゲストに適用されます。"
+"machineLume.configure.keepPasswordLoginDescription": "イメージのパスワードでの SSH ログインを許可します。SSH キーのみを使う場合はオフにしてください。macOS ゲストに適用されます。",
+  "plugins.machine.lume.actions.prepare-build": "Lume のベース VM を準備",
+  "plugins.machine.lume.actions.prepare-inspect": "Lume の準備済みイメージを確認",
+  "plugins.machine.lume.actions.prepare-destroy": "Lume の準備済みイメージを削除",
+  "plugins.machine.lume.actions.install": "Lume をインストール",
+  "plugins.machine.lume.actions.check": "Lume の利用可否を確認",
+  "plugins.machine.lume.actions.options": "Lume のイメージとストレージの選択肢を表示",
+  "plugins.machine.lume.actions.acquire": "Lume のゲスト環境を作成",
+  "plugins.machine.lume.actions.reconcile": "指定の Lume ゲスト環境の確保結果を復元",
+  "plugins.machine.lume.actions.bootstrap": "Lume の保護された SSH 初期化方法を特定",
+  "plugins.machine.lume.actions.inspect": "指定の Lume ゲスト環境を確認",
+  "plugins.machine.lume.actions.power": "Lume のゲスト環境の稼働状態を変更",
+  "plugins.machine.lume.actions.destroy": "指定の Lume ゲスト環境を削除"
 }

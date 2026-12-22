@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "启用所选项",
   "plugins.github.actions.bulk.disable": "禁用所选项",
   "plugins.github.actions.bulk.disableConfirm": "禁用所选的 {count} 个工作流？",
-  "plugins.github.releases.assets.downloadSelected": "下载所选项"
+  "plugins.github.releases.assets.downloadSelected": "下载所选项",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "列出可用于 PR 和议题的 GitHub 仓库",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "准备 GitHub 拉取请求审查工作区",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "设置 GitHub 通道",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "等待 GitHub 拉取请求检查完成",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "测试 GitHub 通道连接",
+  "plugins.scm.forge.github.actions.github.choose-thread": "查找 GitHub 议题或拉取请求",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "查找 GitHub 用户身份"
 }

@@ -400,5 +400,17 @@
   "plugins.triage.reviewSkip.authors.bot": "ボット",
   "plugins.triage.reviewSkip.authors.unsupported": "その他のアカウント",
   "plugins.triage.reviewSkip.reviewAnyway": "それでもレビュー",
-  "plugins.triage.reviewSkip.editAutomation": "オートメーションを編集"
+  "plugins.triage.reviewSkip.editAutomation": "オートメーションを編集",
+  "plugins.gitlab.actions.listProjects": "GitLab プロジェクトを一覧表示",
+  "plugins.gitlab.actions.listDeployments": "GitLab のデプロイ先を一覧表示",
+  "plugins.gitlab.actions.readMergeRequestOrIssue": "GitLab のマージリクエストまたは課題を取得",
+  "plugins.gitlab.actions.listNotes": "GitLab のノートを 1 ページ取得",
+  "plugins.gitlab.actions.refreshOverview": "GitLab の概要を更新",
+  "plugins.gitlab.actions.listActivityEvents": "GitLab のアクティビティイベントを 1 ページ取得",
+  "plugins.gitlab.actions.listDiscussions": "GitLab のディスカッションを 1 ページ取得",
+  "plugins.gitlab.actions.readApprovals": "GitLab マージリクエストの承認状況を取得",
+  "plugins.gitlab.actions.listPipelines": "GitLab のパイプラインを 1 ページ取得",
+  "plugins.gitlab.actions.listChangedFiles": "GitLab の変更ファイルを 1 ページ取得",
+  "plugins.gitlab.actions.readRawDiff": "GitLab の未加工の差分を取得",
+  "plugins.gitlab.actions.prepareReviewWorkspace": "GitLab マージリクエストのレビューワークスペースを準備"
 }

@@ -1216,5 +1216,12 @@
   "plugins.github.actions.bulk.enable": "Enable selected",
   "plugins.github.actions.bulk.disable": "Disable selected",
   "plugins.github.actions.bulk.disableConfirm": "Disable {count} selected workflows?",
-  "plugins.github.releases.assets.downloadSelected": "Download selected"
+  "plugins.github.releases.assets.downloadSelected": "Download selected",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units": "List GitHub repository choices for PRs & Issues",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace": "Prepare a GitHub pull-request review workspace",
+  "plugins.scm.forge.github.actions.github.prepare-repository": "Set up GitHub Channels",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1": "Wait for GitHub pull request checks",
+  "plugins.scm.forge.github.actions.github.inspect-connection": "Test GitHub Channel connection",
+  "plugins.scm.forge.github.actions.github.choose-thread": "Resolve GitHub issue or pull request",
+  "plugins.scm.forge.github.actions.github.inspect-principal": "Resolve GitHub principal"
 }

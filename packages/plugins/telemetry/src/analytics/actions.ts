@@ -81,7 +81,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         };
     }
 
-    function windowRead<I extends Address & { since: number; until: number }, O>(id: AnalyticsReadActionId, title: string,
+    function windowRead<I extends Address & { since: number; until: number }, O>(id: AnalyticsReadActionId, title: PluginActionDefinition['title'],
         schema: AnalyticsActionSchemas<I, O>, fields: typeof inputFields,
         run: (input: I, selected: Awaited<ReturnType<typeof selection>>) => Promise<O>,
     ) {
@@ -101,11 +101,11 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
     const bucketWidth = { path: 'bucketMs', title: 'Bucket width (ms)', widget: 'integer' } as const;
     return {
         [analyticsReadActionIds.webVitals]:
-            windowRead(analyticsReadActionIds.webVitals, 'Read Web Vitals', schemas.webVitals,
+            windowRead(analyticsReadActionIds.webVitals, { key: 'plugins.telemetry.actions.events.web-vitals', fallback: 'Read Web Vitals' }, schemas.webVitals,
                 [...windowFields, bucketWidth, { path: 'metric', title: 'Metric', widget: 'text' }, ...pageFields],
                 (input, { store, partition }) => store.queryWebVitals({ ...input, partition })),
         [analyticsReadActionIds.referralChannels]:
-            windowRead(analyticsReadActionIds.referralChannels, 'Read Referral Channels', schemas.referralChannels, windowFields,
+            windowRead(analyticsReadActionIds.referralChannels, { key: 'plugins.telemetry.actions.events.referral-channels', fallback: 'Read Referral Channels' }, schemas.referralChannels, windowFields,
                 (input, { store, partition }) => store.queryReferralChannels({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, schemas.names, [...windowFields, ...pageFields],
@@ -139,7 +139,8 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     return localCaptureBackground.analyticsStore(context).exportEvents({ ...input, partition });
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)]:
-            action(databaseActionMetadata[database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1], schemas.deleteActor,
+            action({ ...databaseActionMetadata[database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1],
+                title: { key: 'plugins.telemetry.actions.events.delete-actor', fallback: databaseActionMetadata[database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1].title } }, schemas.deleteActor,
                 [{ path: 'actorId', title: 'Actor ID', widget: 'text' }],
                 async (input, context) => {
                     const { partition } = await admit(input, context, database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1);
@@ -160,7 +161,8 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                         : { definition, funnels, steps: [] };
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1)]:
-            action(databaseActionMetadata[database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1], schemas.funnelSet,
+            action({ ...databaseActionMetadata[database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1],
+                title: { key: 'plugins.telemetry.actions.funnel.set', fallback: databaseActionMetadata[database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1].title } }, schemas.funnelSet,
                 [{ path: 'expectedRevision', title: 'Current funnel revision', widget: 'integer' },
                     funnelId, { path: 'name', title: 'Funnel name', widget: 'text' },
                     { path: 'steps', title: 'Ordered steps', widget: 'json' },

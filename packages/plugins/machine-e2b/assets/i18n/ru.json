@@ -1,0 +1,15 @@
+{
+  "plugins.machine.e2b.actions.check": "Проверить доступ к E2B",
+  "plugins.machine.e2b.actions.options": "Параметры песочницы E2B",
+  "plugins.machine.e2b.actions.acquire": "Создать песочницу E2B",
+  "plugins.machine.e2b.actions.reconcile": "Восстановить песочницу E2B",
+  "plugins.machine.e2b.actions.bootstrap": "Подготовить гостевую систему E2B",
+  "plugins.machine.e2b.actions.inspect": "Посмотреть сведения о песочнице E2B",
+  "plugins.machine.e2b.actions.power": "Приостановить или возобновить работу песочницы E2B",
+  "plugins.machine.e2b.actions.destroy": "Удалить песочницу E2B",
+  "plugins.machine.e2b.actions.prepare-build": "Собрать шаблон E2B",
+  "plugins.machine.e2b.actions.prepare-inspect": "Проверить подготовленный шаблон E2B",
+  "plugins.machine.e2b.actions.prepare-destroy": "Удалить подготовленный шаблон E2B",
+  "plugins.machine.e2b.actions.exec": "Выполнить команду в гостевой системе E2B",
+  "plugins.machine.e2b.actions.put-file": "Записать файл в гостевую систему E2B"
+}

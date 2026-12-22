@@ -131,15 +131,15 @@ export const LIMA_PLUGIN = definePlugin({
   ] },
   machineProvisioners: { [LIMA_PROVISIONER_ID]: LIMA_MACHINE_PROVISIONER },
   actions: {
-    'prepare-build': { ...actionDefaults, title: 'Build Lima prepared base', dangerLevel: 'writesLocal',
+    'prepare-build': { ...actionDefaults, title: { key: 'plugins.machine.lima.actions.prepare-build', fallback: 'Build Lima prepared base' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Prepare this Lima base?', body: 'This creates a VM, installs the selected CLI and setup, then retains its stopped disk. It uses CPU, network and local disk storage.' },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await provider(context)).preparation.build(input); } },
-    'prepare-inspect': { ...actionDefaults, title: 'Inspect Lima prepared base', dangerLevel: 'safe',
+    'prepare-inspect': { ...actionDefaults, title: { key: 'plugins.machine.lima.actions.prepare-inspect', fallback: 'Inspect Lima prepared base' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await provider(context)).preparation.inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...actionDefaults, title: 'Delete Lima prepared base', dangerLevel: 'destructive',
+    'prepare-destroy': { ...actionDefaults, title: { key: 'plugins.machine.lima.actions.prepare-destroy', fallback: 'Delete Lima prepared base' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this Lima prepared base?', body: 'This permanently removes the exact owned base disk. Existing Session clones are retained.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await provider(context)).preparation.destroy({
@@ -147,7 +147,7 @@ export const LIMA_PLUGIN = definePlugin({
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
     install: {
-      title: 'Install Lima', scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
+      title: { key: 'plugins.machine.lima.actions.install', fallback: 'Install Lima' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Install Lima on this computer?', confirmLabel: 'Install' },
       inputSchema: LIMA_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
@@ -157,7 +157,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     check: {
-      ...actionDefaults, title: 'Check Lima availability', dangerLevel: 'safe',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.check', fallback: 'Check Lima availability' }, dangerLevel: 'safe',
       inputSchema: LIMA_ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) {
         try { return machineCheckPresentation(await (await provider(context)).check()); }
@@ -175,7 +175,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     options: {
-      ...actionDefaults, title: 'Read Lima launch choices', dangerLevel: 'safe',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.options', fallback: 'Read Lima launch choices' }, dangerLevel: 'safe',
       inputSchema: LimaOptionsInputSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
         { path: 'store', title: 'Lima store', widget: 'text', required: true },
@@ -195,7 +195,7 @@ export const LIMA_PLUGIN = definePlugin({
       async run(input, context) { return (await provider(context)).options(input); },
     },
     acquire: {
-      ...actionDefaults, title: 'Acquire Lima guest', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.acquire', fallback: 'Acquire Lima guest' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Create this Lima guest?', body: 'This creates the reviewed VM in the selected Lima storage.' },
       inputSchema: LIMA_ROLE_SCHEMAS.acquireInput, resultSchema: LIMA_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
@@ -207,7 +207,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     reconcile: {
-      ...actionDefaults, title: 'Recover exact Lima guest', dangerLevel: 'safe',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.reconcile', fallback: 'Recover exact Lima guest' }, dangerLevel: 'safe',
       inputSchema: LIMA_RECONCILIATION_SCHEMAS.input, resultSchema: LIMA_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
         const current = await provider(context);
@@ -216,13 +216,13 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     bootstrap: {
-      ...actionDefaults, title: 'Resolve private Lima bootstrap transport', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.bootstrap', fallback: 'Resolve private Lima bootstrap transport' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Prepare this Lima guest for Happier?', body: 'Allow Happier to use the private native transport for this managed guest.' },
       inputSchema: LIMA_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return (await provider(context)).bootstrap(input.resource); },
     },
     inspect: {
-      ...actionDefaults, title: 'Inspect Lima guest', dangerLevel: 'safe',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.inspect', fallback: 'Inspect Lima guest' }, dangerLevel: 'safe',
       inputSchema: LIMA_ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) {
         try { return await (await provider(context)).inspect(input.resource); }
@@ -231,7 +231,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     resize: {
-      ...actionDefaults, title: 'Resize Lima guest', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.resize', fallback: 'Resize Lima guest' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Resize this Lima guest?', body: 'This changes the exact managed VM configuration. A restart applies the new size.' },
       inputSchema: LIMA_ROLE_SCHEMAS.resizeInput, resultSchema: MachineProvisionerResizeResultV1Schema,
       async run(input, context) {
@@ -240,7 +240,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     power: {
-      ...actionDefaults, title: 'Change Lima guest power', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.power', fallback: 'Change Lima guest power' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Change this Lima guest’s power?', body: 'This starts or stops the exact managed VM. Stop does not preserve running memory.' },
       inputSchema: LIMA_ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
@@ -250,7 +250,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     destroy: {
-      ...actionDefaults, title: 'Delete exact Lima guest', dangerLevel: 'destructive',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.destroy', fallback: 'Delete exact Lima guest' }, dangerLevel: 'destructive',
       confirmation: { title: 'Delete this Lima guest?', body: 'This permanently removes the exact managed VM and its disk from the recorded storage.' },
       inputSchema: LIMA_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: LIMA_RECONCILIATION_SCHEMAS.destroyResult,
       async run(input, context) {
@@ -259,7 +259,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     exec: {
-      ...actionDefaults, title: 'Execute private Lima bootstrap IO', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.exec', fallback: 'Execute private Lima bootstrap IO' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Run Happier setup in this Lima guest?', body: 'This runs the admitted setup command inside the exact managed guest.' },
       inputSchema: LIMA_ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) {
@@ -273,7 +273,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     stream: {
-      ...actionDefaults, title: 'Open a private Lima guest channel', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.stream', fallback: 'Open a private Lima guest channel' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Open a channel into this Lima guest?', body: 'This runs one admitted command inside the exact managed guest for as long as the channel is open.' },
       inputSchema: LIMA_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
@@ -282,7 +282,7 @@ export const LIMA_PLUGIN = definePlugin({
       },
     },
     'put-file': {
-      ...actionDefaults, title: 'Write private Lima bootstrap file', dangerLevel: 'writesLocal',
+      ...actionDefaults, title: { key: 'plugins.machine.lima.actions.put-file', fallback: 'Write private Lima bootstrap file' }, dangerLevel: 'writesLocal',
       confirmation: { title: 'Write this Lima guest’s setup file?', body: 'This writes the private setup payload to its reviewed path inside the exact managed guest.' },
       inputSchema: LIMA_ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) {

@@ -23,7 +23,7 @@ import { designCheckoutAccess } from './designSourceActions.js';
 
 export { admitDesignRepoCheckout } from './designRepoWork.js';
 
-function daemonAction<Input extends z.core.$ZodType>(title: string, access: 'read' | 'write', input: Input,
+function daemonAction<Input extends z.core.$ZodType>(title: PluginActionDeclaration['title'], access: 'read' | 'write', input: Input,
     output: z.core.$ZodType, run: (input: z.output<Input>, context: PluginInvocationContext) => Promise<JsonValue>,
     operation?: PluginActionDeclaration['operation']) {
     return {

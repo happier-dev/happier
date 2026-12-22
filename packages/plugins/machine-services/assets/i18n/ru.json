@@ -111,5 +111,20 @@
   "machineServices.healthSetup.failures.first": "Первый сбой",
   "machineServices.healthSetup.failures.consecutive": "{count} сбоя подряд",
   "machineServices.healthSetup.failures.five": "5 сбоев подряд",
-  "machineServices.healthSetup.add": "Добавить проверку"
+  "machineServices.healthSetup.add": "Добавить проверку",
+  "plugins.machine.services.actions.http.request": "Отправить HTTP-запрос",
+  "plugins.machine.services.actions.health.uptime-kuma": "Прочитать сохранённые настройки Uptime Kuma",
+  "plugins.machine.services.actions.health.gatus": "Прочитать сохранённые настройки Gatus",
+  "plugins.machine.services.actions.health.kinds": "Показать доступные виды проверок работоспособности",
+  "plugins.machine.services.actions.health.source": "Прочитать сохранённые проверки работоспособности",
+  "plugins.machine.services.actions.health.results": "Прочитать сохранённые результаты проверок",
+  "plugins.machine.services.actions.health.environment.read": "Прочитать результаты проверок среды",
+  "plugins.machine.services.actions.health.remove": "Удалить сохранённую проверку работоспособности",
+  "plugins.machine.services.actions.health.http": "Выполнить сохранённую проверку HTTP",
+  "plugins.machine.services.actions.health.certificate": "Выполнить сохранённую проверку сертификата",
+  "plugins.machine.services.actions.health.tcp": "Выполнить сохранённую проверку TCP",
+  "plugins.machine.services.actions.health.dns": "Выполнить сохранённую проверку DNS",
+  "plugins.machine.services.actions.health.heartbeat": "Проверить сохранённый сигнал активности",
+  "plugins.machine.services.actions.saved-check.run": "Запустить сохранённую проверку работоспособности сейчас",
+  "plugins.machine.services.actions.health.heartbeat.manage": "Управлять адресом для сигналов активности"
 }

@@ -153,7 +153,7 @@ export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {
   },
   [TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.listInstances]: {
     ...read,
-    title: 'Discover Happier exceptions',
+    title: { key: 'plugins.telemetry.actions.exceptions.list-instances-v1', fallback: 'Discover Happier exceptions' },
     description: 'Discover the built-in Happier exceptions source for PRs & Issues setup.',
     inputSchema: listInstances.declaration.input.schema,
     resultSchema: listInstances.declaration.resultSchema,
@@ -165,7 +165,7 @@ export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {
   },
   [TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.scan]: {
     ...readIssues,
-    title: 'Read Happier exceptions',
+    title: { key: 'plugins.telemetry.actions.exceptions.scan-v1', fallback: 'Read Happier exceptions' },
     description: 'Read native exception issues from admitted Environments without collector occurrences.',
     inputSchema: scan.declaration.input.schema,
     resultSchema: scan.declaration.resultSchema,
@@ -174,7 +174,7 @@ export const TELEMETRY_EXCEPTION_SOURCE_ACTIONS = {
   },
   [TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get]: {
     ...readIssues,
-    title: 'Read a Happier exception',
+    title: { key: 'plugins.telemetry.actions.exceptions.get-v1', fallback: 'Read a Happier exception' },
     description: 'Read one exact native exception issue using its Environment admission.',
     inputSchema: get.declaration.input.schema,
     resultSchema: get.declaration.resultSchema,

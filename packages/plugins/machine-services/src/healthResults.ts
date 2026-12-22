@@ -14,7 +14,7 @@ const inputSchema = defineProtocolUnion([
 
 export const retainedHealthActions = {
     [HEALTH_RESULTS_ACTION_ID]: {
-        title: 'Read retained health results',
+        title: { key: 'plugins.machine.services.actions.health.results', fallback: 'Read retained health results' },
         description: 'Read saved health observations, sample uptime and recent history without running a check. Select exact sourceInstanceIds or page through all results using nextCursor. Members identify the saved automation, trigger revision and source selector.',
         scopes: ['global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
         dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const,
@@ -39,6 +39,7 @@ export const retainedHealthActions = {
 export const environmentHealthActions = {
     [ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1.localId]: {
         ...EnvironmentSavedHealthReadActionMetadataV1,
+        title: { key: 'plugins.machine.services.actions.health.environment.read', fallback: EnvironmentSavedHealthReadActionMetadataV1.title },
         inputSchema: EnvironmentSavedHealthReadInputV1ProtocolSchema,
         resultSchema: savedEnvironmentHealthResultsSchema,
         async run(input: unknown, context: PluginInvocationContext) {
