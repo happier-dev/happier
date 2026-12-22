@@ -97,7 +97,7 @@ function ProfileCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const link = { label: t('apiTokenRecord.openProfile'), testID: 'settings-api-token-detail-profile',
         onPress: () => router.push(buildApprovalProfileSettingsRoute(profileId)) };
     if (getBuiltInApprovalProfileV1(profileId)) {
-        return <RecordFactColumn fact={{ ...base, value: also(t('settingsApiTokens.detail.readOnlyActions')), detail: t('apiTokenRecord.readOnlyDetail'), link }} />;
+        return <RecordFactColumn fact={{ ...base, value: also(t('settingsApiTokens.detail.readOnlyActions')), detail: t('approvalProfilePage.readOnlyDescription'), link }} />;
     }
     return <RecordFactColumn fact={{ ...base, value: also(name ? t('apiTokenRecord.profileNamed', { name }) : t('settingsApiTokens.create.accessLimited')), link }} />;
 }

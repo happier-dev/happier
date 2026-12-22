@@ -3,7 +3,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "設定檔決定使用它的工作階段可以做什麼。",
     offDescription: "只有此處列出的動作可以執行，其他全部關閉。",
     inheritDescription: "除此處列出的動作外，遵循你的帳戶設定。",
-    readOnlyDescription: "所有僅讀取的動作。之後新增的讀取動作也會加入。",
+    readOnlyDescription: "可以查詢資訊，但不能存取你的檔案、剪貼簿、下載內容或螢幕。不能變更任何內容。",
     actionsTitle: "動作",
     actionsDescription: "使用此設定檔可以執行的內容。",
     exceptionsTitle: "例外",

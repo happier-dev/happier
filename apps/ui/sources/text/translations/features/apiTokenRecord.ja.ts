@@ -7,7 +7,6 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "プロファイル: {name}",
     openProfile: "プロファイルを開く",
     canAnswer: "許可リクエストに回答できます",
-    readOnlyDetail: "組み込みのプロファイル: 情報を調べられますが、ファイル、クリップボード、ダウンロード、画面にはアクセスできません。何も変更できません。",
     everywhere: "すべてのセッションとマシン",
     requests: "許可リクエスト",
     youAnswer: "あなたが回答します",

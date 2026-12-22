@@ -3,7 +3,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Профиль определяет, что могут делать сессии, которые его используют.",
     offDescription: "Выполняться могут только действия из этого списка. Всё остальное выключено.",
     inheritDescription: "Следует настройкам аккаунта, кроме действий из этого списка.",
-    readOnlyDescription: "Все действия, которые только читают. Добавленные позже действия чтения тоже входят.",
+    readOnlyDescription: "Может искать сведения, но не ваши файлы, буфер обмена, загрузки или экран. Ничего не может менять.",
     actionsTitle: "Действия",
     actionsDescription: "Что можно выполнять с этим профилем.",
     exceptionsTitle: "Исключения",

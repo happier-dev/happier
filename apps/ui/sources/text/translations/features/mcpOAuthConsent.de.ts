@@ -19,7 +19,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     factLasts: "Gilt",
     lastsDays: "{count} Tage",
     accessLabel: "Was {app} tun darf",
-    readOnly: { title: "Nur lesen", description: "Kann nachschlagen, aber nicht deine Dateien, Zwischenablage, Downloads oder deinen Bildschirm. Kann nichts ändern." },
+    readOnly: { title: "Nur lesen" },
     full: { title: "Voller Zugriff", description: "Alles, was du tun kannst. Weiterhin begrenzt durch deine Account-Einstellungen." },
     limited: { title: "Eingeschränkt", description: "Nur die Aktionen, Sessions und Modelle, die du wählst." },
     profiles: { notOwnerExclusive: "Andere Personen können dieses Profil bearbeiten oder haben es bearbeitet.", profileUnavailable: "Dieses Profil ist für diese Verbindung nicht verfügbar." },

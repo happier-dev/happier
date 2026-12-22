@@ -3,7 +3,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "A profile sets what the Sessions that use it can do.",
     offDescription: "Only the Actions listed here can run. Everything else is off.",
     inheritDescription: "Follows your Account settings, except the Actions listed here.",
-    readOnlyDescription: "Every Action that only reads. Read Actions added later join it.",
+    readOnlyDescription: "Can look things up, but not your files, clipboard, downloads or screen. Can’t change anything.",
     actionsTitle: "Actions",
     actionsDescription: "What anything using this profile can run.",
     exceptionsTitle: "Exceptions",

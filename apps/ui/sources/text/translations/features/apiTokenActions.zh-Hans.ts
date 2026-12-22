@@ -4,7 +4,6 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     customDescription: "逐个选择操作。",
     customCount: "已选操作：{count}",
     chooseActions: "选择操作",
-    readOnlyDescription: "内置。现在和以后所有仅读取的操作。",
     allDescription: "在你选择的会话、机器和模型范围内，账户设置允许的所有操作。",
     sharedDescription: "它属于其他人，因此不能在此使用。请制作你自己的副本。",
     makeCopy: "创建“{name}”的副本",

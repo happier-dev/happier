@@ -9,7 +9,6 @@ export type ApiTokenRecordCopy = Readonly<{
     profileNamed: string;
     openProfile: string;
     canAnswer: string;
-    readOnlyDetail: string;
     everywhere: string;
     requests: string;
     youAnswer: string;

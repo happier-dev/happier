@@ -87,7 +87,7 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
                 <TextLinkButton testID={`${TEST_ID}:open`} presentation="inline" label={t('apiTokenActions.chooseActions')} disabled={disabled} onPress={props.onOpenList} />
             ) : undefined,
         },
-        { id: 'readOnly', title: t('settingsApiTokens.detail.readOnlyActions'), description: t('apiTokenActions.readOnlyDescription'), leading: glyph('eye') },
+        { id: 'readOnly', title: t('settingsApiTokens.detail.readOnlyActions'), description: t('approvalProfilePage.readOnlyDescription'), leading: glyph('eye') },
         { id: 'all', title: t('settingsApiTokens.grant.actions.all'), description: t('apiTokenActions.allDescription'), leading: glyph('lightning') },
         ...own.map((row) => ({ id: `${PROFILE_PREFIX}${row.id}`, title: row.profile.name, description: describeApprovalProfile(row.profile), leading: glyph('list-checks') })),
         ...refused.map((row) => ({

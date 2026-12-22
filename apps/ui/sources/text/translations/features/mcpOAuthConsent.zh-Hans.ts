@@ -19,7 +19,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     factLasts: "有效期",
     lastsDays: "{count} 天",
     accessLabel: "{app} 可以做什么",
-    readOnly: { title: "只读", description: "可以查询信息，但不能访问你的文件、剪贴板、下载内容或屏幕。不能更改任何内容。" },
+    readOnly: { title: "只读" },
     full: { title: "完全访问", description: "你能做的一切。仍受你的帐户设置限制。" },
     limited: { title: "受限", description: "仅限你选择的操作、会话和模型。" },
     profiles: { notOwnerExclusive: "其他人可以编辑此配置文件，或已编辑过它。", profileUnavailable: "此连接无法使用此配置文件。" },

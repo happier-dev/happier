@@ -24,7 +24,7 @@ export type McpOAuthConsentCopy = Readonly<{
     factLasts: string;
     lastsDays: string;
     accessLabel: string;
-    readOnly: Readonly<{ title: string; description: string }>;
+    readOnly: Readonly<{ title: string }>;
     full: Readonly<{ title: string; description: string }>;
     limited: Readonly<{ title: string; description: string }>;
     /** Why the Home won't let a saved profile decide for this connection. */

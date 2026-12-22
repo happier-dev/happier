@@ -7,7 +7,6 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "配置：{name}",
     openProfile: "打开配置",
     canAnswer: "可以回应权限请求",
-    readOnlyDetail: "内置配置：可以查询信息，但不能访问你的文件、剪贴板、下载内容或屏幕。不能更改任何内容。",
     everywhere: "所有会话和机器",
     requests: "权限请求",
     youAnswer: "由你回应",

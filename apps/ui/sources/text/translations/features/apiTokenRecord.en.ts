@@ -7,7 +7,6 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "Profile: {name}",
     openProfile: "Open profile",
     canAnswer: "can answer permission requests",
-    readOnlyDetail: "The built-in profile. Can look things up, but not your files, clipboard, downloads or screen. Can’t change anything.",
     everywhere: "Every Session and Machine",
     requests: "Permission requests",
     youAnswer: "You answer them",

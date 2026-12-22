@@ -7,7 +7,6 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "Profil: {name}",
     openProfile: "Profil öffnen",
     canAnswer: "kann Berechtigungsanfragen beantworten",
-    readOnlyDetail: "Das eingebaute Profil. Kann nachschlagen, aber nicht deine Dateien, Zwischenablage, Downloads oder deinen Bildschirm. Kann nichts ändern.",
     everywhere: "Jede Session und jeder Rechner",
     requests: "Berechtigungsanfragen",
     youAnswer: "Du beantwortest sie",

@@ -319,7 +319,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 title={t('settingsApiTokens.create.access')}
                                 testIDPrefix="settings-api-tokens-access"
                                 options={[
-                                    { id: 'readOnly' as const, label: t('mcpOAuthConsent.readOnly.title'), description: t('apiTokenActions.readOnlyDescription') },
+                                    { id: 'readOnly' as const, label: t('mcpOAuthConsent.readOnly.title'), description: t('approvalProfilePage.readOnlyDescription') },
                                     { id: 'full' as const, label: t('settingsApiTokens.create.accessFull') },
                                     { id: 'limited' as const, label: t('settingsApiTokens.create.accessLimited'), description: t('settingsApiTokens.create.accessLimitedDescription') },
                                 ]}

@@ -317,7 +317,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
         <Icon name={name} size={16} color={theme.colors.text.secondary} />
     );
     const options: readonly HappierRadioChoiceOption<McpOAuthConsentAccess>[] = [
-        { id: 'read_only', testID: `${TEST_ID}-read-only`, title: t('mcpOAuthConsent.readOnly.title'), description: t('mcpOAuthConsent.readOnly.description'), leading: glyph('eye') },
+        { id: 'read_only', testID: `${TEST_ID}-read-only`, title: t('mcpOAuthConsent.readOnly.title'), description: t('approvalProfilePage.readOnlyDescription'), leading: glyph('eye') },
         { id: 'full', testID: `${TEST_ID}-full`, title: t('mcpOAuthConsent.full.title'), description: t('mcpOAuthConsent.full.description'), leading: glyph('lightning') },
         {
             id: 'limited',

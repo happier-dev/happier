@@ -4,7 +4,6 @@ export const apiTokenActions = createApiTokenActionsTranslations({
     customDescription: "Choisissez les actions une par une.",
     customCount: "Actions choisies : {count}",
     chooseActions: "Choisir des actions",
-    readOnlyDescription: "Intégré. Toutes les actions qui ne font que lire, maintenant et plus tard.",
     allDescription: "Tout ce que permettent les réglages de votre compte, dans les sessions, machines et modèles choisis.",
     sharedDescription: "Il appartient à quelqu’un d’autre et ne peut pas servir ici. Faites-en votre propre copie.",
     makeCopy: "Faire une copie de {name}",

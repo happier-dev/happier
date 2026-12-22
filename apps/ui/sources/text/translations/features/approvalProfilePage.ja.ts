@@ -3,7 +3,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "プロファイルは、それを使うセッションにできることを決めます。",
     offDescription: "ここにあるアクションだけを実行できます。それ以外はすべてオフです。",
     inheritDescription: "ここにあるアクションを除き、アカウント設定に従います。",
-    readOnlyDescription: "読み取りだけを行うすべてのアクション。後から追加される読み取りアクションも含まれます。",
+    readOnlyDescription: "情報を調べられますが、ファイル、クリップボード、ダウンロード、画面にはアクセスできません。何も変更できません。",
     actionsTitle: "アクション",
     actionsDescription: "このプロファイルで実行できるもの。",
     exceptionsTitle: "例外",

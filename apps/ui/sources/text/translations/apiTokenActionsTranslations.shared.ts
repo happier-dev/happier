@@ -6,7 +6,6 @@ export type ApiTokenActionsCopy = Readonly<{
     customDescription: string;
     customCount: string;
     chooseActions: string;
-    readOnlyDescription: string;
     allDescription: string;
     sharedDescription: string;
     makeCopy: string;

@@ -3,7 +3,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Un perfil decide qué pueden hacer las sesiones que lo usan.",
     offDescription: "Solo pueden ejecutarse las acciones de esta lista. Todo lo demás está desactivado.",
     inheritDescription: "Sigue los ajustes de tu cuenta, salvo en las acciones de esta lista.",
-    readOnlyDescription: "Todas las acciones que solo leen. Las de lectura que se añadan después se incluyen.",
+    readOnlyDescription: "Puede consultar, pero no tus archivos, portapapeles, descargas ni pantalla. No puede cambiar nada.",
     actionsTitle: "Acciones",
     actionsDescription: "Lo que se puede ejecutar con este perfil.",
     exceptionsTitle: "Excepciones",

@@ -3,7 +3,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "配置决定使用它的会话可以做什么。",
     offDescription: "只有此处列出的操作可以运行，其他全部关闭。",
     inheritDescription: "除此处列出的操作外，遵循你的账户设置。",
-    readOnlyDescription: "所有仅读取的操作。以后新增的读取操作也会加入。",
+    readOnlyDescription: "可以查询信息，但不能访问你的文件、剪贴板、下载内容或屏幕。不能更改任何内容。",
     actionsTitle: "操作",
     actionsDescription: "使用此配置可以运行的内容。",
     exceptionsTitle: "例外",
