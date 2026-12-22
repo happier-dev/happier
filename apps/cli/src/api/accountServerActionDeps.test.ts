@@ -47,9 +47,13 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import {
   createAccountEncryptionCurrentnessFixture,
   createAccountEncryptionCurrentnessRequestFixture,
+  createAccountSealCurrentnessFixture,
   createCurrentSessionProjectionRecordFixture,
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
+import type { Credentials } from '@/persistence';
+import { readOwnAccountXWingPublicKey } from './encryption/resourceDataKey';
+import { sealHistoricalPresetFixture } from '../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createCliPrivateLabelActionOpener } from './privateLabels';
 import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
@@ -380,29 +384,39 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('opens admitted Team and own E2EE presets through CLI custody while keeping other Accounts\' presets sealed', async () => {
-    const ownerKey = new Uint8Array(32).fill(41);
-    const ownerPublicKey = tweetnacl.box.keyPair.fromSecretKey(ownerKey).publicKey;
-    const otherPublicKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(42)).publicKey;
-    const recipient = (accountId: string, publicKey: Uint8Array) => SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-      account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
-      readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-      envelopeStatus: 'missing',
-    });
+    const homeId = 'srv_preset';
+    const createAccount = async (accountId: string, marker: number) => {
+      const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature';
+      const machineKey = new Uint8Array(32).fill(marker);
+      const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+      const credentials = { token, encryption: { type: 'dataKey', machineKey, publicKey,
+        contentRoot: new Uint8Array(32).fill(marker + 10) } } satisfies Credentials;
+      const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+      const recipient = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+        readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
+        recipientEd25519Pk: currentness.recipientEd25519Pk, signedXWingRecipient: currentness.signedXWingRecipient,
+        envelopeStatus: 'missing',
+      });
+      return { accountId, credentials, currentness, recipient };
+    };
+    const [owner, other] = await Promise.all([createAccount('owner', 41), createAccount('other', 42)]);
     const content = { v: 1 as const, name: 'Private GPU box',
       launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'gpu', choices: { cores: 8 } },
       setup: { secretRefs: { v: 1 as const, bindings: { GH_TOKEN: { ref: 'personal-gh-token' } } } } };
-    const sealedPreset = (id: string, ownerAccountId: string, census: ReturnType<typeof recipient>[]) => {
-      const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census,
-        randomBytes: length => new Uint8Array(length).fill(43) });
-      return { id, homeId: 'srv_preset', revision: 1, owner: { kind: 'account', accountId: ownerAccountId },
+    const sealedPreset = async (id: string, author: typeof owner, census: (typeof owner.recipient)[]) => {
+      const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, homeId,
+        actor: { accountId: author.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(author.credentials) },
+        recipientCensus: census, randomBytes: length => new Uint8Array(length).fill(43) });
+      return { id, homeId, revision: 1, owner: { kind: 'account', accountId: author.accountId },
         contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
         controller: { machineId: 'host-a', installationId: 'installation-a' } };
     };
-    const own = sealedPreset('own-preset', 'owner', [recipient('owner', ownerPublicKey)]);
-    // Another Account's preset shared to the requester: its envelope opens with the requester's key, yet it stays sealed.
-    const foreign = sealedPreset('foreign-preset', 'other', [recipient('other', otherPublicKey), recipient('owner', ownerPublicKey)]);
-    const team = { ...sealedPreset('team-preset', 'other', [recipient('owner', ownerPublicKey)]),
+    const own = await sealedPreset('own-preset', owner, [owner.recipient]);
+    // The requester has a recipient envelope, but ownership still governs the ordinary Account preset read.
+    const foreign = await sealedPreset('foreign-preset', other, [other.recipient, owner.recipient]);
+    const team = { ...await sealedPreset('team-preset', other, [other.recipient, owner.recipient]),
       owner: { kind: 'team', teamId: 'team' } };
     const retained = ManagedGetOutputV1Schema.parse({
       machine: { id: 'retained-machine', homeId: team.homeId, custodianAccountId: 'other',
@@ -412,18 +426,16 @@ describe('Account API token HTTP adapter', () => {
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
       presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...team, recipientAccountId: 'owner' }),
     });
-    app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
-      mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, updatedAt: 1,
-      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(ownerPublicKey) }));
+    app.get('/v1/account/encryption/currentness', async () => owner.currentness);
     const presets = [own, foreign, team];
     app.post('/v1/machines/presets/get', async request => ({ kind: 'found',
       preset: presets.find(preset => preset.id === (request.body as { id: string }).id) }));
     app.post('/v1/machines/presets/list', async () => ({ kind: 'listed', presets }));
+    app.post('/v1/machines/presets/create', async () => ({ kind: 'saved', preset: team,
+      skippedRecipientAccountIds: ['waiting-team-member'] }));
     app.post(managedMachineActionEndpointPathV1('machines.managed.get'), async () => retained);
-    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-    const deps = createAccountServerActionDeps({ token, serverId: 'route-preset', serverIdentityId: 'srv_preset',
-      serverHttpBaseUrl: 'http://account.test',
-      credentials: { token, encryption: { type: 'dataKey', machineKey: ownerKey, publicKey: ownerPublicKey } } });
+    const deps = createAccountServerActionDeps({ token: owner.credentials.token, serverId: 'route-preset', serverIdentityId: homeId,
+      serverHttpBaseUrl: 'http://account.test', credentials: owner.credentials });
     const executor = createActionExecutor(deps as Parameters<typeof createActionExecutor>[0]);
     const context = { surface: 'cli', serverId: 'route-preset', authority: 'present_user', bypassApprovals: true } as const;
 
@@ -436,6 +448,10 @@ describe('Account API token HTTP adapter', () => {
     const openedTeam = { kind: 'opened', presetId: team.id, content };
     expect(await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: team.id }, context))
       .toMatchObject({ ok: true, result: { kind: 'found', opened: openedTeam } });
+    const { revision: _revision, ...createTeamPreset } = team;
+    expect(await executor.execute('machines.presets.create', createTeamPreset, context)).toMatchObject({
+      ok: true, result: { kind: 'saved', preset: { id: team.id }, skippedRecipientAccountIds: ['waiting-team-member'] },
+    });
     const listed = await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context);
     expect(listed).toMatchObject({ ok: true, result: { kind: 'listed', opened: [
       { kind: 'opened', presetId: own.id, content: { name: 'Private GPU box' } },
@@ -494,7 +510,7 @@ describe('Account API token HTTP adapter', () => {
   it('keeps an own E2EE preset sealed with a typed failure when the host key is not the Account\'s current key', async () => {
     const hostKey = new Uint8Array(32).fill(51);
     const hostPublicKey = tweetnacl.box.keyPair.fromSecretKey(hostKey).publicKey;
-    const sealed = sealManagedMachinePresetContentV1({ presetId: 'own-preset', mode: 'e2ee',
+    const sealed = await sealHistoricalPresetFixture({ presetId: 'own-preset', mode: 'e2ee',
       content: { v: 1, name: 'Private', launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
         name: 'gpu', choices: {} } },
       recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
