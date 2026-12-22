@@ -28,16 +28,20 @@ export type DiscussionFileRemoval = Readonly<{
  * `viewerMayRemove` admits it; the server decides again at the Action. Both storage views (the Account's and a
  * Discussion's) remove through this one path.
  */
+export function discussionFileRemovalKey(file: Pick<DiscussionFileRemoval, 'discussionId' | 'messageId' | 'blobId'>): string {
+    return JSON.stringify([file.discussionId, file.messageId, file.blobId]);
+}
+
 export function useRemoveDiscussionFile(scope: ServerAccountScope | null, onChanged?: () => void) {
     const mounted = useMountedActionExecution(scope, { retainInvocation: true });
-    const [busy, setBusy] = React.useState(false);
+    const [pendingFile, setPendingFile] = React.useState<string | null>(null);
     const run = React.useCallback(async (file: DiscussionFileRemoval, presentFailure = true, notifyChanged = true,
         confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
-        if (!scope || busy) return null;
+        if (!scope || pendingFile !== null) return null;
         const confirmed = confirmation === 'bulk' || await confirmRemoveDiscussionFile({ name: file.name, discussionTitle: file.discussionTitle, own: file.own,
             freesBytes: file.bytes });
         if (!confirmed) return null;
-        setBusy(true);
+        setPendingFile(discussionFileRemovalKey(file));
         try {
             const result = await mounted.execute('discussion.attachment.remove',
                 { discussionId: file.discussionId, messageId: file.messageId, blobId: file.blobId }, { confirmed: true });
@@ -52,7 +56,7 @@ export function useRemoveDiscussionFile(scope: ServerAccountScope | null, onChan
             }
             if (notifyChanged) onChanged?.();
             return result;
-        } finally { setBusy(false); }
-    }, [busy, mounted, onChanged, scope]);
-    return { busy, run };
+        } finally { setPendingFile(null); }
+    }, [pendingFile, mounted, onChanged, scope]);
+    return { busy: pendingFile !== null, pendingFile, run };
 }

@@ -74,6 +74,7 @@ import { readArtifactOperationCapabilities, useArtifactOperations } from './useA
 import { useOpenArtifactStorage } from './useOpenArtifactStorage';
 import { ArtifactBrowserSelection } from './ArtifactBrowserSelection';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useArtifactRowActivity, useArtifactRowBusy } from './useArtifactRowActivity';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 
 const SORTS: readonly ArtifactBrowserSort[] = ['updated_desc', 'created_desc', 'title_asc', 'size_desc'];
@@ -212,35 +213,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const rowOperations = useArtifactOperations(null, handleDeleted);
     const rowOperationsRef = React.useRef(rowOperations);
     rowOperationsRef.current = rowOperations;
-    const deletingIdRef = React.useRef<string | null>(rowOperations.deletingArtifactId);
-    const deletingListenersRef = React.useRef<Map<string, Set<() => void>>>(new Map());
-    React.useEffect(() => {
-        const previous = deletingIdRef.current;
-        const next = rowOperations.deletingArtifactId;
-        if (previous === next) return;
-        deletingIdRef.current = next;
-        const notify = (id: string | null) => {
-            if (id === null) return;
-            const listeners = deletingListenersRef.current.get(id);
-            if (listeners) for (const listener of listeners) listener();
-        };
-        notify(previous);
-        notify(next);
-    }, [rowOperations.deletingArtifactId]);
-    const subscribeRowDeleting = React.useCallback((key: string, listener: () => void) => {
-        const map = deletingListenersRef.current;
-        let bucket = map.get(key);
-        if (!bucket) {
-            bucket = new Set();
-            map.set(key, bucket);
-        }
-        bucket.add(listener);
-        return () => {
-            bucket.delete(listener);
-            if (bucket.size === 0) map.delete(key);
-        };
-    }, []);
-    const isRowDeleting = React.useCallback((key: string) => deletingIdRef.current === key, []);
+    const rowActivity = useArtifactRowActivity(rowOperations.deletingArtifactId);
 
     const model = useHappierCollection<ArtifactBrowserRow>({
         items: rows,
@@ -362,9 +335,8 @@ export function ArtifactsBrowser(props: Readonly<{
         shareArtifact: (artifact, anchor) => rowOperationsRef.current.shareArtifact(artifact, anchor),
         openHistory: (artifact) => rowOperationsRef.current.openHistory(artifact),
         removeArtifact: (artifact) => rowOperationsRef.current.removeArtifact(artifact),
-        subscribeRowDeleting,
-        isRowDeleting,
-    }), [handleDeleted, isRowDeleting, openArtifact, phoneLayout, subscribeRowDeleting]);
+        activity: rowActivity,
+    }), [handleDeleted, openArtifact, phoneLayout, rowActivity]);
     const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
     const collectionSelection = React.useMemo(() => ({ multiple: selection }), [selection]);
     const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
@@ -470,25 +442,15 @@ type ArtifactRowCommands = Readonly<{
     shareArtifact: (artifact: DecryptedArtifact, anchor?: ShareSheetAnchor) => void;
     openHistory: (artifact: DecryptedArtifact) => void;
     removeArtifact: (artifact: DecryptedArtifact) => Promise<unknown>;
-    subscribeRowDeleting: (key: string, listener: () => void) => () => void;
-    isRowDeleting: (key: string) => boolean;
+    activity: ReturnType<typeof useArtifactRowActivity>;
 }>;
 
 const ArtifactRowCommandsContext = React.createContext<ArtifactRowCommands | null>(null);
 const EMPTY_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
-const NOOP_UNSUBSCRIBE = () => {};
 
 function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     const commands = React.useContext(ArtifactRowCommandsContext);
-    const subscribeDeleting = React.useCallback(
-        (listener: () => void) => (commands ? commands.subscribeRowDeleting(row.key, listener) : NOOP_UNSUBSCRIBE),
-        [commands, row.key],
-    );
-    const getDeletingSnapshot = React.useCallback(
-        () => (commands ? commands.isRowDeleting(row.key) : false),
-        [commands, row.key],
-    );
-    const deleting = React.useSyncExternalStore(subscribeDeleting, getDeletingSnapshot);
+    const deleting = useArtifactRowBusy(commands?.activity, row.key);
     const capabilities = React.useMemo(() => readArtifactOperationCapabilities(row.artifact), [row.artifact]);
     const onSecondaryAction = useEventCallback((id: string, selection?: { anchorRef?: React.RefObject<unknown> }) => {
         if (!commands) return;

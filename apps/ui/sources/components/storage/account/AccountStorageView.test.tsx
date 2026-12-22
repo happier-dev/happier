@@ -302,6 +302,7 @@ async function serve(limit: number | null, options: Readonly<{
   headerRetry?: Promise<void>;
   renewal?: ReturnType<typeof createStorageRenewalFixture>;
   trimLastHistory?: boolean;
+  deleteSettlement?: Promise<void>;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
   let refuseFilter = options.refuseFilterOnce === true;
@@ -435,7 +436,7 @@ async function serve(limit: number | null, options: Readonly<{
           first = first.filter(row => (row as { id: string }).id !== LARGE);
           rows = rows.filter(row => row.id !== LARGE);
         }
-        return Response.json({ success: true });
+        return options.deleteSettlement?.then(() => Response.json({ success: true })) ?? Response.json({ success: true });
       }
       if (request.method === 'GET' && request.path === `/v1/artifacts/${SMALL}/revisions`)
         return Response.json({ revisions: [1, 2, 3].map((bodyVersion) => ({ bodyVersion, createdAt: bodyVersion, sizeBytes: 4_000_000 })),
@@ -705,6 +706,34 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       expect(screen.findHostByTestId('storage:items:more-failed')).toBeNull();
       expect(screen.findHostByTestId('storage:items:more')).not.toBeNull();
     } finally { await screen.unmount(); await disconnect(); }
+  });
+
+  it('marks only the selected Storage row busy during the exact Artifact delete', async () => {
+    const deletion = createDeferred<void>();
+    const disconnect = await serve(null, { pages: [[...PAGE_1, ...PAGE_2], []], deleteSettlement: deletion.promise });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    let removing: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
+      const row = (key: string) => screen.findAll(node => node.props.testID === `storage:item:${key}`
+        && Array.isArray(node.props.secondaryActions)).at(0);
+      await vi.waitFor(() => {
+        expect(textOf(screen.findHostByTestId(`storage:item:${UNKNOWN}`))).toContain('Pricing page copy');
+        expect(row(UNKNOWN)?.props.onSecondaryAction).toEqual(expect.any(Function));
+      });
+      const unrelatedCommand = row(UNKNOWN)!.props.onSecondaryAction;
+      await act(async () => { removing = row(LARGE)!.props.onSecondaryAction('delete'); });
+      await vi.waitFor(() => expect(mutations).toEqual([{ method: 'DELETE', path: `/v1/artifacts/${LARGE}/revision/1/1` }]));
+      expect(row(LARGE)?.props.busy).toBe(true);
+      expect([LARGE, SMALL, UNKNOWN].filter(key => row(key)?.props.busy === true)).toEqual([LARGE]);
+      expect(row(UNKNOWN)?.props.onSecondaryAction, 'the unrelated mounted row retains its command during the pending delete').toBe(unrelatedCommand);
+    } finally {
+      await act(async () => { deletion.resolve(); await removing; });
+      await screen.unmount();
+      await disconnect();
+    }
   });
 
   it('keeps the successful delete when the Account inventory refresh fails and retries only the read', async () => {

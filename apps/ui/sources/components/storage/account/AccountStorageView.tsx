@@ -32,7 +32,9 @@ import { presentArtifactActionFailure } from '@/components/artifacts/artifactAct
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { confirmTrimOldVersions } from '@/components/storage/storageConfirmations';
-import { useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
+import { discussionFileRemovalKey, useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
+import { useArtifactRowActivity, useArtifactRowBusy } from '@/components/artifacts/useArtifactRowActivity';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useStorageExactDemand, type StorageExactBatch } from '@/components/storage/useStorageExactDemand';
 import {
   useDiscussionStorageAuthorLabel,
@@ -698,9 +700,11 @@ function kindFacts(kind: AccountStorageKind): string {
 
 const ItemCommandsContext = React.createContext<Readonly<{
   open: (item: AccountStorageItem) => void;
-  artifactOperations: ReturnType<typeof useArtifactOperations>;
-  removeFile: ReturnType<typeof useRemoveDiscussionFile>;
-  trim: ReturnType<typeof useTrimOldVersions>;
+  openHistory: ReturnType<typeof useArtifactOperations>['openHistory'];
+  deleteArtifact: ReturnType<typeof useArtifactOperations>['removeArtifact'];
+  removeFile: ReturnType<typeof useRemoveDiscussionFile>['run'];
+  trim: ReturnType<typeof useTrimOldVersions>['run'];
+  activity: ReturnType<typeof useArtifactRowActivity>;
 }> | null>(null);
 
 /** The collection rows and the page-framed selection bar share one set of mounted operations. */
@@ -718,8 +722,14 @@ function StorageItemCommandsProvider({ children, limit, onChanged }: React.Props
     const route = itemRoute(item, serverId);
     if (route) router.push(route as never);
   }, [router, serverId]);
-  const commands = React.useMemo(() => ({ open, artifactOperations, removeFile, trim }),
-    [artifactOperations, open, removeFile, trim]);
+  const activity = useArtifactRowActivity(artifactOperations.deletingArtifactId && 'delete:' + artifactOperations.deletingArtifactId,
+    trim.pendingRow && 'trim:' + trim.pendingRow, removeFile.pendingFile && 'remove:' + removeFile.pendingFile);
+  const openHistory = useEventCallback(artifactOperations.openHistory);
+  const deleteArtifact = useEventCallback(artifactOperations.removeArtifact);
+  const remove = useEventCallback(removeFile.run);
+  const trimVersions = useEventCallback(trim.run);
+  const commands = React.useMemo(() => ({ open, openHistory, deleteArtifact, removeFile: remove, trim: trimVersions, activity }),
+    [open, openHistory, deleteArtifact, remove, trimVersions, activity]);
   return <ItemCommandsContext.Provider value={commands}>{children}</ItemCommandsContext.Provider>;
 }
 
@@ -1012,6 +1022,10 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   const canRead = artifact !== null && artifact.isDecrypted !== false;
   const canManage = isManageableArtifact(artifact);
   const location = item.location;
+  const activityKey = location.kind === 'discussion' ? 'remove:' + discussionFileRemovalKey({
+    discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
+  }) : location.kind === 'artifact' ? item.kind === 'artifactOldVersions' ? 'trim:' + item.key : 'delete:' + location.artifactId : null;
+  const busy = useArtifactRowBusy(commands?.activity, activityKey);
   const show = location.kind === 'discussion' && commands ? {
     key: 'storage.item.show_in_message',
     title: t('artifacts.browser.storageView.discussion.showInMessage'),
@@ -1022,12 +1036,11 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
     key: 'storage.item.show_old_versions',
     title: t('artifacts.browser.storageView.items.showOldVersions'),
     description: itemTitle(item).trim() || undefined,
-    invoke: () => commands.artifactOperations.openHistory(artifact),
+    invoke: () => commands.openHistory(artifact),
   } : null;
   const command = show ?? history;
   useCurrentUiContextLocalCommands(command ? [command] : NO_ITEM_ROW_COMMANDS, { contextKey: item.key });
   if (location.kind === 'discussion') {
-    const busy = commands?.removeFile.busy ?? false;
     // Show in the message opens the file where it lives, for anyone who can see it; Remove only where the server admits it.
     return {
       busy,
@@ -1037,7 +1050,7 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       ],
       onSecondaryAction: (id) => {
         if (id === 'show') show?.invoke();
-        else if (id === 'remove') return commands?.removeFile.run({ discussionId: location.discussionId, messageId: location.messageId,
+        else if (id === 'remove') return commands?.removeFile({ discussionId: location.discussionId, messageId: location.messageId,
           blobId: location.attachmentId ?? item.id, name: itemTitle(item), bytes: item.bytes ?? 0,
           discussionTitle: item.discussionFile?.discussionTitle ?? null, own: item.discussionFile?.own === true });
       },
@@ -1045,7 +1058,6 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
   }
   if (item.kind === 'artifactOldVersions') {
     if (!history && !item.viewerMayTrim) return {};
-    const busy = commands?.trim.busy ?? false;
     return {
       busy,
       secondaryActions: [
@@ -1054,23 +1066,22 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       ],
       onSecondaryAction: (id) => {
         if (id === 'history') history?.invoke();
-        else if (id === 'trim') return commands?.trim.run(item);
+        else if (id === 'trim') return commands?.trim(item);
       },
     };
   }
   if (!history || !artifact) return {};
-  const deleting = commands?.artifactOperations.deleting ?? false;
   return {
-    busy: deleting,
+    busy,
     secondaryActions: [
       { id: 'open', label: t('common.open') },
       { id: 'history', label: history.title },
-      ...(canManage ? [{ id: 'delete', label: t('artifacts.browser.storageView.items.deleteEllipsis'), destructive: true, disabled: deleting }] : []),
+      ...(canManage ? [{ id: 'delete', label: t('artifacts.browser.storageView.items.deleteEllipsis'), destructive: true, disabled: busy }] : []),
     ],
     onSecondaryAction: (id) => {
       if (id === 'open') commands?.open(item);
       else if (id === 'history') history.invoke();
-      else if (id === 'delete') return commands?.artifactOperations.removeArtifact(artifact);
+      else if (id === 'delete') return commands?.deleteArtifact(artifact);
     },
   };
 }
@@ -1110,9 +1121,9 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       },
     });
     const targets = verb === 'delete'
-      ? artifacts.map(({ item, artifact }) => target(item, () => commands.artifactOperations.removeArtifact(artifact, false, false, 'bulk')))
-      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim.run(item, false, false, 'bulk')))
-        : files.map(({ item, location }) => target(item, () => commands.removeFile.run({
+      ? artifacts.map(({ item, artifact }) => target(item, () => commands.deleteArtifact(artifact, false, false, 'bulk')))
+      : verb === 'trim' ? versions.map(item => target(item, () => commands.trim(item, false, false, 'bulk')))
+        : files.map(({ item, location }) => target(item, () => commands.removeFile({
           discussionId: location.discussionId, messageId: location.messageId, blobId: location.attachmentId ?? item.id,
           name: itemTitle(item), bytes: item.bytes ?? 0, discussionTitle: item.discussionFile?.discussionTitle ?? null,
           own: item.discussionFile?.own === true,
@@ -1157,18 +1168,18 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () 
   const mounted = useMountedActionExecution(scope, { retainInvocation: true });
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
-  const [busy, setBusy] = React.useState(false);
+  const [pendingRow, setPendingRow] = React.useState<string | null>(null);
   const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true, notifyChanged = true,
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
-    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || busy) return null;
+    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || pendingRow !== null) return null;
     const freesBytes = target.trimPreviewBytes;
     const limitAfter = limit && freesBytes !== undefined
       ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - freesBytes)) }
       : null;
     const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes, limitAfter });
     if (!confirmed) return null;
-    setBusy(true);
+    setPendingRow(target.key);
     try {
       const outcome = await client.trimRevisions({ artifactId: location.artifactId }, { confirmed: true });
       if ('approvalId' in outcome) return null;
@@ -1178,9 +1189,9 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null, onChanged?: () 
       }
       if (notifyChanged) onChanged?.();
       return { ok: true, result: outcome.value };
-    } finally { setBusy(false); }
-  }, [busy, client, limit, onChanged]);
-  return { busy, run };
+    } finally { setPendingRow(null); }
+  }, [pendingRow, client, limit, onChanged]);
+  return { pendingRow, run };
 }
 
 /** The item's listed size through the size cell shared with the Artifacts table. */
