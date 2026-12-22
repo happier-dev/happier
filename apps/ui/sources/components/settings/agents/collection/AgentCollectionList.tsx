@@ -31,7 +31,6 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import type { OpenAgentAddModalParams } from '../add/agentAddModalConfig';
-import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentCollectionGroups, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionGroupKey, type AgentCollectionRow } from './agentCollectionModel';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -43,9 +42,9 @@ import { CardGridSheet, type CardGridSheetCell } from '@/components/ui/cardGrid/
 import { CARD_GRID_SHEET } from '@/components/ui/cardGrid/cardGridMetrics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useAgentAuthoringEntry } from '../authoring/useAgentAuthoringEntry';
-import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionStatusLine, type CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
-import { HappierCollectionListMark, useHappierCollectionLayout, HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HappierCollectionListMark, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
 import type { SettingsCollectionRowFacts } from '@/components/settings/shell/settingsCollectionAdapter';
 import { agentColumnAdapter, agentColumnFacts, resolveAgentColumnContext } from './agentColumnAdapter';
@@ -530,10 +529,9 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                     <CollectionListGroupLabel title={group.title} count={group.key === 'waiting' ? undefined : group.rows.length}
                         first={group.key === firstGroupKey} />
                     {group.key === 'waiting'
-                        // Rows the Machine's check has not placed yet wait last, unnamed, at a catalog row's own height,
-                        // so no named row moves when they land.
-                        ? <SkeletonRows rows={group.rows.length} rowHeight={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight}
-                            testID="settings-agents-collection.waiting" />
+                        // Rows the Machine's check has not placed yet wait last, unnamed, as the column's one-line rows (its
+                        // pitch and glyph column): most of them land under "Available to install".
+                        ? <CollectionSkeletonRows count={group.rows.length} testID="settings-agents-collection.waiting" />
                         : group.rows.map(renderRow)}
                 </React.Fragment>
             ) : null)}

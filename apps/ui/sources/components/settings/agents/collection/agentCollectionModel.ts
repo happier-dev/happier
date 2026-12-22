@@ -77,6 +77,12 @@ export function buildAgentCollection(params: Readonly<{
     for (const { definition, entry } of definitions) {
         const key = `definition:${definition.id}`;
         const agent = agentsByDefinition.get(definition.id);
+        // A registry Agent waits like any other: with no answer yet it is neither on the Machine nor to install.
+        if (key !== params.selectedAgentId && entry.agentId !== params.selectedAgentId
+            && resolveMachineAgentPickerPlacement(agent ?? null, null, inventory).group === 'pending') {
+            waiting.push({ key, entry, definition, status: 'unknown', signIn: null, trouble: false });
+            continue;
+        }
         if (!agent || agent.state === 'notInstalled' || agent.state === 'unsupported') {
             available.push({ key, entry, definition, status: agent?.state === 'unsupported' ? 'unsupported' : 'installsOnFirstUse', signIn: agent?.signIn ?? null, trouble: false });
             continue;
@@ -105,6 +111,15 @@ export function resolveAgentCollectionGroups(collection: AgentCollection, machin
             { key: 'more', rows: [...collection.onMachine.filter((row) => row.status === 'disabled'), ...collection.available] },
             waiting,
         ];
+}
+
+/**
+ * How many "Needs you" placeholders the Agents overview holds: only sign-ins already known to need checking (an
+ * unverified sign-in on a row the Machine reported). A check that has found nothing yet holds none, so no alarm heading
+ * stands over a guess and then vanishes.
+ */
+export function resolveAgentNeedsPlaceholderCount(collection: Pick<AgentCollection, 'onMachine'>): number {
+    return collection.onMachine.filter((row) => row.status === 'needsSignIn' && !row.trouble).length;
 }
 
 /** Text search is a local lens; ordinary held facts stay available to the condition header. */

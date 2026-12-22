@@ -3,8 +3,8 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_PAGE_METRICS,
+  HAPPIER_TYPE_SCALE,
   HappierPressable,
-  happierPageTextMetrics,
   useHappierPageSection,
 } from '@happier-dev/plugin-ui/presentation';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -14,8 +14,9 @@ import { SkeletonMark, SkeletonTitle } from '@/components/ui/lists/SkeletonRows'
 
 import { CARD_GRID_SHEET, resolveCardGridSheetColumns } from './cardGridMetrics';
 
-const WAITING_TITLE_LINE_HEIGHT = happierPageTextMetrics('rowTitle').lineHeight;
-const WAITING_STATE_LINE_HEIGHT = happierPageTextMetrics('meta').lineHeight;
+// The cell's own text steps: the name is `Text variant="label"`, the state `Text variant="meta"`.
+const WAITING_TITLE_LINE_HEIGHT = HAPPIER_TYPE_SCALE.label.lineHeight;
+const WAITING_STATE_LINE_HEIGHT = HAPPIER_TYPE_SCALE.meta.lineHeight;
 
 export type CardGridSheetCell = Readonly<{
   key: string;
@@ -120,8 +121,14 @@ export const CardGridSheet = React.memo(
           <View key={`waiting:${offset}`} testID={props.testID ? `${props.testID}.waiting` : undefined}
             style={cellStyle(props.cells.length + offset)} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <View style={styles.mark}><SkeletonMark size={CARD_GRID_SHEET.markPx} /></View>
-            <SkeletonTitle lineHeight={WAITING_TITLE_LINE_HEIGHT} />
-            <SkeletonTitle lineHeight={WAITING_STATE_LINE_HEIGHT} line="meta" />
+            {/* The cell centres its children, which shrinks a bar to its content: each bar stands in a box with its own
+                width (a name's and a state's share of the cell), so the cell centres it like the real text. */}
+            <View testID={props.testID ? `${props.testID}.waiting.name` : undefined} style={styles.waitingName}>
+              <SkeletonTitle lineHeight={WAITING_TITLE_LINE_HEIGHT} line="whole" />
+            </View>
+            <View testID={props.testID ? `${props.testID}.waiting.state` : undefined} style={styles.waitingState}>
+              <SkeletonTitle lineHeight={WAITING_STATE_LINE_HEIGHT} line="whole" />
+            </View>
           </View>
         ))}
       </View>
@@ -153,6 +160,12 @@ const styles = StyleSheet.create((theme) => ({
   title: {
     color: theme.colors.text.primary,
     textAlign: 'center',
+  },
+  waitingName: {
+    width: '62%',
+  },
+  waitingState: {
+    width: '40%',
   },
   dimmedText: {
     color: theme.colors.text.secondary,

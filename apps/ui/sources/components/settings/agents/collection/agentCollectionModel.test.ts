@@ -12,6 +12,7 @@ import { agentColumnFacts } from './agentColumnAdapter';
 
 import {
     resolveAgentCollectionGroups,
+    resolveAgentNeedsPlaceholderCount,
     buildAgentCollection,
     isCommandAgentDefinition,
     resolveAgentRowAttention,
@@ -150,6 +151,13 @@ describe('buildAgentCollection', () => {
         }
     });
 
+    it('holds a Needs you placeholder only for sign-ins already known to be unverified, never on a guess', () => {
+        const healthy = buildAgentCollection({ entries: [entry('codex')], agents: [agent('codex', 'ready')], inventoryStatus: 'loading', query: '' });
+        expect(resolveAgentNeedsPlaceholderCount(healthy)).toBe(0);
+        const unverified = buildAgentCollection({ entries: [entry('codex')], agents: [agent('codex', 'needsSignIn', { signInTrouble: undefined })], query: '' });
+        expect(resolveAgentNeedsPlaceholderCount(unverified)).toBe(1);
+    });
+
     it('filters both groups by name without changing the total', () => {
         const collection = buildAgentCollection({
             entries: [entry('claude'), entry('cursor'), entry('codex')],
@@ -217,6 +225,17 @@ describe('buildAgentCollection · registry definitions', () => {
         expect(collection.onMachine.map((row) => [row.key, row.status])).toEqual([['claude', 'ready'], [`definition:${goose.id}`, 'needsSignIn']]);
         expect(collection.available.map((row) => [row.entry.title, row.status, row.definition?.id])).toEqual([['Mistral Vibe', 'installsOnFirstUse', vibe.id]]);
         expect(collection.total).toBe(3);
+    });
+
+    it('holds an unanswered registry agent as waiting while the check runs, then lands it once', () => {
+        const goose = registry('goose', 'goose');
+        const definitions = [{ definition: goose, entry: definitionEntry('goose') }];
+        const waiting = buildAgentCollection({ entries: [], agents: [], definitions, inventoryStatus: 'loading', query: '' });
+        expect(waiting.waiting.map((row) => row.key)).toEqual([`definition:${goose.id}`]);
+        expect([...waiting.onMachine, ...waiting.available]).toEqual([]);
+        const settled = buildAgentCollection({ entries: [], agents: [], definitions, inventoryStatus: 'ready', query: '' });
+        expect(settled.waiting).toEqual([]);
+        expect(settled.available.map((row) => [row.key, row.status])).toEqual([[`definition:${goose.id}`, 'installsOnFirstUse']]);
     });
 
     it('keeps "Custom agents" to agents started from a command', () => {
