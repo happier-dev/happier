@@ -492,7 +492,9 @@ export function prepareLegacyProfileRecordsV1(raw: Readonly<Record<string, unkno
   return readLegacyProfileRecords(raw, options, true);
 }
 
-/** Fetching stays in the mode-aware, grant-authorized Artifact store; all hosts share this inventory. */
+/** Fetching stays in the mode-aware, grant-authorized Artifact store; all hosts share this inventory.
+ * The reference input may still be loading while the independent shared inventory is read.
+ */
 export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly<{
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ArtifactSharingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
@@ -501,8 +503,9 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     items: readonly ArtifactSharingResourceV1[]; nextCursor?: string;
   }>>;
 }>, signal?: AbortSignal): Promise<ReadonlyMap<string, ArtifactSharingResourceV1>> {
+  const [references, sharedIds] = await Promise.all([raw, listSharedLaunchProfileIds(store, signal)]);
   const ids = new Set<string>();
-  for (const row of Array.isArray(raw) ? raw : []) {
+  for (const row of Array.isArray(references) ? references : []) {
     const record = StoredProfileRecordV1Schema.safeParse(row);
     if (record.success) {
       if (record.data.definition.kind === 'artifact') ids.add(record.data.definition.artifactId);
@@ -511,21 +514,7 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     const reference = createStoredReadSchema(LaunchProfileArtifactReferenceV1Schema).safeParse(row);
     if (reference.success) ids.add(reference.data.artifactId);
   }
-  if (store.list) {
-    let cursor: string | undefined;
-    do {
-      signal?.throwIfAborted();
-      // The canonical Artifact selector owns indexed demand and witnessed legacy
-      // header discovery; Profiles never needs an unrelated classified inventory.
-      const page = await store.list({ kind: 'launch-profile.v1', limit: 500,
-        ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
-      for (const item of page.items) {
-        if (item.header.kind === 'launch-profile.v1' && ['view', 'edit', 'admin'].includes(item.access ?? '')) ids.add(item.artifactId);
-      }
-      if (page.nextCursor !== undefined && page.nextCursor === cursor) throw Object.assign(new Error('artifact_list_cursor_invalid'), { code: 'artifact_list_cursor_invalid' });
-      cursor = page.nextCursor;
-    } while (cursor);
-  }
+  for (const id of sharedIds) ids.add(id);
   const artifacts = new Map<string, ArtifactSharingResourceV1>();
   const orderedIds = [...ids];
   if (store.readMany && orderedIds.length > 0) {
@@ -547,6 +536,27 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     }
   }
   return artifacts;
+}
+
+async function listSharedLaunchProfileIds(
+  store: Pick<Parameters<typeof loadAiLaunchProfileArtifacts>[1], 'list'>, signal?: AbortSignal,
+): Promise<readonly string[]> {
+  if (!store.list) return [];
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  do {
+    signal?.throwIfAborted();
+    // The canonical Artifact selector owns indexed demand and witnessed legacy
+    // header discovery; Profiles never needs an unrelated classified inventory.
+    const page = await store.list({ kind: 'launch-profile.v1', limit: 500,
+      ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
+    for (const item of page.items) {
+      if (item.header.kind === 'launch-profile.v1' && ['view', 'edit', 'admin'].includes(item.access ?? '')) ids.push(item.artifactId);
+    }
+    if (page.nextCursor !== undefined && page.nextCursor === cursor) throw Object.assign(new Error('artifact_list_cursor_invalid'), { code: 'artifact_list_cursor_invalid' });
+    cursor = page.nextCursor;
+  } while (cursor);
+  return ids;
 }
 
 function readOwnStringId(raw: unknown): string | null {

@@ -236,19 +236,27 @@ async function readCapturedProfileCatalogProjection(context: ProfileAccountConte
             return true;
         } : undefined;
     const capturedSource: { baseline: Awaited<ReturnType<typeof readProfileTransferSourceInContext>> | null } = { baseline: null };
-    let catalog = await readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal, async () => {
+    const catalogRead = readCapturedProfileCatalog(context, mode, material, readPredecessorHistory, signal, async () => {
         capturedSource.baseline = await readProfileTransferSourceInContext(context, 'identity');
         return capturedSource.baseline.source.raw;
     }, undefined, migrateSkills, 'projection', beforeSkillMigration);
+    const references = catalogRead.then(catalog => {
+        if (catalog.status !== 'ready' && catalog.status !== 'partial') return [];
+        const legacy = capturedSource.baseline?.source.raw.profiles;
+        return [...catalog.records.map(row => row.record), ...(catalog.source === 'legacy' && Array.isArray(legacy) ? legacy : [])];
+    });
+    const artifactRead = loadAiLaunchProfileArtifacts(references, context.workflowArtifacts, signal)
+        .then(value => ({ value }), (error: unknown) => ({ error }));
+    let catalog = await catalogRead;
     if (catalog.status !== 'ready' && catalog.status !== 'partial') return { catalog, artifactsById: new Map(), source: null };
     // An opened active control is destination authority even when stale source roots remain.
     // Every other case needs the genuine baseline; row presence never decides the source.
     if (!catalog.source) return { catalog: { status: 'unavailable', reason: 'invalid-stored-content' }, artifactsById: new Map(), source: null };
     const baseline = capturedSource.baseline;
     let source = catalog.source;
-    const references = [...catalog.records.map(row => row.record),
-        ...(source === 'legacy' && Array.isArray(baseline?.source.raw.profiles) ? baseline.source.raw.profiles : [])];
-    const artifactsById = await loadAiLaunchProfileArtifacts(references, context.workflowArtifacts, signal);
+    const artifacts = await artifactRead;
+    if ('error' in artifacts) throw artifacts.error;
+    const artifactsById = artifacts.value;
     context.assertCurrent();
     let transfer: LegacyProfileTransferResultV1 | undefined;
     let cleanup: ProfileTransferSourceCleanupResultV1 | undefined;

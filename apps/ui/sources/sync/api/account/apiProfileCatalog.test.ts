@@ -15,7 +15,7 @@ import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncr
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
-import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
+import { pushRuntimeFetchOverlay, resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readProfileCatalog, readProfileCatalogInContext, readProfileCatalogProjection, readProfileCatalogProjectionInContext, withProfileAccount, prepareProfileRecordMutationsInContext, writeProfileRecord } from './apiProfileCatalog';
 import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -972,6 +972,33 @@ describe('Profile catalog captured Account transport', () => {
         expect(projection.catalog).toMatchObject({ authority: 'inactive', control: null,
             records: [{ record: { id: 'p' } }] });
         expect(http.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+    });
+    it('starts shared Profile discovery while the Account census is still in flight', async () => {
+        const census = createDeferred<void>();
+        const requests: string[] = [];
+        const restore = pushRuntimeFetchOverlay(next => async (url, init) => {
+            const target = new URL(String(url));
+            if (target.pathname === PROFILE_ROWS_ROUTE_V1) {
+                requests.push('rows');
+                await census.promise;
+            } else if (target.pathname === '/v1/artifacts') {
+                requests.push('shared');
+            } else if (target.pathname === PROFILE_TRANSFER_ROUTE_V1 || target.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) {
+                requests.push('fence');
+            }
+            return next(url, init);
+        });
+        const projection = readProfileCatalogProjection(scope, undefined, { migrateSkills: false });
+        try {
+            await vi.waitFor(() => expect(requests.slice().sort()).toEqual(['rows', 'shared']), { timeout: 2_000 });
+            census.resolve();
+            await expect(projection).resolves.toMatchObject({ source: 'destination', catalog: { status: 'ready' } });
+            expect(requests.slice().sort()).toEqual(['fence', 'fence', 'rows', 'shared']);
+        } finally {
+            census.resolve();
+            await projection;
+            restore();
+        }
     });
     it('projects genuine inactive predecessor rows for repair without dropping inline credentials', async () => {
         sourceRaw = { profiles: [{ id: 'legacy', name: 'Legacy', environmentVariables: [
