@@ -18,7 +18,7 @@ import { HappierDataTable } from './DataRows.js';
 import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartControlOptions, type ChartDatumControl } from './ChartDatum.js';
 import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
-import { HappierDataValuesToggle } from './ValuesToggle.js';
+import { HappierDataValuesMenuContext, HappierDataValuesToggle } from './ValuesToggle.js';
 import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
 
 /** A line-chart fill between caller-produced bounds; it adds no values or forecast semantics. */
@@ -36,7 +36,10 @@ export type StackedSeriesChartProps = Readonly<{
   series: readonly HappierSeries[];
   variant: 'bar' | 'line' | 'area';
   size: 'inline' | 'tile' | 'full';
+  /** The plot's own height; the axis, legend and Details lines stand under it. */
   viewportHeight?: number;
+  /** The room for the whole closed chart (a card's body): the plot takes what those lines leave. */
+  fitHeight?: number;
   width?: number;
   /**
    * The series' first read is still in flight: the chart keeps its own frame (the plot at its height, the axis line
@@ -448,7 +451,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   // The maximum tick can sit on the plot edge. Reserve the label's upper half within the chart's height.
   const scaleInset = !props.showPeakValue && (props.showScaleValues || props.scaleTicks?.length)
     ? Math.max(0, scaleLabelLine / 2 - plotTop) : 0;
-  const height = Math.max(1, (props.viewportHeight ?? (inline ? 16 : props.size === 'tile' ? 64 : 150)) - scaleInset);
+  const valuesLent = useContext(HappierDataValuesMenuContext) !== null;
+  const axisTop = props.showPeakValue && props.showPointLabels ? 16 : HAPPIER_DATA_METRICS.axisGapPx;
+  const linesUnderPlot = (showAxis ? axisTop + scaleLabelLine : 0) + (showLegend ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0)
+    + (valuesToggle && !toggleInLegend && !valuesLent ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0);
+  const plotHeight = props.fitHeight === undefined ? props.viewportHeight : props.fitHeight - linesUnderPlot;
+  const height = Math.max(1, (plotHeight ?? (inline ? 16 : props.size === 'tile' ? 64 : 150)) - scaleInset);
   const topInset = props.showPeakValue ? 32 : scaleInset;
   // A second unit's scale takes the trailing gutter; the primary scale then reads from a leading gutter of the same
   // width, so its numbers stand beside the plot rather than under the series they measure.
@@ -1106,7 +1114,6 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     () => new Map(axisTicks.map((tick) => [tick.bucket, tick])),
     [axisTicks],
   );
-  const axisTop = props.showPeakValue && props.showPointLabels ? 16 : HAPPIER_DATA_METRICS.axisGapPx;
   const axisId = (bucket: number) => props.testID ? `${props.testID}-axis-${bucket}` : undefined;
   // A bar's tick lives in its bar's slot; a line or area has no slots, so its tick sits at the bucket's own x.
   const axis = props.variant === 'bar'

@@ -306,3 +306,16 @@ describe('a data body keeps its own shape while its first read is in flight', ()
     ).toBe(line);
   });
 });
+
+describe('a chart given the room of its whole card', () => {
+  const single = <HappierDataChart testID="c" theme={theme} label="Readings" style="bar" fitHeight={280}
+    points={[{ x: 'Station one', y: 731 }, { x: 'Station two', y: 29 }]} />;
+  const several = <StackedSeriesChart testID="c" theme={theme} label="Readings" variant="bar" size="full" fitHeight={280}
+    series={['North', 'South'].map((label) => ({ id: label, label, points: [{ id: 'one', x: 'Station one', y: 731 }] }))} />;
+  const pending = <HappierDataChart testID="c" theme={theme} label="Readings" style="bar" fitHeight={280} points={[]} pending />;
+
+  it.each([['one series', single], ['a legend', several], ['its first read', pending]])(
+    'keeps the axis names and Details inside that room with %s', (_name, chart) => {
+      expect(measure(chart, 'c')).toBe(280);
+    });
+});

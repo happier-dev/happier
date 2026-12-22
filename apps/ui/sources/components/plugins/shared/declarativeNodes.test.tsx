@@ -327,7 +327,7 @@ describe('declarative data nodes', () => {
             data: { kind: 'value', value: [{ x: 'Tue', y: 236 }, { x: 'Wed', y: 183 }] },
             x: { path: ['x'], type: 'string' }, y: { path: ['y'], type: 'number' } };
         const alone = renderDeclarativeNode({ ...series, path: 'root' }, sized) as React.ReactElement<Readonly<Record<string, unknown>>>;
-        expect(alone.props.viewportHeight).toBe(300);
+        expect(alone.props.fitHeight).toBe(300);
         const stack = renderDeclarativeNode({ kind: 'stack', path: 'root', children: [
             { kind: 'metric', label: 'Signups', data: { kind: 'value', value: 1284 }, value: { path: [], type: 'number' } }, series,
         ] }, sized) as React.ReactElement<Readonly<{ children: React.ReactNode }>>;
@@ -335,6 +335,6 @@ describe('declarative data nodes', () => {
             .find((child): child is React.ReactElement<Readonly<Record<string, unknown>>> => React.isValidElement(child) && child.type === HappierDataChart);
         expect(nested).toBeDefined();
         // Beside the metric the chart keeps its own plot height, so metric and bars both fit the card.
-        expect(nested!.props.viewportHeight).toBeUndefined();
+        expect(nested!.props.fitHeight).toBeUndefined();
     });
 });

@@ -9,6 +9,8 @@ export type HappierDataChartProps = Readonly<{
   partialLabel?: string;
   theme: HappierUiTheme;
   viewportHeight?: number;
+  /** The room for the whole chart, axis names and Details included (see the series owner). */
+  fitHeight?: number;
   /** The points' first read is still in flight: the chart holds its own frame (see the series owner). */
   pending?: boolean;
   /** A host lens over the plot (exact values per bucket); the series owner keeps geometry and selection. */
@@ -31,7 +33,7 @@ export function HappierDataChart(props: HappierDataChartProps) {
   const { partialLabel } = props;
   const partialIds = partialLabel === undefined ? [] : points.filter(point => point.partial).map(point => point.id);
   return <StackedSeriesChart theme={props.theme} label={props.label} variant={props.style} size="full" barEmphasis="none"
-    viewportHeight={props.viewportHeight} pending={props.pending} renderPlotOverlay={props.renderPlotOverlay} testID={props.testID}
+    viewportHeight={props.viewportHeight} fitHeight={props.fitHeight} pending={props.pending} renderPlotOverlay={props.renderPlotOverlay} testID={props.testID}
     {...(partialLabel !== undefined && partialIds.length > 0
       ? props.style === 'line'
         ? { marks: partialIds.map(bucketId => ({ seriesId: 'value', bucketId, label: partialLabel, hollow: true })) }
