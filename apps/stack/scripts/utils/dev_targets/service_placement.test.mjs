@@ -585,6 +585,25 @@ test('controlled QA per-stack local override avoids target probes; retained remo
   });
 });
 
+test('a strict server pin refuses when controlled placement is unavailable', async () => {
+  await withQaPlacementFixture(async ({ root, config, env }) => {
+    const noProbe = { runCaptureResult: async () => assert.fail('an unavailable target route must not be probed') };
+    const disabled = { ...env, HAPPIER_STACK_NO_DEV_TARGETS: '1' };
+    const input = { stackName: 'qa', sourceDir: '/repo', env: disabled };
+    const path = join(root, 'qa', 'dev-targets.json');
+    await writeJsonAtomic(path, { ...config, runtimePlacement: { server: { mode: 'local' } } });
+    assert.equal((await placement.resolveControlledRuntimePlacement(input, noProbe)).target, null);
+    await writeJsonAtomic(path, { ...config, runtimePlacement: {
+      server: { mode: 'prefer-target', target: 'nl2', fallback: 'error' },
+    } });
+    await assert.rejects(placement.resolveControlledRuntimePlacement(input, noProbe),
+      { code: 'server_placement_unavailable' });
+    await assert.rejects(placement.resolveControlledRuntimePlacement({
+      ...input, env: { ...env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'qa' },
+    }, noProbe), { code: 'server_placement_unavailable' });
+  });
+});
+
 test('ready remote QA persists server authority without changing the producer build policy', async () => {
   await withQaPlacementFixture(async ({ root, env }) => {
     await placement.persistControlledServerPlacement({ stackName: 'qa', sourceDir: '/repo', targetName: 'linux3', env });

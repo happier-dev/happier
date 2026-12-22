@@ -109,7 +109,6 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
   requestBaseArchive, retainedHostStack = true, uiExportAdmission, stackControl, incumbentWasRunning }) {
   const started = performance.now();
-  if (!onHost) await publishCommittedMigrationSelection({ repoDir, env });
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
   if (flags.has('--queue-first')) {
@@ -123,7 +122,8 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   const connection = resolveDevServerConnection({ flags, kv, env,
     resolvedLocalUrls: { internalServerUrl: '', publicServerUrl: '' } });
   const placement = onHost || flags.has('--no-dev-targets') ? null : await resolveControlledRuntimePlacement({
-    stackName, stackBaseDir, sourceDir: repoDir, env });
+    stackName, stackBaseDir, sourceDir: repoDir, env, serverRequested: connection.startServer });
+  if (!onHost) await publishCommittedMigrationSelection({ repoDir, env });
   const pending = await beginPendingSourceStart({ stackBaseDir, onPhase, repoDir, env,
     requestId: sourceStartRequestId ?? kv.get('--source-start-request-id'),
     ...(onHost ? { replacePending: true } : {}) });

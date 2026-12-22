@@ -498,7 +498,7 @@ export function upgradeDevTargetsConfigToVersion3(config) {
 
 export function resolveDevTargetExecutionPolicy(
   config,
-  { targetsEnabled = true, serverRequested = false } = {},
+  { targetsEnabled = true, serverRequested = false, targetsDisabledBy = '--no-dev-targets' } = {},
 ) {
   let policy;
   if (config?.version === 1) {
@@ -526,10 +526,10 @@ export function resolveDevTargetExecutionPolicy(
   }
   if (targetsEnabled !== false) return policy;
   if (serverRequested && policy.server.mode === 'prefer-target') {
-    throw new Error(
-      '[dev-targets] --no-dev-targets cannot bypass persisted remote server placement; '
-      + 'keep target execution enabled or set runtimePlacement.server to local',
-    );
+    throw Object.assign(new Error(
+      `[dev-targets] ${targetsDisabledBy} cannot bypass persisted remote server placement on ${policy.server.target}. `
+      + 'Enable target execution or explicitly set runtimePlacement.server to local.',
+    ), { code: 'server_placement_unavailable' });
   }
   return {
     server: { mode: 'local' },

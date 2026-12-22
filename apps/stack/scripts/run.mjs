@@ -217,6 +217,15 @@ async function main() {
   }
   delete process.env.HAPPIER_STACK_RUNNER_LOG_PATH;
   const requestedRuntimeMode = resolveStackRuntimeMode({ argv, env: process.env }).mode;
+  const daemonRequested = resolveStackDaemonStartRequested({ env: process.env, noDaemon: flags.has('--no-daemon') });
+  let controlledPlacement = requestedRuntimeMode !== 'source'
+    && !flags.has('--no-dev-targets')
+    ? await resolveControlledRuntimePlacement({ stackName: autostart.stackName, stackBaseDir: autostart.baseDir,
+      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, env: process.env, serverRequested })
+    : null;
+  const requiredComponents = process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : undefined;
+  let runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
+    target: controlledPlacement?.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
   const pendingSourceStart = !json && requestedRuntimeMode === 'source-snapshot'
     ? await beginPendingSourceStart({ stackBaseDir: autostart.baseDir,
       requestId: kv.get('--source-start-request-id'),
@@ -234,15 +243,6 @@ async function main() {
       json,
     });
   }
-  const daemonRequested = resolveStackDaemonStartRequested({ env: process.env, noDaemon: flags.has('--no-daemon') });
-  let controlledPlacement = requestedRuntimeMode !== 'source'
-    && !flags.has('--no-dev-targets')
-    ? await resolveControlledRuntimePlacement({ stackName: autostart.stackName, stackBaseDir: autostart.baseDir,
-      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, env: process.env })
-    : null;
-  const requiredComponents = process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : undefined;
-  let runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
-    target: controlledPlacement?.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
   pendingSourceStart?.signal.throwIfAborted();
   let runtimeSnapshot = runtimeLaunchContext.snapshot;
   const sourceSnapshot = runtimeLaunchContext.runtimeMode.mode === 'source-snapshot';
@@ -291,7 +291,7 @@ async function main() {
       console.warn(`[dev-targets] QA target ${controlledPlacement.target.name} became unavailable before dispatch; selecting another runtime host`);
       controlledPlacement = await resolveControlledRuntimePlacement({ stackName: autostart.stackName,
         stackBaseDir: autostart.baseDir, sourceDir: getRepoDir(rootDir),
-        env: process.env, excludeTargetNames: unavailableTargets });
+        env: process.env, excludeTargetNames: unavailableTargets, serverRequested });
       runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
         target: controlledPlacement.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
       runtimeSnapshot = runtimeLaunchContext.snapshot;

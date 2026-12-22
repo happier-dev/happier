@@ -2496,8 +2496,8 @@ async function main() {
     process.exit(1);
   }
 
-  // Remaining args after "<cmd> <name>"
-  const passthrough = argv.slice(2);
+  // Start owns every option after the stack name, including when invoked through a CLI separator.
+  const passthrough = cmd === 'start' ? argv.slice(2).filter(arg => arg !== '--') : argv.slice(2);
 
   if (cmd === 'retire') {
     const { kv } = parseArgs(helpScopeArgv);

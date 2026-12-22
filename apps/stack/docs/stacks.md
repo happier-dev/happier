@@ -93,6 +93,10 @@ Changes to the shared checkout's dependency publication are reported as capture 
 they do not refuse a QA launch. Moving-source development keeps its dependency checks.
 Daemon status reads report capture drift as information and remain available.
 
+For a stack with a persisted remote server placement, start source with `--runtime=source`.
+If the remote placement is unavailable or target execution is disabled, startup refuses before
+preparing a local server. To move retained server data, use the explicit server placement move.
+
 Dev mode:
 
 ```bash

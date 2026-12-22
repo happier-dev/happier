@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './config.mjs';
+import { loadDevTargetsConfig, parseDevTargetsConfig, resolveDevTargetExecutionPolicy, writeDevTargetsConfigFile } from './config.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { writeJsonAtomic } from '../fs/json.mjs';
 import { getRepoDir, getRootDir } from '../paths/paths.mjs';
@@ -56,7 +56,7 @@ function assertQaPoolEligibility(targets, names, authorityLabel) {
 }
 
 export async function loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement = false,
-  initializeQaDaemonPlacement = true, env = process.env },
+  initializeQaDaemonPlacement = true, serverRequested, env = process.env },
   { logger = console, runCaptureResult: runCaptureResultImpl = runCaptureResult } = {}) {
   const rootDir = getRootDir(import.meta.url);
   const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName,
@@ -66,6 +66,12 @@ export async function loadControlledRuntimeConfig({ stackName, sourceDir, preser
     ...(!isProducer ? { buildPlacementOwnerPath: join(authority.producerStackBaseDir, 'dev-targets.json'),
       registryPath: join(authority.producerStackBaseDir, 'dev-targets.json') } : {}),
   });
+  if (serverRequested && (isProducer || env.HAPPIER_STACK_NO_DEV_TARGETS === '1')) {
+    resolveDevTargetExecutionPolicy(own.config, {
+      targetsEnabled: false, serverRequested,
+      targetsDisabledBy: isProducer ? 'repository runtime producer' : 'HAPPIER_STACK_NO_DEV_TARGETS=1',
+    });
+  }
   if (own.registryReconciled) {
     const persisted = { ...own.config, runtimePlacement: { ...own.config.runtimePlacement } };
     if (!own.daemonExplicitlySet) delete persisted.runtimePlacement.daemon;
@@ -181,9 +187,10 @@ async function probeControlledPlacement({ config, env, targetName, observeMemory
 }
 
 export async function resolveControlledRuntimePlacement({ stackName, stackBaseDir, sourceDir,
-  excludeTargetNames = [], env = process.env },
+  excludeTargetNames = [], serverRequested = true, env = process.env },
   { runCaptureResult: runCaptureResultImpl = runCaptureResult, logger = console } = {}) {
-  const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, env }, { logger, runCaptureResult: runCaptureResultImpl });
+  const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, preserveLocalPlacement: true, serverRequested, env },
+    { logger, runCaptureResult: runCaptureResultImpl });
   const { config } = loaded;
   const local = { ...loaded, target: null, runtimeTarget: { platform: process.platform, arch: process.arch },
     policy: { server: { mode: 'local' }, daemons: { mode: 'local' }, expo: { mode: 'local' }, commands: { mode: 'local' } },
