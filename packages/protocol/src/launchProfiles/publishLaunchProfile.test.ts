@@ -10,9 +10,10 @@ import { decideApprovalRequestTransition } from '../approvals/approvalRequestTra
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { StoredProfileRecordV1Schema, type ProfileRecordV1 } from '../profiles/profileRecordSchemaV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 
 const profile = {
-  v: 2 as const, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
+  v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
   extraEnvironmentVariables: [], envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret' as const, required: true }],
 };
 const publishWaiver = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
@@ -66,14 +67,15 @@ describe('launch_profiles.publish', () => {
     const { artifactId } = await state.publisher.publish({ profileId: 'work' });
     const artifact = state.artifacts.get(artifactId)!;
     const published = LaunchProfileArtifactV1Schema.parse(JSON.parse(artifact.body));
-    const retained = { ...published, profile };
+    const retainedProfile = { ...profile, v: 2 };
+    const retained = { ...published, profile: retainedProfile };
 
     expect(LaunchProfileArtifactV1Schema.safeParse(retained).success).toBe(false);
     expect(launchProfileArtifactSharingAdapterV1.canShare({ ...artifact, body: JSON.stringify(retained) })).toBe(true);
 
     const unrecognizedRequirement = { ...profile.envVarRequirements[0], future: true };
-    const unknownField = { ...profile, envVarRequirements: [unrecognizedRequirement] };
-    const environmentValue = { ...profile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'private' }] };
+    const unknownField = { ...retainedProfile, envVarRequirements: [unrecognizedRequirement] };
+    const environmentValue = { ...retainedProfile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'private' }] };
     for (const rejectedProfile of [unknownField, environmentValue]) {
       expect(launchProfileArtifactSharingAdapterV1.canShare({
         ...artifact, body: JSON.stringify({ ...retained, profile: rejectedProfile }),
