@@ -358,6 +358,55 @@ export async function readPluginCollectionIndexUsageTransitionInTx(input: Readon
     });
 }
 
+async function updatePluginCollectionIndexQuotaPrefixCountsBatchInTx(
+    tx: Tx,
+    updates: readonly Readonly<{ id: string; quotaPrefixCounts: Readonly<Record<string, number>> }>[],
+): Promise<void> {
+    if (updates.length === 0) return;
+    const deduplicated = new Map<string, Readonly<Record<string, number>>>();
+    for (const item of updates) deduplicated.set(item.id, item.quotaPrefixCounts);
+    const entries = [...deduplicated.entries()];
+    const rawTx = tx as Partial<Pick<Tx, "$executeRaw">>;
+    if (entries.length === 1 || typeof rawTx.$executeRaw !== "function") {
+        for (const [id, quotaPrefixCounts] of entries) {
+            await tx.pluginCollectionIndexState.update({
+                where: { id },
+                data: { quotaPrefixCounts: { ...quotaPrefixCounts } },
+            });
+        }
+        return;
+    }
+    const { sql, identifier, dialect } = storageSql();
+    const table = identifier("PluginCollectionIndexState");
+    const idCol = identifier("id");
+    const countsCol = identifier("quotaPrefixCounts");
+    const updatedAtCol = identifier("updatedAt");
+    const now = new Date();
+    const updatedAtSql = dialect === "postgres"
+        ? sql.sql`CAST(${now.toISOString()} AS TIMESTAMP)`
+        : dialect === "sqlite"
+            ? sql.sql`${now.getTime()}`
+            : sql.sql`${now}`;
+    const encodeJsonSql = (encoded: string) => dialect === "postgres"
+        ? sql.sql`CAST(${encoded} AS jsonb)`
+        : dialect === "mysql"
+            ? sql.sql`CAST(${encoded} AS JSON)`
+            : sql.sql`${encoded}`;
+    for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const countCases = sql.join(
+            chunk.map(([id, quotaPrefixCounts]) => sql.sql`WHEN ${id} THEN ${encodeJsonSql(JSON.stringify(quotaPrefixCounts))}`),
+            " ",
+        );
+        const idList = sql.join(chunk.map(([id]) => sql.sql`${id}`));
+        await rawTx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${countsCol} = CASE ${idCol} ${countCases} ELSE ${countsCol} END,
+                ${updatedAtCol} = ${updatedAtSql}
+            WHERE ${idCol} IN (${idList})
+        `);
+    }
+}
+
 /** Caller holds the existing Account fence; rows, indexes, and these totals commit together. */
 export async function applyPluginCollectionUsageDeltaInTx(input: Readonly<{
     tx: Tx; accountId: string; delta: PluginCollectionUsageDelta; indexUsage?: readonly PluginCollectionIndexUsageTransition[];
@@ -507,29 +556,30 @@ export async function applyPluginCollectionUsageDeltaInTx(input: Readonly<{
             });
         }
     }
-    for (const state of indexUsage) {
-        if (state.changed) await input.tx.pluginCollectionIndexState.update({ where: { id: state.id }, data: { quotaPrefixCounts: { ...state.afterPrefixCounts } } });
-    }
+    await updatePluginCollectionIndexQuotaPrefixCountsBatchInTx(
+        input.tx,
+        indexUsage
+            .filter(state => state.changed)
+            .map(state => ({ id: state.id, quotaPrefixCounts: { ...state.afterPrefixCounts } })),
+    );
 }
 
 /** Reads aggregate facts plus only the changed rows needed by monotonic per-row checks. */
 export async function readPluginCollectionMutationUsageInTx(input: Readonly<{
     tx: Tx; accountId: string; changedRows: PluginCollectionUsageSnapshot;
 }>): Promise<PluginCollectionAccountUsage> {
-    const [account, stored, membership] = await Promise.all([
-        input.tx.account.findUniqueOrThrow({
-            where: { id: input.accountId },
-            select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true },
-        }),
-        input.tx.pluginCollectionUsage.findMany({
-            where: { accountId: input.accountId },
-            select: { pluginId: true, collectionId: true, rows: true, encodedBytes: true },
-        }),
-        input.tx.pluginCollectionContractUsage.findMany({
-            where: { accountId: input.accountId, rows: { gt: 0n } },
-            select: { contractId: true, contract: true },
-        }),
-    ]);
+    const account = await input.tx.account.findUniqueOrThrow({
+        where: { id: input.accountId },
+        select: { pluginCollectionRows: true, pluginCollectionEncodedBytes: true },
+    });
+    const stored = await input.tx.pluginCollectionUsage.findMany({
+        where: { accountId: input.accountId },
+        select: { pluginId: true, collectionId: true, rows: true, encodedBytes: true },
+    });
+    const membership = await input.tx.pluginCollectionContractUsage.findMany({
+        where: { accountId: input.accountId, rows: { gt: 0n } },
+        select: { contractId: true, contract: true },
+    });
     const rowMaps = rowMapsForSnapshot(input.changedRows);
     const collections = new Map<string, PluginCollectionUsage>(stored.map(value => {
         const key = collectionKey(value.pluginId, value.collectionId);
@@ -566,17 +616,21 @@ async function readIndexUsageSummariesInTx(input: PluginCollectionIndexUsageScop
     });
 }
 
-async function publishIndexUsageSummaryInTx(tx: Tx, summary: Awaited<ReturnType<typeof readIndexUsageSummariesInTx>>[number]): Promise<void> {
-    if (!pluginJsonValuesEqual(summary.previousCounts, summary.counts)) {
-        await tx.pluginCollectionIndexState.update({ where: { id: summary.id }, data: { quotaPrefixCounts: summary.counts } });
-    }
+async function publishIndexUsageSummariesBatchInTx(
+    tx: Tx,
+    summaries: readonly Awaited<ReturnType<typeof readIndexUsageSummariesInTx>>[number][],
+): Promise<void> {
+    await updatePluginCollectionIndexQuotaPrefixCountsBatchInTx(
+        tx,
+        summaries
+            .filter(summary => !pluginJsonValuesEqual(summary.previousCounts, summary.counts))
+            .map(summary => ({ id: summary.id, quotaPrefixCounts: summary.counts })),
+    );
 }
 
 /** The caller has cleared every entry in these states; no readback is needed. */
 export async function resetPluginCollectionIndexUsageInTx(input: PluginCollectionIndexUsageScope): Promise<void> {
-    for (const summary of await readIndexUsageSummariesInTx(input)) {
-        await publishIndexUsageSummaryInTx(input.tx, summary);
-    }
+    await publishIndexUsageSummariesBatchInTx(input.tx, await readIndexUsageSummariesInTx(input));
 }
 
 /** One-shot rebuild only: replace declared-prefix summaries from actual stored entries. */
@@ -603,9 +657,7 @@ export async function refreshPluginCollectionIndexUsageInTx(input: PluginCollect
             }
         }
     }
-    for (const summary of summaries) {
-        await publishIndexUsageSummaryInTx(input.tx, summary);
-    }
+    await publishIndexUsageSummariesBatchInTx(input.tx, summaries);
 }
 
 /** Explicit one-shot repair, also used during deployment; never called on a mutation arrival. */

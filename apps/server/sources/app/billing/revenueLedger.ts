@@ -5,6 +5,7 @@ import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 
 import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
@@ -120,14 +121,65 @@ async function recordVerifiedPolarOrderInTx(tx: Tx, order: PolarOrder) {
     return stored;
 }
 
-async function recordMeasuredOrderFeeInTx(tx: Tx, entry: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>): Promise<void> {
+type VerifiedPolarOrderEntry = NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>;
+
+function sqlTimestampParam(
+    sql: ReturnType<typeof storageSql>['sql'],
+    dialect: ReturnType<typeof storageSql>['dialect'],
+    date: Date,
+) {
+    if (dialect === 'postgres') return sql.sql`CAST(${date.toISOString()} AS TIMESTAMP)`;
+    if (dialect === 'sqlite') return sql.sql`${date.getTime()}`;
+    return sql.sql`${date}`;
+}
+
+async function recordMeasuredOrderFeeInTx(tx: Tx, entry: VerifiedPolarOrderEntry): Promise<void> {
     await tx.billingRevenueEntry.updateMany({
         where: { id: entry.id, feeEstimated: true, grossCents: entry.grossCents, currency: entry.currency },
         data: { feeCents: entry.feeCents, feeEstimated: false, netCents: entry.netCents },
     });
 }
 
-async function recordVerifiedRecognitionPeriodInTx(tx: Tx, entry: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>) {
+async function recordMeasuredOrderFeesBatchInTx(tx: Tx, entries: readonly VerifiedPolarOrderEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const rawTx = tx as Partial<Pick<Tx, '$executeRaw'>>;
+    if (entries.length === 1 || typeof rawTx.$executeRaw !== 'function') {
+        for (const entry of entries) await recordMeasuredOrderFeeInTx(tx, entry);
+        return;
+    }
+    const { sql, identifier, dialect } = storageSql();
+    const table = identifier('BillingRevenueEntry');
+    const idCol = identifier('id');
+    const grossCentsCol = identifier('grossCents');
+    const currencyCol = identifier('currency');
+    const feeCentsCol = identifier('feeCents');
+    const feeEstimatedCol = identifier('feeEstimated');
+    const netCentsCol = identifier('netCents');
+    const updatedAtCol = identifier('updatedAt');
+    const updatedAtSql = sqlTimestampParam(sql, dialect, new Date());
+    // Per entry: 2 feeCents CASE + 2 netCents CASE + 1 IN + 3 WHERE guard = 8 binds; +1 fixed (updatedAt).
+    for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 8, fixedBindings: 2 })) {
+        const feeCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.feeCents}`), ' ');
+        const netCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.netCents}`), ' ');
+        const idList = sql.join(chunk.map(entry => sql.sql`${entry.id}`));
+        const guards = sql.join(
+            chunk.map(entry => sql.sql`(${idCol} = ${entry.id} AND ${grossCentsCol} = ${entry.grossCents} AND ${currencyCol} = ${entry.currency})`),
+            ' OR ',
+        );
+        await rawTx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${feeCentsCol} = CASE ${idCol} ${feeCases} ELSE ${feeCentsCol} END,
+                ${feeEstimatedCol} = FALSE,
+                ${netCentsCol} = CASE ${idCol} ${netCases} ELSE ${netCentsCol} END,
+                ${updatedAtCol} = ${updatedAtSql}
+            WHERE ${idCol} IN (${idList})
+                AND ${feeEstimatedCol} = TRUE
+                AND (${guards})
+        `);
+    }
+}
+
+async function recordVerifiedRecognitionPeriodInTx(tx: Tx, entry: VerifiedPolarOrderEntry) {
     if (!entry.recognitionStartsAt || !entry.recognitionEndsAt) return;
     await tx.billingRevenueEntry.updateMany({
         where: { id: entry.id, grossCents: entry.grossCents, currency: entry.currency,
@@ -136,44 +188,85 @@ async function recordVerifiedRecognitionPeriodInTx(tx: Tx, entry: NonNullable<Re
     });
 }
 
-async function recordVerifiedPolarOrderEntriesBatchInTx(
-    tx: Tx,
-    entries: readonly NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[],
-): Promise<void> {
-    if (entries.length === 0) return;
-    const deduplicated = new Map<string, NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>>();
-    for (const entry of entries) {
-        const previous = deduplicated.get(entry.id);
-        if (!previous || (previous.feeEstimated && !entry.feeEstimated)) deduplicated.set(entry.id, entry);
+async function recordVerifiedRecognitionPeriodsBatchInTx(tx: Tx, entries: readonly VerifiedPolarOrderEntry[]): Promise<void> {
+    const valid = entries.filter(
+        (entry): entry is VerifiedPolarOrderEntry & { recognitionStartsAt: Date; recognitionEndsAt: Date } =>
+            Boolean(entry.recognitionStartsAt && entry.recognitionEndsAt),
+    );
+    if (valid.length === 0) return;
+    const rawTx = tx as Partial<Pick<Tx, '$executeRaw'>>;
+    if (valid.length === 1 || typeof rawTx.$executeRaw !== 'function') {
+        for (const entry of valid) await recordVerifiedRecognitionPeriodInTx(tx, entry);
+        return;
     }
-    const existingIds = new Set<string>();
-    const measuredFeeUpdates: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
-    const annualPeriodUpdates: typeof measuredFeeUpdates = [];
-    const payerUpdates: typeof measuredFeeUpdates = [];
-    for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
-        const existing = await tx.billingRevenueEntry.findMany({
-            where: { id: { in: [...chunk] } },
-            select: { id: true, accountId: true, feeEstimated: true, recognitionStartsAt: true },
-        });
-        for (const row of existing) {
-            existingIds.add(row.id);
-            const entry = deduplicated.get(row.id)!;
-            if (row.feeEstimated && !entry.feeEstimated) measuredFeeUpdates.push(entry);
-            if (!row.recognitionStartsAt && entry.recognitionStartsAt) annualPeriodUpdates.push(entry);
-            // A webhook can record a reused-customer order before its checkout receipt proves the payer.
-            if (row.accountId === null && entry.accountId) payerUpdates.push(entry);
-        }
+    const { sql, identifier, dialect } = storageSql();
+    const table = identifier('BillingRevenueEntry');
+    const idCol = identifier('id');
+    const grossCentsCol = identifier('grossCents');
+    const currencyCol = identifier('currency');
+    const startsAtCol = identifier('recognitionStartsAt');
+    const endsAtCol = identifier('recognitionEndsAt');
+    const updatedAtCol = identifier('updatedAt');
+    const updatedAtSql = sqlTimestampParam(sql, dialect, new Date());
+    // Per entry: 2 startsAt CASE + 2 endsAt CASE + 1 IN + 3 WHERE guard = 8 binds; +1 fixed (updatedAt).
+    for (const chunk of portableQueryChunks({ values: valid, bindingsPerValue: 8, fixedBindings: 2 })) {
+        const startsAtCases = sql.join(
+            chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${sqlTimestampParam(sql, dialect, entry.recognitionStartsAt)}`),
+            ' ',
+        );
+        const endsAtCases = sql.join(
+            chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${sqlTimestampParam(sql, dialect, entry.recognitionEndsAt)}`),
+            ' ',
+        );
+        const idList = sql.join(chunk.map(entry => sql.sql`${entry.id}`));
+        const guards = sql.join(
+            chunk.map(entry => sql.sql`(${idCol} = ${entry.id} AND ${grossCentsCol} = ${entry.grossCents} AND ${currencyCol} = ${entry.currency})`),
+            ' OR ',
+        );
+        await rawTx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${startsAtCol} = CASE ${idCol} ${startsAtCases} ELSE ${startsAtCol} END,
+                ${endsAtCol} = CASE ${idCol} ${endsAtCases} ELSE ${endsAtCol} END,
+                ${updatedAtCol} = ${updatedAtSql}
+            WHERE ${idCol} IN (${idList})
+                AND ${startsAtCol} IS NULL
+                AND ${endsAtCol} IS NULL
+                AND (${guards})
+        `);
     }
-    for (const entry of measuredFeeUpdates) {
-        await recordMeasuredOrderFeeInTx(tx, entry);
-    }
-    for (const entry of annualPeriodUpdates) await recordVerifiedRecognitionPeriodInTx(tx, entry);
+}
+
+async function recordVerifiedPayersBatchInTx(tx: Tx, entries: readonly VerifiedPolarOrderEntry[]): Promise<void> {
+    const valid = entries.filter(
+        (entry): entry is VerifiedPolarOrderEntry & { accountId: string } => Boolean(entry.accountId),
+    );
+    if (valid.length === 0) return;
     const payerEntryIdsByAccount = new Map<string, string[]>();
-    for (const entry of payerUpdates) {
-        if (!entry.accountId) continue;
+    for (const entry of valid) {
         const ids = payerEntryIdsByAccount.get(entry.accountId);
         if (ids) ids.push(entry.id);
         else payerEntryIdsByAccount.set(entry.accountId, [entry.id]);
+    }
+    const rawTx = tx as Partial<Pick<Tx, '$executeRaw'>>;
+    if (payerEntryIdsByAccount.size > 1 && typeof rawTx.$executeRaw === 'function') {
+        const { sql, identifier, dialect } = storageSql();
+        const table = identifier('BillingRevenueEntry');
+        const idCol = identifier('id');
+        const accountIdCol = identifier('accountId');
+        const updatedAtCol = identifier('updatedAt');
+        const updatedAtSql = sqlTimestampParam(sql, dialect, new Date());
+        // Per entry: 2 accountId CASE + 1 IN = 3 binds; +1 fixed (updatedAt).
+        for (const chunk of portableQueryChunks({ values: valid, bindingsPerValue: 3, fixedBindings: 2 })) {
+            const accountCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.accountId}`), ' ');
+            const idList = sql.join(chunk.map(entry => sql.sql`${entry.id}`));
+            await rawTx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${accountIdCol} = CASE ${idCol} ${accountCases} ELSE ${accountIdCol} END,
+                    ${updatedAtCol} = ${updatedAtSql}
+                WHERE ${idCol} IN (${idList}) AND ${accountIdCol} IS NULL
+            `);
+        }
+        return;
     }
     for (const [accountId, ids] of payerEntryIdsByAccount) {
         for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
@@ -183,6 +276,54 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
             });
         }
     }
+}
+
+async function recordVerifiedPolarOrderEntriesBatchInTx(
+    tx: Tx,
+    entries: readonly VerifiedPolarOrderEntry[],
+): Promise<void> {
+    if (entries.length === 0) return;
+    const deduplicated = new Map<string, VerifiedPolarOrderEntry>();
+    for (const entry of entries) {
+        const previous = deduplicated.get(entry.id);
+        if (!previous || (previous.feeEstimated && !entry.feeEstimated)) deduplicated.set(entry.id, entry);
+    }
+    const existingIds = new Set<string>();
+    const measuredFeeUpdates: VerifiedPolarOrderEntry[] = [];
+    const annualPeriodUpdates: VerifiedPolarOrderEntry[] = [];
+    const payerUpdates: VerifiedPolarOrderEntry[] = [];
+    for (const chunk of portableQueryChunks({ values: [...deduplicated.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const existing = await tx.billingRevenueEntry.findMany({
+            where: { id: { in: [...chunk] } },
+            select: {
+                id: true,
+                accountId: true,
+                feeEstimated: true,
+                grossCents: true,
+                currency: true,
+                recognitionStartsAt: true,
+                recognitionEndsAt: true,
+            },
+        });
+        for (const row of existing) {
+            existingIds.add(row.id);
+            const entry = deduplicated.get(row.id)!;
+            if (row.feeEstimated && !entry.feeEstimated
+                && row.grossCents === entry.grossCents && row.currency === entry.currency) {
+                measuredFeeUpdates.push(entry);
+            }
+            if (!row.recognitionStartsAt && !row.recognitionEndsAt
+                && entry.recognitionStartsAt && entry.recognitionEndsAt
+                && row.grossCents === entry.grossCents && row.currency === entry.currency) {
+                annualPeriodUpdates.push(entry);
+            }
+            // A webhook can record a reused-customer order before its checkout receipt proves the payer.
+            if (row.accountId === null && entry.accountId) payerUpdates.push(entry);
+        }
+    }
+    await recordMeasuredOrderFeesBatchInTx(tx, measuredFeeUpdates);
+    await recordVerifiedRecognitionPeriodsBatchInTx(tx, annualPeriodUpdates);
+    await recordVerifiedPayersBatchInTx(tx, payerUpdates);
     const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
     if (missing.length === 0) return;
     for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 14, fixedBindings: 1 })) {

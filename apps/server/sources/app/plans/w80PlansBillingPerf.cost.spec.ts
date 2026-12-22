@@ -160,19 +160,28 @@ describe("W80 Corridor 5 — Plans, Billing & Usage perf cost contracts", () => 
             product: { metadata: { happier_kind: "plan" } },
         }));
         const txRev = {
+            $executeRaw: vi.fn(async () => {
+                feeInFlight += 1;
+                if (feeInFlight > feePeak) feePeak = feeInFlight;
+                await delay(15);
+                feeInFlight -= 1;
+                return orders.length;
+            }),
             billingRevenueEntry: {
-                findMany: vi.fn(async () => orders.map((o) => ({ id: `polar:order:${o.id}`, feeEstimated: true }))),
-                updateMany: vi.fn(async () => {
-                    feeInFlight += 1;
-                    if (feeInFlight > feePeak) feePeak = feeInFlight;
-                    await delay(15);
-                    feeInFlight -= 1;
-                    return { count: 1 };
-                }),
+                findMany: vi.fn(async () => orders.map((o) => ({
+                    id: `polar:order:${o.id}`,
+                    feeEstimated: true,
+                    grossCents: 1000,
+                    currency: "usd",
+                    recognitionEndsAt: null,
+                }))),
+                updateMany: vi.fn(async () => ({ count: 1 })),
                 createMany: vi.fn(async () => ({ count: 0 })),
             },
         } as any;
         await recordVerifiedPolarOrdersInTx(txRev, orders, "c123456789012345678901234", { HAPPIER_PLANS__CONFIG: "cloud", POLAR_ACCESS_TOKEN: "fixture" });
-        expect(feePeak).toBeGreaterThanOrEqual(3);
+        expect(feePeak).toBe(1);
+        expect(txRev.$executeRaw).toHaveBeenCalledTimes(1);
+        expect(txRev.billingRevenueEntry.updateMany).not.toHaveBeenCalled();
     });
 });

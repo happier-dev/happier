@@ -510,8 +510,9 @@ async function resolveCandidatePreparationBindingInTx(input: Readonly<{
             throw new PluginCollectionCandidatePreparationOperationError("collection_candidate_preparation_contract_mismatch");
         }
     } else {
-        const [sourceRelease, targetRelease] = await Promise.all([
-            currentIntent.data.desiredVersion === null ? null : input.tx.accountPluginRelease.findUnique({
+        const sourceRelease = currentIntent.data.desiredVersion === null
+            ? null
+            : await input.tx.accountPluginRelease.findUnique({
                 where: {
                     accountId_pluginId_version: {
                         accountId: input.accountId,
@@ -520,18 +521,17 @@ async function resolveCandidatePreparationBindingInTx(input: Readonly<{
                     },
                 },
                 select: { pluginId: true, version: true, collectionContracts: true },
-            }),
-            input.tx.accountPluginRelease.findUnique({
-                where: {
-                    accountId_pluginId_version: {
-                        accountId: input.accountId,
-                        pluginId: input.binding.target.pluginId,
-                        version: input.binding.candidate.releaseVersion,
-                    },
+            });
+        const targetRelease = await input.tx.accountPluginRelease.findUnique({
+            where: {
+                accountId_pluginId_version: {
+                    accountId: input.accountId,
+                    pluginId: input.binding.target.pluginId,
+                    version: input.binding.candidate.releaseVersion,
                 },
-                select: { pluginId: true, version: true, collectionContracts: true },
-            }),
-        ]);
+            },
+            select: { pluginId: true, version: true, collectionContracts: true },
+        });
         if (
             (currentIntent.data.desiredVersion !== null && (
                 !sourceRelease
@@ -548,10 +548,8 @@ async function resolveCandidatePreparationBindingInTx(input: Readonly<{
         }
     }
 
-    const [source, target] = await Promise.all([
-        readExactCandidateContractInTx({ tx: input.tx, ref: input.binding.source }),
-        readExactCandidateContractInTx({ tx: input.tx, ref: input.binding.target }),
-    ]);
+    const source = await readExactCandidateContractInTx({ tx: input.tx, ref: input.binding.source });
+    const target = await readExactCandidateContractInTx({ tx: input.tx, ref: input.binding.target });
     return {
         encryptionMode: fence.account.currentness.encryptionMode,
         fence,

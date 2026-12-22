@@ -194,10 +194,27 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
             ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates })
             : null;
         // Several arms merge their page-sized keyset positions before one content read.
-        const positions = indexPage ? indexPage.positions : candidates.length <= 1 ? null
-            : mergeResourceGrantArmPages(await Promise.all(candidates.map(arm =>
-                tx.pluginCollectionRow.findMany({ where: { ...pageWhere, AND: [arm] }, select: { id: true }, orderBy: { id: 'asc' }, take: limit + 1 }))),
-            (left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0, limit + 1);
+        let positions: readonly { id: string }[] | null;
+        if (indexPage) {
+            positions = indexPage.positions;
+        } else if (candidates.length <= 1) {
+            positions = null;
+        } else {
+            const armPages: Array<Array<{ id: string }>> = [];
+            for (const arm of candidates) {
+                armPages.push(await tx.pluginCollectionRow.findMany({
+                    where: { ...pageWhere, AND: [arm] },
+                    select: { id: true },
+                    orderBy: { id: 'asc' },
+                    take: limit + 1,
+                }));
+            }
+            positions = mergeResourceGrantArmPages(
+                armPages,
+                (left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+                limit + 1,
+            );
+        }
         const scope = positions === null ? candidates[0] : positions.length ? { id: { in: positions.map(row => row.id) } } : undefined;
         const rows = scope ? await tx.pluginCollectionRow.findMany({ where: { ...pageWhere, AND: [scope] },
             select: collectionSharingReadSelect(actorAccountId, includeBody), orderBy: { id: 'asc' }, take: limit + 1 }) : [];

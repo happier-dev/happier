@@ -31,31 +31,29 @@ export async function inspectPluginAccountDataForEncryptionTransitionInTx(
     });
     if (!account) return { status: "account_not_found" };
 
-    const [accountStorage, liveCollection, residualTombstone] = await Promise.all([
-        tx.userKVStore.findFirst({
-            where: {
-                accountId,
-                key: { startsWith: PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX },
-                value: { not: null },
-            },
-            select: { id: true },
-        }),
-        tx.pluginCollectionRow.findFirst({
-            where: { accountId, deletedAt: null },
-            select: { id: true },
-        }),
-        // Historical anti-resurrection rows participate only when they still
-        // retain private content. Filtering all tombstones would hide a
-        // malformed/unscrubbed envelope and permit an unsafe mode flip.
-        tx.pluginCollectionRow.findFirst({
-            where: {
-                accountId,
-                deletedAt: { not: null },
-                contentEnvelope: { not: getActivePrismaRuntime().JsonNull },
-            },
-            select: { id: true },
-        }),
-    ]);
+    const accountStorage = await tx.userKVStore.findFirst({
+        where: {
+            accountId,
+            key: { startsWith: PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX },
+            value: { not: null },
+        },
+        select: { id: true },
+    });
+    const liveCollection = await tx.pluginCollectionRow.findFirst({
+        where: { accountId, deletedAt: null },
+        select: { id: true },
+    });
+    // Historical anti-resurrection rows participate only when they still
+    // retain private content. Filtering all tombstones would hide a
+    // malformed/unscrubbed envelope and permit an unsafe mode flip.
+    const residualTombstone = await tx.pluginCollectionRow.findFirst({
+        where: {
+            accountId,
+            deletedAt: { not: null },
+            contentEnvelope: { not: getActivePrismaRuntime().JsonNull },
+        },
+        select: { id: true },
+    });
     if (!accountStorage && !liveCollection && !residualTombstone) {
         return { status: "empty" };
     }
