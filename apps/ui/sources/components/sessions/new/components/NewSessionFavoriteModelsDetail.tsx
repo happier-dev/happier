@@ -241,7 +241,6 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     projectionCurrent: boolean;
     cwd?: string | null;
     settings: Readonly<Record<string, unknown>>;
-    onSnapshot: (targetKey: string, snapshot: FavoriteModelSnapshot) => void;
 }>) {
     const backendIdentity = React.useMemo(() => buildFavoriteBackendIdentity(props.entry), [props.entry]);
     const capabilityProbeContext = React.useMemo(() => resolveNewSessionCapabilityProbeContext({
@@ -646,7 +645,8 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             : { phase: 'idle' as const, onRefresh: () => { void providerProjection.refresh(); } },
     ]), [favoritesReady, modelProbe, providerProjection.loading, providerProjection.refresh]);
 
-    const { entry, onSnapshot } = props;
+    const { entry } = props;
+    const onSnapshot = React.useContext(FavoriteModelSnapshotSink);
     React.useEffect(() => {
         onSnapshot(entry.backendTargetKey, {
             entry,
@@ -700,6 +700,39 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
         return props.favoriteModelSelections.some((favorite) => favoriteModelSelectionMatchesBackend(favorite, backendIdentity));
     }), [props.favoriteModelSelections, props.resolvedBackendEntries]);
 
+    return (
+        <FavoriteModelsPresentation {...props} favoriteBackendEntries={favoriteBackendEntries}>
+            {favoriteBackendEntries.map((entry) => (
+                <FavoriteBackendModelsCollector
+                    declarationProjection={declarationProjection}
+                    key={formatBackendTargetKeyV2(entry.backendTarget)}
+                    entry={entry}
+                    favoriteModelSelections={props.favoriteModelSelections}
+                    favoritePresentations={favoritePresentations}
+                    selectedBackendTargetKey={props.selectedBackendTargetKey}
+                    selectedModelId={props.selectedModelId}
+                    selectedModelSelection={props.selectedModelSelection}
+                    teamModels={props.teamModels}
+                    selectedConfigOverrides={props.selectedConfigOverrides}
+                    selectedMachineId={props.selectedMachineId}
+                    capabilityServerId={props.capabilityServerId}
+                    projectionCurrent={props.projectionCurrent}
+                    cwd={props.cwd}
+                    settings={props.settings}
+                />
+            ))}
+        </FavoriteModelsPresentation>
+    );
+}
+
+const FavoriteModelSnapshotSink = React.createContext<(targetKey: string, snapshot: FavoriteModelSnapshot) => void>(
+    () => { throw new Error('Favorite model publisher is missing'); },
+);
+
+function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps & React.PropsWithChildren<Readonly<{
+    favoriteBackendEntries: readonly ResolvedBackendCatalogEntry[];
+}>>) {
+    const { favoriteBackendEntries } = props;
     const [snapshotsByTargetKey, setSnapshotsByTargetKey] = React.useState<ReadonlyMap<string, FavoriteModelSnapshot>>(() => new Map());
 
     React.useEffect(() => {
@@ -827,26 +860,7 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
 
     return (
         <View style={styles.container}>
-            {favoriteBackendEntries.map((entry) => (
-                <FavoriteBackendModelsCollector
-                    declarationProjection={declarationProjection}
-                    key={formatBackendTargetKeyV2(entry.backendTarget)}
-                    entry={entry}
-                    favoriteModelSelections={props.favoriteModelSelections}
-                    favoritePresentations={favoritePresentations}
-                    selectedBackendTargetKey={props.selectedBackendTargetKey}
-                    selectedModelId={props.selectedModelId}
-                    selectedModelSelection={props.selectedModelSelection}
-                    teamModels={props.teamModels}
-                    selectedConfigOverrides={props.selectedConfigOverrides}
-                    selectedMachineId={props.selectedMachineId}
-                    capabilityServerId={props.capabilityServerId}
-                    projectionCurrent={props.projectionCurrent}
-                    cwd={props.cwd}
-                    settings={props.settings}
-                    onSnapshot={handleSnapshot}
-                />
-            ))}
+            <FavoriteModelSnapshotSink.Provider value={handleSnapshot}>{props.children}</FavoriteModelSnapshotSink.Provider>
             {options.length > 0 || projectionErrors.length > 0 || projectionFailures.length > 0 || unifiedProbe?.phase !== 'idle' ? (
                 <OptionPickerOverlay
                     fillAvailableSpace
