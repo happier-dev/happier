@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import type { CustomModalInjectedProps } from './types';
 import { installModalComponentCommonModuleMocks } from './components/modalComponentTestHelpers';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -124,6 +125,53 @@ it('keeps a notice and its Undo above an open modal', async () => {
         const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
         expect(Number(window.getComputedStyle(noticeStack).zIndex)).toBeGreaterThan(Number(window.getComputedStyle(dialog).zIndex));
         await act(async () => { retirePresentationNotice('layer-test'); });
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it.each(['escape', 'confirm', 'remove'] as const)('restores focus after %s in an imperative modal', async (dismissal) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+
+    function Harness() {
+        const [hasOpener, setHasOpener] = React.useState(true);
+        const showDialog = () => {
+            function Dialog({ onClose }: CustomModalInjectedProps) {
+                return <input autoFocus aria-label="Destination" onKeyDown={(event) => {
+                    if (event.key !== 'Enter') return;
+                    if (dismissal === 'remove') setHasOpener(false);
+                    onClose();
+                }} />;
+            }
+            Modal.show({ component: Dialog });
+        };
+        return <ModalProvider>
+            <div tabIndex={0} role="region" aria-label="Actions list">
+                {hasOpener && <button onClick={showDialog}>Choose destination</button>}
+                <button>Remaining action</button>
+            </div>
+        </ModalProvider>;
+    }
+
+    try {
+        await act(async () => root.render(<Harness />));
+        const region = container.querySelector<HTMLElement>('[role="region"]')!;
+        const opener = region.querySelector<HTMLButtonElement>('button')!;
+        await act(async () => { opener.focus(); opener.click(); });
+        const input = document.querySelector<HTMLInputElement>('input[aria-label="Destination"]')!;
+        expect(input).not.toBeNull();
+        expect(document.activeElement).toBe(input);
+        await act(async () => {
+            input.dispatchEvent(new KeyboardEvent('keydown', {
+                key: dismissal === 'escape' ? 'Escape' : 'Enter', bubbles: true, cancelable: true,
+            }));
+        });
+        await vi.waitFor(() => expect(document.querySelector('input[aria-label="Destination"]')).toBeNull());
+        expect(opener.isConnected).toBe(dismissal !== 'remove');
+        expect(document.activeElement).toBe(dismissal === 'remove' ? region : opener);
     } finally {
         await act(async () => root.unmount());
         container.remove();

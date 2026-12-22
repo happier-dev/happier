@@ -8,7 +8,7 @@ import { ModalDialogHost } from './ModalDialogHost';
 import { resolveCustomModalPresentation } from './components/customModalChrome';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
-import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
+import { readDocumentFocusReturnRef } from '@/keyboard/focusReturn';
 import { MODAL_Z_INDEX, MODAL_Z_INDEX_STEP, SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { ModalContentIdProvider, useModalContentId, VisibleModalIdContext } from './context/ModalContentIdContext';
 import { ModalCoveredProvider } from './context/ModalCoveredContext';
@@ -273,7 +273,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         const anchor = chrome?.kind === 'card' ? chrome.anchor : undefined;
         const focusReturnRef = config.focusReturnRef ?? (anchor?.kind === 'view' ? anchor.ref : undefined) ?? (
             Platform.OS === 'web' && typeof document !== 'undefined'
-                ? { current: readDocumentFocusReturnTarget(document) }
+                ? readDocumentFocusReturnRef(document)
                 : undefined
         );
         // A card hung from a control belongs to the dialog that control sits in (the topmost open one).
