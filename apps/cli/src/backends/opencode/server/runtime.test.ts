@@ -16900,10 +16900,28 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.permissionReply).toHaveBeenNthCalledWith(6, { requestId: 'perm_explicit_tighten', reply: 'once' });
         expect(runtime.canSteerPrompt()).toBe(false);
 
-        currentPermissionMode = 'read-only';
-        releaseExplicitTightenList!([
-          { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
-        ]);
+        let releaseDenialStateWrite: (() => void) | null = null;
+        const originalUpdateAgentState = permissionSession.updateAgentState.bind(permissionSession);
+        const denialWriteSpy = vi.spyOn(permissionSession, 'updateAgentState').mockImplementationOnce((updater, options) => (
+          new Promise<void>((resolve) => {
+            releaseDenialStateWrite = () => {
+              void Promise.resolve(originalUpdateAgentState(updater, options)).then(() => resolve());
+            };
+          })
+        ));
+        try {
+          currentPermissionMode = 'read-only';
+          releaseExplicitTightenList!([
+            { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
+          ]);
+          await expect.poll(() => typeof releaseDenialStateWrite).toBe('function');
+          await flushTranscriptCommitMicrotasks();
+          // Converted `reject` MUST await durable AgentState denial write/admission before dispatching.
+          expect(client.permissionReply.mock.calls.length).toBe(6);
+          releaseDenialStateWrite!();
+        } finally {
+          denialWriteSpy.mockRestore();
+        }
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(7);
         await expect.poll(() => typeof releaseLostAckInventoryList, { timeout: 3000 }).toBe('function');
         expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_explicit_tighten', reply: 'reject' });
@@ -17035,6 +17053,87 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(12);
         expect(client.permissionReply).toHaveBeenNthCalledWith(12, { requestId: 'perm_surviving_grant', reply: 'once' });
         expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_surviving_grant');
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // 6. Overlapping inventory read during a 2nd recovery retry (while already unconfirmed) MUST NOT
+        //    pass the fence when Attempt #2 loses its HTTP ACK and mode tightens to `read-only`.
+        currentPermissionMode = 'default';
+        let releaseRetry1List: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        let releaseAttempt2Reply: ((ack: boolean) => void) | null = null;
+        let releaseOverlappingList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        let releasePostAttempt2List: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        client.permissionReply
+          .mockResolvedValueOnce(false) // Attempt #1 fails -> perm_retry_gen enters unconfirmed (gen N)
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseAttempt2Reply = resolve; // Attempt #2 in flight while overlapping list starts
+          }))
+          .mockResolvedValueOnce(true); // perm_retry_gen_survives auto-approved after returning to default
+        client.permissionList
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseRetry1List = resolve;
+          }))
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseOverlappingList = resolve;
+          }))
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releasePostAttempt2List = resolve;
+          }));
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_retry_gen', sessionID: 'ses_1', permission: 'glob', patterns: ['**/*.ts'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_retry_gen');
+        await respondToPermission({ id: 'perm_retry_gen', approved: true, decision: 'approved_for_session' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(13);
+        await expect.poll(() => typeof releaseRetry1List).toBe('function');
+
+        // Refresh #1 sees perm_retry_gen still pending and starts Attempt #2 (`once`), paused in flight.
+        releaseRetry1List!([
+          { id: 'perm_retry_gen', sessionID: 'ses_1', permission: 'glob', patterns: ['**/*.ts'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(14);
+        await expect.poll(() => typeof releaseAttempt2Reply).toBe('function');
+
+        // Trigger an overlapping Refresh #2 via server.connected while Attempt #2 is still in flight.
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'server.connected', properties: {} },
+        });
+        await expect.poll(() => typeof releaseOverlappingList).toBe('function');
+
+        // Attempt #2 now loses its HTTP ACK (after OpenCode executed `once`), bumping attempt generation,
+        // and user switches to `read-only` before Refresh #2's stale pre-Attempt-#2 snapshot resolves.
+        releaseAttempt2Reply!(false);
+        await flushTranscriptCommitMicrotasks();
+        currentPermissionMode = 'read-only';
+        releaseOverlappingList!([
+          { id: 'perm_retry_gen', sessionID: 'ses_1', permission: 'glob', patterns: ['**/*.ts'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => typeof releasePostAttempt2List).toBe('function');
+        // Stale Refresh #2 MUST be fenced (no call #15 `reject`, no denial recorded).
+        expect(client.permissionReply.mock.calls.length).toBe(14);
+        expect(agentState.completedRequests?.['perm_retry_gen']?.status).toBe('approved');
+
+        releasePostAttempt2List!([]);
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+        expect(agentState.completedRequests?.['perm_retry_gen']?.status).toBe('approved');
+
+        // Returning to default confirms the approved_for_session grant for `glob` survived intact.
+        currentPermissionMode = 'default';
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_retry_gen_survives', sessionID: 'ses_1', permission: 'glob', patterns: ['**/*.ts'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(15);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(15, { requestId: 'perm_retry_gen_survives', reply: 'once' });
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_retry_gen_survives');
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
       } finally {
         await runtime.cancel().catch(() => {});

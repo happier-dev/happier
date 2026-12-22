@@ -529,13 +529,13 @@ export abstract class BasePermissionHandler {
         toolName: string,
         input: unknown,
         reason?: string,
-    ): void {
-        if (this.isPermissionRequestClaimed(toolCallId)) return;
+    ): Promise<void> {
+        if (this.isPermissionRequestClaimed(toolCallId)) return Promise.resolve();
         this.explicitlyDecidedRequestIds.delete(toolCallId);
         this.requestCoordinator.invalidateCachedDecision(toolCallId);
         const revocationToken = this.recordRevokedAllowlistRequest(toolCallId);
         this.rebuildAllowedToolsFromAgentState({ toolName, input });
-        void this.requestStore.recordCompletedRequest({
+        return this.requestStore.recordCompletedRequest({
             requestId: toolCallId,
             toolName,
             toolInput: input,

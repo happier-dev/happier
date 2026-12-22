@@ -579,6 +579,9 @@ export function createOpenCodeServerRuntime(params: {
   const inFlightChildQuestionReplyKeys = new Map<string, object>();
   const unconfirmedChildPermissionReplyKeys = new Set<string>();
   const unconfirmedChildQuestionReplyKeys = new Set<string>();
+  let requestReplyAttemptGeneration = 0;
+  const unconfirmedPermissionAttemptGenByKey = new Map<string, number>();
+  const unconfirmedQuestionAttemptGenByKey = new Map<string, number>();
   const handledChildPermissionReplyKeys = new Set<string>();
   const handledChildQuestionReplyKeys = new Set<string>();
   let requestReplyRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1777,6 +1780,13 @@ export function createOpenCodeServerRuntime(params: {
     pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey);
     pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey);
     approvedPermissionRequestMetaByKey = retainActiveNativeChildEntries(approvedPermissionRequestMetaByKey);
+    for (const map of [unconfirmedPermissionAttemptGenByKey, unconfirmedQuestionAttemptGenByKey]) {
+      for (const key of Array.from(map.keys())) {
+        if (![...sidechainIdByRemoteSessionId.keys()].some((id) => key.startsWith(`${id}\u0000`))) {
+          map.delete(key);
+        }
+      }
+    }
     activeLifecycleMarkerId = null;
   };
 
@@ -2863,6 +2873,8 @@ export function createOpenCodeServerRuntime(params: {
     pruneChildPrefix(inFlightChildQuestionReplyKeys);
     pruneChildPrefix(unconfirmedChildPermissionReplyKeys);
     pruneChildPrefix(unconfirmedChildQuestionReplyKeys);
+    pruneChildPrefix(unconfirmedPermissionAttemptGenByKey);
+    pruneChildPrefix(unconfirmedQuestionAttemptGenByKey);
     pruneChildPrefix(handledChildPermissionReplyKeys);
     pruneChildPrefix(handledChildQuestionReplyKeys);
     if (!hasPendingRequestReplyRecovery()) {
@@ -4580,12 +4592,13 @@ export function createOpenCodeServerRuntime(params: {
       setPendingPermissionReply(persistedEntry);
       if (hasDenialOverride && entry.approvedRequestMeta && entry.denialOverrideReason) {
         clearApprovedPermissionRequestMeta();
-        params.permissionHandler.recordCompletedDenial?.(
+        await params.permissionHandler.recordCompletedDenial?.(
           entry.approvedRequestMeta.requestId,
           entry.approvedRequestMeta.toolName,
           entry.approvedRequestMeta.toolInput,
           entry.denialOverrideReason,
         );
+        if (!permissionIsStillCurrent() || !parentRequestStillCurrent()) return;
       }
       assertProviderRequestReplyAcknowledged(
         await clientToUse.permissionReply({ requestId: req.id, reply: persistedEntry.reply }),
@@ -4813,6 +4826,9 @@ export function createOpenCodeServerRuntime(params: {
         .then(() => {
           handled.add(req.id);
           unconfirmed.delete(req.id);
+          if (unconfirmed === unconfirmedQuestionBlockerIds) {
+            unconfirmedQuestionAttemptGenByKey.delete(requestKey);
+          }
           if (!hasPendingRequestReplyRecovery()) {
             clearRequestReplyRecoveryTimer();
           }
@@ -4826,6 +4842,8 @@ export function createOpenCodeServerRuntime(params: {
           if (!replyAcknowledged && !handled.has(req.id) && req.sessionID === sessionId) {
             unconfirmed.add(req.id);
             if (unconfirmed === unconfirmedQuestionBlockerIds) {
+              requestReplyAttemptGeneration += 1;
+              unconfirmedQuestionAttemptGenByKey.set(requestKey, requestReplyAttemptGeneration);
               if (!wasAlreadyUnconfirmed) {
                 logger.warnFile('[OpenCodeServer] Parent question reply failed; scheduling recovery retry', {
                   sessionId: req.sessionID,
@@ -4858,6 +4876,7 @@ export function createOpenCodeServerRuntime(params: {
         if (sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild) {
           handledChildQuestionReplyKeys.add(requestKey);
           unconfirmedChildQuestionReplyKeys.delete(requestKey);
+          unconfirmedQuestionAttemptGenByKey.delete(requestKey);
           if (!hasPendingRequestReplyRecovery()) {
             clearRequestReplyRecoveryTimer();
           }
@@ -4883,6 +4902,8 @@ export function createOpenCodeServerRuntime(params: {
             });
           }
           unconfirmedChildQuestionReplyKeys.add(requestKey);
+          requestReplyAttemptGeneration += 1;
+          unconfirmedQuestionAttemptGenByKey.set(requestKey, requestReplyAttemptGeneration);
           if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
             scheduleAuthoritativeRequestInventoryRefresh?.();
           } else {
@@ -4917,6 +4938,9 @@ export function createOpenCodeServerRuntime(params: {
         .then(() => {
           handled.add(req.id);
           unconfirmed.delete(req.id);
+          if (unconfirmed === unconfirmedPermissionBlockerIds) {
+            unconfirmedPermissionAttemptGenByKey.delete(requestKey);
+          }
           if (!hasPendingRequestReplyRecovery()) {
             clearRequestReplyRecoveryTimer();
           }
@@ -4930,6 +4954,8 @@ export function createOpenCodeServerRuntime(params: {
           if (!replyAcknowledged && !handled.has(req.id) && req.sessionID === sessionId) {
             unconfirmed.add(req.id);
             if (unconfirmed === unconfirmedPermissionBlockerIds) {
+              requestReplyAttemptGeneration += 1;
+              unconfirmedPermissionAttemptGenByKey.set(requestKey, requestReplyAttemptGeneration);
               if (!wasAlreadyUnconfirmed) {
                 logger.warnFile('[OpenCodeServer] Parent permission reply failed; scheduling recovery retry', {
                   sessionId: req.sessionID,
@@ -4962,6 +4988,7 @@ export function createOpenCodeServerRuntime(params: {
         if (sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild) {
           handledChildPermissionReplyKeys.add(requestKey);
           unconfirmedChildPermissionReplyKeys.delete(requestKey);
+          unconfirmedPermissionAttemptGenByKey.delete(requestKey);
           if (!hasPendingRequestReplyRecovery()) {
             clearRequestReplyRecoveryTimer();
           }
@@ -4987,6 +5014,8 @@ export function createOpenCodeServerRuntime(params: {
             });
           }
           unconfirmedChildPermissionReplyKeys.add(requestKey);
+          requestReplyAttemptGeneration += 1;
+          unconfirmedPermissionAttemptGenByKey.set(requestKey, requestReplyAttemptGeneration);
           if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
             scheduleAuthoritativeRequestInventoryRefresh?.();
           } else {
@@ -5004,6 +5033,7 @@ export function createOpenCodeServerRuntime(params: {
     }
     const refreshSessionId = sessionId;
     const refreshParentRequestEpoch = parentRequestEpoch;
+    const refreshReadAttemptGen = requestReplyAttemptGeneration;
     const unconfirmedPermIdsBeforeRead = new Set(unconfirmedPermissionBlockerIds ?? []);
     const unconfirmedQuestionIdsBeforeRead = new Set(unconfirmedQuestionBlockerIds ?? []);
     const unconfirmedChildPermKeysBeforeRead = new Set(unconfirmedChildPermissionReplyKeys);
@@ -5033,9 +5063,16 @@ export function createOpenCodeServerRuntime(params: {
           const request = parsePermissionRequest(raw);
           if (!request) continue;
           if (request.sessionID === sessionId) {
+            const parentKey = `${request.sessionID}\u0000${request.id}`;
             activeParentPermissionIds.add(request.id);
             if (isSameParentTurn) {
-              if (unconfirmedPermissionBlockerIds?.has(request.id) && !unconfirmedPermIdsBeforeRead.has(request.id)) {
+              if (
+                unconfirmedPermissionBlockerIds?.has(request.id)
+                && (
+                  !unconfirmedPermIdsBeforeRead.has(request.id)
+                  || (unconfirmedPermissionAttemptGenByKey.get(parentKey) ?? 0) > refreshReadAttemptGen
+                )
+              ) {
                 authoritativeRequestInventoryRefreshRerunRequested = true;
                 continue;
               }
@@ -5044,7 +5081,13 @@ export function createOpenCodeServerRuntime(params: {
           } else if (sidechainIdByRemoteSessionId.has(request.sessionID)) {
             const childKey = `${request.sessionID}\u0000${request.id}`;
             activeChildPermissionKeys.add(childKey);
-            if (unconfirmedChildPermissionReplyKeys.has(childKey) && !unconfirmedChildPermKeysBeforeRead.has(childKey)) {
+            if (
+              unconfirmedChildPermissionReplyKeys.has(childKey)
+              && (
+                !unconfirmedChildPermKeysBeforeRead.has(childKey)
+                || (unconfirmedPermissionAttemptGenByKey.get(childKey) ?? 0) > refreshReadAttemptGen
+              )
+            ) {
               authoritativeRequestInventoryRefreshRerunRequested = true;
               continue;
             }
@@ -5054,17 +5097,29 @@ export function createOpenCodeServerRuntime(params: {
         const finalizeClearedPermissionRequest = (entryKey: string): void => {
           pendingPermissionRepliesByKey?.delete(entryKey);
           approvedPermissionRequestMetaByKey?.delete(entryKey);
+          unconfirmedPermissionAttemptGenByKey.delete(entryKey);
         };
         if (isSameParentTurn && unconfirmedPermissionBlockerIds && unconfirmedPermIdsBeforeRead.size > 0) {
           for (const id of unconfirmedPermIdsBeforeRead) {
+            const parentKey = `${refreshSessionId}\u0000${id}`;
+            if (inFlightPermissionIds?.has(id)) continue;
+            if ((unconfirmedPermissionAttemptGenByKey.get(parentKey) ?? 0) > refreshReadAttemptGen) {
+              authoritativeRequestInventoryRefreshRerunRequested = true;
+              continue;
+            }
             if (!activeParentPermissionIds.has(id)) {
               unconfirmedPermissionBlockerIds.delete(id);
-              finalizeClearedPermissionRequest(`${refreshSessionId}\u0000${id}`);
+              finalizeClearedPermissionRequest(parentKey);
             }
           }
           syncInFlightSteerState();
         }
         for (const key of unconfirmedChildPermKeysBeforeRead) {
+          if (inFlightChildPermissionReplyKeys.has(key)) continue;
+          if ((unconfirmedPermissionAttemptGenByKey.get(key) ?? 0) > refreshReadAttemptGen) {
+            authoritativeRequestInventoryRefreshRerunRequested = true;
+            continue;
+          }
           if (!activeChildPermissionKeys.has(key)) {
             unconfirmedChildPermissionReplyKeys.delete(key);
             finalizeClearedPermissionRequest(key);
@@ -5090,9 +5145,16 @@ export function createOpenCodeServerRuntime(params: {
           const request = parseQuestionRequest(raw);
           if (!request) continue;
           if (request.sessionID === sessionId) {
+            const parentKey = `${request.sessionID}\u0000${request.id}`;
             activeParentQuestionIds.add(request.id);
             if (isSameParentTurn) {
-              if (unconfirmedQuestionBlockerIds?.has(request.id) && !unconfirmedQuestionIdsBeforeRead.has(request.id)) {
+              if (
+                unconfirmedQuestionBlockerIds?.has(request.id)
+                && (
+                  !unconfirmedQuestionIdsBeforeRead.has(request.id)
+                  || (unconfirmedQuestionAttemptGenByKey.get(parentKey) ?? 0) > refreshReadAttemptGen
+                )
+              ) {
                 authoritativeRequestInventoryRefreshRerunRequested = true;
                 continue;
               }
@@ -5101,7 +5163,13 @@ export function createOpenCodeServerRuntime(params: {
           } else if (sidechainIdByRemoteSessionId.has(request.sessionID)) {
             const childKey = `${request.sessionID}\u0000${request.id}`;
             activeChildQuestionKeys.add(childKey);
-            if (unconfirmedChildQuestionReplyKeys.has(childKey) && !unconfirmedChildQuestionKeysBeforeRead.has(childKey)) {
+            if (
+              unconfirmedChildQuestionReplyKeys.has(childKey)
+              && (
+                !unconfirmedChildQuestionKeysBeforeRead.has(childKey)
+                || (unconfirmedQuestionAttemptGenByKey.get(childKey) ?? 0) > refreshReadAttemptGen
+              )
+            ) {
               authoritativeRequestInventoryRefreshRerunRequested = true;
               continue;
             }
@@ -5110,15 +5178,28 @@ export function createOpenCodeServerRuntime(params: {
         }
         if (isSameParentTurn && unconfirmedQuestionBlockerIds && unconfirmedQuestionIdsBeforeRead.size > 0) {
           for (const id of unconfirmedQuestionIdsBeforeRead) {
+            const parentKey = `${refreshSessionId}\u0000${id}`;
+            if (inFlightQuestionIds?.has(id)) continue;
+            if ((unconfirmedQuestionAttemptGenByKey.get(parentKey) ?? 0) > refreshReadAttemptGen) {
+              authoritativeRequestInventoryRefreshRerunRequested = true;
+              continue;
+            }
             if (!activeParentQuestionIds.has(id)) {
               unconfirmedQuestionBlockerIds.delete(id);
+              unconfirmedQuestionAttemptGenByKey.delete(parentKey);
             }
           }
           syncInFlightSteerState();
         }
         for (const key of unconfirmedChildQuestionKeysBeforeRead) {
+          if (inFlightChildQuestionReplyKeys.has(key)) continue;
+          if ((unconfirmedQuestionAttemptGenByKey.get(key) ?? 0) > refreshReadAttemptGen) {
+            authoritativeRequestInventoryRefreshRerunRequested = true;
+            continue;
+          }
           if (!activeChildQuestionKeys.has(key)) {
             unconfirmedChildQuestionReplyKeys.delete(key);
+            unconfirmedQuestionAttemptGenByKey.delete(key);
           }
         }
       } else {
@@ -6725,6 +6806,13 @@ export function createOpenCodeServerRuntime(params: {
       pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey) ?? new Map<string, PendingPermissionReply>();
       approvedPermissionRequestMetaByKey = retainActiveNativeChildEntries(approvedPermissionRequestMetaByKey) ?? new Map<string, ApprovedPermissionRequestMeta>();
       pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey) ?? new Map<string, PendingQuestionReply>();
+      for (const map of [unconfirmedPermissionAttemptGenByKey, unconfirmedQuestionAttemptGenByKey]) {
+        for (const key of Array.from(map.keys())) {
+          if (![...sidechainIdByRemoteSessionId.keys()].some((id) => key.startsWith(`${id}\u0000`))) {
+            map.delete(key);
+          }
+        }
+      }
       syncInFlightSteerState();
 
       const serverReadyForPrompt = await waitForServerConnectedBeforePrompt(thisTurnDeferred, promptSessionId);
@@ -7297,6 +7385,8 @@ export function createOpenCodeServerRuntime(params: {
         inFlightChildQuestionReplyKeys.clear();
         unconfirmedChildPermissionReplyKeys.clear();
         unconfirmedChildQuestionReplyKeys.clear();
+        unconfirmedPermissionAttemptGenByKey.clear();
+        unconfirmedQuestionAttemptGenByKey.clear();
         handledChildPermissionReplyKeys.clear();
         handledChildQuestionReplyKeys.clear();
         clearRequestReplyRecoveryTimer();
