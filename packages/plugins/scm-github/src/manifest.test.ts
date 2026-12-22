@@ -209,6 +209,23 @@ describe('GitHub SCM manifest', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('lets the GitHub checks Event select a connected Account and the exact pull request head', () => {
+    const event = PLUGIN_MANIFEST.contributes.events?.find(({ id }) => id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed);
+    expect(event?.automation?.source?.supportedObservationTransports).toEqual(['checkpointedPull']);
+    const action = PluginActionContributionV2Schema.parse(
+      PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === event?.automation?.source?.setupActionRef?.localId),
+    );
+    const fields = normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema ?? undefined)?.fields;
+    expect(fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'credentialRef', widget: 'select', connectedAccountOptions: true, required: true }),
+      expect.objectContaining({ path: 'repository', widget: 'text', required: true }),
+      expect.objectContaining({ path: 'checks.pullRequestNumber', widget: 'integer', required: true }),
+      expect.objectContaining({ path: 'checks.headSha', widget: 'text', required: true }),
+      expect.objectContaining({ path: 'checks.selection', widget: 'select', required: true }),
+    ]));
+    expect(fields?.some(({ widget }) => widget === 'json')).toBe(false);
+  });
+
   it('offers the exact Connected Account in the Channels setup form', () => {
     const setup = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === 'github/prepare-repository');
     const declaration = PluginActionContributionV2Schema.parse(setup);

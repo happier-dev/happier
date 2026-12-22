@@ -773,6 +773,16 @@ function createGithubPlugin(): GithubPlugin {
         properties: { credentialRef: GITHUB_CREDENTIAL_SELECTION_SCHEMA, repository: GITHUB_REPOSITORY_INPUT_SCHEMA, checks: GITHUB_CHECKS_SOURCE_SCHEMA },
         required: ['credentialRef', 'repository', 'checks'],
       },
+      inputHints: { fields: [...GITHUB_REPOSITORY_SETUP_INPUT_HINTS.fields, {
+        path: 'checks.pullRequestNumber', title: 'Pull request number', widget: 'integer', required: true,
+      }, {
+        path: 'checks.headSha', title: 'Head commit SHA', widget: 'text', required: true,
+      }, {
+        path: 'checks.selection', title: 'Checks to watch', widget: 'select', required: true,
+        options: GITHUB_CHECKS_SOURCE_SCHEMA.properties.selection.enum.map(value => ({
+          value, label: value === 'all' ? 'All checks' : 'Required checks',
+        })),
+      }] },
       resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION, GITHUB_CHECKS_SOURCE_CONFIG_SCHEMA),
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }],
