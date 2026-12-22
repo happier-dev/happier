@@ -17799,7 +17799,6 @@ const ja: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "ターンを終了",
             needsYou: "対応が必要",
             neededYou: "対応が必要だった",
             stalled: "停滞中",

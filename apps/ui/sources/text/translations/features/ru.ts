@@ -17896,7 +17896,6 @@ const ru: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "завершила ход",
             needsYou: "нужны вы",
             neededYou: "были нужны вы",
             stalled: "зависла",

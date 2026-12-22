@@ -13,7 +13,6 @@ export const en = {
     },
     workerUpdate: {
         state: {
-            settled: "finished its turn",
             needsYou: "needs you",
             neededYou: "needed you",
             stalled: "stalled",

@@ -17886,7 +17886,6 @@ const pl: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "zakończyła turę",
             needsYou: "potrzebuje Cię",
             neededYou: "potrzebował Cię",
             stalled: "utknęła",

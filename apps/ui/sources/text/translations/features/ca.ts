@@ -17855,7 +17855,6 @@ const ca: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "ha acabat el torn",
             needsYou: "et necessita",
             neededYou: "et necessitava",
             stalled: "encallada",

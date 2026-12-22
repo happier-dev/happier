@@ -17739,7 +17739,6 @@ const zhHans: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "已完成本轮",
             needsYou: "需要你",
             neededYou: "曾需要你",
             stalled: "已停滞",

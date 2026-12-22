@@ -17894,7 +17894,6 @@ const fr: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "a terminé son tour",
             needsYou: "a besoin de toi",
             neededYou: "avait besoin de toi",
             stalled: "bloquée",

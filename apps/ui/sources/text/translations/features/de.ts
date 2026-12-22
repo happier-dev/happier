@@ -17860,7 +17860,6 @@ const de: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "hat den Durchgang beendet",
             needsYou: "braucht dich",
             neededYou: "brauchte dich",
             stalled: "stockt",

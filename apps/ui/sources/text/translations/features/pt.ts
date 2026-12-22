@@ -17849,7 +17849,6 @@ const pt: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "terminou o turno",
             needsYou: "precisa de você",
             neededYou: "precisou de você",
             stalled: "travada",

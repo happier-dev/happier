@@ -17863,7 +17863,6 @@ const it: typeof en = {
     },
     workerUpdate: {
         state: {
-            settled: "ha finito il turno",
             needsYou: "ha bisogno di te",
             neededYou: "aveva bisogno di te",
             stalled: "in stallo",
