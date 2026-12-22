@@ -1957,7 +1957,11 @@ export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, on
     && (catalogOnly === undefined || (family === 'website') === catalogOnly));
   if (!families.length) return null;
   try {
-    return await renderSelectedGeneratedOutputs({ ...options, rollingFamilies: families });
+    return await renderSelectedGeneratedOutputs({
+      ...options, rollingFamilies: families,
+      // A grouped refusal triggers isolation. Only a single family identifies the refused inputs.
+      recordRefusedInputs: families.length === 1 ? options.recordRefusedInputs : undefined,
+    });
   } catch (error) {
     if (!onFailure || error?.code === COMMIT_GATE_DISK_LOW) throw error;
     if (families.length === 1) {

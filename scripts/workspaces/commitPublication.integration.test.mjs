@@ -379,6 +379,48 @@ for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fail
   });
 }
 
+test('rolling generated isolates a refused workflow generator from a successful SDK author', async t => {
+  allowFixtureCapture(t);
+  const projection = 'packages/plugin-sdk/API.md';
+  const source = 'packages/plugin-sdk/src/example.ts';
+  const starter = 'apps/website/scripts/generate-workflow-starters.mjs';
+  const { repo, git, base, commit } = fixture(t, {
+    [projection]: 'export type Example = false;',
+    [source]: 'export type Example = false;',
+    [starter]: 'export {};',
+    'apps/website/scripts/generate-actions-catalog.mjs': 'export {};',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': `
+      import { copyFileSync } from 'node:fs';
+      copyFileSync(${JSON.stringify(source)}, ${JSON.stringify(projection)});
+    `,
+    'apps/website/package.json': '{"name":"@fixture/website"}',
+  });
+  git('branch', '-m', 'v0.3');
+  const origin = join(repo, 'fixture-origin.git');
+  git('init', '--bare', '-qb', 'v0.3', origin);
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', 'HEAD');
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  const posts = [];
+  const post = entry => posts.push(entry);
+  assert.equal(await rollingGenerated(repo, { post }), 0);
+  const workflow = commit(starter, "throw new Error('fixture workflow failed');", 'fix: starters\n\nLane: WORKFLOW-AUTHOR');
+  commit(source, 'export type Example = true;');
+  const api = git('commit-tree', git('write-tree'), '-p', workflow, '-m', 'fix: SDK input\n\nLane: SDK-AUTHOR');
+  git('update-ref', 'HEAD', api, base);
+  assert.equal(await rollingGenerated(repo, { post }), 75);
+  assert.equal(git('show', 'HEAD:' + projection), 'export type Example = true;');
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /→ WORKFLOW-AUTHOR — URGENT — Rolling generated outputs RED/u);
+  assert.ok(posts[0].includes(workflow.slice(0, 12)));
+  assert.doesNotMatch(posts[0], /SDK-AUTHOR/u);
+});
+
 for (const change of ['keyboard', 'keyboard with pending catalog edits', 'keyboard and Protocol tests', 'keyboard and SDK']) {
   test('rolling API publication checks the newer catalog and renders only changed SDK inputs after edits to ' + change, async t => {
     const sdkChanged = change === 'keyboard and SDK';
@@ -869,33 +911,47 @@ test('website Action catalog follows source publication without a publication wo
   const failedInput = nextInput('generator failure');
   git('update-ref', 'HEAD', failedInput, earlierInput);
   const posts = [];
-  assert.equal(await rollingGenerated(repo, { env: { ...process.env, ROLLING_FIXTURE_FAIL: '1' },
-    post: entry => posts.push(entry) }), 75);
+  const failureEnv = { ...process.env, ROLLING_FIXTURE_FAIL: '1' };
+  const post = entry => posts.push(entry);
+  assert.equal(await rollingGenerated(repo, { env: failureEnv, post: () => { throw new Error('board unavailable'); } }), 75);
+  // A 37-minute gap between observations must not downgrade an undelivered, still blocking RED.
+  const failedAt = Number(git('show', '-s', '--format=%ct', failedInput)) * 1000;
+  const clock = t.mock.method(Date, 'now', () => failedAt + 37 * 60_000);
+  try {
+    assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
+  } finally { clock.mock.restore(); }
   assert.equal(git('rev-parse', 'HEAD'), failedInput);
   assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], lastGood);
   assert.equal(posts.length, 1);
-  assert.match(posts[0], /P03 ORCH.*Rolling generated outputs RED/u);
+  assert.match(posts[0], /→ P03 ORCH — URGENT — Rolling generated outputs RED/u);
   assert.match(posts[0], /fixture catalog generator failed/u);
   const nextFailedInput = nextInput('still failing');
   git('update-ref', 'HEAD', nextFailedInput, failedInput);
-  const failureEnv = { ...process.env, ROLLING_FIXTURE_FAIL: '1' };
-  const post = entry => posts.push(entry);
   assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
   assert.equal(posts.length, 1, 'a continuous failure should only post once');
   for (const [lane, commit] of [['EARLIER', earlierInput], ['FIXTURE', failedInput]]) {
-    assert.ok(posts[0].split('\n')[0].includes(lane + ' (act)'), posts[0]);
-    assert.ok(posts[0].includes(commit.slice(0, 12)), posts[0]);
+    assert.ok(posts[0].includes(commit.slice(0, 12) + ' ' + lane), posts[0]);
   }
   assert.ok(!posts[0].includes(lastGood.slice(0, 12)));
   assert.equal(await rollingGenerated(repo), 0);
   const recovered = git('rev-parse', 'HEAD');
   const failedAgain = nextInput('new failure after recovery');
   git('update-ref', 'HEAD', failedAgain, recovered);
+  git('read-tree', failedAgain);
+  commit('shared.txt', 'unrelated publication');
+  const unrelated = git('commit-tree', git('write-tree'), '-p', failedAgain, '-m', 'docs: unrelated\n\nLane: OTHER');
+  git('update-ref', 'HEAD', unrelated, failedAgain);
   const corrected = nextInput('fixed during the failed render');
+  // The first refusal itself can also arrive late, as in the multi-hour DTO outage.
+  const oldHead = Number(git('show', '-s', '--format=%ct', unrelated)) * 1000;
+  t.mock.method(Date, 'now', () => oldHead + (4 * 60 + 42) * 60_000);
   const status = await rollingGenerated(repo, { post, env: { ...failureEnv, ROLLING_FIXTURE_REPO: repo,
-    ROLLING_FIXTURE_PARENT: failedAgain, ROLLING_FIXTURE_NEXT: corrected } });
+    ROLLING_FIXTURE_PARENT: unrelated, ROLLING_FIXTURE_NEXT: corrected } });
   assert.equal(status, 0, 'a correction published while the failed writer held the lock must not need another kick');
   assert.equal(posts.length, 2, 'a new failure after recovery should post again');
+  assert.match(posts[1], /→ FIXTURE — URGENT — Rolling generated outputs RED/u);
+  assert.ok(posts[1].includes(failedAgain.slice(0, 12)));
+  assert.ok(!posts[1].includes(unrelated.slice(0, 12)));
   assert.equal(git('rev-parse', 'HEAD^'), corrected);
   assert.equal(git('show', `HEAD:${catalog}`), 'export default "fixed during the failed render";');
   assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], git('rev-parse', 'HEAD'));

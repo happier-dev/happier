@@ -657,6 +657,31 @@ test('action addressees with ended status are refused with their orchestrator', 
   await post(f, 'Writer → VOICE-RESUMED (act), VOICE-DONE (info), Voice ORCH (act) — ASK — refresh');
 });
 
+test('rolling generated attribution sends one actionable verdict to a live lane or its fallback', async t => {
+  const stamp = utcHeading(Date.now() - 60_000);
+  const f = await fixture(t, header + ['P03 ORCH', 'SDK-AUTHOR', 'SDK-OLD', 'SDK-OLD (fresh)'].map(sender =>
+    `### ${stamp} UTC — ${sender} → P03 ORCH — CLAIM — ${sender === 'SDK-OLD' ? 'PARKED: handed back' : 'active'}\n\n`).join(''));
+  const subject = 'Rolling generated outputs RED at 751a7174b22';
+  const detail = 'missing export: packages/plugin-sdk/src/actions/dtos/sessionPresetsActionDtos.generated.ts imports { ActionDtoShape_834c0096a5e93cd8 } from ./pluginActionDtoShapes.generated.js';
+  for (const [lane, expected, key] of [
+    ['SDK-AUTHOR', 'SDK-AUTHOR', 'a'],
+    ['SDK-OLD', 'SDK-OLD (fresh)', 'b'],
+    ['ROLLING-CHECKS-1207', 'P03 ORCH', 'c'],
+    ['P03 ORCH', 'P03 ORCH', 'd'],
+  ]) {
+    const heading = `### ${stamp} UTC — P03-COMMIT-CHECKS → ${lane} — URGENT — ${subject}`;
+    await fs.writeFile(f.entryFile, `${heading}\n\n${detail}\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await postBoardEntry(f.board, f.entryFile);
+    await postBoardEntry(f.board, f.entryFile);
+    const board = await fs.readFile(f.board, 'utf8');
+    assert.equal(board.split(key.repeat(64)).length, 2);
+    assert.ok(board.includes(heading.replace(`→ ${lane} —`, `→ ${expected} (act) —`) + '\n\n' + detail), board);
+  }
+  await fs.writeFile(f.entryFile, `### ${stamp} UTC — P03-COMMIT-CHECKS → SDK-AUTHOR — URGENT — Unrelated warning\n\n<!-- rolling-verdict:${'e'.repeat(64)} -->\n`);
+  await postBoardEntry(f.board, f.entryFile);
+  assert.match(await fs.readFile(f.board, 'utf8'), /→ SDK-AUTHOR — URGENT — Unrelated warning/u);
+});
+
 test('rolling type attribution reaches its origin lane or live successor or orchestrator', { timeout: 10_000 }, async t => {
   const now = Date.now();
   const boardOwnerPost = `### ${utcHeading(now - 60_000)} UTC — PACKAGES-ORCH → P03 ORCH — CLAIM — coordinating packages\n\n`;

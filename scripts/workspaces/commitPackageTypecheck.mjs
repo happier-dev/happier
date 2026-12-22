@@ -4131,6 +4131,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
       if (recorded === revision) return 0;
       let unresolvedImportsFrom = / importsFrom=([a-f0-9]+) /u.exec(lastGeneratedVerdict() ?? '')?.[1];
       let hasBaseline;
+      const refusedInputs = new Set();
       try {
         hasBaseline = recorded && spawnSync('git', ['merge-base', '--is-ancestor', recorded, revision],
           { cwd: repo, env: gitEnv() }).status === 0;
@@ -4147,6 +4148,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           failures.push(error.message);
         };
         const renderOptions = { repo, env, onFailure, recordInputs,
+          recordRefusedInputs: paths => paths.forEach(path => refusedInputs.add(path)),
           onIsolation: error => log(`[rolling-generated] isolating output families: ${redactFailureDiagnostic(error.message, env)}`),
         };
         const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths });
@@ -4180,6 +4182,9 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           if (!result) return 0; // A pre-cutover gate does not recognize this writer.
           if (!result.commit) {
             if (head() !== revision && result.gate?.check === 'stale_base') continue;
+            if (result.gate?.check === 'local import closure') {
+              for (const path of inputs) refusedInputs.add(path);
+            }
             throw new Error(result.gate?.verdict === 'incomplete'
               ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
           }
@@ -4224,23 +4229,30 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         const failure = createHash('sha256').update(diagnostic).digest('hex');
         const detail = diagnostic.slice(0, 1000);
         const importBaseline = unresolvedImportsFrom ? ` importsFrom=${unresolvedImportsFrom}` : '';
-        const line = `ROLLING-GENERATED-RED head=${revision} failure=${failure}${importBaseline} ${detail}`;
-        log(`[rolling-generated] ${line}`);
-        const sameFailure = lastGeneratedVerdict()?.includes(` failure=${failure} `);
-        appendFileSync(ledger, `${new Date().toISOString()} ${line}\n`);
-        if (!sameFailure) {
+        const summary = `ROLLING-GENERATED-RED head=${revision} failure=${failure}`;
+        log(`[rolling-generated] ${summary}${importBaseline} ${detail}`);
+        // A failed board write is not a delivery. Retry on the next ordinary pass.
+        let delivered = lastGeneratedVerdict()?.includes(` failure=${failure} notified `);
+        if (!delivered) {
           try {
-            const window = commitLanesSince(git, hasBaseline && recorded, revision);
+            const window = hasBaseline && refusedInputs.size && !unresolvedImportsFrom
+              ? commitLanesSince(git, recorded, revision, refusedInputs) : [];
             const lanes = new Set(window.map(({ lane }) => lane));
             const commits = window.map(({ commit, lane }) => `- ${commit.slice(0, 12)} ${lane ?? 'no unique lane'}`);
-            await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED', rows: [detail],
-              lane: lanes.size === 1 ? [...lanes][0] : undefined,
+            // This failure still blocks the checkpoint regardless of the commit's age.
+            // Key the actionable notice by the same full failure as the ledger, not the clipped preview.
+            await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED',
+              priority: 'URGENT', rows: [failure],
+              lane: lanes.size === 1 && !lanes.has('P03-COMMIT-CHECKS') ? [...lanes][0] : undefined,
               subject: `Rolling generated outputs RED at ${revision.slice(0, 11)}`,
-              body: `${detail}\n\nPlease check these changes. The failing input is still unconfirmed.\n${commits.join('\n')}\n\nLane: P03-COMMIT-CHECKS`, post });
+              body: [detail, '', ...(commits.length ? ['Changes to generator inputs since the last successful check', ...commits]
+                : ['The failing input is unconfirmed. Please route this failure.']), '', 'Lane: P03-COMMIT-CHECKS'].join('\n'), post });
+            delivered = true;
           } catch (postError) {
             log(`[rolling-generated] board post failed: ${postError.message}`);
           }
         }
+        appendFileSync(ledger, `${new Date().toISOString()} ${summary}${delivered ? ' notified' : ''}${importBaseline} ${detail}\n`);
         return COMMIT_GATE_EXIT.unavailable;
       }
     }

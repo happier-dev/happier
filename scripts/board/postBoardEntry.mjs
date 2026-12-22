@@ -468,9 +468,11 @@ async function screenEntry(board, entry) {
   const actions = entriesToScreen.filter(actionAddressee);
   const [notice] = headings;
   const [recipient] = entriesToScreen;
+  const generatedRed = notice?.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT'
+    && /^Rolling generated outputs RED at [a-f0-9]{11}$/u.test(notice.subject);
   const attributionLane = headings.length === 1 && entriesToScreen.length === 1 && !recipient.role
     && rollingVerdictKey(text) && (
-      (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'ASK' && /^Please fix forward [a-f0-9]{11}$/u.test(notice.subject))
+      generatedRed || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'ASK' && /^Please fix forward [a-f0-9]{11}$/u.test(notice.subject))
       || (notice.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT' && /^new type errors from [a-f0-9]{11}$/u.test(notice.subject))
     ) ? recipient.raw : undefined;
   let names;
@@ -508,9 +510,10 @@ async function screenEntry(board, entry) {
         throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
       }
       if (attributionLane) {
-        const owner = endedEntries.length
-          ? await names.attributionRecipient(attributionLane)
-          : names.live.get(liveNameKey(attributionLane));
+        const live = names.live.get(liveNameKey(attributionLane));
+        const owner = endedEntries.length || (generatedRed && !live)
+          ? await names.attributionRecipient(attributionLane) : live;
+        if (generatedRed && !owner) throw new Error('No live recipient for rolling generated failure');
         if (owner) {
           text = text.replace(heading, () => heading.replace(` → ${parsed.to} — `, () => ` → ${owner} (act) — `));
           if (endedEntries.length) {
@@ -680,9 +683,10 @@ export function commitSecurityReview(git, commit) {
   return values.length === 1 ? values[0].trim() || undefined : undefined;
 }
 
-export function commitLanesSince(git, base, head) {
+export function commitLanesSince(git, base, head, inputs = []) {
   const range = base ? [base + '..' + head] : ['-1', head];
-  return git(['log', '--first-parent', '--format=%H%x09' + laneFormat, ...range]).trimEnd().split('\n').map(row => {
+  const rows = git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H%x09' + laneFormat, ...range, '--', ...inputs]);
+  return rows.trimEnd().split('\n').filter(Boolean).map(row => {
     const [commit, ...values] = row.split('\t');
     return { commit, lane: singleCommitLane(values.join('\t').split('\0')) };
   });
