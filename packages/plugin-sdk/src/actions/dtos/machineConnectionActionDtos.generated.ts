@@ -382,6 +382,9 @@ export type MachineConnectionActionResultById = {
                     } | {
                         carrier: null;
                         proxyReason: 'invalid_home_proxy_configuration';
+                    } | {
+                        carrier: null;
+                        waitingReason: 'home_identity_mismatch' | 'home_unreachable';
                     };
                 };
                 service: {
