@@ -6,7 +6,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface } from './GrowthColumnSurface.js';
 import { SITES } from './fixtures.testSupport.js';
-import { mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
+import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {

@@ -24,8 +24,8 @@
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
-    "src/**/*.testSupport.ts",
-    "src/**/*.testSupport.tsx",
+    "src/**/*.test-support.ts",
+    "src/**/*.test-support.tsx",
     "dist"
   ]
 }

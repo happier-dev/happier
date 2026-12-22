@@ -15,7 +15,7 @@ import { inspectionView } from './crawlModel.js';
 import { measured, unknown } from './sources.js';
 import type { SeoKeywordList } from './keywordModel.js';
 import { CWV, DAY, LAB_RUN, NOW, RUM } from './growthV2Fixtures.testSupport.js';
-import { mountSeo, type MountedSeo } from './mount.testSupport.js';
+import { mountSeo, type MountedSeo } from './mount.test-support.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {

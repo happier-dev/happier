@@ -22,7 +22,7 @@ import { keywordLists } from '../keywords.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
+import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { CWV, LAB_RUN } from './growthV2Fixtures.testSupport.js';
 
 let mounted: MountedSeo | undefined;
