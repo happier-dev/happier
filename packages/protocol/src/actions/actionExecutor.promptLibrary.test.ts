@@ -381,6 +381,35 @@ describe('createActionExecutor (prompt library actions)', () => {
     expect(await executor.execute('memory.remember', { ...input, text: 'Stale intent', duplicateChoice: { kind: 'keep_both', expectedRevision: input.expectedRevision } }, context))
       .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
   });
+  it.each(['agent', 'mcp'] as const)('returns a Skill Upload preview to %s before asking to save it', async surface => {
+    const { store, artifacts } = createStoredLibrary();
+    const approvals: ApprovalRequest[] = [];
+    const file = skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(
+      '---\nname: preview-skill\ndescription: Preview fixture\n---\nInspect the release.\n'), 0o644);
+    const skills = createSkillActionExecuteV1({ store: { ...store, list: async () => ({ coverage: 'complete', items: [] }) },
+      randomId: () => 'rule', nowMs: () => 4,
+      skillRules: { serverId: 'home', assertCurrent: () => {}, ruleWriteContext: () => ({ nowMs: 4, newId: () => 'rule' }),
+        listSkills: async () => [], readCatalog: async () => ({ catalog: { status: 'ready', rows: [], diagnostics: [], tombstones: [] } }),
+        writeRecord: async () => { throw new Error('Preview cannot change Skill reach'); } },
+      includeInSession: async () => { throw new Error('Preview cannot change Session inclusion'); },
+    });
+    const executor = createExecutor({
+      approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: 'skill-review' }; },
+      skillActionExecute: ({ actionId, input, context }) => skills(actionId, input, { surface: context.surface ?? null }),
+    });
+    const context = { surface, authority: 'account_automation', serverId: 'home', actionCaller: { kind: 'host' } } as const;
+    const input = { source: { kind: 'upload', files: [file] } };
+    const preview = await executor.execute('skills.install', { ...input, dryRun: true }, { ...context, actionRequestId: 'preview' });
+    expect(preview).toMatchObject({ ok: true, result: { items: [{ name: 'preview-skill', files: [file] }] } });
+    expect(approvals).toHaveLength(0);
+    expect(artifacts.size).toBe(0);
+
+    await expect(executor.execute('skills.install', input, { ...context, actionRequestId: 'install' }))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(approvals).toHaveLength(1);
+    expect(artifacts.size).toBe(0);
+  });
+
   it('reviews and replays a CLI-created skill through the spec-owned approval and real skill writer', async () => {
     const { store, artifacts } = createStoredLibrary();
     let approval: ApprovalRequest | null = null;
