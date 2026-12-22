@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierRadioChoiceList, HappierTextField } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierRadioChoiceList, HappierTextField } from '@happier-dev/plugin-ui/presentation';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -97,16 +98,23 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
         footer,
     }), [footer, selection]));
 
+    // Each starting point's mark (lab r5 `n-create`), as the consent sheet's access rows carry theirs.
+    const glyph = (icon: 'list-checks' | 'user-circle' | 'eye' | 'copy') => (
+        <Icon name={icon} size={16} color={theme.colors.text.secondary} />
+    );
     return (
         <View style={styles.body}>
-            <HappierTextField
-                testID="approval-profile-create.name"
-                theme={pluginTheme}
-                label={t('common.name')}
-                value={name}
-                onChangeText={setName}
-                placeholder={t('workflows.triggers.guided.profile.namePlaceholder')}
-            />
+            {/* The name stands over its field (lab r5 `n-create`); the placeholder is only an example. */}
+            <HappierField label={t('common.name')} theme={pluginTheme}>
+                <HappierTextField
+                    testID="approval-profile-create.name"
+                    theme={pluginTheme}
+                    label={t('common.name')}
+                    value={name}
+                    onChangeText={setName}
+                    placeholder={t('workflows.triggers.guided.profile.namePlaceholder')}
+                />
+            </HappierField>
             {selection?.wholeGroups ? <Text style={styles.note} testID="approval-profile-create.whole-groups">{t('approvalProfilePage.saveAsWholeGroups')}</Text> : null}
             {props.note ? <Text style={styles.note} testID="approval-profile-create.note">{props.note}</Text> : null}
             {selection ? null : <HappierRadioChoiceList<NewProfileStart>
@@ -118,12 +126,13 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
                 disabled={creating}
                 onChange={setStart}
                 options={[
-                    { id: 'selected', title: t('approvalProfilePage.startSelected'), description: t('approvalProfilePage.startSelectedDescription') },
-                    { id: 'account', title: t('approvalProfilePage.startAccount'), description: t('approvalProfilePage.startAccountDescription') },
-                    { id: 'readOnly', title: t('approvalProfilePage.startReadOnly'),
+                    { id: 'selected', leading: glyph('list-checks'), title: t('approvalProfilePage.startSelected'), description: t('approvalProfilePage.startSelectedDescription') },
+                    { id: 'account', leading: glyph('user-circle'), title: t('approvalProfilePage.startAccount'), description: t('approvalProfilePage.startAccountDescription') },
+                    { id: 'readOnly', leading: glyph('eye'), title: t('approvalProfilePage.startReadOnly'),
                         description: t('approvalProfilePage.startReadOnlyDescription', { count: readOnlyProfileActionIds().length }) },
                     ...(sources.length > 0 ? [{
                         id: 'copy' as const,
+                        leading: glyph('copy'),
                         title: t('approvalProfilePage.startCopy'),
                         description: t('approvalProfilePage.startCopyDescription'),
                         detail: start === 'copy' ? (
@@ -145,6 +154,7 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
 }
 
 const styles = StyleSheet.create((theme) => ({
-    body: { gap: theme.space.s20, paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s20 },
+    // The card's footer brings its own space above it: the body ends at its last row (DESIGN-ACCEPT-1221 C10).
+    body: { gap: theme.space.s20, paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s4 },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
 }));

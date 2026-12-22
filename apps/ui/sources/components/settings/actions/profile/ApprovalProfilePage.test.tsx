@@ -10,6 +10,8 @@ import {
 
 import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -208,6 +210,16 @@ describe('a profile’s page', () => {
         await vi.waitFor(() => expect(storedVersion()).toBe(before! + 1));
         expect(Object.keys(stored().actions!).sort()).toEqual(['session.list', 'session.stop']);
         expect(stored().actions?.['session.stop']?.approvalRequiredSurfaces).toEqual(expect.arrayContaining(['agent', 'api', 'mcp']));
+    });
+
+    // DESIGN-ACCEPT-1221 C10: the sheet's one text field shows its name above it, not only as placeholder text.
+    it('labels the new profile\'s name field where a person can read it', async () => {
+        const screen = await renderScreen(<ModalProvider><ActionsSettingsView /></ModalProvider>);
+        await screen.pressByTestIdAsync('settings-actions:approval-profile-add');
+        await vi.waitFor(() => expect(screen.findByTestId('approval-profile-create.name')).not.toBeNull());
+        const fieldLabels = screen.tree.findAllByType(HappierField).map((field) => field.props.label);
+        expect(fieldLabels).toContain(t('common.name'));
+        await screen.pressByTestIdAsync('approval-profile-create.cancel');
     });
 
     it('starts a new profile empty, with everything else off', async () => {
