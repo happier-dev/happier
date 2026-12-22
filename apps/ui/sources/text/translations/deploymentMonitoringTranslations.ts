@@ -298,7 +298,7 @@ export const deploymentMonitoringTranslations = {
     keyFlowLimit: 'Grenze',
     keyFlowReading: 'Telemetrie wird gelesen…',
     keyFlowUnavailable: 'Die Telemetrie konnte nicht gelesen werden. Sie ist wieder da, sobald der Collector online ist.',
-    addCheckCollectorOwnership: 'Verbinde eine deiner Maschinen und versuche dann erneut, die Prüfung hinzuzufügen.',
+    addCheckCollectorOwnership: 'Verbinde einen deiner Rechner und versuche dann erneut, die Prüfung hinzuzufügen.',
     notChecked: 'Nicht geprüft',
     addACheck: 'Prüfung hinzufügen',
     keyFlowNoRequests: 'Keine Anfragen',

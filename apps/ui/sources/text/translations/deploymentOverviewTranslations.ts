@@ -420,7 +420,7 @@ export const deploymentOverviewTranslations = {
     definitionStoredDescription: ({ revision }) => `In Happier gespeichert, Revision ${revision}. Speichern erstellt eine neue Revision und stellt nie bereit.`,
     definitionMoveOpen: "Verschieben…",
     agentPowerTitle: ({ machine }) => `Agenten auf ${machine} haben Administratorrechte`,
-    agentPowerBody: ({ machine }) => `Die Agent-Isolation ist auf ${machine} nicht aktiv, daher kann eine Agent-Sitzung dort alles, was der Happier-Daemon kann, auch Docker. Das Einschalten ist ein geprüfter Schritt auf der Maschine.`,
+    agentPowerBody: ({ machine }) => `Die Agent-Isolation ist auf ${machine} nicht aktiv, daher kann eine Agent-Sitzung dort alles, was der Happier-Daemon kann, auch Docker. Das Einschalten ist ein geprüfter Schritt auf dem Rechner.`,
     agentPowerAction: "„Agenten ausführen als“ konfigurieren",
     consoleTitle: "Datenbankkonsole",
     consolePrivateAccess: "Privater Zugriff",

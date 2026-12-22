@@ -247,10 +247,10 @@ const railpackTranslations = {
     reviewSetup: 'Railpack-Einrichtung prüfen',
     startNeeded: 'Lege einen Startbefehl für Railpack fest und stelle erneut bereit.',
     portNeeded: 'Lege einen Port für Railpack fest und stelle erneut bereit.',
-    setupNeeded: 'Installiere Railpack auf der Build-Maschine und stelle erneut bereit.',
-    builderUnsupported: 'Wähle eine Linux-Maschine mit x64 oder arm64 für Railpack.',
+    setupNeeded: 'Installiere Railpack auf dem Build-Rechner und stelle erneut bereit.',
+    builderUnsupported: 'Wähle einen Linux-Rechner mit x64 oder arm64 für Railpack.',
     editOverride: 'Build-Einstellungen bearbeiten',
-    installConflict: 'Prüfe die Railpack-Installation auf der Build-Maschine.',
+    installConflict: 'Prüfe die Railpack-Installation auf dem Build-Rechner.',
   },
   'zh-Hans': {
     buildStrategy: '构建方式',
@@ -602,7 +602,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     prepare: 'Mit einem Agenten vorbereiten', import: 'Aus einem anderen Tool importieren',
     importLead: 'Wähle das bisherige Tool und die Konfigurationsdateien, einen Pfad pro Zeile. Der Agent schlägt den Import in einem Pull Request vor. Das bisherige Deployment läuft weiter.',
     workspace: 'Wo der Agent arbeitet', tool: 'Bisheriges Tool', paths: 'Pfade der Konfigurationsdateien',
-    noWorkspace: 'Öffne dieses Projekt zuerst auf einer Maschine und wähle dann hier seine Arbeitskopie.',
+    noWorkspace: 'Öffne dieses Projekt zuerst auf einem Rechner und wähle dann hier seine Arbeitskopie.',
   },
   'zh-Hans': {
     railpack: railpackTranslations['zh-Hans'],

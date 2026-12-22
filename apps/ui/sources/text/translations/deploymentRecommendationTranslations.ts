@@ -22,13 +22,13 @@ export const deploymentRecommendationTranslations = {
     "chooseMachine": "Ajoutez ou choisissez une Machine disponible pour exécuter cette définition."
   },
   "de": {
-    "stored": "Deine Maschine führt sie so aus, wie sie ist.",
+    "stored": "Dein Rechner führt sie so aus, wie sie ist.",
     "requiresRepository": "Diese Plattform stellt aus einem Repository bereit. Erstelle eine Umgebung, die aus einem Repository bereitstellt, oder führe diese gespeicherte Definition auf deinem eigenen Server aus.",
-    "requiresRepositoryMany": "Diese stellen aus einem Repository bereit; führe diese App stattdessen auf einer deiner Maschinen aus.",
-    "catalogRequiresRepository": "Diese Plattformen benötigen ein Repository. Wähle eine online verfügbare Maschine, um diese Katalogvorlage auszuführen.",
+    "requiresRepositoryMany": "Diese stellen aus einem Repository bereit; führe diese App stattdessen auf einem deiner Rechner aus.",
+    "catalogRequiresRepository": "Diese Plattformen benötigen ein Repository. Wähle einen online verfügbaren Rechner, um diese Katalogvorlage auszuführen.",
     "unknown": "Wähle den Ausführungsort. Die Build-Anforderungen dieses Repositorys wurden noch nicht geprüft.",
     "existing": "Empfohlen: Das verknüpfte Ziel dieser Umgebung behalten.",
-    "chooseMachine": "Füge eine verfügbare Maschine hinzu oder wähle eine aus, um diese Definition auszuführen."
+    "chooseMachine": "Füge einen verfügbaren Rechner hinzu oder wähle einen aus, um diese Definition auszuführen."
   },
   "es": {
     "stored": "Tu Máquina la ejecuta tal cual.",
