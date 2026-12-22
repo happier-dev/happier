@@ -26,8 +26,8 @@ describe('bundled plugin manifest assets: Account Collection versions', () => {
   const [published] = renderCliBundledPluginManifestAssets({ pluginPackages: collectionPlugin(1, 64), readPublishedAsset: () => null });
   const readPublishedAsset = () => Buffer.from(published!.out);
 
-  it('refuses a changed contract at its published schemaVersion and names the fix', () => {
-    expect(() => renderCliBundledPluginManifestAssets({ pluginPackages: collectionPlugin(1, 128), readPublishedAsset }))
+  it('refuses a narrower contract at its published schemaVersion and names the fix', () => {
+    expect(() => renderCliBundledPluginManifestAssets({ pluginPackages: collectionPlugin(1, 32), readPublishedAsset }))
       .toThrow(/'rows' at its published schemaVersion 1.*Bump its schemaVersion and add a migration from 1/u);
   });
 

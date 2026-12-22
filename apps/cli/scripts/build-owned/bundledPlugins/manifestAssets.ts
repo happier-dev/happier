@@ -11,7 +11,7 @@ const { compactActionSchemas } = await import('./actionSchemas.ts');
 const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
 const { renderBundledDeclarationAsset } = await import('../../../src/plugins/projection/registry/builtIn/declarationAssets.ts');
 const { decodeBundledDeclarationManifest } = await import('../../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
-const { normalizePluginAccountCollectionContractV1, PluginAccountCollectionContributionV1Schema } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+const { isPluginCollectionSchemaWideningV1, normalizePluginAccountCollectionContractV1, PluginAccountCollectionContributionV1Schema } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
 
 type PluginAccountCollectionContributionV1 = import('@happier-dev/protocol').PluginAccountCollectionContributionV1;
 type AdmittedManifest = Extract<ReturnType<typeof ingestPluginManifestV2>, { ok: true }>['manifest'];
@@ -61,11 +61,10 @@ function publishedContributions(published: Readonly<Record<string, unknown>>): P
 }
 
 /**
- * Readers admit a writer by schemaVersion and contract digest, so a changed
- * contract at a published version strands every Account that saved the old one
- * (channel-state at v25, v30 and v35). Refuse it here, where it is produced.
+ * Readers admit writers by schema version and contract digest. At a published
+ * version, allow the same widening the runtime can adopt without rewriting rows.
  */
-function assertCollectionVersionsBumped(
+function assertPublishedCollectionChangesCompatible(
   manifest: AdmittedManifest,
   relativePath: string,
   readPublishedAsset: (relativePath: string) => Buffer | null,
@@ -78,7 +77,8 @@ function assertCollectionVersionsBumped(
   for (const [collectionId, contract] of collectionDigests(manifest.id, contributions)) {
     const previous = before.get(collectionId);
     if (previous === undefined || previous.schemaVersion !== contract.schemaVersion
-      || previous.contractDigest === contract.contractDigest) continue;
+      || previous.contractDigest === contract.contractDigest
+      || isPluginCollectionSchemaWideningV1({ source: previous, target: contract })) continue;
     throw new Error(`Bundled plugin '${manifest.id}' changed Account Collection '${collectionId}' at its published schemaVersion ${contract.schemaVersion} `
       + `(contract ${previous.contractDigest} -> ${contract.contractDigest}). Bump its schemaVersion and add a migration from ${contract.schemaVersion}.`);
   }
@@ -106,7 +106,7 @@ export function renderCliBundledPluginManifestAssets(params: Readonly<{
       throw new Error(`Bundled plugin '${entry.pluginId}' declares optional host access (${optional.map(request => request.id).join(', ')}); bundled plugins have no installation review, so declare it as required`);
     }
     const relativePath = bundledPluginManifestAssetRelativePath(entry.pluginPackageId);
-    assertCollectionVersionsBumped(admitted.manifest, relativePath, readPublishedAsset);
+    assertPublishedCollectionChangesCompatible(admitted.manifest, relativePath, readPublishedAsset);
     const out = renderBundledDeclarationAsset(`${renderCompactJsonLiteral(admitted.manifest)}\n`);
     return { relativePath, out };
   });

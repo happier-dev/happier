@@ -170,7 +170,7 @@ describe('scoped bundled publication', () => {
     } finally { fixture.cleanup(); }
   });
 
-  it('refuses a committed same-version Account Collection change against a large approved publication baseline', async () => {
+  it('distinguishes narrowing and optional fields at the collection version in a large approved publication baseline', async () => {
     const fixture = await createScopedPublicationFixture();
     try {
       unlinkSync(fixture.uiPath);
@@ -183,11 +183,17 @@ describe('scoped bundled publication', () => {
           { lockPath: join(fixture.repoRoot, 'publication.lock') });
       const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.repoRoot, encoding: 'utf8' }).trim();
 
-      async function generateVersionOne(maxLength: number, description: string) {
+      async function generateVersionOne(maxLength: number, description: string, withGoal = false) {
         const definition = defineAccountCollection({
           id: 'marks', schemaVersion: 1, rowIdField: 'id', serverReadable: ['id'], indexes: [],
           identityFields: [],
-          schema: { type: 'object', properties: { id: { type: 'string', maxLength } }, required: ['id'], additionalProperties: false },
+          schema: {
+            type: 'object', required: ['id'], additionalProperties: false,
+            properties: {
+              id: { type: 'string', maxLength },
+              ...(withGoal ? { goal: { type: 'string', maxLength: 64 } } : {}),
+            },
+          },
         });
         const collection = projectPluginAccountCollectionDeclaration(definition.id, definition);
         writeFileSync(sourcePath, source
@@ -200,7 +206,8 @@ describe('scoped bundled publication', () => {
       // Reproduce a declaration whose UTF-8 bytes exceed Git's default child-process output buffer.
       const approved = await generateVersionOne(64, 'é'.repeat(550_000));
       expect(approved[1].byteLength).toBeGreaterThan(1024 * 1024);
-      const incompatible = await generateVersionOne(128, 'inspector description');
+      const narrower = await generateVersionOne(32, 'inspector description');
+      const wider = await generateVersionOne(64, 'inspector description', true);
       git('init', '-q');
       const commit = (sourceBytes: Buffer, manifestBytes: Buffer, message: string) => {
         writeFileSync(sourcePath, sourceBytes);
@@ -210,9 +217,16 @@ describe('scoped bundled publication', () => {
         return git('rev-parse', 'HEAD');
       };
       const revision = commit(...approved, 'approved version one');
-      commit(...incompatible, 'changed version one');
-      await expect(publish({ repositoryDir: fixture.repoRoot, revision }))
+      const baseline = { repositoryDir: fixture.repoRoot, revision };
+      commit(...narrower, 'narrowed version one');
+      await expect(publish(baseline))
         .rejects.toThrow(/'marks' at its published schemaVersion 1.*Bump its schemaVersion/u);
+
+      commit(...wider, 'widened version one');
+      await expect(publish(baseline)).resolves.toMatchObject({
+        publishedPackageNames: ['@happier-dev/plugins-inspector'],
+        failures: [],
+      });
     } finally { fixture.cleanup(); }
   });
 
