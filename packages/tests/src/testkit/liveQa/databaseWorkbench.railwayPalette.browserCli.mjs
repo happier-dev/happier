@@ -1,5 +1,5 @@
 /**
- * Exact Railway PostgreSQL and MySQL Last look from a signed disposable Link.
+ * Exact Railway Last look and MySQL connection trust from a signed disposable Link.
  * Supply the shared harness bed flags and private fixture JSON on stdin.
  */
 import assert from 'node:assert/strict';
@@ -24,12 +24,24 @@ const config = databaseWorkbenchConfiguration({ engine: { type: 'string' }, jour
 const { engine, journey } = config.values;
 const engines = { postgresql: 'postgres', mysql: 'mysql' };
 assert((engine === 'postgresql' && journey === 'postgres-last-look')
-    || (engine === 'mysql' && journey === 'mysql-last-look'), 'Choose the Last look journey for the selected Railway engine');
+    || (engine === 'mysql' && ['mysql-last-look', 'mysql-trust-notice'].includes(journey)),
+    'Choose a supported journey for the selected Railway engine');
 const report = (stage, detail = {}) => console.log(JSON.stringify({ engine, stage, ...detail }));
 const unwrap = value => value?.liveExecution?.result ?? value?.execution?.result ?? value?.value ?? value?.result ?? value;
 const pluginId = 'happier.deploy.railway-data';
 const service = { pluginId: 'happier.machine.railway', localId: 'railway-account' };
 const mysqlMarker = 'dbw-railway-1218-mysql';
+
+async function openSignedPage(resources, page, open, path) {
+    const [profile, document] = await Promise.all([
+        page.waitForResponse(response => response.ok() && new URL(response.url()).origin === resources.home
+            && new URL(response.url()).pathname === '/v1/account/profile'),
+        open(path),
+    ]);
+    if (document) assert.ok(document.ok());
+    assert.equal(new URL(page.url()).origin, resources.app);
+    assert.equal((await profile.json()).id, resources.accountId);
+}
 
 async function enterConsoleStatement(page, sql) {
     const monaco = page.locator('.monaco-editor').filter({ visible: true }).last();
@@ -204,7 +216,9 @@ async function postgresLastLook(resources, { descriptor, environmentId }) {
 }
 
 async function savedConnection(resources, { descriptor, secretRef, recordSavedConnection }, mutate, input) {
-    assert.match(input.mysqlStatementKey ?? '', /^railway:[a-f0-9]{64}$/u);
+    if (journey === 'mysql-last-look') {
+        assert.match(input.mysqlStatementKey ?? '', /^railway:[a-f0-9]{64}$/u);
+    }
     const { homeId, signed, accountId, installationId, testDir } = resources;
     const project = OpenProjectResultV1Schema.parse(await mutate('projects.open', {
         serverId: homeId, machineId: signed.machineId, source: { kind: 'folder', path: testDir },
@@ -223,7 +237,33 @@ async function savedConnection(resources, { descriptor, secretRef, recordSavedCo
     const pagePath = '/plugins/' + DATABASE_PLUGIN_ID_V1 + '/' + WORKBENCH_PAGE_VIEW_ID + '/';
     const savedRoute = pagePath + encodeWorkbenchPageSubPath(saved);
     const consoleRoute = pagePath + encodeWorkbenchPageSubPath(saved, { mode: 'console' });
+    if (journey === 'mysql-trust-notice') {
+        await mysqlTrustNotice(resources, savedRoute);
+        return;
+    }
     await mysqlLastLook(resources, { savedRoute, consoleRoute }, input);
+}
+
+async function mysqlTrustNotice(resources, savedRoute) {
+    await resources.browserStep(async (page, open) => {
+        await openSignedPage(resources, page, open, savedRoute);
+        const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+        await button('dbw_shipments').click();
+        await page.getByTestId('database-data').getByText(mysqlMarker, { exact: true }).first().waitFor();
+        const newRow = button('New row');
+        if (await newRow.isVisible()) await newRow.click();
+        else {
+            await button('More').click();
+            await page.getByRole('menuitem', { name: 'New row', exact: true }).or(newRow).filter({ visible: true }).last().click();
+        }
+        await page.getByRole('textbox', { name: 'id', exact: true }).filter({ visible: true }).last().fill('1201');
+        await button('Stage row').click();
+        await button('Review').click();
+        const notice = page.getByText('The connection is encrypted, but the provider can’t prove this is your database server.', { exact: true });
+        await notice.filter({ visible: true }).last().waitFor();
+        await button('Cancel').click();
+    }, { managedSession: `dbw-palette-${randomUUID()}` });
+    report('row-34-encrypted-unverified-notice', { status: 'PASS', sha: config.values['loaded-sha'] });
 }
 
 async function mysqlLastLook(resources, { savedRoute, consoleRoute }, { readerUris, mysqlStatementKey }) {
