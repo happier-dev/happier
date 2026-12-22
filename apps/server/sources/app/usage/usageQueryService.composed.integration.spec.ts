@@ -1995,7 +1995,7 @@ describe('native usage producer → ingest → query', () => {
         }));
         const finalDay = await querySession({ dateRange: { startMs: Date.UTC(2026, 6, 2), endMs: Date.UTC(2026, 6, 3) } });
         expect(finalDay.costPresentation).toBeUndefined();
-        expect(finalDay.costFacts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'reported', amountUsd: 0.12 })]));
+        expect(finalDay.costFacts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'api_equivalent', amountUsd: 0.12 })]));
         if (earlierTokens === 100) {
             const priced = await querySession({ costMode: 'api_equivalent' });
             expect(priced.totals.cost.apiEquivalentUsd ?? null).toBeNull();

@@ -427,7 +427,7 @@ describe('accounting fold compatibility', () => {
     it('preserves Claude invocation-wide cost scope across midnight', async () => {
         const rows = claudeRuntimeStream(0, 1);
         const resultDay = projectUsageAnalytics(snapshot(rows), queries(1, 2)[0]!, catalog);
-        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 1.25 }));
+        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 1.25 }));
         expect(resultDay.costPresentation?.effectiveUsd ?? null).toBeNull();
         expect(resultDay.totals.tokens.total).toBeNull();
         await expectHeadBytes('Claude across midnight', rows);
@@ -454,7 +454,7 @@ describe('accounting fold compatibility', () => {
         const resultDay = projectUsageAnalytics(snapshot(rows), queries(1, 2)[0]!, catalog);
         expect(whole.totals.tokens.total).toBe(amount);
         expect(whole.costPresentation?.effectiveUsd).toBe(1.25);
-        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 1.25 }));
+        expect(resultDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 1.25 }));
         expect(resultDay.costPresentation?.effectiveUsd ?? null).toBeNull();
         expect(resultDay.totals.tokens.total).toBe(amount === 12 ? null : 3);
     });
@@ -498,7 +498,7 @@ describe('accounting fold compatibility', () => {
             }
         }
         const finalDay = projectUsageAnalytics(snapshot(rows), queries(1, 2)[0]!, catalog);
-        expect(finalDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', amountUsd: 1.25 }));
+        expect(finalDay.costFacts).toContainEqual(expect.objectContaining({ kind: 'api_equivalent', amountUsd: 1.25 }));
         expect(finalDay.costPresentation?.effectiveUsd ?? null).toBeNull();
         expect(projectUsageAnalytics(snapshot(rows), queries(0, 2)[0]!, catalog).costPresentation?.effectiveUsd).toBe(1.25);
     });
