@@ -392,7 +392,7 @@ const REPORTS_RAIL_OVERREACH_PX = 64;
 /** The guide's fade at the first report's top and the last report's bottom (Linear's sidebar guide). */
 const REPORTS_RAIL_FADE_PX = 16;
 
-const stylesheet = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create((theme) => ({
     // An inner pill at the row's leading edge, outside navigation; it never fights the selected chip or
     // hover fill. Insets scale with the row height; the ink hairline keeps pale customs visible.
     appearanceStripe: {
@@ -671,14 +671,6 @@ const SessionItemContent = React.memo(
         const containingGroup = useContainingGlassSurfaceGroup();
         const mutedPaint = { backgroundColor: materialColor(theme.colors.surface.elevated) };
         const insetPaint = { backgroundColor: materialColor(theme.colors.surface.inset) };
-        // Keep Unistyles' original layout objects; only the containing material changes paint.
-        const styles = {
-            ...stylesheet,
-            sessionItemContainer: stylesheet.sessionItemContainer,
-            avatarLoadingMinimal: [stylesheet.avatarLoadingMinimal, mutedPaint],
-            avatarLoadingMinimalNativePhone: [stylesheet.avatarLoadingMinimalNativePhone, mutedPaint],
-            sessionTitleLoadingMinimal: [stylesheet.sessionTitleLoadingMinimal, mutedPaint],
-        };
         const uiFontScale = useLocalSetting('uiFontScale');
         const resolvedSession = session;
         const sessionId = String(resolvedSession?.id ?? '').trim();
@@ -1784,24 +1776,27 @@ const SessionItemContent = React.memo(
             <SessionRowLineText testID={`session-list-row-context-project-${occurrenceTestId}`} tone="quiet"
                 separated={!rowLayout && lineTwoText !== null}>{contextProjectLabel}</SessionRowLineText>
         ) : null;
-        const lineTwoStart = projectSlot || lineTwoText ? <>{projectSlot}{lineTwoText}</> : null;
         // Lines 2: line 2 is one text and the count. Lines 3: the count still ends line 2, and line 3 takes the branch
         // when the work took line 2. A row with nothing to say stays one line (D3: rows grow and shrink).
         // Lines 2 and 3 always pass their list (empty when the row has nothing to say), so a line coming or going keeps
         // the row mounted; Lines 1 draws the plain one-line row.
         // Lines 2 ends with one compact detail (the count, else the pull request, else a plugin's mark); changes wait
         // for line 3. Lines 3 keeps the count on line 2 and draws the pull request, changes and plugin mark on line 3.
-        const lineTwoEnd = rowLines === 3 ? progressChip : progressChip ?? pullRequestChip ?? pluginMarkText;
-        const lineThreeStart = rowLines === 3
-            ? (workText ? latestMessageText ?? checkoutText : latestMessageText ? checkoutText : null)
-            : null;
-        const lineThreeEnd = rowLines === 3 && (pullRequestChip || changesStat || pluginMarkText) ? (
-            <View style={styles.detailLineEnd}>{pullRequestChip}{changesStat}{pluginMarkText}</View>
-        ) : null;
-        const detailLines: HappierCollectionRowContentProps['lines'] = rowLines === 1 ? undefined : [
-            ...(lineTwoStart || lineTwoEnd ? [{ key: 'line-2', start: lineTwoStart, end: lineTwoEnd }] : []),
-            ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
-        ];
+        let detailLines: HappierCollectionRowContentProps['lines'] = undefined;
+        if (!rowLayout && rowLines !== 1) {
+            const lineTwoStart = projectSlot || lineTwoText ? <>{projectSlot}{lineTwoText}</> : null;
+            const lineTwoEnd = rowLines === 3 ? progressChip : progressChip ?? pullRequestChip ?? pluginMarkText;
+            const lineThreeStart = rowLines === 3
+                ? (workText ? latestMessageText ?? checkoutText : latestMessageText ? checkoutText : null)
+                : null;
+            const lineThreeEnd = rowLines === 3 && (pullRequestChip || changesStat || pluginMarkText) ? (
+                <View style={styles.detailLineEnd}>{pullRequestChip}{changesStat}{pluginMarkText}</View>
+            ) : null;
+            detailLines = [
+                ...(lineTwoStart || lineTwoEnd ? [{ key: 'line-2', start: lineTwoStart, end: lineTwoEnd }] : []),
+                ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
+            ];
+        }
         const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
             <View style={styles.trailingMetaRow}>
                 {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
@@ -1907,7 +1902,10 @@ const SessionItemContent = React.memo(
                         style={[rowStyle, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'root', state: rowSurfaceState } : undefined)]}
                         onPress={handleRowPress}
                         onFocus={Platform.OS === 'web' ? rowSelection.setFocused : undefined}
-                        onPressIn={enableLongPressContextMenu ? () => {
+                        delayLongPress={isWeb && enableLongPressContextMenu ? CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS : undefined}
+                        onPressIn={enableLongPressContextMenu ? (event) => {
+                            // The web responder owns pointer holds and skips keyboard long presses.
+                            if (isWeb && !('key' in event.nativeEvent)) return;
                             clearContextMenuPressInTimer();
                             contextMenuPressInTimerRef.current = setTimeout(() => {
                                 contextMenuPressInTimerRef.current = null;
@@ -1937,6 +1935,7 @@ const SessionItemContent = React.memo(
                                 testID={`session-list-avatar-loading-${occurrenceTestId}`}
                                 style={[
                                     touchCompactRow ? styles.avatarLoadingMinimalNativePhone : styles.avatarLoadingMinimal,
+                                    mutedPaint,
                                 ]}
                             />
                         ) : (
@@ -1965,6 +1964,7 @@ const SessionItemContent = React.memo(
                                 testID={`session-list-title-loading-${occurrenceTestId}`}
                                 style={[
                                     styles.sessionTitleLoadingMinimal,
+                                    mutedPaint,
                                 ]}
                             />
                         ) : (
@@ -2012,7 +2012,7 @@ const SessionItemContent = React.memo(
                 children={<>
                     {!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
                 </>}
-                fallbackLines={rowLayout ? undefined : detailLines}
+                fallbackLines={detailLines}
                 engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: <>{triageButtons}{rowActionButtons}</>, actionCount: rowActionCount } : null}
                 trailingProps={{
                     testID: 'session-item-right-area',
@@ -2257,14 +2257,14 @@ function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState
     if (props.guardState.kind === 'stopping') {
         return (
             <GuardCountdown stopAt={props.guardState.stopAt} testID="session-row-guard-stops"
-                style={[stylesheet.activityTime, { color: theme.colors.state.attention.textForeground }]}
+                style={[styles.activityTime, { color: theme.colors.state.attention.textForeground }]}
                 format={duration => t('machineGuard.session.stopsIn', { duration })} />
         );
     }
     return (
-        <View testID="session-row-guard-stopped" style={stylesheet.trailingMetaRow}>
+        <View testID="session-row-guard-stopped" style={styles.trailingMetaRow}>
             <Icon name="moon" size={11} color={theme.colors.text.tertiary} />
-            <Text style={stylesheet.activityTime} numberOfLines={1}>{t('machineGuard.session.stopped')}</Text>
+            <Text style={styles.activityTime} numberOfLines={1}>{t('machineGuard.session.stopped')}</Text>
         </View>
     );
 }
