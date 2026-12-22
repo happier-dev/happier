@@ -28,8 +28,11 @@ installRepositoryTreeCommonModuleMocks({
     storage: importOriginal => importOriginal(),
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('../../../../dev/testkit/mocks/reactNative');
+        const { Animated, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
         const nativeMock = await createReactNativeWebMock();
         return createReactNativeWebMock({
+            Animated,
+            Text,
             Platform: {
                 OS: 'web',
                 select: (value: any) => value?.web ?? value?.default ?? null,
