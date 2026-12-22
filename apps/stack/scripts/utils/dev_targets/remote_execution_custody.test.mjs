@@ -1075,6 +1075,21 @@ test('control input survives the native admitted process tree', { skip: process.
   assert.deepEqual(signalEvents(error), [], 'normal completion leaves no process-custody alarm');
 });
 
+test('a finished worker with no surviving group avoids a host-wide group census', { skip: process.platform !== 'linux' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-empty-group-' });
+  const trace = join(root, 'census');
+  const env = { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}` };
+  writeFakeBin({ root, name: 'ps', content: `#!/bin/sh
+if [ "$*" = '-eo pid=,pgid=' ]; then echo group >> ${quote(trace)}; fi
+if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then exec /bin/ps -p ${process.pid} -o pid=,pgid=,stat=,uid=; fi
+exec /bin/ps "$@"
+` });
+  const result = spawnSync('/bin/bash', [custody, 'run', join(root, 'remote-exec/empty.pid'), 'empty',
+    '/bin/sh', '-c', 'exit 75'], { env, encoding: 'utf8' });
+  assert.equal(result.status, 75, result.stderr);
+  await assert.rejects(access(trace), { code: 'ENOENT' });
+});
+
 test('remote custody cleans up stubborn descendants after the command leader exits and preserves its result', { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-remote-leader-exit-' });
   const marker = join(root, 'child.pid');

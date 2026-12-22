@@ -533,6 +533,11 @@ terminate_command() {
   else
     owned_scope=
   fi
+  # After wait, an empty process group cannot have descendants left to
+  # signal in that group. Keep detached and owned-scope cleanup independent.
+  if [ "$reason" = completed ] && [ -z "$owned_scope" ] && ! kill -0 -- "-$remote_child_pid" 2>/dev/null; then
+    return 0
+  fi
   members=$(group_identities "$remote_child_pid")
   signal_current_descendants "$reason" TERM "$detached"
   # Detached shards can still need cancellation after the main group exits.
