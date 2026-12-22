@@ -4,15 +4,14 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { daemonControlPostJson } from './daemon/controlServerClient';
 import type { DaemonState } from './daemon/daemon';
 import {
   createIsolatedFakeClaudeControlShim,
-  FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
   readFakeClaudeSessionMcpToolOutcome,
 } from './fakeClaude';
 import { parseMcpActionExecuteResult } from './externalMcp';
-import { waitFor } from './timing';
 
 /** Collect the result of a Session's own reviewed Action without re-invoking it as the person. */
 export async function settleReviewedSessionMcpAction(result: ActionExecuteResult, params: Readonly<{
@@ -93,15 +92,20 @@ export async function bindSessionMcpAgent(params: Readonly<{
     async execute(actionId: string, input: unknown) {
       const commandId = randomUUID();
       const message = JSON.stringify({ id: commandId, name: 'action_execute', arguments: { actionId, input } });
-      const sent = await params.executeAsPerson('session.message.send', { sessionId, message });
+      const sent = await params.executeAsPerson('session.message.send', {
+        sessionId, localId: commandId, message, reply: 'wait',
+      });
       if (!sent.ok) throw new Error(`Agent turn refused (${sent.errorCode})`);
-      let outcome: Awaited<ReturnType<typeof readFakeClaudeSessionMcpToolOutcome>>;
-      await waitFor(async () => {
-        outcome = await readFakeClaudeSessionMcpToolOutcome(params.logPath, commandId);
-        return Boolean(outcome);
-      }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: `Agent ${actionId}` });
-      if (outcome?.failure) throw new Error(`Agent MCP failed (${JSON.stringify(outcome.failure)})`);
-      return parseMcpActionExecuteResult(CallToolResultSchema.parse(outcome?.result));
+      const turn = SessionMessageSendResultV1Schema.safeParse(sent.result).data;
+      if (turn?.status !== 'replied' || turn.localId !== commandId) {
+        const cause = turn && 'code' in turn ? `: ${turn.code}` : '';
+        throw new Error(`Agent tool turn did not settle (${turn?.status ?? 'invalid_result'}${cause})`);
+      }
+      // The fake vendor publishes this command's outcome before completing the turn.
+      const outcome = await readFakeClaudeSessionMcpToolOutcome(params.logPath, commandId);
+      if (!outcome) throw new Error(`Agent tool turn completed without a tool outcome (${turn.outcome.kind})`);
+      if (outcome.failure) throw new Error(`Agent MCP failed (${JSON.stringify(outcome.failure)})`);
+      return parseMcpActionExecuteResult(CallToolResultSchema.parse(outcome.result));
     },
   };
 }
