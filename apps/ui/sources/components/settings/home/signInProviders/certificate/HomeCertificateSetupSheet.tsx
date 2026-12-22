@@ -20,7 +20,7 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { SignInProvidersRestartBanner } from '../SignInProvidersRestartBanner';
-import { homeCertificateSectionValue } from './homeCertificatePresentation';
+import { homeCertificateForwardedFormatTitle, homeCertificateSectionValue, readHomeCertificateForwardedFormat } from './homeCertificatePresentation';
 import { draftedIssuers, draftedTrustedProxies, draftedValue, type HomeCertificateEntries, type HomeCertificateSectionId } from './homeCertificateSettings';
 import { HomeCertificateSetupBody, type HomeCertificateSetupStep } from './HomeCertificateSections';
 import { HomeCertificateTest } from './HomeCertificateTest';
@@ -68,7 +68,7 @@ function SavedSummary(props: Readonly<{ editor: HomeCertificateEditor; entries: 
     const issuers = draftedIssuers(entries, editor.values);
     const trust = entries.trustForwardedHeaders?.value;
     const facts = [
-        { key: 'sends', label: t('homeGovernance.certificate.setupSummaryGatewaySends'), value: t('homeGovernance.certificate.inputHeaders') },
+        { key: 'sends', label: t('homeGovernance.certificate.setupSummaryGatewaySends'), value: homeCertificateForwardedFormatTitle(readHomeCertificateForwardedFormat(entries, editor.values)) },
         { key: 'proxies', label: t('homeGovernance.certificate.trustedProxies'), value: proxies.kind === 'list' ? proxies.addresses.join(', ') : t('homeGovernance.certificate.needsSetup') },
         ...(typeof trust === 'boolean' ? [{
             key: 'forwarded-trust',

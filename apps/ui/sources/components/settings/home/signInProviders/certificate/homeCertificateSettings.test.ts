@@ -15,6 +15,7 @@ vi.mock('@/text', async () => {
 
 const {
     homeCertificateDirtySections,
+    homeCertificateSetupKey,
     readHomeCertificateMethod,
     resolveHomeCertificateState,
     selectHomeCertificateEntries,
@@ -99,6 +100,14 @@ describe('Certificate state line', () => {
 });
 
 describe('Certificate Save', () => {
+    it('counts the forwarded format as a gateway edit and as part of the setup a Test checked', () => {
+        const key = `${MTLS}FORWARDED_FORMAT`;
+        const { entries: headers } = certificateSettings({ [key]: { value: 'legacy_headers' } });
+        const { entries: whole } = certificateSettings({ [key]: { value: 'rfc9440_client_cert' } });
+        expect(homeCertificateSetupKey(whole)).not.toBe(homeCertificateSetupKey(headers));
+        expect(homeCertificateDirtySections(headers, { [key]: { kind: 'value', value: 'rfc9440_client_cert' } })).toEqual(new Set(['gateway']));
+    });
+
     it('stages nothing when the edited proxy list equals the saved one', () => {
         const { entries } = certificateSettings({ HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4, 10.20.0.5', source: 'home' } });
         expect(stageTrustedProxies(entries.trustedProxies!, ['10.20.0.4', '10.20.0.5'])).toBeNull();
@@ -138,14 +147,14 @@ describe('Certificate card words', () => {
             [`${MTLS}FORWARDED_EMAIL_HEADER`]: { value: 'x-client-email' },
             [`${MTLS}FORWARDED_FINGERPRINT_HEADER`]: { value: 'x-client-fingerprint' },
         });
-        expect(homeCertificateHeaderTemplate(entries)).toBe('x-client-email: <email>\nx-client-fingerprint: <fingerprint>');
+        expect(homeCertificateHeaderTemplate(entries, 'legacy_headers')).toBe('x-client-email: <email>\nx-client-fingerprint: <fingerprint>');
     });
 
     it('offers only the fields this Home declares, in the card order', () => {
         const { entries } = certificateSettings({
             [`${MTLS}IDENTITY_SOURCE`]: { declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['fingerprint', 'ad_sid', 'san_email', 'unknown_field'] } } },
         });
-        expect(homeCertificateIdentityOptions(entries.identitySource).map((option) => option.id)).toEqual(['san_email', 'ad_sid', 'fingerprint']);
+        expect(homeCertificateIdentityOptions(entries.identitySource, 'rfc9440_client_cert').map((option) => option.id)).toEqual(['san_email', 'ad_sid', 'fingerprint']);
     });
 
     it('says an edited row as what Save would write, marked not saved', () => {

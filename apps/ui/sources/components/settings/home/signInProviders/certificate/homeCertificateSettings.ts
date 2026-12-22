@@ -52,6 +52,8 @@ export const HOME_CERTIFICATE_HEADER_FIELDS: ReadonlyMap<string, 'email' | 'upn'
 export type HomeCertificateEntries = Readonly<{
   autoProvision: HomeSettingEntryV1 | undefined;
   trustForwardedHeaders: HomeSettingEntryV1 | undefined;
+  /** How the gateway forwards the certificate (identity headers, or the whole certificate in one header). */
+  forwardedFormat: HomeSettingEntryV1 | undefined;
   identitySource: HomeSettingEntryV1 | undefined;
   allowedEmailDomains: HomeSettingEntryV1 | undefined;
   allowedIssuers: HomeSettingEntryV1 | undefined;
@@ -70,6 +72,7 @@ export function selectHomeCertificateEntries(settings: HomeSettingsProjectionV1)
   return Object.freeze({
     autoProvision: byKey.get(HOME_CERTIFICATE_SETTING_KEYS.autoProvision),
     trustForwardedHeaders,
+    forwardedFormat: byKey.get(HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat),
     identitySource,
     allowedEmailDomains: byKey.get(HOME_CERTIFICATE_SETTING_KEYS.allowedEmailDomains),
     allowedIssuers: byKey.get(HOME_CERTIFICATE_SETTING_KEYS.allowedIssuers),
@@ -206,7 +209,7 @@ export function isHomeCertificateGatewayReady(entries: HomeCertificateEntries): 
 /** Which section each staged key belongs to, for the "Not saved" subtitle on its row. */
 export function homeCertificateSectionOfKey(entries: HomeCertificateEntries, key: string): HomeCertificateSectionId | null {
   if (key === entries.trustedProxies?.key || key === entries.allowedIssuers?.key || key === entries.trustForwardedHeaders?.key) return 'gateway';
-  if (entries.headers.some((entry) => entry.key === key)) return 'gateway';
+  if (key === entries.forwardedFormat?.key || entries.headers.some((entry) => entry.key === key)) return 'gateway';
   if (key === entries.identitySource?.key || key === entries.allowedEmailDomains?.key) return 'recognise';
   if (key === entries.autoRedirectEnabled?.key || key === entries.autoRedirectProvider?.key) return 'opening';
   if (key === entries.autoProvision?.key) return 'newAccounts';

@@ -52,6 +52,12 @@ export const HOME_CERTIFICATE_FORWARDED_FORMATS = Object.freeze(
     Object.keys(HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT) as HomeCertificateForwardedFormat[],
 );
 
+/** The one header that carries the whole forwarded certificate, for each format that sends it whole. */
+export const HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT = Object.freeze({
+    nginx_escaped_pem: 'x-happier-client-cert',
+    rfc9440_client_cert: 'client-cert',
+} as const satisfies Record<Exclude<HomeCertificateForwardedFormat, 'legacy_headers'>, string>);
+
 export const HOME_TRUSTED_PROXIES_KEY = 'HAPPIER_SERVER_TRUST_PROXY';
 
 const certificateKeys: ReadonlySet<string> = new Set(Object.values(HOME_CERTIFICATE_SETTING_KEYS));

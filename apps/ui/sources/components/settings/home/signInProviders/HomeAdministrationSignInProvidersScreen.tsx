@@ -113,9 +113,10 @@ function SignInPlatformsWithGatewayReach(props: Readonly<{
     const { reload } = home;
     const reach = React.useMemo(() => ({
         reach: snapshot?.data ?? null,
+        failure: snapshot?.failure ?? null,
         adoptReach: adopt,
         reload: () => { refresh(); void reload(); },
-    }), [adopt, refresh, reload, snapshot?.data]);
+    }), [adopt, refresh, reload, snapshot?.data, snapshot?.failure]);
     return (
         <HomeCertificateReachContext.Provider value={reach}>
             <HomeSignInPlatformsSection context={context} home={home} />

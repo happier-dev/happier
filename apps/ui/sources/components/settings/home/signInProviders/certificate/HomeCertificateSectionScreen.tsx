@@ -20,10 +20,10 @@ const SectionPage = React.memo(function SectionPage(props: Readonly<{ context: H
     const { context, section } = props;
     const home = useHomeSettingsWithCompanion(context.scope, context.projection.capabilities.viewAdministration, section === 'gateway' ? homeReachabilityRead : null);
     const editor = useHomeCertificateEditor(context, home);
-    const { companion, adoptCompanion, reload } = home;
+    const { companion, companionFailure, adoptCompanion, reload } = home;
     const reach = React.useMemo(
-        () => ({ reach: companion, adoptReach: adoptCompanion, reload: () => { void reload(); } }),
-        [adoptCompanion, companion, reload],
+        () => ({ reach: companion, failure: companionFailure, adoptReach: adoptCompanion, reload: () => { void reload(); } }),
+        [adoptCompanion, companion, companionFailure, reload],
     );
     const testID = `home-certificate-page:${section}`;
     if (!editor.entries) {

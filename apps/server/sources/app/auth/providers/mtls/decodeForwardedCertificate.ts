@@ -3,6 +3,7 @@ import { AsnParser } from "@peculiar/asn1-schema";
 import { Certificate, GeneralNames, SubjectAlternativeName, type Name } from "@peculiar/asn1-x509";
 import { fromBER, OctetString, Utf8String } from "asn1js";
 import { ByteSequence, parseItem } from "structured-headers";
+import { HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT } from "@happier-dev/protocol/serverConfig/homeSettingsOwnership";
 
 import type { AuthMtlsForwardedFormat } from "@/app/features/catalog/readFeatureEnv";
 import type { MtlsIdentityProfile } from "./mtlsIdentity";
@@ -13,10 +14,8 @@ const DIRECTORY_UPN = "1.3.6.1.4.1.311.20.2.3";
 const DIRECTORY_SECURITY_EXTENSION = "1.3.6.1.4.1.311.25.2";
 const DIRECTORY_OBJECT_SID = "1.3.6.1.4.1.311.25.2.1";
 
-export const certificateHeaderForFormat = {
-    nginx_escaped_pem: "x-happier-client-cert",
-    rfc9440_client_cert: "client-cert",
-} satisfies Record<Exclude<AuthMtlsForwardedFormat, "legacy_headers">, string>;
+export const certificateHeaderForFormat: Readonly<Record<Exclude<AuthMtlsForwardedFormat, "legacy_headers">, string>> =
+    HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT;
 
 function readSingleValue<T>(values: readonly T[], label: string): T | undefined {
     if (values.length > 1) throw new Error(`ambiguous ${label}`);

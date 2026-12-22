@@ -12,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
 import { StringListField } from '@/components/ui/forms/StringListField';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
@@ -23,11 +24,15 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
-import { homeAdmissionModeLabel } from '../../governance/homeGovernanceLabels';
+import { homeAdmissionModeLabel, homeGovernanceFailureNotice } from '../../governance/homeGovernanceLabels';
 import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import {
+    homeCertificateForwardedFormatDescription,
+    homeCertificateForwardedFormatOptions,
+    homeCertificateForwardedFormatTitle,
     homeCertificateHeaderTemplate,
     homeCertificateIdentityOptions,
+    readHomeCertificateForwardedFormat,
     homeSignInMethodName,
     readHomeCertificateAccountType,
     readHomeCertificateIdentitySource,
@@ -129,8 +134,13 @@ function FieldErrors(props: Readonly<{ editor: HomeCertificateEditor; keys: read
 
 /** What the gateway must do before Happier trusts it, and what it sends (setup step 1; the top of Your gateway). */
 function GatewayReadyPart(props: SectionProps) {
-    const { entries, testID } = props;
-    const headerTemplate = React.useMemo(() => homeCertificateHeaderTemplate(entries), [entries]);
+    const { editor, entries, testID } = props;
+    const { theme } = useUnistyles();
+    const fieldTheme = usePluginUiTheme(theme);
+    const formatEntry = entries.forwardedFormat;
+    const formats = React.useMemo(() => homeCertificateForwardedFormatOptions(formatEntry), [formatEntry]);
+    const format = readHomeCertificateForwardedFormat(entries, editor.values);
+    const headerTemplate = React.useMemo(() => homeCertificateHeaderTemplate(entries, format), [entries, format]);
     const steps = React.useMemo(() => [
         { key: 'verify', title: t('homeGovernance.certificate.gatewayStepVerify') },
         { key: 'strip', title: t('homeGovernance.certificate.gatewayStepStrip') },
@@ -141,8 +151,27 @@ function GatewayReadyPart(props: SectionProps) {
         <>
             <SetupSteps steps={steps} plain testID={`${testID}.steps`} />
             <BodyGroup title={t('homeGovernance.certificate.gatewaySends')}>
-                <Text style={styles.choiceTitle}>{t('homeGovernance.certificate.inputHeaders')}</Text>
-                <Text style={styles.hint}>{t('homeGovernance.certificate.inputHeadersDescription')}</Text>
+                {formatEntry && formats.length > 1 ? (
+                    <>
+                        {/* The Home's own choices and lock; the same field in the setup and on the card. */}
+                        <HappierRadioChoiceList<(typeof formats)[number]['id']>
+                            theme={fieldTheme}
+                            presentation="compact"
+                            accessibilityLabel={t('homeGovernance.certificate.gatewaySends')}
+                            testIDPrefix={`${testID}.format`}
+                            disabled={!canWrite(editor, formatEntry)}
+                            value={format}
+                            onChange={(id) => editor.stage(formatEntry.key, formatEntry.value === id ? null : { kind: 'value', value: id })}
+                            options={formats.map((option) => ({ id: option.id, title: option.title, description: option.description }))}
+                        />
+                        <FieldErrors editor={editor} keys={[formatEntry.key]} testID={`${testID}.format`} />
+                    </>
+                ) : (
+                    <>
+                        <Text style={styles.choiceTitle}>{homeCertificateForwardedFormatTitle(format)}</Text>
+                        <Text style={styles.hint}>{homeCertificateForwardedFormatDescription(format)}</Text>
+                    </>
+                )}
                 {headerTemplate ? (
                     <>
                         <Text style={styles.caption}>{t('homeGovernance.certificate.headersTemplate')}</Text>
@@ -254,6 +283,21 @@ function GatewaySection(props: SectionProps) {
                     </ItemGroup>
                     <Text style={styles.hint}>{t('homeGovernance.certificate.irohApplies')}</Text>
                 </View>
+            ) : reach?.failure ? (
+                <View style={styles.group}>
+                    <ItemGroup header="none">
+                        <ItemLoadStateRows
+                            // Same test id as the row it stands in for: Retry is `<id>-retry`.
+                            testID={`${testID}.iroh`}
+                            state={{
+                                kind: 'failed',
+                                reason: homeGovernanceFailureNotice(reach.failure, { effect: 'read' }).body,
+                                ...(reach.failure.retryable ? { onRetry: reach.reload } : {}),
+                                homeServerIds: [props.context.scope.serverId],
+                            }}
+                        />
+                    </ItemGroup>
+                </View>
             ) : null}
         </>
     );
@@ -264,7 +308,8 @@ function RecogniseSection(props: SectionProps) {
     const { theme } = useUnistyles();
     const fieldTheme = usePluginUiTheme(theme);
     const entry = entries.identitySource;
-    const options = React.useMemo(() => homeCertificateIdentityOptions(entry), [entry]);
+    const format = readHomeCertificateForwardedFormat(entries, editor.values);
+    const options = React.useMemo(() => homeCertificateIdentityOptions(entry, format), [entry, format]);
     const chosen = readHomeCertificateIdentitySource(entries, editor.values);
     const domainsEntry = entries.allowedEmailDomains;
     const domains = draftedEmailDomains(entries, editor.values);

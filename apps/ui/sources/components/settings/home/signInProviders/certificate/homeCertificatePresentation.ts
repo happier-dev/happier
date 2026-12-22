@@ -1,5 +1,12 @@
 import type { HomeGovernanceProjectionV1, HomeMtlsTestResultV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
+import {
+    HOME_CERTIFICATE_FORWARDED_FORMATS,
+    HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT,
+    HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT,
+    type HomeCertificateForwardedFormat,
+} from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+
 import { t } from '@/text';
 
 import type { HomeSettingDraft } from '../../governance/homeSettingDraft';
@@ -74,9 +81,50 @@ function isIdentitySource(value: unknown): value is HomeCertificateIdentitySourc
  * The fields this Home accepts, from its own declaration: a field the server does not offer is never shown, and one
  * this client has no words for is left out rather than shown as a key.
  */
-export function homeCertificateIdentityOptions(entry: HomeSettingEntryV1 | undefined): readonly HomeCertificateIdentityOption[] {
+export function homeCertificateIdentityOptions(
+    entry: HomeSettingEntryV1 | undefined,
+    format: HomeCertificateForwardedFormat,
+): readonly HomeCertificateIdentityOption[] {
     const offered = entry?.declaration?.bounds?.values ?? [];
-    return IDENTITY_SOURCES.filter((id) => offered.includes(id)).map(identityOption);
+    // A field the gateway's format cannot carry (the directory ID in identity headers) is not a choice.
+    const carried: readonly string[] = HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT[format];
+    return IDENTITY_SOURCES.filter((id) => offered.includes(id) && carried.includes(id)).map(identityOption);
+}
+
+function isForwardedFormat(value: unknown): value is HomeCertificateForwardedFormat {
+    return typeof value === 'string' && (HOME_CERTIFICATE_FORWARDED_FORMATS as readonly string[]).includes(value);
+}
+
+/** How the gateway forwards the certificate, as the draft has it; identity headers when the Home has no choice. */
+export function readHomeCertificateForwardedFormat(entries: HomeCertificateEntries, draft: HomeSettingDraft): HomeCertificateForwardedFormat {
+    const value = draftedValue(entries.forwardedFormat, draft);
+    return isForwardedFormat(value) ? value : 'legacy_headers';
+}
+
+export type HomeCertificateForwardedFormatOption = Readonly<{ id: HomeCertificateForwardedFormat; title: string; description: string }>;
+
+export function homeCertificateForwardedFormatTitle(format: HomeCertificateForwardedFormat): string {
+    switch (format) {
+        case 'legacy_headers': return t('homeGovernance.certificate.inputHeaders');
+        case 'nginx_escaped_pem': return t('homeGovernance.certificate.inputNginxPem');
+        case 'rfc9440_client_cert': return t('homeGovernance.certificate.inputRfc9440');
+    }
+}
+
+export function homeCertificateForwardedFormatDescription(format: HomeCertificateForwardedFormat): string {
+    switch (format) {
+        case 'legacy_headers': return t('homeGovernance.certificate.inputHeadersDescription');
+        case 'nginx_escaped_pem': return t('homeGovernance.certificate.inputNginxPemDescription');
+        case 'rfc9440_client_cert': return t('homeGovernance.certificate.inputRfc9440Description');
+    }
+}
+
+/** The formats this Home's declaration offers, in the order the card lists them; none when it offers no choice. */
+export function homeCertificateForwardedFormatOptions(entry: HomeSettingEntryV1 | undefined): readonly HomeCertificateForwardedFormatOption[] {
+    const offered = entry?.declaration?.bounds?.values ?? [];
+    return HOME_CERTIFICATE_FORWARDED_FORMATS
+        .filter((id) => offered.includes(id))
+        .map((id) => ({ id, title: homeCertificateForwardedFormatTitle(id), description: homeCertificateForwardedFormatDescription(id) }));
 }
 
 export function readHomeCertificateIdentitySource(entries: HomeCertificateEntries, draft: HomeSettingDraft): HomeCertificateIdentitySource | null {
@@ -127,7 +175,7 @@ function sectionValue(section: HomeCertificateSectionId, facts: HomeCertificateS
     switch (section) {
         case 'gateway':
             return draftedTrustedProxies(entries, draft).kind === 'list' && draftedValue(entries.trustForwardedHeaders, draft) === true
-                ? t('homeGovernance.certificate.inputHeaders')
+                ? homeCertificateForwardedFormatTitle(readHomeCertificateForwardedFormat(entries, draft))
                 : t('homeGovernance.certificate.needsSetup');
         case 'recognise': {
             const source = readHomeCertificateIdentitySource(entries, draft);
@@ -192,7 +240,9 @@ export function homeCertificateSectionDescription(section: HomeCertificateSectio
 }
 
 /** The identity headers a gateway sends, one `name: <field>` line each, for the Your gateway template. */
-export function homeCertificateHeaderTemplate(entries: HomeCertificateEntries): string {
+export function homeCertificateHeaderTemplate(entries: HomeCertificateEntries, format: HomeCertificateForwardedFormat): string {
+    if (format === 'nginx_escaped_pem') return `${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]}: $ssl_client_escaped_cert`;
+    if (format === 'rfc9440_client_cert') return `${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]}: :<base64 DER>:`;
     return entries.headers
         .map((entry) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HOME_CERTIFICATE_HEADER_FIELDS.get(entry.key) ?? 'value'}>`)
         .join('\n');

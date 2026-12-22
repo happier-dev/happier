@@ -98,6 +98,7 @@ export function CertificateSpecimen(props: Readonly<{ viewer: 'edit' | 'view'; s
     }), [settings]);
     const reach = React.useMemo<HomeCertificateReach>(() => ({
         reach: homeReachabilityFixture({ iroh: { availability: 'available', mode: 'disabled', modeFixed: false, state: 'retired', endpointId: null, failureReason: null } }),
+        failure: null,
         adoptReach: () => {},
         reload: () => {},
     }), []);
