@@ -6,6 +6,7 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
@@ -140,7 +141,10 @@ export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
 const DesignSocialDraftSchema = z.object({ text: z.string().min(1) });
 export type DesignSocialDraft = z.infer<typeof DesignSocialDraftSchema>;
 
-/** What Home, the Project tab and Social open the Studio with; each fact is read on its own, so one bad one drops only itself. */
+/** The saved proposal a chat row opens for review. */
+export type DesignStudioProposal = z.infer<typeof DiscussionMessageRefV1Schema>;
+
+/** What Home, the Project tab, Social and a chat's proposal row open the Studio with; each fact is read on its own, so one bad one drops only itself. */
 export type DesignStudioStarter = 'figma' | 'assets';
 export type DesignStudioLaunch = Readonly<{
   project?: DesignStudioProject;
@@ -148,6 +152,7 @@ export type DesignStudioLaunch = Readonly<{
   repoEvidence?: DesignEvidenceV1;
   starter?: DesignStudioStarter;
   systemTab?: 'components';
+  proposal?: DesignStudioProposal;
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
@@ -161,6 +166,12 @@ export function readDesignStudioProject(
 ): DesignStudioProject | undefined {
   const parsed = DesignStudioProjectSchema.safeParse(launchField(launchInput, 'project'));
   return parsed.success ? parsed.data : undefined;
+}
+
+export function readDesignStudioProposal(
+  launchInput: unknown,
+): DesignStudioProposal | undefined {
+  return DiscussionMessageRefV1Schema.safeParse(launchField(launchInput, 'proposal')).data;
 }
 
 export function readDesignSocialDraft(

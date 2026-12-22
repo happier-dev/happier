@@ -82,6 +82,15 @@ export function DesignSwitch({
   );
 }
 
+/** The switch's own look, for the editor and the Session card. */
+export const DESIGN_SWITCH_CSS = `.dce-switch{position:relative;flex:none;width:var(--dce-switch-w);height:var(--dce-switch-h);padding:0;border-radius:calc(var(--dce-switch-h) / 2);background:var(--happier-plugin-color-control,var(--dce-field));box-shadow:inset 0 0 0 1px var(--dce-border);transition:background .15s}
+.dce-switch i{position:absolute;top:var(--dce-switch-pad);left:var(--dce-switch-pad);width:var(--dce-switch-thumb);height:var(--dce-switch-thumb);border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.28);transition:transform .15s}
+.dce-switch[aria-checked="true"]{background:var(--dce-sel);box-shadow:none}
+.dce-switch[aria-checked="true"] i{transform:translateX(var(--dce-switch-travel))}
+.dce-switch:disabled{opacity:.5}
+.dce-switch:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.dce-switch,.dce-switch i{transition:none}}`;
+
 /** A labelled slider that commits once per gesture. */
 export function Slider({
   name,

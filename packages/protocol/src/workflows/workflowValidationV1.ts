@@ -396,6 +396,7 @@ type ScopeLevel = Readonly<{
   availableProducers?: ReadonlySet<string>;
   /** Authored loop mode used by the canonical lexical selector. */
   loop?: WorkflowLexicalScope['loop'];
+  evaluatorId?: string;
 }>;
 
 type WalkState = {
@@ -444,15 +445,23 @@ function isProducerAvailableAt(level: ScopeLevel, exclusivePosition: number, id:
 }
 
 type ResolvedScope =
-  | Readonly<{ kind: 'resolved'; level: ScopeLevel; exclusivePosition: number }>
+  | Readonly<{ kind: 'resolved'; level: ScopeLevel; exclusivePosition: number; previous: boolean }>
   | Readonly<{ kind: 'unresolvable'; message: string }>;
 
 function resolveReferenceScope(state: WalkState, scope: WorkflowReferenceScope): ResolvedScope {
   const selected = selectWorkflowLexicalScope(state.levels, scope);
+  if (selected.kind === 'item') {
+    const parent = state.levels[selected.levelIndex]!;
+    if (isProducerAvailableAt(parent, state.positions[selected.levelIndex]!, selected.loop.id)) {
+      const blocks = selected.loop.body;
+      return { kind: 'resolved', level: buildScopeLevel(blocks, null), exclusivePosition: blocks.length, previous: false };
+    }
+    return { kind: 'unresolvable', message: 'The selected for-each loop must precede this block.' };
+  }
   if (selected.kind !== 'invalid') {
     const level = state.levels[selected.levelIndex]!;
     return {
-      kind: 'resolved', level,
+      kind: 'resolved', level, previous: selected.kind === 'previous_iteration',
       exclusivePosition: selected.kind === 'previous_iteration'
         ? level.blocks.length
         : state.positions[selected.levelIndex]!,
@@ -486,7 +495,7 @@ function validateValueReference(
   options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
-    state.issues.push(issue('invalid_reference_scope', path, 'Optional results are only allowed in step input lists.', blockId));
+    state.issues.push(issue('invalid_reference_scope', path, 'Optional results require an Agent input or an entire Action field.', blockId));
     return;
   }
   switch (reference.kind) {
@@ -579,7 +588,11 @@ function validateValueReference(
     }
     case 'result':
     case 'workspace': {
-      const resolved = resolveReferenceScope(state, reference.producer.scope);
+      const scope = reference.producer.scope;
+      if (scope.kind === 'item') {
+        validateValueReference(state, scope.index, joinPath(path, 'producer', 'scope', 'index'), blockId);
+      }
+      const resolved = resolveReferenceScope(state, scope);
       if (resolved.kind === 'unresolvable') {
         state.issues.push(issue(
           'invalid_reference_scope',
@@ -589,7 +602,8 @@ function validateValueReference(
         ));
         return;
       }
-      if (!isProducerAvailableAt(resolved.level, resolved.exclusivePosition, reference.producer.blockId)) {
+      if (!(resolved.previous && resolved.level.evaluatorId === reference.producer.blockId)
+        && !isProducerAvailableAt(resolved.level, resolved.exclusivePosition, reference.producer.blockId)) {
         const known = state.seenIds.has(reference.producer.blockId);
         state.issues.push(known
           ? issue(
@@ -786,6 +800,9 @@ function validateStep(
       joinPath(path, 'discussionReplyTo'), step.id);
   }
   validateDocumentInputs(state, step, path);
+  step.imageInputs?.forEach((reference, index) => {
+    validateValueReference(state, reference, joinPath(path, 'imageInputs', index), step.id, { allowOptionalResult: true });
+  });
   if (step.onlyWhen !== undefined) {
     validateCondition(state, step.onlyWhen, joinPath(path, 'onlyWhen'), step.id, options?.requireDecisionResult === true);
   }
@@ -854,6 +871,12 @@ function validateNonAgentLeaf(
     validateDocumentInputs(state, leaf, path);
     return;
   }
+  if (leaf.kind === 'action' && leaf.canvasDiscussionPublication) {
+    for (const [role, producer] of Object.entries(leaf.canvasDiscussionPublication)) {
+      validateValueReference(state, { kind: 'result', producer, path: [] },
+        joinPath(path, 'canvasDiscussionPublication', role), leaf.id);
+    }
+  }
   validateLeafInputContract(state, leaf, path);
   for (const [field, binding] of Object.entries(leaf.input)) {
     if (binding.kind === 'text') {
@@ -866,7 +889,8 @@ function validateNonAgentLeaf(
       if (reference.kind !== 'origin_session_id') {
         validateValueReference(state, reference,
           joinPath(path, 'input', field, ...(key === null ? [] : [binding.kind === 'object' ? 'fields' : 'items', key])), leaf.id,
-          { allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action',
+          { allowOptionalResult: leaf.kind === 'action' && key === null,
+            allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action',
             allowMetricSeriesRange: leaf.kind === 'action' });
       }
     });
@@ -996,6 +1020,7 @@ function validateLeafInputContract(
 function buildScopeLevel(
   blocks: readonly WorkflowBlock[],
   loop: NonNullable<WorkflowLexicalScope['loop']> | null,
+  evaluatorId?: string,
 ): ScopeLevel {
   const branchIdsByIndex = new Map<number, readonly string[]>();
   blocks.forEach((block, index) => {
@@ -1007,6 +1032,7 @@ function buildScopeLevel(
     blocks,
     branchIdsByIndex,
     ...(loop ? { loop } : {}),
+    ...(evaluatorId ? { evaluatorId } : {}),
   };
 }
 
@@ -1255,7 +1281,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
           blockId: block.id,
           kind: repetition.kind,
           ...(repetition.kind === 'items' ? { execution: repetition.execution } : {}),
-        });
+        }, repetition.kind === 'evaluate' ? repetition.evaluator.id : undefined);
         if (repetition.kind === 'until' || repetition.kind === 'evaluate') {
           pending.push({ kind: 'loop_continuation', level: bodyLevel, block, repetitionPath });
         }

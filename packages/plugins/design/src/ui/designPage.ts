@@ -8,21 +8,26 @@ export const DESIGN_DETAILS_ID = 'session-design';
 export const DESIGN_PROJECT_REPO_FILE_VIEWER_ID = 'project-design-file';
 export const DESIGN_SESSION_REPO_FILE_VIEWER_ID = 'session-design-file';
 export const DESIGN_PANEL_CARD_ID = 'panel-card';
+/** The Panel card's name on a Board, distinct from the plugin name the widget frame shows beside it. */
+export const DESIGN_PANEL_CARD_TITLE = 'Design panel';
 /** Hosted web, for the surfaces that draw arbitrary CSS, SVG and the mounted render: Studio, Soul preview, Session. */
 export const DESIGN_PAGE_RENDERER = 'design-page';
 export const DESIGN_HOME_RENDERER = 'design-home-page';
 export const DESIGN_PROJECT_RENDERER = 'project-design-tab';
 export const DESIGN_SETTINGS_RENDERER = 'design-settings';
+/** The Explore badge's popover in the Session composer. */
+export const DESIGN_EXPLORE_RENDERER = 'design-explore';
 export const DESIGN_HOME_ARTIFACT = 'design-home-native';
 export const DESIGN_PROJECT_ARTIFACT = 'project-design-native';
 export const DESIGN_SETTINGS_ARTIFACT = 'design-settings-native';
+export const DESIGN_EXPLORE_ARTIFACT = 'design-explore-native';
 
 export const designPlacements = [
     { id: DESIGN_PAGE_ID, title: 'Design', description: 'The design system, breakpoints and design work for this Project.',
         container: 'appPage', target: { kind: 'project' }, renderer: DESIGN_PROJECT_RENDERER },
     { id: DESIGN_DETAILS_ID, title: 'Design', container: 'detailsTab', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'multiple' },
-    { id: DESIGN_PANEL_CARD_ID, title: 'Design', container: 'widget', target: { kind: 'session' },
+    { id: DESIGN_PANEL_CARD_ID, title: DESIGN_PANEL_CARD_TITLE, container: 'widget', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, sizeDeclaration: { sizes: ['medium', 'wide', 'large'], defaultSize: 'large' },
         inputs: { fields: [
             { path: 'session', title: 'Session', widget: 'json', required: true, inputType: { hostType: 'session' } },

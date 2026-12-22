@@ -5,7 +5,6 @@
  * needed (R2 M-N2, M-N7).
  */
 import { computeSha256HexDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
-import { DiscussionListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
@@ -15,6 +14,7 @@ import {
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 
+import { readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
 import { decodeDesignWorkContent } from '../actions/designActions.js';
 import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
@@ -113,18 +113,6 @@ function readStoreCopy(artifact: Awaited<ReturnType<typeof openArtifact>>) {
   return { lineage: lineage.data, contentHash };
 }
 
-export async function readDesignWorkDiscussions(
-  execute: DesignArtifactExecute,
-  query: Readonly<{ artifactId: string; state: 'active' | 'archived'; cursor?: string }>,
-  options: ReadOptions,
-) {
-  return DiscussionListResultV1Schema.parse(await execute('discussion.list', {
-    state: query.state,
-    anchorCanvasArtifactId: query.artifactId,
-    ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
-  }, options));
-}
-
 /** A Work (or a frozen preview, when admitted) decoded from its stored body or Design package. */
 export async function readDesignWorkDocument(
   execute: DesignArtifactExecute,
@@ -134,7 +122,7 @@ export async function readDesignWorkDocument(
     projectSourceId?: string;
     revision?: ArtifactRevisionV1;
     admitPreview?: boolean;
-    includeInitialDiscussions?: true;
+    discussionServerId?: string;
     includeAssets?: boolean;
     breakpoints?: Parameters<typeof readOpenedDesignBreakpoints>[1];
   }>,
@@ -143,8 +131,9 @@ export async function readDesignWorkDocument(
   const artifact = await openArtifact(execute, artifactId, scope, options);
   const isWork = artifact.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
   const breakpoints = isWork ? scope.breakpoints : undefined;
-  const initialDiscussions = isWork && scope.includeInitialDiscussions
-    ? readDesignWorkDiscussions(execute, { artifactId, state: 'active' }, options)
+  const initialDiscussions = isWork && scope.discussionServerId
+    ? readDesignCanvasDiscussions(execute, { serverId: scope.discussionServerId, artifactId },
+      { state: 'active', cursor: null }, options.signal)
     : undefined;
   const preferences = breakpoints?.readPreferences();
   // The package may fail first. Keep its failure and let the normal projection carry a preferences failure.

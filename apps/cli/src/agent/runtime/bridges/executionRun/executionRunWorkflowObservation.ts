@@ -4,7 +4,7 @@ import type {
 } from '@happier-dev/protocol';
 
 import type { ExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeEvent, AgentSessionVerifiedImageInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 
@@ -49,7 +49,11 @@ export type ExecutionRunWorkflowObservationSink = Readonly<{
   /** Host-authored identity from the admitted Workflow invocation owner. */
   workflowRunId?: string;
   commit(observation: ExecutionRunWorkflowObservation): Promise<void>;
+  /** One host-private read of the images already selected for this input. */
+  openInputImages?: (signal: AbortSignal) => Promise<readonly ExecutionRunWorkflowInputImage[]>;
 }>;
+
+export type ExecutionRunWorkflowInputImage = AgentSessionVerifiedImageInput & Readonly<{ id: string }>;
 
 export type ExecutionRunWorkflowObservationBinding = Readonly<{
   workflowRunId?: string;

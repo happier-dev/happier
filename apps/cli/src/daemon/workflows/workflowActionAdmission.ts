@@ -22,7 +22,20 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 
+import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+
 const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
+
+export type WorkflowCanvasDiscussionAdmission = Readonly<{
+  machineId: string;
+  creation: WorkflowCanvasDiscussionCreationV1;
+  acquireRequester?: (signal?: AbortSignal) => Promise<Readonly<{ credentials: StoredCredentials; release(): Promise<void> }> | null>;
+}>;
+type WorkflowActionWitnesses = Readonly<{
+  step: WorkflowStepAdmissionWitnessSource;
+  canvasDiscussion?: () => WorkflowCanvasDiscussionAdmission | undefined;
+}>;
+type WorkflowActionWitnessContext = ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowActionWitnesses };
 
 /** Host-private witness shared only in-process for one exact admitted Run/step; never serialized or reused across requests. */
 export type WorkflowStepAdmissionWitness =
@@ -58,15 +71,16 @@ export type WorkflowStepAdmissionWitnessSource =
 export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext>(
   context: T,
   witness: WorkflowStepAdmissionWitnessSource,
+  canvasDiscussion?: WorkflowActionWitnesses['canvasDiscussion'],
 ): T {
-  return { ...context, [workflowStepAdmissionWitness]: witness };
+  return { ...context, [workflowStepAdmissionWitness]: { step: witness, canvasDiscussion } };
 }
 
 export function readWorkflowStepAdmissionWitness(
   context: ActionExecutorContext | undefined,
 ): WorkflowStepAdmissionWitness | undefined {
   if (!context || typeof context !== 'object') return undefined;
-  const witness = (context as ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowStepAdmissionWitnessSource })[workflowStepAdmissionWitness];
+  const witness = (context as WorkflowActionWitnessContext)[workflowStepAdmissionWitness]?.step;
   return typeof witness === 'function' ? witness() : witness;
 }
 
@@ -116,6 +130,17 @@ export function projectWorkflowTriggerEventInvocationBinding(
 export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
   return accepted.approvedOperation !== undefined || ((accepted.triggerEventValues?.length ?? 0) > 0
     && readWorkflowPluginTriggerEvent(run) !== undefined);
+}
+
+export function readWorkflowCanvasDiscussionAdmission(context: ActionExecutorContext): WorkflowCanvasDiscussionAdmission | undefined {
+  return (context as WorkflowActionWitnessContext)[workflowStepAdmissionWitness]?.canvasDiscussion?.();
+}
+
+export function withWorkflowCanvasDiscussionReplay<T extends ActionExecutorContext>(
+  context: T, admission: WorkflowCanvasDiscussionAdmission,
+): T {
+  const witnesses = (context as WorkflowActionWitnessContext)[workflowStepAdmissionWitness];
+  return withWorkflowStepAdmissionWitness(context, witnesses?.step ?? (() => undefined), () => admission);
 }
 
 function parseWorkflowActionRequestId(

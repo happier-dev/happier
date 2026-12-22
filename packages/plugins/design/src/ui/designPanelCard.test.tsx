@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createPricingHeroResult } from '../testkit/designResults.js';
-import { DesignPanelCard, DESIGN_PANEL_CARD_PREVIEW_HEIGHT, type DesignPanelVariant } from './designPanelCard.js';
+import { DesignFramePreview, DesignPanelCard, type DesignPanelVariant } from './designPanelCard.js';
+import { designMixPart, type DesignMixPart } from './editor/designNavigation.js';
 
 beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,74 +15,308 @@ afterEach(() => {
     for (const container of containers.splice(0)) container.remove();
 });
 
+const WORK = createPricingHeroResult();
 const VARIANTS: DesignPanelVariant[] = [
     { id: 'v1', index: 1, title: 'Centered', frameId: 'f1', status: 'ready' },
     { id: 'v2', index: 2, title: 'Split', frameId: 'f2', status: 'ready' },
     { id: 'v3', index: 3, title: 'Bold band', frameId: 'f3', status: 'failed', error: 'The model stopped.' },
 ];
 
-async function mount(density: 'A' | 'B', inDetails: boolean, variants = VARIANTS) {
+type CardProps = Parameters<typeof DesignPanelCard>[0];
+
+async function mount(props: Partial<CardProps> = {}) {
     const container = document.createElement('div');
     document.body.append(container);
     containers.push(container);
-    const calls = { open: vi.fn(), implement: vi.fn(), mix: vi.fn(), regenerate: vi.fn(), restore: vi.fn(), focus: vi.fn(), retry: vi.fn() };
+    const calls = {
+        open: vi.fn(), implement: vi.fn(), refine: vi.fn(), select: vi.fn(), restore: vi.fn(), focus: vi.fn(), retry: vi.fn(),
+        openAgain: vi.fn(), drawn: vi.fn(),
+    };
     const root = createRoot(container);
-    await act(async () => {
+    const render = (next: Partial<CardProps>) => act(async () => {
         root.render(
-            <DesignPanelCard work={createPricingHeroResult()} title="Designed 3 variants" variants={variants} density={density} inDetails={inDetails}
-                focusVariantId="v2" onFocusVariant={calls.focus} onOpenInDetails={calls.open} onImplement={calls.implement} onSelectToMix={calls.mix}
-                onRegenerate={calls.regenerate} onRestoreTurn={calls.restore} onRetry={calls.retry} />,
+            <DesignPanelCard work={WORK} title="Designed 3 variants" variants={VARIANTS} density="B"
+                focusVariantId="v2" onFocusVariant={calls.focus} onOpenInDetails={calls.open} onImplement={calls.implement} onRefine={calls.refine}
+                onSelectToMix={calls.select} onRestoreTurn={calls.restore} onRetry={calls.retry} onOpenAgain={calls.openAgain}
+                onShowDrawn={calls.drawn} {...next} />,
         );
     });
-    const button = (name: string) => [...container.querySelectorAll('button')].find((candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent)?.includes(name))!;
-    return { container, calls, button, unmount: () => act(async () => root.unmount()) };
+    await render(props);
+    const button = (name: string) => [...document.querySelectorAll('button')].find((candidate) =>
+        (candidate.getAttribute('aria-label') ?? candidate.textContent ?? '').includes(name))!;
+    const press = (name: string) => act(async () => button(name).click());
+    const key = (element: Element, value: string) => act(async () => {
+        element.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+    });
+    return { container, calls, render, button, press, key, unmount: () => act(async () => root.unmount()) };
 }
 
+const tabs = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[role=tab]')];
+const drawnText = (container: HTMLElement) => container.querySelector('.dpc-host')?.shadowRoot?.textContent;
+
 describe('Design panel card', () => {
-    it('B: tabs for every variant, the focused variant live in a fixed 420 px preview, one filled Implement', async () => {
-        const card = await mount('B', false);
-        const tabs = [...card.container.querySelectorAll('[role=tab]')].map((tab) => tab.textContent);
-        // ORCH 2026-12-16 D3: Work names identify tabs; numbers remain references.
-        expect(tabs).toEqual(VARIANTS.map((variant) => `${variant.title} #${variant.index}`));
-        expect(card.container.querySelector<HTMLElement>('.dpc-live')?.style.height).toBe(`${DESIGN_PANEL_CARD_PREVIEW_HEIGHT}px`);
-        expect(card.container.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Pricing that grows with your team');
-        expect(card.container.querySelectorAll('.dce-btn.primary')).toHaveLength(1);
-        await act(async () => card.button('Implement #2').click());
-        await act(async () => card.button('Open in Details').click());
-        await act(async () => card.button('Select to Mix').click());
-        await act(async () => card.button('Restore turn').click());
-        await act(async () => card.button(VARIANTS[2]!.title).click());
+    it('draws the explicit Export viewport while a card draws the same frame at its own size', async () => {
+        const card = await mount({ focusVariantId: 'v1' });
+        const exportPreview = document.createElement('div');
+        document.body.append(exportPreview);
+        containers.push(exportPreview);
+        const root = createRoot(exportPreview);
+        try {
+            await act(async () => root.render(<DesignFramePreview work={WORK} frameId="f1" modeId="light"
+                height={420} viewportId="mobile" />));
+            const drawing = (container: HTMLElement) => container.querySelector<HTMLElement>('.dpc-host');
+            expect(drawing(exportPreview)?.shadowRoot?.textContent).toContain('Your agents keep working.');
+            expect(drawing(card.container)?.style.width).toBe('1280px');
+            expect(drawing(exportPreview)?.style.width).toBe('390px');
+        } finally {
+            await act(async () => root.unmount());
+            await card.unmount();
+        }
+    });
+
+    it('acts on the design in view and recovers each kind of failure its own way', async () => {
+        const card = await mount();
+        expect(drawnText(card.container)).toContain('Pricing that grows with your team');
+        await card.press('Implement');
+        await card.press('Refine');
+        await card.press('Open in Details');
+        await card.press('Select parts');
+        await card.press('More');
+        await card.press('Restore turn');
         expect(card.calls.implement).toHaveBeenCalledWith('v2');
+        expect(card.calls.refine).toHaveBeenCalledWith('v2');
         expect(card.calls.open).toHaveBeenCalledWith('v2');
-        expect(card.calls.mix).toHaveBeenCalledTimes(1);
+        expect(card.calls.select).toHaveBeenCalledTimes(1);
         expect(card.calls.restore).toHaveBeenCalledTimes(1);
-        expect(card.calls.focus).toHaveBeenCalledWith('v3');
+
+        await card.render({ focusVariantId: 'v3' });
+        expect(card.container.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
+        expect(card.button('Implement').disabled).toBe(true);
+        await card.press('Try Bold band again');
+        expect(card.calls.retry).toHaveBeenCalledWith('v3');
+        // A saved design that couldn't be read is opened again, never drawn again.
+        await card.render({ focusVariantId: 'v3', variants: [VARIANTS[0]!, VARIANTS[1]!, { ...VARIANTS[2]!, status: 'unopenable' }] });
+        await card.press('Open Bold band again');
+        expect(card.calls.openAgain).toHaveBeenCalledWith('v3');
+        expect(card.calls.retry).toHaveBeenCalledTimes(1);
+        await card.unmount();
+    });
+
+    it('moves between designs from the keyboard, with one tab in the page order', async () => {
+        const card = await mount();
+        // Work names identify the tabs; the numbers stay visible as references.
+        expect(tabs(card.container).map((tab) => tab.textContent)).toEqual(VARIANTS.map((variant) => `${variant.title} #${variant.index}`));
+        expect(tabs(card.container).map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
+        await card.key(tabs(card.container)[1]!, 'ArrowRight');
+        expect(card.calls.focus).toHaveBeenLastCalledWith('v3');
+        expect(document.activeElement).toBe(tabs(card.container)[2]);
+        await card.key(tabs(card.container)[2]!, 'Home');
+        expect(card.calls.focus).toHaveBeenLastCalledWith('v1');
+        await card.unmount();
+    });
+
+    it('picks parts in the preview from the keyboard and keeps them between designs', async () => {
+        const onToggle = vi.fn();
+        const selecting = { onToggle, onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };
+        const card = await mount();
+        card.button('Select parts').focus();
+        await card.render({ selecting });
+        const picker = card.container.querySelector<HTMLElement>('[role=application]')!;
+        expect(document.activeElement).toBe(picker);
+        expect(card.button('Explore again').disabled).toBe(true);
+        await card.key(picker, 'ArrowDown');
+        await card.key(picker, 'ArrowDown');
+        await card.key(picker, ' ');
+        const picked = onToggle.mock.calls[0]![0] as DesignMixPart;
+        expect(picked).toMatchObject({ variantIndex: 2, frameId: 'f2' });
+        expect(WORK.frames.f2!.layerTree.nodes[picked.layerId]).toBeDefined();
+
+        await card.render({ selecting, mixParts: [picked] });
+        expect(card.button('Explore again').disabled).toBe(false);
+        // One design has nothing to mix with.
+        expect(card.button('Mix').disabled).toBe(true);
+        const other = designMixPart(WORK, 'f1', WORK.frames.f1!.layerTree.roots[0]!, 1);
+        await card.render({ selecting, mixParts: [picked, other], focusVariantId: 'v1' });
+        await card.press('Mix');
+        expect(selecting.onMix).toHaveBeenCalledTimes(1);
+
+        await card.render({});
+        expect(document.activeElement).toBe(card.button('Select parts'));
+        await card.unmount();
+    });
+
+    it('opens a part’s menu on the design and returns the keyboard to it', async () => {
+        const root = WORK.frames.f2!.layerTree.roots[0]!;
+        const keep = (locked: boolean) => ({ ...WORK, frames: { ...WORK.frames, f2: { ...WORK.frames.f2!, layerTree: { ...WORK.frames.f2!.layerTree, nodes: {
+            ...WORK.frames.f2!.layerTree.nodes,
+            [root]: { ...WORK.frames.f2!.layerTree.nodes[root]!, attributes: locked ? { 'data-design-lock': 'full' } : {} },
+        } } } } }) as typeof WORK;
+        const onLockPart = vi.fn();
+        const onFeedbackPart = vi.fn();
+        const card = await mount({ work: keep(true), onLockPart, onFeedbackPart });
+        const design = card.container.querySelector<HTMLElement>('[role=application]')!;
+        const openMenu = async () => {
+            design.focus();
+            await card.key(design, 'ArrowDown');
+            await card.key(design, 'Enter');
+        };
+        await openMenu();
+        expect(document.activeElement).toBe(card.button('Ask the agent about this'));
+        // The lock shown is the one in the design on screen.
+        expect(card.button('Keep unchanged').getAttribute('aria-checked')).toBe('true');
+        await card.key(document.activeElement!, 'Escape');
+        expect(card.container.querySelector('[role=menu]')).toBeNull();
+        expect(document.activeElement).toBe(design);
+
+        await card.render({ work: keep(false), onLockPart, onFeedbackPart });
+        await openMenu();
+        expect(card.button('Keep unchanged').getAttribute('aria-checked')).toBe('false');
+        await card.press('Keep unchanged');
+        expect(onLockPart).toHaveBeenCalledWith('v2', expect.objectContaining({ layerId: root, frameId: 'f2', variantIndex: 2 }), true);
+        await openMenu();
+        await card.press('Comment');
+        expect(onFeedbackPart).toHaveBeenCalledWith('v2', expect.objectContaining({ layerId: root }), 'discussion');
+        await openMenu();
+        await card.press('Select this part');
+        expect(card.calls.select).toHaveBeenLastCalledWith(expect.objectContaining({ layerId: root }));
+        await card.unmount();
+    });
+
+    it('leaves the Mix preview when the person opens one of the designs', async () => {
+        const mix = { work: WORK, frameId: 'f2', destination: 'Split', parts: [], onBack: vi.fn(), onApply: vi.fn(), onImplement: vi.fn() };
+        const card = await mount({ mix });
+        expect(tabs(card.container).filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent)).toEqual(['MixPreview']);
+        await card.press('Implement');
+        expect(mix.onImplement).toHaveBeenCalledTimes(1);
+        // The Mix isn't one of the designs, so its Implement never sends the design underneath.
+        expect(card.calls.implement).not.toHaveBeenCalled();
+        await act(async () => tabs(card.container)[0]!.click());
+        expect(mix.onBack).toHaveBeenCalledTimes(1);
+        expect(card.calls.focus).toHaveBeenCalledWith('v1');
+        await card.unmount();
+    });
+
+    it('says what became of the Mix once it is applied or waiting for acceptance', async () => {
+        const mix = { work: WORK, frameId: 'f2', destination: 'Split', parts: [], onBack: vi.fn(), onApply: vi.fn(), onImplement: vi.fn() };
+        const card = await mount({ mix });
+        expect(card.container.querySelector('.dpc-live [role=status]')).toBeNull();
+        for (const outcome of ['applied', 'proposed'] as const) {
+            await card.render({ mix: { ...mix, outcome, onApply: undefined } });
+            expect(card.container.querySelector('.dpc-live [role=status]')).not.toBeNull();
+            expect(card.button('Apply to Split')).toBeUndefined();
+        }
+        await card.unmount();
+    });
+
+    it('shows the design as it was drawn and back again', async () => {
+        const variants = (showing: 'refined' | 'drawn') => [VARIANTS[0]!, { ...VARIANTS[1]!, refinement: { revision: 4, showing } }, VARIANTS[2]!];
+        const card = await mount({ variants: variants('refined') });
+        await card.press('As drawn');
+        expect(card.calls.drawn).toHaveBeenLastCalledWith('v2', true);
+        await card.render({ variants: variants('drawn') });
+        await card.press('Your refinement');
+        expect(card.calls.drawn).toHaveBeenLastCalledWith('v2', false);
         await card.unmount();
     });
 
     it('renders the focused artifact when separate Works use the same frame id', async () => {
-        const work = createPricingHeroResult();
-        const separateWork = { ...work, frames: { ...work.frames, f1: { ...work.frames.f2!, frameId: 'f1' } } };
-        const card = await mount('B', false, [
-            { ...VARIANTS[0]!, work },
+        const separateWork = { ...WORK, frames: { ...WORK.frames, f1: { ...WORK.frames.f2!, frameId: 'f1' } } };
+        const card = await mount({ variants: [
+            { ...VARIANTS[0]!, work: WORK },
             { ...VARIANTS[1]!, frameId: 'f1', work: separateWork },
-        ]);
-        expect(card.container.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Pricing that grows with your team');
+        ] });
+        expect(drawnText(card.container)).toContain('Pricing that grows with your team');
         await card.unmount();
     });
 
-    it('A in Details: the boxed strip keeps the header, rings the open variant and reads In Details; a failed variant says why', async () => {
-        const card = await mount('A', true);
-        expect(card.container.querySelector('.dpc-fold')?.textContent).toContain('Designed 3 variants');
-        const thumbs = [...card.container.querySelectorAll('.dpc-thumb')];
-        expect(thumbs.map((thumb) => thumb.querySelector('.lab')?.textContent)).toEqual(['1Centered', '2Split', '3Bold band']);
-        expect(thumbs.map((thumb) => thumb.classList.contains('on'))).toEqual([false, true, false]);
+    it('opens a design from the thumbnail strip and explains a failed design', async () => {
+        const card = await mount({ density: 'A' });
+        const thumbs = [...card.container.querySelectorAll<HTMLElement>('.dpc-thumb')];
         expect(thumbs[2]?.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
-        const inDetails = card.button('In Details');
-        expect(inDetails.getAttribute('aria-pressed')).toBe('true');
-        expect(card.container.querySelectorAll('.dce-btn.primary')).toHaveLength(0);
-        await act(async () => thumbs[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+        await act(async () => thumbs[0]!.click());
         expect(card.calls.open).toHaveBeenCalledWith('v1');
+        await card.unmount();
+    });
+
+    it('shows the review of the design in view, and a pinned note shows its part on the design', async () => {
+        const layerId = WORK.frames.f2!.layerTree.roots[0]!;
+        const name = designMixPart(WORK, 'f2', layerId, 2).name;
+        const reviewed = [
+            { ...VARIANTS[0]!, review: { basis: 'structure' as const, machine: 'dev-box-2', notes: [{ id: 'n0', text: 'Two buttons of the same kind.' }] } },
+            { ...VARIANTS[1]!, review: { basis: 'rendered' as const, notes: [
+                { id: 'n1', text: 'The row looks chosen but never says why.', anchor: { frameId: 'f2', nodeId: layerId } },
+                { id: 'n2', text: 'The headline runs to three lines.' },
+                // A part this design doesn't draw stays a plain note.
+                { id: 'n3', text: 'The trial button competes.', anchor: { frameId: 'f2', nodeId: 'gone' } },
+            ] } },
+            VARIANTS[2]!,
+        ];
+        const card = await mount({ variants: reviewed });
+        const review = () => card.container.querySelector<HTMLElement>('[role=group][aria-label="Design review"]');
+        expect(review()?.textContent).toContain('The row looks chosen but never says why.');
+        expect(review()?.textContent).toContain('The trial button competes.');
+        expect(review()?.querySelectorAll('button[aria-pressed]')).toHaveLength(1);
+        const ring = () => card.container.querySelector('.dpc-live .dpc-pick')?.textContent ?? null;
+        expect(ring()).toBeNull();
+
+        await card.press(`Show ${name}`);
+        expect(card.button(`Show ${name}`).getAttribute('aria-pressed')).toBe('true');
+        expect(ring()).toContain(name);
+        await card.key(card.button(`Show ${name}`), 'Escape');
+        expect(ring()).toBeNull();
+        await card.press(`Show ${name}`);
+        await card.press(`Show ${name}`);
+        expect(ring()).toBeNull();
+
+        // Each tab shows its own design's review; without a renderer it says it read the markup.
+        await card.render({ variants: reviewed, focusVariantId: 'v1' });
+        expect(review()?.textContent).toContain('Two buttons of the same kind.');
+        expect(review()?.textContent).toContain('dev-box-2');
+        expect(review()?.textContent).not.toContain('The row looks chosen');
+        await card.unmount();
+    });
+
+    it('keeps improving the design in view from the review head and from the first item in its menu', async () => {
+        const onKeepImproving = vi.fn();
+        const variants = [VARIANTS[0]!, { ...VARIANTS[1]!, review: { basis: 'rendered' as const, notes: [] } }, VARIANTS[2]!];
+        const card = await mount({ variants, onKeepImproving });
+        expect(card.button('Keep improving')?.textContent).toContain('Keep improving');
+        await card.press('Keep improving');
+        expect(onKeepImproving).toHaveBeenLastCalledWith('v2');
+        await card.press('More');
+        const first = document.querySelector<HTMLElement>('[role=menuitem]');
+        expect(first?.textContent).toContain('Keep improving');
+        await act(async () => first!.click());
+        expect(onKeepImproving).toHaveBeenCalledTimes(2);
+        expect(onKeepImproving).toHaveBeenLastCalledWith('v2');
+        await card.unmount();
+    });
+
+    it('runs rounds with only Stop, then acts on the round on screen and goes on from the last round drawn when one fails', async () => {
+        const onStop = vi.fn();
+        const onKeepImproving = vi.fn();
+        const round = (id: string, title: string, status: DesignPanelVariant['status'], index: number): DesignPanelVariant =>
+            ({ id, index, title, frameId: 'f2', status, ...(status === 'failed' ? { error: 'Codex reached its usage limit.' } : {}) });
+        const rounds = [round('r0', 'As drawn', 'ready', 1), round('r1', 'Round 1', 'ready', 2), round('r2', 'Round 2', 'building', 3)];
+        const card = await mount({ variants: rounds, focusVariantId: 'r1', onKeepImproving,
+            rounds: { name: 'Plan picker', running: { text: 'Round 2 of 3 · Improving with Codex…', onStop } } });
+        expect(tabs(card.container).map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', 'Round 1', 'Round 2']);
+        expect(card.button('Implement')).toBeUndefined();
+        expect(card.button('Refine')).toBeUndefined();
+        await card.press('Stop');
+        expect(onStop).toHaveBeenCalledTimes(1);
+
+        const failed = [rounds[0]!, rounds[1]!, round('r2', 'Round 2', 'failed', 3)];
+        await card.render({ variants: failed, focusVariantId: 'r1', onKeepImproving,
+            rounds: { name: 'Plan picker', ended: { tone: 'failed', text: 'Keep improving stopped' } } });
+        await card.press('Implement');
+        expect(card.calls.implement).toHaveBeenLastCalledWith('r1');
+        await card.render({ variants: failed, focusVariantId: 'r2', onKeepImproving,
+            rounds: { name: 'Plan picker', ended: { tone: 'failed', text: 'Keep improving stopped' } } });
+        expect(card.button('Implement').disabled).toBe(true);
+        expect(card.button('Refine').disabled).toBe(true);
+        await card.press('Keep improving from round 1');
+        expect(onKeepImproving).toHaveBeenLastCalledWith('r1');
         await card.unmount();
     });
 });

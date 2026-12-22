@@ -9,6 +9,7 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { designActionJsonSchema } from './designActionJsonSchema.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
 import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
@@ -64,12 +65,14 @@ export const designWorkMutation = { ref, expectedRevision: revision.optional(), 
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const mutation = designWorkMutation;
 const frameAddress = { ref, frameId: designId };
+const readRenderTarget = z.strictObject({ frameId: designId });
 export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision),
     viewportId: z.optional(designId), modeId: z.optional(designId), nodeId: z.optional(designId) };
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
 const settingsKey = 'design-preferences';
 const accountStorageId = 'design-account-storage';
 export { emptyWork } from '../artifacts/designWorkCreation.js';
+export { designActionJsonSchema } from './designActionJsonSchema.js';
 
 function fail(code: string, message: string, details?: JsonValue): never {
     throw new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
@@ -453,19 +456,11 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
+export const designAccountActionSurfaces = [...userAndAgentSurfaces, 'plugin'] as const;
 
 type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
     run(value: JsonValue, context: PluginAccountActionContext): JsonValue | Promise<JsonValue>;
 };
-
-export function designActionJsonSchema(input: z.core.$ZodType): PluginJsonSchema {
-    return JSON.parse(JSON.stringify(z.toJSONSchema(input, { target: 'draft-07', io: 'input' }),
-        (_, value: unknown) => {
-            if (typeof value !== 'object' || value === null || !('type' in value) || !Array.isArray(value.type)) return value;
-            const { type: variants, ...schema } = value;
-            return { ...schema, anyOf: variants.map(type => ({ type })) };
-        }));
-}
 
 export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: string, input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
@@ -481,7 +476,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         confirmVerb?: DesignAccountAction['confirmVerb'];
     } = {}): DesignAccountAction {
     const surfaces: DesignAccountAction['surfaces'] = options.surfaces
-        ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...userAndAgentSurfaces, 'plugin']);
+        ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...designAccountActionSurfaces]);
     return {
         title,
         execution: options.invokingUi ? { ...accountExecution, invokingUi: true } : accountExecution,
@@ -610,6 +605,7 @@ export const designActions = {
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
             assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
             assetTransferClose: z.string().optional(),
+            renderTarget: readRenderTarget.optional(),
         }), false, async (input, context): Promise<JsonValue> => {
             if (input.assetTransferClose) {
                 if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset transfer is only supported for repository Works.');
@@ -645,8 +641,16 @@ export const designActions = {
                 };
             }
             const { artifact } = basis;
+            const renderTarget = input.renderTarget && (() => {
+                const frame = work.frames[input.renderTarget.frameId];
+                if (!frame) fail('design_frame_not_found', 'The selected frame is unavailable.');
+                const scene = resolveDesignRenderScene(work, { frameId: frame.frameId, frameRevision: frame.frameRevision }, breakpointProjection);
+                if (!scene.ok) fail(scene.code, 'The selected frame cannot be rendered.');
+                return { ref: input.ref, revision: input.revision ?? artifact.revision,
+                    frameId: frame.frameId, frameRevision: frame.frameRevision, viewportId: scene.viewportId, modeId: scene.modeId };
+            })();
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
-                breakpoints: mergedBreakpoints, breakpointProjection };
+                breakpoints: mergedBreakpoints, breakpointProjection, ...(renderTarget ? { renderTarget } : {}) };
         }, { invokingUi: true, settings: true, returnsContent: 'files' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
@@ -789,8 +793,9 @@ export const designActions = {
             (parent?.children ?? work.roots).push(id);
         }
         work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
-        work.frames[id] = { ...input.frame, frameRevision: Math.max(nextWorkRevision(basis),
-            (work.frames[id]?.frameRevision ?? 0) + 1) };
+        const frameRevision = Math.max(nextWorkRevision(basis), (work.frames[id]?.frameRevision ?? 0) + 1);
+        work.frames[id] = { ...input.frame, frameRevision };
+        if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
         return save(context, basis, work);
     }, { invokingUi: true, settings: true }),
     [ids.layout]: action(ids.layout, 'Update frame layout', z.strictObject({
@@ -974,6 +979,7 @@ export const designActions = {
         return save(context, { ...basis, media: historical.media }, restored);
     }, {
         invokingUi: true, confirmInUi: true,
+        surfaces: [...designAccountActionSurfaces],
         confirmVerb: 'Restore',
         confirmation: {
             title: 'Restore Design version?',

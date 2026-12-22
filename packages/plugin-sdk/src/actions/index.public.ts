@@ -21,13 +21,15 @@ export {
     CanvasCommentAskAgentInputV1Schema,
     CanvasCommentListInputV1Schema,
     CanvasCommentReplyInputV1Schema,
+    CanvasDiscussionNoteV1Schema,
     CanvasEditDecisionInputV1Schema,
     CanvasEditProposeInputV1Schema,
     DocEditDecisionResultV1Schema,
     prepareCanvasDiscussionMutationV1,
 } from './canvasCollaboration.js';
-export type { PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
+export type { CanvasDiscussionNoteV1, PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
 export {
+    DiscussionCreateInputV1Schema,
     DiscussionCreateResultV1Schema,
     DiscussionDetailsResultV1Schema,
     DiscussionListResultV1Schema,
@@ -57,6 +59,7 @@ export type {
 export { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from './registry.js';
 export { PersonalSavedSecretListResultV1Schema } from './savedSecrets.js';
 export {
+    WorkflowInvocationListResultV1Schema,
     WorkflowRunGetResultV1Schema,
     WorkflowRunWaitResultV1Schema,
 } from './workflowRuns.js';

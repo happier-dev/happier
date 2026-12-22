@@ -127,7 +127,7 @@ export function classifyWorkflowSessionInputResult(
 
 export type WorkflowDetachedExecutionRunObservation =
   | Readonly<{ kind: 'pending' }>
-  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue }>
+  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue; consumedWorkflowImageCount?: number }>
   | Readonly<{ kind: 'failed'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string }>
@@ -268,7 +268,8 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   if (!turn.result) {
     return { kind: 'outcome_uncertain', code: 'execution_run_result_not_observed' };
   }
-  return { kind: 'completed', result: turn.result.value };
+  return { kind: 'completed', result: turn.result.value,
+    ...(turn.consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount: turn.consumedWorkflowImageCount } : {}) };
 }
 
 export type WorkflowSessionInputAdmissionOutcomeV2 = SessionInputAdmissionResultV1;

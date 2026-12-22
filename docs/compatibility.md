@@ -1896,6 +1896,29 @@ and executors for the new condition arm.
 
 ## Workflow input presentation (unreleased 0.3)
 
+An Agent step placed in a detached Run can bind optional `imageInputs` to exact
+binary Artifact revisions produced by earlier Workflow blocks. Workflow input
+admission retains the references. Start and Send carry the expected count in
+their existing structured input. The detached Run owner reopens the exact
+references with the admitted requester at dispatch. If the binding cannot be
+reopened, native admission returns the existing `browser_media_unavailable`
+refusal before sending a prompt. Start and Send contain no image bytes.
+
+The exact Run turn reports `consumedWorkflowImageCount` when the provider uses
+the native image verifier. The Workflow validates the model result against its
+authored contract, then publishes `{ value, consumedImageCount }` for steps
+declaring `imageInputs`. Zero means the step admitted no images. Ordinary step
+results retain their existing shape. Legacy input turns omit the count. Older
+strict development readers need matching Protocol and Runtime builds to consume
+this field on exact Run reads. No stored Artifact or screenshot result migration
+is needed.
+
+An Action field can bind a whole optional result. An absent value omits the
+field, and the Action's input schema still decides whether the field is
+required. In an Evaluate loop, the previous iteration's evaluator result is in
+scope for the next body. The current iteration's evaluator result is available
+only after the body completes.
+
 Workflow input definitions in plugin manifests, saved Workflows and Run snapshots
 accept optional `presentation` copy. Definitions without it still parse. Update
 development Protocol, plugin SDK and UI readers together because earlier strict
@@ -13585,6 +13608,13 @@ daemon or approval is involved. The HTTP error code `provider_authorization_chan
 stays readable but Home no longer emits it for this case. There is no stored
 format or released 0.2 transition.
 
+A hosted frame that consumes intrinsic height can request the existing
+`heightChanged` report through `capabilities.intrinsicHeight: true` in the
+ready acknowledgement. Earlier installed SDKs ignore this optional
+acknowledgement field and can still parse the same pre-negotiation bootstrap.
+The current SDK skips height measurement when the acknowledgement omits
+it. Caller HTML continues to receive context and theme independently.
+
 In unreleased 0.3, the closed public Action request accepts an optional `surface`
 of `api` or `mcp`. Standalone PAT MCP supplies `mcp` and Home records it on
 the admitted PAT context for policy evaluation. Earlier strict 0.3 development
@@ -20190,3 +20220,16 @@ The bundled Design proposal Action accepts `target`, `operations`, and optional
 Discussion. Omitting it starts a Discussion anchored to the saved Canvas
 revision in `target`. Update the generated Action declaration and caller
 together. Stored proposal messages retain their existing envelope.
+
+## Workflow item producer scope and canvas publications (unreleased 0.3)
+
+The authored producer-reference scope adds the closed `item` arm
+`{ kind: 'item', loopBlockId, index }`, with the existing Workflow value
+expression for `index`. The catalog Action leaf adds the optional
+`canvasDiscussionPublication` field with two authored producer references.
+Definitions and accepted snapshots that omit these fields retain their existing
+shape. The admitted Action's optional `canvasDiscussionCreation` field retains
+the resolved result and save for replay through the installed-source signed
+Workflow storage executor. Strict readers from earlier development builds
+reject the new syntax. Update Protocol, SDK declarations, the catalog publisher
+and execution readers together.

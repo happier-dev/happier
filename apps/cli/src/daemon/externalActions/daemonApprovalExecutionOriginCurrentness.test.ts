@@ -19,6 +19,8 @@ import {
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { DiscussionCreateInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { projectApprovalExecutionForObservation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -49,6 +51,48 @@ const origin: ApprovalExecutionOriginV1 = {
 };
 
 describe('daemon approval execution-origin currentness', () => {
+  it('keeps ordinary Workflow Canvas approval on its original Account with both retry IDs omitted', async () => {
+    const actionId = DISCUSSION_CREATE_ACTION_ID_V1;
+    const runId = 'canvas-run';
+    const accountId = 'requester-account';
+    const machineId = 'shared-machine';
+    const input = DiscussionCreateInputV1Schema.parse({
+      title: 'Review the canvas',
+      anchor: { kind: 'canvas', canvas: {
+        ref: { serverId: 'home', artifactId: 'canvas-artifact' },
+        revision: { headerVersion: 1, bodyVersion: 2 },
+      } },
+      firstMessage: { content: { v: 1, parts: [{ t: 'text', text: 'Can we review this?' }] } },
+    });
+    const origin = ApprovalExecutionOriginV1Schema.parse(buildApprovalExecutionOriginV1({
+      actionId, input, targetSessionId: null,
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: accountId, defaultSessionMachineId: machineId, actionRequestId: `${runId}/create/0`,
+        callerPermissionMode: 'default', actionCaller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+    }));
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs: input, summary: 'Create a Canvas Discussion',
+      executionOriginV1: origin, approval: { flow: 'deferred', result: 'required' } });
+    const check = (installedAccountId: string) => createDaemonApprovalExecutionOriginCurrentness({
+      accountId: installedAccountId, machineId, serverId: 'home',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'home' }),
+      resolveTarget: async ({ target }) => target ?? null,
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      resolveCurrentSessionAgentSpawnPolicyV1: async () => SessionAgentSpawnPolicyV1Schema.parse({}),
+    });
+    const stale: string[] = [];
+    const publish = vi.fn();
+    const replay = { origin, request, onVerifiedCanvasDiscussionReplay: publish, reportStale: (reason: string) => stale.push(reason) };
+
+    expect(await check('installed-custodian-account')(replay)).toBe(false);
+    expect(stale).toEqual(['account_changed']);
+    const admitted = await check(accountId)(replay);
+    expect({ admitted, stale }).toEqual({ admitted: true, stale: ['account_changed'] });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it('authenticates the retained publisher identity with the original signed plugin permission request', async () => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
     const actionId = 'plugins.permissions.grants.request';

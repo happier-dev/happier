@@ -91,7 +91,7 @@ describe('Draw → Send', () => {
       delivery: 'configured',
       defaults: { destination: { kind: 'existing', session: 'preferred-redesign' }, delivery: 'compose' },
       input: {
-        text: 'Change "Launch card" (Design Work work-1), revision 7: Make the headline bigger\nFrames: Hero (hero, revision 3).\nMarked areas (x,y width×height in design pixels): 10,20 100×40.',
+        text: 'Feedback on "Launch card" (Design Work work-1), revision 7: Make the headline bigger\nFrames: Hero (hero, revision 3).\nMarked areas (x,y width×height in design pixels): 10,20 100×40.',
         mediaSource: { kind: 'suppliedImage', pngBase64: 'iVBORw0KGgo=', name: expect.stringContaining('revision 7') },
       },
     });

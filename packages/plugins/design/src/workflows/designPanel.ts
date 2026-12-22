@@ -6,8 +6,10 @@ import { document, input, literal, result } from '@happier-dev/plugin-sdk/automa
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DesignPanelVariantDraftSchema } from '../actions/designPanelResultActions.js';
-import { DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
-import { DesignPanelCritiqueSchema, designPanelJsonSchema } from './designPanelResults.js';
+import { DESIGN_PANEL_CARD_ID, DESIGN_PANEL_CARD_TITLE } from '../ui/designPage.js';
+import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID,
+    DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelJudgeNotesSchema, DesignPanelImproveReviewSchema,
+    designPanelJsonSchema, designPanelPublishJudgeNoteBlockId, type DesignExplorationMode } from './designPanelResults.js';
 
 type DesignPanelBoardItem = Extract<PluginActionInputById['session.board.item.upsert'], { item: unknown }>['item'];
 type DesignPanelWidgetInstance = Extract<DesignPanelBoardItem['source'], { kind: 'widget' }>['instance'];
@@ -26,7 +28,48 @@ export function designPanelPublication(runId: string, session: { serverId: strin
     };
 }
 
+const variantsBlockId = 'variants';
+const saveVariantBlockId = 'variant';
+const publishJudgeReviewsBlockId = 'publishJudgeReviews';
+const publishVariantNotesBlockId = 'publishVariantNotes';
+const publishRoundNotesBlockId = 'publishRoundNotes';
 const judgeCandidates = result('prepareJudge', ['judgeCandidates']);
+const acceptedReviews = result('summary', ['critique', 'reviews']);
+const acceptedImprovementNotes = result(DESIGN_PANEL_KEEP_BEST_ID, ['notePublications']);
+const itemField = (...path: string[]) => ({ kind: 'item' as const, field: 'value' as const, path });
+const publishJudgeNotes = (
+    id: string,
+    items: ReturnType<typeof result> | ReturnType<typeof itemField>,
+    canvasDiscussionPublication: { result: ReturnType<typeof result>['producer']; save: ReturnType<typeof result>['producer'] },
+    notePath: string[] = [],
+) => ({
+    kind: 'loop', id, name: 'Publish the Judge’s notes',
+    repetition: { kind: 'items', items, execution: 'sequential', failurePolicy: 'fail_stop' },
+    body: [{
+        kind: 'action', id: designPanelPublishJudgeNoteBlockId, name: 'Create a Design comment',
+        actionId: 'discussion.create',
+        canvasDiscussionPublication,
+        input: { title: itemField(...notePath, 'title'), anchor: itemField(...notePath, 'anchor'),
+            firstMessage: itemField(...notePath, 'firstMessage') },
+    }],
+} as const);
+const publishPanel = {
+    kind: 'action', id: 'publish', name: 'Publish the panel to the Session',
+    actionId: SESSION_BOARD_ACTION_IDS_V1[1],
+    onlyWhen: { kind: 'exists', value: input('publication') },
+    input: {
+        sessionId: input('publication', ['source', 'instance', 'bindings', 'session', 'value', 'sessionId']),
+        itemId: input('publication', ['runId']),
+        expectedItemRevision: literal(null),
+        destination: literal('both'),
+        placement: literal({ tabId: DESIGN_PLUGIN_ID, tabTitle: 'Design', width: 'full' }),
+        item: { kind: 'object', fields: {
+            v: literal(1), title: literal(DESIGN_PANEL_CARD_TITLE), frame: literal('card'),
+            height: literal({ mode: 'auto', fallback: 'tall' }),
+            source: input('publication', ['source']),
+        } },
+    },
+} as const;
 
 const styleDirections = [
     'Editorial Typographic. Let an oversized headline and small marginal notes drive an asymmetric reading sequence.',
@@ -36,6 +79,19 @@ const styleDirections = [
     'Atmospheric Glass. Separate a quiet background, a translucent focal panel, and crisp foreground controls by depth and light.',
 ];
 
+const approachDirections = [
+    'Lead with the most important decision. Test whether a focused first choice makes the rest of the flow clearer.',
+    'Let people compare the available choices in context before committing. Test whether seeing meaningful differences helps them decide.',
+    'Start with the person’s goal or current situation and guide them to an answer. Test whether a short guided sequence reduces ambiguity.',
+    'Make the common path immediate and put secondary choices within reach. Test whether progressive disclosure preserves both speed and control.',
+    'Put a concrete example or outcome first, with controls beside it. Test whether seeing the effect helps people act with confidence.',
+];
+
+export function designPanelDirection(mode: DesignExplorationMode, index: number) {
+    const directions = mode === 'styles' ? styleDirections : approachDirections;
+    return directions[index % directions.length];
+}
+
 export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
     id: 'panel',
     title: 'Design panel',
@@ -43,63 +99,56 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
         version: 1,
         defaults: {},
         inputs: [
-            { name: 'brief', valueType: 'string', required: true },
+            { name: 'request', valueType: 'json', required: true },
+            { name: 'mode', valueType: 'string', required: false, default: DEFAULT_DESIGN_EXPLORATION_MODE },
             { name: 'target', valueType: 'json', required: true },
             { name: 'system', valueType: 'json', required: false, default: null },
             { name: 'evidence', valueType: 'json', required: false, default: [] },
             { name: 'engines', valueType: 'json', required: true, optionsSourceId: 'execution.backends.enabled' },
             { name: 'judgeSelection', valueType: 'json', required: false, default: [] },
             { name: 'publication', valueType: 'json', required: false },
+            { name: 'previous', valueType: 'json', required: false },
+            { name: 'previousBoardItemId', valueType: 'string', required: false },
+            { name: 'note', valueType: 'string', required: false },
         ],
         blocks: [
-            {
-                kind: 'action', id: 'publish', name: 'Publish the panel to the Session',
-                actionId: SESSION_BOARD_ACTION_IDS_V1[1],
-                onlyWhen: { kind: 'exists', value: input('publication') },
-                input: {
-                    sessionId: input('publication', ['source', 'instance', 'bindings', 'session', 'value', 'sessionId']),
-                    itemId: input('publication', ['runId']),
-                    expectedItemRevision: literal(null),
-                    destination: literal('both'),
-                    placement: literal({ tabId: DESIGN_PLUGIN_ID, tabTitle: 'Design' }),
-                    item: { kind: 'object', fields: {
-                        v: literal(1), title: literal('Design panel'), frame: literal('card'),
-                        height: literal({ mode: 'auto', fallback: 'regular' }),
-                        source: input('publication', ['source']),
-                    } },
-                },
-            },
+            publishPanel,
             {
                 kind: 'action', id: 'seed', name: 'Open the pinned Design Work',
                 actionId: DESIGN_ACTION_IDS.read,
                 input: { ref: input('target', ['ref']), revision: input('target', ['revision']) },
             },
             {
-                kind: 'loop', id: 'variants', name: 'Explore design variants',
+                kind: 'loop', id: variantsBlockId, name: 'Explore design variants',
                 repetition: { kind: 'items', items: input('engines'), execution: 'parallel', failurePolicy: 'collect_outcomes' },
                 body: [
                     {
                         kind: 'step', id: 'draft', name: 'Design an independent variant',
                         document: document([
                             'Draft one independent Design Work variant using the brief, the supplied pinned Work and target frames, design system and evidence.',
-                            'The last two supplied values are your zero-based candidate index and total candidate count. With multiple candidates, use the numbered direction at index modulo the number of directions. With one candidate, follow the brief directly.',
-                            'Express your assigned direction through composition, typography and visual hierarchy. Keep the brief and brand constraints.',
-                            ...styleDirections.map((direction, index) => `${index}. ${direction}`),
+                            'The mode follows the brief. The last two values are your zero-based candidate index and the candidate count.',
+                            'Approaches changes how the design solves the problem. Use the indexed structural direction as a hypothesis and adapt it to the brief. Change composition, information order or interaction, beyond styling.',
+                            ...approachDirections.map((direction, index) => `Approaches ${index}. ${direction}`),
+                            'Styles keeps the brief’s structure and varies typography, color, visual weight and atmosphere.',
+                            ...styleDirections.map((direction, index) => `Styles ${index}. ${direction}`),
+                            'With several candidates, select the direction at index modulo the number of directions for your mode. With one candidate, follow the brief directly. Preserve brand constraints.',
+                            'Use request.brief for the goal. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration.',
                             `The supplied Work's assets array lists existing asset ids. Reuse an image from its layers with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">, using its exact asset id. Do not invent ids or image URLs.`,
                             'Preserve the supplied font-family references and font tokens when reusing the seed typography; the saved Work carries the referenced packaged fonts.',
-                            'Return only a JSON object with title and html. Use a self-contained HTML fragment with inline styles for one editable frame.',
+                            'Return only a JSON object with title, hypothesis and html. The hypothesis is one sentence explaining what your design tests. Give it a short title drawn from that hypothesis. HTML is a self-contained fragment with inline styles for one editable frame.',
                             'The Workflow saves the draft. Do not call tools or return Artifact references.',
                         ].join('\n')),
-                        input: [input('brief'), input('target'), result('seed', ['work'], { kind: 'outer', levels: 1 }),
+                        input: [input('request'), input('mode'), input('target'), result('seed', ['work'], { kind: 'outer', levels: 1 }),
                             input('system'), input('evidence'), { kind: 'item', field: 'index' }, { kind: 'item', field: 'count' }],
                         execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
                             conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelVariantDraftSchema) },
                     },
                     {
-                        kind: 'action', id: 'variant', name: 'Save the Design variant',
+                        kind: 'action', id: saveVariantBlockId, name: 'Save the Design variant',
                         actionId: DESIGN_ACTION_IDS.panelSaveVariant,
                         input: { title: result('draft', ['title']), html: result('draft', ['html']),
+                            hypothesis: result('draft', ['hypothesis']),
                             target: input('target') },
                     },
                 ],
@@ -111,25 +160,193 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                     {
                         kind: 'action', id: 'prepareJudge', name: 'Open the available variants',
                         actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
-                        input: { variants: result('variants', [], { kind: 'outer', levels: 1 }) },
+                        input: { variants: result(variantsBlockId, [], { kind: 'outer', levels: 1 }) },
+                    },
+                    {
+                        kind: 'loop', id: 'renderJudge', name: 'Capture the candidate frames',
+                        repetition: { kind: 'items', items: result('prepareJudge', ['renderTargets']),
+                            execution: 'parallel', failurePolicy: 'fail_stop' },
+                        body: [{
+                            kind: 'action', id: 'captureJudge', name: 'Capture the exact candidate frame',
+                            actionId: DESIGN_ACTION_IDS.screenshot,
+                            input: {
+                                ref: { kind: 'item', field: 'value', path: ['ref'] },
+                                revision: { kind: 'item', field: 'value', path: ['revision'] },
+                                frameId: { kind: 'item', field: 'value', path: ['frameId'] },
+                                frameRevision: { kind: 'item', field: 'value', path: ['frameRevision'] },
+                                viewportId: { kind: 'item', field: 'value', path: ['viewportId'] },
+                                modeId: { kind: 'item', field: 'value', path: ['modeId'] },
+                                destination: literal('artifact'), reportUnavailable: literal(true),
+                            },
+                        }],
+                    },
+                    {
+                        kind: 'action', id: 'judgeImages', name: 'Attach the captured candidate images',
+                        actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
+                        input: { captures: result('renderJudge') },
                     },
                     {
                         kind: 'step', id: 'critique', name: 'Critique the Design variants',
                         onlyWhen: { kind: 'exists', value: judgeCandidates },
                         execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
-                            conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
-                        document: document('Review the exact supplied Design variants for the brief. Rank the variants you could open and give concrete observations. List inaccessible candidates as missing. Use only supplied immutable references and leave every Artifact unchanged.'),
-                        input: [input('brief'), judgeCandidates],
-                        result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelCritiqueSchema) },
+                            conversation: { kind: 'fresh' }, permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny' },
+                        document: document([
+                            'Review the supplied variants against the brief. Write actionable notes about what works, what needs attention, or what to try next.',
+                            'Match the attached images to the successful frame captures in the order supplied. Use the layer structure for frames without an image.',
+                            'Key each review by its exact supplied variant reference. Anchor a note only when it concerns an existing node from a supplied frame.',
+                            'Return only JSON without calling tools.',
+                        ].join('\n')),
+                        input: [input('request'), result('prepareJudge', ['reviewFrames']), result('renderJudge')],
+                        imageInputs: [result('judgeImages', ['imageArtifacts'])],
+                        result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelJudgeNotesSchema) },
                     },
                 ],
             },
             {
                 kind: 'action', id: 'summary', name: 'Summarize the Design panel',
                 actionId: DESIGN_ACTION_IDS.panelSummary,
-                input: { variants: result('variants'), judgeOutcomes: result('judge') },
+                input: { variants: result(variantsBlockId), judgeOutcomes: result('judge') },
+            },
+            {
+                kind: 'loop', id: publishJudgeReviewsBlockId, name: 'Publish reviews on the saved variants',
+                onlyWhen: { kind: 'exists', value: acceptedReviews },
+                repetition: { kind: 'items', items: acceptedReviews, execution: 'parallel', failurePolicy: 'fail_stop' },
+                body: [publishJudgeNotes(publishVariantNotesBlockId, itemField('notes'), {
+                    result: result('summary', [], { kind: 'outer', levels: 2 }).producer,
+                    save: result(saveVariantBlockId, [], {
+                        kind: 'item', loopBlockId: variantsBlockId, index: itemField('variantIndex'),
+                    }).producer,
+                }, ['note'])],
             },
         ],
         finalOutput: result('summary'),
+    },
+};
+
+const previousEvaluation = (path: string[]) => ({
+    ...result(DESIGN_PANEL_KEEP_BEST_ID, path, { kind: 'previous_iteration', loopBlockId: DESIGN_PANEL_IMPROVE_LOOP_ID }), optional: true as const,
+});
+const outer = { kind: 'outer', levels: 1 } as const;
+const captureFields = (scope?: typeof outer) => ({
+    ref: result('seed', ['renderTarget', 'ref'], scope),
+    revision: result('seed', ['renderTarget', 'revision'], scope),
+    frameId: result('seed', ['renderTarget', 'frameId'], scope),
+    frameRevision: result('seed', ['renderTarget', 'frameRevision'], scope),
+    viewportId: result('seed', ['renderTarget', 'viewportId'], scope),
+    modeId: result('seed', ['renderTarget', 'modeId'], scope),
+    destination: literal('artifact'),
+    reportUnavailable: literal(true),
+});
+
+export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
+    id: 'panel-improve',
+    title: 'Keep improving',
+    definition: {
+        version: 1,
+        defaults: {},
+        inputs: [
+            { name: 'brief', valueType: 'string', required: false, default: '' },
+            { name: 'improve', valueType: 'json', required: true },
+            { name: 'rounds', valueType: 'number', required: true },
+            { name: 'engines', valueType: 'json', required: true, optionsSourceId: 'execution.backends.enabled' },
+            { name: 'judgeEngine', valueType: 'json', required: true, optionsSourceId: 'execution.backends.enabled' },
+            { name: 'engineLabels', valueType: 'json', required: false },
+            { name: 'publication', valueType: 'json', required: false },
+        ],
+        blocks: [
+            publishPanel,
+            {
+                kind: 'action', id: 'seed', name: 'Open the selected Design Work',
+                actionId: DESIGN_ACTION_IDS.read,
+                input: { ref: input('improve', ['ref']), revision: input('improve', ['revision']),
+                    renderTarget: { kind: 'object', fields: { frameId: input('improve', ['frameId']) } } },
+            },
+            {
+                kind: 'action', id: 'captureBase', name: 'Capture the original frame',
+                actionId: DESIGN_ACTION_IDS.screenshot,
+                input: captureFields(),
+            },
+            {
+                kind: 'loop', id: DESIGN_PANEL_IMPROVE_LOOP_ID, name: 'Keep improving the frame',
+                repetition: {
+                    kind: 'until', maxIterations: { kind: 'input', name: 'rounds' },
+                    stopWhen: { kind: 'compare', operator: 'eq', left: result(DESIGN_PANEL_KEEP_BEST_ID, ['decision']), right: literal('done') },
+                },
+                body: [
+                    {
+                        kind: 'action', id: 'improveBest', name: 'Select the current best frame',
+                        actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
+                        input: { source: input('improve'), seed: result('seed', ['work'], outer), best: previousEvaluation(['best']),
+                            baseImage: { ...result('captureBase', ['artifactRef'], outer), optional: true } },
+                    },
+                    {
+                        kind: 'step', id: DESIGN_PANEL_IMPROVE_DRAFT_ID, name: 'Improve the current best frame',
+                        execution: { engine: { kind: 'input', name: 'engines', path: [0] }, executionTarget: { kind: 'detached_run' },
+                            conversation: { kind: 'fresh' }, permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny' },
+                        document: document([
+                            'Improve the selected frame toward the brief and a polished, distinctive design.',
+                            'Start from the supplied best scene. Use the last Judge notes as guidance.',
+                            'Change layout, type, color, or structure when it improves the outcome. Preserve the purpose, brand, and relevant content.',
+                            `Reuse existing images with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">. Preserve any font references you reuse.`,
+                            'Return only JSON with a short title, a one-sentence hypothesis, and one self-contained HTML fragment with inline styles.',
+                        ].join('\n')),
+                        input: [input('brief'), result('improveBest', ['source']), result('improveBest', ['best', 'scene']),
+                            previousEvaluation(['notes'])],
+                        result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelVariantDraftSchema) },
+                    },
+                    {
+                        kind: 'action', id: DESIGN_PANEL_PREPARE_DRAFT_ID, name: 'Prepare an editable draft frame',
+                        actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
+                        input: { source: result('improveBest', ['source']), best: result('improveBest', ['best']),
+                            draft: result(DESIGN_PANEL_IMPROVE_DRAFT_ID) },
+                    },
+                    {
+                        kind: 'action', id: 'captureDraft', name: 'Capture the draft frame',
+                        actionId: DESIGN_ACTION_IDS.screenshot,
+                        input: { ...captureFields(outer),
+                            revision: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['revision']),
+                            frameRevision: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['frameRevision']),
+                            draftScene: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']) },
+                    },
+                    {
+                        kind: 'step', id: 'improveJudge', name: 'Compare the draft with the best frame',
+                        execution: { engine: { kind: 'input', name: 'judgeEngine' }, executionTarget: { kind: 'detached_run' },
+                            conversation: { kind: 'fresh' }, permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny' },
+                        document: document([
+                            'Compare the best frame with the draft against the brief. Images, when supplied, are best first and draft second.',
+                            'Use any attached images to compare the frames. Use the scene structure for a frame without an image.',
+                            'Write what improved, what got worse, and what to push next. Give a reason and notes. Notes may anchor to a specific frame and node in the draft.',
+                            'Set better to true only if the draft improves on the best. Decide continue if another round would help, otherwise done.',
+                            'Return only JSON and do not call tools.',
+                        ].join('\n')),
+                        input: [input('brief'), result('improveBest', ['source']), result('improveBest', ['best', 'scene']),
+                            result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']), { ...result('improveBest', ['best', 'image']), optional: true },
+                            { ...result('captureDraft', ['artifactRef']), optional: true }],
+                        imageInputs: [{ ...result('improveBest', ['best', 'image']), optional: true },
+                            { ...result('captureDraft', ['artifactRef']), optional: true }],
+                        result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelImproveReviewSchema) },
+                    },
+                    {
+                        kind: 'action', id: DESIGN_PANEL_KEEP_BEST_ID, name: 'Keep the Judge’s preferred version',
+                        actionId: DESIGN_ACTION_IDS.panelSaveVariant,
+                        input: { source: result('improveBest', ['source']),
+                            bestRef: result('improveBest', ['best', 'ref']),
+                            bestRevision: result('improveBest', ['best', 'revision']),
+                            bestImage: { ...result('improveBest', ['best', 'image']), optional: true },
+                            draft: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']),
+                            title: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['title']),
+                            decision: result('improveJudge'),
+                            draftImage: { ...result('captureDraft', ['artifactRef']), optional: true } },
+                    },
+                    {
+                        ...publishJudgeNotes(publishRoundNotesBlockId, acceptedImprovementNotes, {
+                            result: result(DESIGN_PANEL_KEEP_BEST_ID, [], { kind: 'outer', levels: 1 }).producer,
+                            save: result(DESIGN_PANEL_KEEP_BEST_ID, [], { kind: 'outer', levels: 1 }).producer,
+                        }),
+                        onlyWhen: { kind: 'exists', value: acceptedImprovementNotes },
+                    },
+                ],
+            },
+        ],
     },
 };

@@ -1,4 +1,4 @@
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ApprovalExecutionOriginV1 } from '@happier-dev/protocol';
 import { projectWorkflowRequesterScopeTargets } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -7,7 +7,7 @@ import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import type { AdmittedWorkflowApprovalRequester } from '../externalActions/daemonExternalActionTargetResolver';
+import type { WorkflowActionAdmission } from './workflowActionAdmission';
 import type { StoredCredentials } from '@/persistence';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
@@ -588,6 +588,30 @@ export async function acquireWorkflowAutomationRequesterCredentials(input: Autom
 }
 
 
+export type AdmittedWorkflowApprovalRequester = Readonly<{
+  serverId: string;
+  homeServerIdentityId: string;
+  accountId: string;
+  machineId: string;
+  runId: string;
+  requestId: string;
+  /** A host-principal Run is a host Workflow requester; other principals keep their own source. */
+  principal: 'host' | 'requester';
+}>;
+
+/** Both replay consumers use the requester from the same accepted Run. */
+export function readAdmittedWorkflowApprovalRequester(
+  origin: ApprovalExecutionOriginV1,
+  admission: WorkflowActionAdmission,
+): AdmittedWorkflowApprovalRequester | null {
+  const { run, accepted } = admission;
+  if (origin.caller.kind !== 'workflowRun' || origin.caller.runId !== run.id || !origin.accountId || !origin.machineId
+    || !origin.serverIdentityId || run.ownerAccountId !== origin.accountId || run.machineId !== origin.machineId) return null;
+  return { serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
+    accountId: run.ownerAccountId, machineId: run.machineId, runId: run.id, requestId: origin.requestId,
+    principal: accepted.authorization.principal.kind === 'host' ? 'host' : 'requester' };
+}
+
 /**
  * Durable native consent reopens the original Run's private custody, never the deciding person's context.
  * Replay spends the same requester custody the live Run transport spends: the Run's Machine admission and
@@ -597,7 +621,8 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   requester: AdmittedWorkflowApprovalRequester; serverHttpBaseUrl: string; happyHomeDir: string; installationId: string; signal?: AbortSignal;
 }>): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
   | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1'>
-  & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; release(): Promise<void> }> | null> {
+  & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; credentials: StoredCredentials;
+  release(): Promise<void> }> | null> {
   const { serverId, machineId, runId, accountId, homeServerIdentityId, requestId, principal } = input.requester;
   const retained = await acquireWorkflowRequesterCredentials({ happyHomeDir: input.happyHomeDir, serverId,
     machineId, installationId: input.installationId, scopeId: runId, accountId, homeServerIdentityId,
@@ -613,7 +638,7 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     boundary: { serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
     ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await retained.release(); throw error; });
   if (!bootstrap) { await retained.release(); return null; }
-  return { context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
+  return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
     requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: bootstrap.admitted,
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
     verifyMachineAdmissionCurrent }, release: async () => {

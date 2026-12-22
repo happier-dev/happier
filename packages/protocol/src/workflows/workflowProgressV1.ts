@@ -1,3 +1,4 @@
+import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -39,6 +40,7 @@ import {
   WorkflowRunIdV1Schema,
 } from './workflowIdsV1.js';
 import {
+  WorkflowArtifactImageInputV1Schema,
   WorkflowAuthoredResultReferenceSchema,
   WorkflowBlockIdSchema,
   WorkflowInputNameSchema,
@@ -70,6 +72,27 @@ export {
 } from './workflowIdsV1.js';
 export const WorkflowDecimalV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^(0|[1-9][0-9]*)$/, 'Expected a canonical nonnegative decimal string')));
 export type WorkflowDecimalV1 = z.infer<typeof WorkflowDecimalV1Schema>;
+
+/** Lookup addresses only: the publication owner reopens these under the admitted requester. */
+export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  invocationAttempt: WorkflowDecimalV1Schema,
+});
+export const WorkflowCanvasDiscussionSourceV1Schema = z.strictObject({
+  result: WorkflowAcceptedInvocationAddressV1Schema,
+  save: WorkflowAcceptedInvocationAddressV1Schema,
+  ordinal: z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1)),
+}).check(z.refine(value => value.result.runId === value.save.runId,
+  'The accepted note and its committed save must belong to the same Workflow Run'));
+export type WorkflowCanvasDiscussionSourceV1 = z.infer<typeof WorkflowCanvasDiscussionSourceV1Schema>;
+
+/** The sealed Action correspondence retains the admitted result for later consent. */
+export const WorkflowCanvasDiscussionCreationV1Schema = lazyZodSchema(() => z.strictObject({
+  source: WorkflowCanvasDiscussionSourceV1Schema,
+  producer: DiscussionWorkflowProducerV1Schema,
+}));
+export type WorkflowCanvasDiscussionCreationV1 = z.infer<typeof WorkflowCanvasDiscussionCreationV1Schema>;
 
 export function projectWorkflowBigIntV1(value: bigint): WorkflowDecimalV1 {
   if (value < 0n) throw new TypeError('Workflow counters must be nonnegative');
@@ -442,6 +465,7 @@ export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.dis
     actionId: z.string().check(z.minLength(1)),
     actionRequestId: preservedBoundedNfcString(191, 'Action request ids'),
     input: z.record(z.string(), StrictJsonValueSchema),
+    canvasDiscussionCreation: zMini.optional(WorkflowCanvasDiscussionCreationV1Schema),
     output: zMini.optional(ActionCompletionStateV1Schema.shape.output),
     awaitedRuns: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedRuns),
     awaitedOperations: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedOperations),
@@ -588,6 +612,7 @@ export type WorkflowContainerResultSelectorV1 = z.infer<typeof WorkflowContainer
 export const WorkflowAuthoredInputV1Schema = lazyZodSchema(() => z.strictObject({
   document: WorkflowStepComposerDocumentSchema,
   input: z._default(z.array(StrictJsonValueSchema), []),
+  imageInputs: z.optional(z.array(WorkflowArtifactImageInputV1Schema)),
   /** Producer-rendered origin input, frozen atomically with its admitting correspondence. */
   renderedText: z.optional(z.string()),
 }));

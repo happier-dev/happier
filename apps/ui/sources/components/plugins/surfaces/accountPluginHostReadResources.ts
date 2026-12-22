@@ -3,6 +3,7 @@ import type { PluginUiActionOperationHostReadResultV1, PluginUiHostReadReference
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createPluginArtifactRevisionHostReadStore } from './pluginArtifactRevisionHostRead';
+import { createPluginWorkflowInvocationHostReadStore } from './pluginWorkflowInvocationHostRead';
 import { createPluginDiscussionHostReadStore } from './pluginDiscussionHostRead';
 import { createPluginReviewDetailHostReadStore } from './pluginReviewDetailHostRead';
 import { createPluginReviewFindingsHostReadStore } from './pluginReviewFindingsHostRead';
@@ -111,6 +112,7 @@ type HostReadFactory = (input: Readonly<{ lifetime: ServerAccountScopeLifetime }
 const factories: Readonly<Partial<Record<HostReadKind, HostReadFactory>>> = {
     'artifact.get': createPluginArtifactRevisionHostReadStore,
     'discussion.get': createPluginDiscussionHostReadStore,
+    'workflow.run.invocations.list': createPluginWorkflowInvocationHostReadStore,
     'review.get': createPluginReviewDetailHostReadStore,
     'reviews.comments.list': createPluginReviewFindingsHostReadStore,
     'machines.managed.list': createPluginManagedMachineInventoryHostReadStore,

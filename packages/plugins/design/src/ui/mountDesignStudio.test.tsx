@@ -495,9 +495,10 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
   await act(async () => pin.click());
   const composer = root.querySelector<HTMLElement>('.dce-thread')!;
   expect(composer.textContent).toContain('Looks good');
+  await act(async () => button(composer, 'Comment on design').click());
   await act(async () => button(composer, 'Add expression').click());
   expect(pickExpression).toHaveBeenCalledOnce();
-  const field = composer.querySelector<HTMLInputElement>('input')!;
+  const field = composer.querySelector<HTMLTextAreaElement>('textarea')!;
   expect(field.value).toBe('👍');
   await act(async () => button(composer, 'Send').click());
   expect(posted).toEqual([expect.objectContaining({

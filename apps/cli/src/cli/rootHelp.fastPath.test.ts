@@ -86,6 +86,21 @@ describe('root help empty-registry fast path', () => {
     );
   });
 
+  it('serves Design family help from the current bundled declaration', async () => {
+    const happyHomeDir = await temporaryDirectory();
+    await writeEmptyInitializedRegistry(happyHomeDir);
+    const { loadCurrentBundledPluginLocatorResult } = await import('@/plugins/projection/registry/builtIn/locators');
+    const { resolveReadOnlyPluginCommandHelp } = await import('./pluginCommandHelp');
+    const bundled = loadCurrentBundledPluginLocatorResult().loadedPlugins.find(plugin => plugin.pluginId === 'happier.design');
+    const commands = bundled?.manifest.contributes.actions.filter(action => action.cli?.path[0] === 'design'
+      && action.surfaces.includes('cli') && (action.cli.visibility ?? 'default') === 'default');
+    expect(commands?.length).toBeGreaterThan(0);
+    const help = await resolveReadOnlyPluginCommandHelp(['design', '--help'], happyHomeDir);
+    expect(help?.split('\n').filter(line => line.startsWith('  ')).sort()).toEqual(commands?.map(action =>
+      `  ${action.cli!.path.slice(1).join(' ')}  ${action.description ?? action.title}`).sort());
+    expect(hoisted.admittedLoadCallSpy).not.toHaveBeenCalled();
+  });
+
   it('falls back to admitted.ts on malformed registry JSON and preserves canonical failure', async () => {
     const happyHomeDir = await temporaryDirectory();
     const paths = resolvePluginStorePathLayout(happyHomeDir);

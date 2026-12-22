@@ -50,7 +50,6 @@ async function mount(
   document.body.append(container);
   containers.push(container);
   const onEdit = vi.fn();
-  const onMix = vi.fn();
   const commits = vi.fn();
   const root = createRoot(container);
   await act(async () => {
@@ -58,7 +57,6 @@ async function mount(
       <Profiler id="Design canvas" onRender={commits}><DesignCanvasEditor
         title="Pricing hero"
         onEdit={onEdit}
-        onMix={onMix}
         readCode={async () => ''}
         {...props}
       /></Profiler>,
@@ -76,37 +74,10 @@ async function mount(
     container,
     root,
     onEdit,
-    onMix,
     commits,
     button,
     unmount: () => act(async () => root.unmount()),
   };
-}
-
-function pressLayer(container: HTMLElement, layerId: string) {
-  const node = [...container.querySelectorAll('[data-dce-placement]')]
-    .map((host) =>
-      host.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`),
-    )
-    .find(Boolean) as HTMLElement;
-  const event = new MouseEvent('pointerdown', {
-    bubbles: true,
-    composed: true,
-    cancelable: true,
-    clientX: 10,
-    clientY: 10,
-    buttons: 1,
-  });
-  Object.defineProperty(event, 'pointerId', { value: 1 });
-  node.dispatchEvent(event);
-  const up = new MouseEvent('pointerup', {
-    bubbles: true,
-    composed: true,
-    clientX: 10,
-    clientY: 10,
-  });
-  Object.defineProperty(up, 'pointerId', { value: 1 });
-  node.dispatchEvent(up);
 }
 
 describe('DesignCanvasEditor', () => {
@@ -313,7 +284,7 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
-  it('Targeted Mix: Select to Mix, press parts on two variants, chips and badges follow, Mix selected sends them', async () => {
+  it('keeps the existing Discussion pin during Details pan and zoom', async () => {
     const work = createPricingHeroResult();
     const header = layerIdByName(work, 'f1', 'Header');
     const editor = await mount({
@@ -327,27 +298,9 @@ describe('DesignCanvasEditor', () => {
     expect(
       editor.container.querySelectorAll('[data-dce-placement]'),
     ).toHaveLength(3);
-    await act(async () => editor.button('Select to Mix')!.click());
-    await act(async () =>
-      pressLayer(editor.container, header),
-    );
-    await act(async () =>
-      pressLayer(editor.container, layerIdByName(work, 'f2', 'PlanCard')),
-    );
-    const chips = [
-      ...editor.container.querySelectorAll('.dce-mixbar .dce-chip'),
-    ].map((chip) => chip.textContent);
-    expect(chips).toEqual(['#1 · Header', '#2 · PlanCard']);
-    expect(
-      [...editor.container.querySelectorAll('.dce-mixbadge')].map(
-        (badge) => badge.textContent,
-      ),
-    ).toEqual(['✓ #1 · Header', '✓ #2 · PlanCard']);
     const viewport = editor.container.querySelector('[aria-label="Design canvas"]')!;
     const pin = viewport.querySelector('.dce-pin');
-    const badges = [...viewport.querySelectorAll('.dce-mixbadge')];
     expect(pin).not.toBeNull();
-    expect(badges).toHaveLength(2);
     const changes: MutationRecord[] = [];
     const mutations = new MutationObserver(records => changes.push(...records));
     mutations.observe(viewport, { childList: true, subtree: true });
@@ -363,16 +316,6 @@ describe('DesignCanvasEditor', () => {
     measureViewport.mockRestore();
     mutations.disconnect();
     expect(viewport.querySelector('.dce-pin')).toBe(pin);
-    expect([...viewport.querySelectorAll('.dce-mixbadge')]).toEqual(badges);
-    await act(async () => editor.button('Mix selected')!.click());
-    expect(editor.onMix).toHaveBeenCalledWith(
-      [
-        expect.objectContaining({ label: '#1 · Header', frameId: 'f1' }),
-        expect.objectContaining({ label: '#2 · PlanCard', frameId: 'f2' }),
-      ],
-      '',
-    );
-    expect(editor.container.querySelector('.dce-mixbar')).toBeNull();
     await editor.unmount();
   });
 
@@ -2506,12 +2449,12 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       const thread = editor.container.querySelector('[aria-label="Comment thread"]')!;
       expect(thread.textContent).toContain('The active decision.');
       expect(thread.textContent).not.toContain('An old resolved decision.');
-      await act(async () => [...thread.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Ask agent')!.click());
+      await act(async () => thread.querySelector<HTMLButtonElement>('[aria-label="Send"]')!.click());
       expect(onAskAgent).toHaveBeenCalledWith({ frameId, nodeId: hero }, '', activeParent);
     } finally { await editor.unmount(); }
   });
 
-  it('offers private Ask agent on a Studio link-review thread without exposing Resolve', async () => {
+  it('sends a Studio link-review thread privately to the agent without exposing Resolve', async () => {
     const work = createPricingWork();
     const hero = name(work, 'Hero');
     const onAskAgent = vi.fn(async () => undefined);
@@ -2541,7 +2484,7 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       const pin = editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
       expect(pin).not.toBeNull();
       await act(async () => pin.click());
-      const ask = editor.button('Ask agent');
+      const ask = editor.button('Send');
       expect(ask).toBeDefined();
       expect(editor.button('Resolve')).toBeUndefined();
       await act(async () => ask!.click());
@@ -2569,7 +2512,6 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
             work={work}
             chrome="studio"
             onEdit={editor.onEdit}
-            onMix={editor.onMix}
             readCode={async () => ''}
             sideChatDocked
           />,
@@ -2586,7 +2528,6 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
             work={work}
             chrome="studio"
             onEdit={editor.onEdit}
-            onMix={editor.onMix}
             readCode={async () => ''}
             sideChatDocked={false}
           />,

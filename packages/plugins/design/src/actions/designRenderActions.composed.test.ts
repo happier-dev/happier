@@ -122,6 +122,28 @@ it.each(['mount', 'daemon'] as const)('captures the unsaved scene through the %s
         .resolves.toMatchObject({ ...screenshot, placement: placement === 'mount' ? 'mounted' : 'daemon' });
 });
 
+it('reports a sandbox-blocked screenshot as unavailable only when the caller can continue without an image', async () => {
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        async reverse() {
+            return { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+        },
+        async open() {
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                revision: artifactTarget.revision, body: JSON.stringify(work) } };
+        },
+        async render() {
+            return { ok: false, errorCode: 'sandbox_unavailable' };
+        },
+    };
+    const capture = { ...artifactTarget, destination: 'artifact' as const };
+    await expect(runDesignRenderAction(ids.screenshot, { ...capture, reportUnavailable: true }, effects))
+        .resolves.toEqual({ unavailable: 'sandbox_unavailable' });
+    await expect(runDesignRenderAction(ids.screenshot, capture, effects))
+        .rejects.toMatchObject({ code: 'sandbox_unavailable' });
+    expect(effects.persist).not.toHaveBeenCalled();
+});
+
 it('compiles the exact Artifact into a PDF without querying a mounted renderer or saving media', async () => {
     const effects: DesignRenderEffects = {
         ...renderFixture(),

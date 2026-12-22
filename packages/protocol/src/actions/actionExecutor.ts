@@ -1795,6 +1795,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     signal?: AbortSignal;
     reportStale?: ReportApprovalOriginStale;
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
+    onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   }>): Promise<boolean> {
     const stale = (reason: ApprovalStaleReason) => { args.reportStale?.(reason); return false; };
     if (args.request.v !== 2) return stale('origin_version');
@@ -1820,6 +1821,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(args.signal ? { signal: args.signal } : {}),
         reportStale,
         onVerifiedDaemonReplayHome: args.onVerifiedDaemonReplayHome,
+        onVerifiedCanvasDiscussionReplay: args.onVerifiedCanvasDiscussionReplay,
       }),
     });
     if (currentness.status === 'requester_home_unavailable' || currentness.status === 'read_failed') {
@@ -2258,6 +2260,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && !args.ctx.externalActionExecutionAuthorization && !args.ctx.externalActionCredential
       ? { context: args.ctx, lifetime } : null;
     let replayHome: string | undefined;
+    let bindCanvasDiscussionReplay: (<T extends ActionExecutorContext>(context: T) => T) | undefined;
     const isOriginCurrent = async (request: ApprovalRequest, reportStale: ReportApprovalOriginStale) => {
       if (args.retainedExecution) {
         const current = !args.ctx.signal?.aborted;
@@ -2272,6 +2275,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (!retainedPluginContext) return await isApprovalExecutionOriginCurrentForRequest({ request, reportStale,
         expectedOriginServerId: args.expectedOriginServerId ?? args.artifactServerId,
         onVerifiedDaemonReplayHome: homeId => { replayHome = homeId; },
+        onVerifiedCanvasDiscussionReplay: bind => { bindCanvasDiscussionReplay = bind; },
         ...(args.expectedServerIdentityId !== undefined ? { expectedServerIdentityId: args.expectedServerIdentityId } : {}),
         ...(args.ctx.signal ? { signal: args.ctx.signal } : {}),
       });
@@ -3038,6 +3042,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           error, 'action.secret_fill.delivery');
       }
     };
+    if (originIsCurrent && bindCanvasDiscussionReplay) executionContext = bindCanvasDiscussionReplay(executionContext);
     const retainedTokenExecution = actionId === 'account.apiTokens.create' ? args.tokenExecution : undefined;
     const staleTokenReplay = actionId === 'account.apiTokens.create' && origin?.success
       && origin.data.externalActionExecutionAuthorization?.binding.sessionActionOrigin;

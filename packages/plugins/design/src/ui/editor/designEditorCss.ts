@@ -50,7 +50,7 @@ export const DESIGN_EDITOR_CSS = `
 .dce{${type('label')}${type('body')}${type('meta')}${type('micro')}${controls}
 --dce-regular:${HAPPIER_TYPE_WEIGHT.regular};--dce-medium:${HAPPIER_TYPE_WEIGHT.medium};--dce-semi:${HAPPIER_TYPE_WEIGHT.semiBold};
 --dce-text:var(--happier-plugin-color-text,#1C1C1E);--dce-text2:var(--happier-plugin-color-secondary-text,#6C6C70);--dce-text3:var(--happier-plugin-color-muted-text,#99999D);
---dce-base:var(--happier-plugin-color-surface,#fff);--dce-canvas:var(--happier-plugin-color-canvas,#F5F5F5);--dce-float:var(--happier-plugin-color-elevated-surface,var(--dce-base));
+--dce-base:var(--happier-plugin-color-surface,#fff);--dce-canvas:var(--happier-plugin-color-canvas,#F5F5F5);--dce-float:var(--dce-base);
 --dce-divider:var(--happier-plugin-color-divider,rgba(0,0,0,.06));--dce-border:var(--happier-plugin-color-border,rgba(0,0,0,.07));
 --dce-sel:var(--happier-plugin-color-blue,#007AFF);--dce-accent:var(--happier-plugin-color-accent,#1C1C1E);--dce-on-accent:var(--happier-plugin-color-on-accent,#fff);
 --dce-row-sel:color-mix(in srgb,var(--dce-text) 5.5%,transparent);--dce-field:color-mix(in srgb,var(--dce-text) 5%,transparent);
@@ -61,9 +61,13 @@ export const DESIGN_EDITOR_CSS = `
 --dce-ease:cubic-bezier(.2,0,0,1);
 position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--dce-base);color:var(--dce-text);
 font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce-body-line);-webkit-font-smoothing:antialiased;user-select:none}
+/* On light a floating surface is the page's white, held by its edge and shadow; on dark it stands one step above the page. */
 /* On dark the floating rim is a lighter top corner over a deeper shadow; on light, a breath darker edge (DESIGN.md Materials). */
-.dce[data-appearance=dark]{--dce-rim:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--dce-text) 11%,transparent),0 16px 44px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.3)}
+.dce[data-appearance=dark]{--dce-float:var(--happier-plugin-color-elevated-surface,var(--dce-base));--dce-rim:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 9%,transparent),0 0 0 1px color-mix(in srgb,var(--dce-text) 11%,transparent),0 16px 44px rgba(0,0,0,.5),0 4px 12px rgba(0,0,0,.3)}
 .dce[data-appearance=dark] .dce-seg button.on,.dce[data-appearance=dark] .dce-dir button.on{background:var(--dce-float);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--dce-text) 8%,transparent),0 1px 2px rgba(0,0,0,.32)}
+/* On a dark floating surface the track sinks to the page and the thumb rises above the surface. */
+.dce[data-appearance=dark] :is(.dce-flt,.dce-sheet) .dce-seg{background:var(--dce-base)}
+.dce[data-appearance=dark] :is(.dce-flt,.dce-sheet) .dce-seg button.on{background:color-mix(in srgb,var(--dce-text) 8%,var(--dce-float))}
 .dce *{box-sizing:border-box}
 :where(.dce) button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:inherit}
 .dce .mono{font-family:var(--dce-mono)}
@@ -253,6 +257,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-ov{position:absolute;left:0;top:0;pointer-events:none;z-index:5}
 .dce-selbox{position:absolute;left:0;top:0;border:1.5px solid var(--dce-sel);border-radius:2px;pointer-events:none;display:none}
 .dce-snap-guide{display:none;position:absolute;pointer-events:none;background:var(--dce-sel);z-index:1}
+.dce-selbox[data-feedback] em{top:auto;bottom:calc(100% + 6px)}
 .dce-selbox.twin{border-style:dashed;border-color:color-mix(in srgb,var(--dce-sel) 70%,transparent)}
 .dce-selbox .h{position:absolute;width:7px;height:7px;background:var(--dce-handle);border:1.5px solid var(--dce-sel);border-radius:1px;pointer-events:auto}
 .dce-canvas[data-readonly] .dce-selbox .h{display:none}
@@ -279,6 +284,11 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-mi2:hover,.dce-mi2.on{background:var(--dce-row-sel)}
 .dce-mi2 .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-mi2 .c{color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-mi2 .dce-mit{display:flex;flex-direction:column;min-width:0}
+.dce-mit b{font-weight:var(--dce-medium);overflow:hidden;text-overflow:ellipsis}
+.dce-mit em{font-style:normal;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);overflow:hidden;text-overflow:ellipsis}
+.dce-mi2:has(.dce-mit){height:auto;min-height:30px;padding-top:6px;padding-bottom:6px;align-items:flex-start}
+.dce-mi2:has(.dce-mit)>svg{margin-top:2px}
 .dce-mi2 svg{color:var(--dce-text3);flex:none}
 .dce-mi2:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:-2px}
 /* the Studio title's menu: rename in place, then the Project the Work is linked to */

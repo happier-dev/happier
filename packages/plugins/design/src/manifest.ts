@@ -17,15 +17,16 @@ import { designMediaActions } from './actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from './actions/designBackgroundRemoval.js';
 import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
-import { designMixActions, DESIGN_MIX_ATTACHMENT_ID, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
+import { designMixActions, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
+import { DESIGN_MIX_ATTACHMENT_ID } from './actions/designAttachmentIds.js';
 import { designRenderActions } from './actions/designRenderDeclarations.js';
 import { designCheckoutAccess, designSessionImageAccess, designSourceActions } from './actions/designSourceActions.js';
 import { DesignEvidenceV1Schema } from './sources/designEvidenceV1.js';
-import { DESIGN_PANEL_WORKFLOW } from './workflows/designPanel.js';
+import { DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from './workflows/designPanel.js';
 import {
     DESIGN_HOME_ARTIFACT, DESIGN_HOME_RENDERER, DESIGN_PAGE_RENDERER, DESIGN_PROJECT_ARTIFACT, DESIGN_PROJECT_RENDERER,
     DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID,
-    DESIGN_SETTINGS_ARTIFACT, DESIGN_SETTINGS_RENDERER, designPlacements,
+    DESIGN_EXPLORE_ARTIFACT, DESIGN_EXPLORE_RENDERER, DESIGN_SETTINGS_ARTIFACT, DESIGN_SETTINGS_RENDERER, designPlacements,
 } from './ui/designPage.js';
 
 const evidenceReference = defineProtocolString({ minLength: 1 });
@@ -114,6 +115,7 @@ export const plugin = definePlugin({
     },
     workflows: {
         [DESIGN_PANEL_WORKFLOW.id]: { title: DESIGN_PANEL_WORKFLOW.title, definition: DESIGN_PANEL_WORKFLOW.definition },
+        [DESIGN_PANEL_IMPROVE_WORKFLOW.id]: { title: DESIGN_PANEL_IMPROVE_WORKFLOW.title, definition: DESIGN_PANEL_IMPROVE_WORKFLOW.definition },
     },
     openableContentViewers: {
         'design-preview': {
@@ -141,7 +143,7 @@ export const plugin = definePlugin({
             renderer: DESIGN_SETTINGS_RENDERER, keywords: ['Design', 'breakpoints', 'responsive'] }],
         renderers: [{
             id: DESIGN_PAGE_RENDERER, kind: 'hostedWeb', source: { kind: 'artifact', artifact: DESIGN_PAGE_RENDERER },
-            requiredHostMethods: ['context', 'executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'deviceState'], mountedRender: true,
+            requiredHostMethods: ['context', 'executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'readResource', 'watchResource', 'readComposer', 'applyComposer', 'focusComposer', 'deviceState'], mountedRender: true,
         }, {
             id: DESIGN_HOME_RENDERER, kind: 'reactNative', artifact: DESIGN_HOME_ARTIFACT,
             requiredHostMethods: ['executeAction', 'openSurface'],
@@ -151,6 +153,9 @@ export const plugin = definePlugin({
         }, {
             id: DESIGN_SETTINGS_RENDERER, kind: 'reactNative', artifact: DESIGN_SETTINGS_ARTIFACT,
             requiredHostMethods: ['executeAction'],
+        }, {
+            id: DESIGN_EXPLORE_RENDERER, kind: 'reactNative', artifact: DESIGN_EXPLORE_ARTIFACT,
+            requiredHostMethods: ['readComposer', 'watchComposer', 'applyComposer'],
         }],
     },
 });

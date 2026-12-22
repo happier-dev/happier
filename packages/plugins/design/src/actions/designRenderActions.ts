@@ -183,11 +183,12 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const frame = await compileFrame(content, sceneTarget, operation, 'pages' in parsed.data ? parsed.data.pages : undefined);
     const rendered = await effects.render([frame]);
     if (!rendered.ok) {
-        if (rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable') {
-            if (reportUnavailable) return { unavailable: rendered.errorCode, ...(rendered.cleanupFailed ? { cleanupFailed: true } : {}) };
-            if (operation.kind === 'pdf') {
-                failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.', rendered.cleanupFailed);
-            }
+        const rendererUnavailable = rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable';
+        if (reportUnavailable && (rendererUnavailable || rendered.errorCode === 'sandbox_unavailable')) {
+            return { unavailable: rendered.errorCode, ...(rendered.cleanupFailed ? { cleanupFailed: true } : {}) };
+        }
+        if (operation.kind === 'pdf' && rendererUnavailable) {
+            failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.', rendered.cleanupFailed);
         }
         failure(rendered.errorCode, rendered.message ?? 'Managed Chromium could not render the Design frame.', rendered.cleanupFailed);
     }

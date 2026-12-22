@@ -1,11 +1,28 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { DesignPanelCandidateSchema } from '../workflows/designPanelResults.js';
+import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { ComposerTransactionV1Schema, type ComposerSnapshotV1, type PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
+import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
+import { DesignExploreAttachmentValueSchema } from '../artifacts/designExplore.js';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { designActions } from '../actions/designActions.js';
+import { DesignFrameV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { designProposalActions } from '../actions/designProposalActions.js';
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
-import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
-import { WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import {
+    CanvasEditDecisionInputV1Schema, DiscussionCreateResultV1Schema, DocEditDecisionResultV1Schema,
+    SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, type PluginAccountActionContext,
+} from '@happier-dev/plugin-sdk/actions';
+import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { designPanelStartAction } from '../actions/designPanelActions.js';
+import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -36,6 +53,16 @@ const variantRef = (artifactId: string, revision: number): DesignPanelVariantRef
 const centered = variantRef('centered', 2);
 const split = variantRef('split', 4);
 const missing = variantRef('missing', 6);
+
+async function deliveredFrame(home: Awaited<ReturnType<typeof createDesignMixFixture>>) {
+    const sent = home.sends.at(-1) as { session: unknown; input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] } | undefined;
+    expect(sent?.session).toEqual(session);
+    const attachment = sent?.input.attachments?.[0];
+    if (!attachment) throw new Error('No Design frame reached the receiving Session');
+    const resolved = (await home.resolveAttachment(attachment)).attachments[0];
+    if (!resolved || resolved.status !== 'ready' || !resolved.context) throw new Error('The receiving Agent could not open the Design frame');
+    return JSON.parse(resolved.context);
+}
 
 function run(finished: boolean, sessionId = session.sessionId) {
     return {
@@ -73,14 +100,19 @@ const candidate = (index: number, ref: DesignPanelVariantRef) => ({
 });
 const summary = {
     variants: [candidate(0, centered), candidate(1, split), candidate(2, missing), { index: 3, status: 'failed', reason: 'The model stopped.' }],
-    critique: { status: 'completed', ranking: [
-        { variant: split, observations: ['Keeps the comparison near the headline.'] },
-        { variant: centered, observations: ['The centered headline reads clearly.'] },
-    ], missing: [missing] },
 };
 
+/** A named tab carries its number (`Name #2`); an unnamed one is `Variant 2`. */
+function findVariantTab(element: HTMLElement, index: number) {
+    const name = new RegExp(`^Variant ${index}(?!\\d)| #${index}(?!\\d)`);
+    return [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')]
+        .find(tab => name.test(tab.getAttribute('aria-label') ?? ''));
+}
+
 async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[0]['executeAction'], input: unknown = launchInput,
-    openCandidate?: Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']) {
+    openCandidate?: Parameters<typeof mountDesignPanelWidget>[0]['readCandidate'],
+    observeInvocations?: NonNullable<Parameters<typeof mountDesignPanelWidget>[0]['observeInvocations']>,
+    overrides: Partial<Parameters<typeof mountDesignPanelWidget>[0]> = {}) {
     const element = document.createElement('div');
     document.body.append(element);
     const lifetime = new AbortController();
@@ -95,18 +127,17 @@ async function fixture(executeAction: Parameters<typeof mountDesignPanelWidget>[
     });
     const onOpenInDetails = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['onOpenInDetails']>();
     const onImplement = vi.fn();
-    const onSelectToMix = vi.fn();
+    const prepareMix = vi.fn(async () => {});
     let dispose: (() => void) | undefined;
     await act(async () => {
         dispose = mountDesignPanelWidget({ element, signal, session, launchInput: input, executeAction, readCandidate: openCandidate ?? readCandidate,
-            onOpenInDetails, onImplement, onSelectToMix });
+            onOpenInDetails, onImplement, prepareMix, ...(observeInvocations ? { observeInvocations } : {}), ...overrides });
     });
     disposers.push(() => { dispose?.(); element.remove(); });
     const button = (text: string) => [...element.querySelectorAll('button')]
-        .find(node => node.textContent?.trim() === text)!;
-    const tab = (index: number) => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')]
-        .find(node => node.textContent?.trim().endsWith(`#${index}`))!;
-    return { element, button, tab, readCandidate, onOpenInDetails, onImplement, onSelectToMix, abort: () => lifetime.abort() };
+        .find(node => node.getAttribute('aria-label') === text || node.textContent?.trim() === text)!;
+    const tab = (index: number) => findVariantTab(element, index)!;
+    return { element, button, tab, readCandidate, onOpenInDetails, onImplement, prepareMix, abort: () => lifetime.abort() };
 }
 
 const disposers: (() => void)[] = [];
@@ -115,7 +146,167 @@ beforeAll(() => {
 });
 afterEach(() => act(async () => { for (const dispose of disposers.splice(0)) dispose(); }));
 
+it('starts a new round from the accepted preceding request and uses explicit overrides', async () => {
+    const target = { ref: { serverId: session.serverId, artifactId: 'seed' },
+        revision: { headerVersion: 1, bodyVersion: 2 }, frames: [{ frameId: 'f1', frameRevision: 1 }] };
+    const system = { ref: { serverId: session.serverId, artifactId: 'brand' }, revision: target.revision };
+    const engines = [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }];
+    let accepted: Record<string, unknown> | undefined;
+    const actions = vi.fn(async (id: string, value: { inputs?: Record<string, unknown> }) => {
+        if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+            return get({ finished: true, inputs: accepted, output: { variants: [candidate(0, centered)] } });
+        }
+        expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+        accepted = value.inputs;
+        return { kind: 'started' };
+    });
+    const context = {
+        plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' },
+        signal: new AbortController().signal,
+        sessionTargetsV1: { targets: [session] },
+        services: { actions: { execute: actions } },
+    } as unknown as PluginAccountActionContext;
+
+    await designPanelStartAction.run({ runId, sessionId: session.sessionId, brief: 'Explain the plans', target, system, engines }, context);
+    const original = accepted;
+    const previous = { runId, round: 1 };
+    const next = { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', sessionId: session.sessionId, previous };
+    await expect(Promise.resolve().then(() => designPanelStartAction.run(next, context))).resolves.toEqual({ kind: 'started' });
+    expect(accepted).toMatchObject({ request: { brief: 'Explain the plans' }, target, system, engines: original?.engines, previous, previousBoardItemId: runId });
+    accepted = original;
+    await designPanelStartAction.run({ ...next, brief: 'Make the comparison easier to scan' }, context);
+    expect(accepted).toMatchObject({ request: { brief: 'Make the comparison easier to scan' }, target, system, engines: original?.engines });
+    expect(actions.mock.calls.map(([id]) => id)).toEqual([
+        WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+        WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    ]);
+});
+
+it('carries Styles into the admitted request and retains it when exploring again', async () => {
+    const target = { ref: { serverId: session.serverId, artifactId: 'seed' },
+        revision: { headerVersion: 1, bodyVersion: 2 }, frames: [{ frameId: 'f1', frameRevision: 1 }] };
+    const engines = [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }];
+    let accepted: Record<string, unknown> | undefined;
+    const context = {
+        plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' },
+        signal: new AbortController().signal,
+        sessionTargetsV1: { targets: [session] },
+        services: { actions: { async execute(id: string, value: { inputs?: Record<string, unknown> }) {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: accepted });
+            expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+            accepted = value.inputs;
+            return { kind: 'started' };
+        } } },
+    } as unknown as PluginAccountActionContext;
+    await expect(Promise.resolve().then(() => designPanelStartAction.run({ runId, sessionId: session.sessionId,
+        brief: 'Explain the plans', mode: 'styles', target, engines }, context))).resolves.toEqual({ kind: 'started' });
+    expect(accepted).toMatchObject({ mode: 'styles' });
+    await designPanelStartAction.run({ runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', sessionId: session.sessionId,
+        previous: { runId, round: 1 } }, context);
+    expect(accepted).toMatchObject({ mode: 'styles' });
+});
+
+it('drops earlier parts for an empty new round while Try again carries them to one engine without a Judge', async () => {
+    const seed = createPricingHeroResult();
+    const frame = seed.frames.f1!;
+    const { revision, ...ref } = centered;
+    const keep = [{ ref, revision, frameId: 'f1', frameRevision: frame.frameRevision, nodeIds: [frame.layerTree.roots[0]!] }];
+    const target = { ref, revision, frames: [{ frameId: 'f1', frameRevision: frame.frameRevision }] };
+    const evidence = [{ ref: { serverId: session.serverId, artifactId: 'context' }, revision }];
+    const agents = ['codex', 'claude', 'gemini'].map(name => ({ agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } } }));
+    const outcome = { variants: [candidate(0, centered), { index: 1, status: 'failed', reason: 'provider_unavailable' }, candidate(2, split)] };
+    let original: Record<string, unknown> | undefined;
+    let admitted: Record<string, unknown> | undefined;
+    const reads: string[] = [];
+    let priorReply: Promise<void> | undefined;
+    const context = {
+        plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+        sessionTargetsV1: { targets: [session] },
+        accountScope: { serverId: session.serverId, accountId: 'account-a' },
+        services: { actions: { async execute(id: string, value: { inputs?: Record<string, unknown> }) {
+            reads.push(id);
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                await priorReply;
+                return get({ finished: true, inputs: original, output: outcome });
+            }
+            if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, revision,
+                header: { kind: seed.kind, title: 'Pinned variant' }, body: JSON.stringify(seed) } };
+            expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+            admitted = value.inputs;
+            return { kind: 'started' };
+        } } },
+    } as unknown as PluginAccountActionContext;
+    await designPanelStartAction.run({ runId, sessionId: session.sessionId, brief: 'Explain the plans', mode: 'styles',
+        target, evidence, keep, engines: agents, judgeEngine: agents[0] }, context);
+    original = admitted;
+    await designPanelStartAction.run({ runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', sessionId: session.sessionId,
+        previous: { runId, round: 1 } }, context);
+    expect(admitted).toMatchObject({ request: { brief: 'Explain the plans', references: [], content: [], partLines: [] }, mode: 'styles' });
+
+    const panel = await fixture(async (id, value) => {
+        if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: original, output: outcome });
+        expect(id).toBe(DESIGN_ACTION_IDS.panelStart);
+        return designPanelStartAction.run(value, context);
+    });
+    await act(async () => panel.tab(2).click());
+    const prior = Promise.withResolvers<void>();
+    priorReply = prior.promise;
+    reads.length = 0;
+    await act(async () => panel.button('Try Variant 2 again').click());
+    const keptWhilePriorPending = reads.filter(id => id === 'artifact.get').length;
+    await act(async () => prior.resolve());
+    expect.soft(keptWhilePriorPending).toBe(1);
+    expect(reads).toHaveLength(3);
+    expect(reads).toContain(WORKFLOW_RUN_GET_ACTION_ID_V1);
+    expect(reads).toContain(WORKFLOW_RUN_START_ACTION_ID_V1);
+    expect(admitted).toMatchObject({ target, evidence, mode: 'styles', judgeSelection: [],
+        request: { brief: expect.stringMatching(/Explain the plans[\s\S]*Try this direction:[\s\S]*Designs already drawn:/), references: keep },
+        engines: [(original!.engines as unknown[])[1]],
+    });
+});
+
 describe('mounted Design panel result', () => {
+    it('keeps an action failure through passive focus and clears it on a successful retry', async () => {
+        const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }));
+        panel.onImplement.mockRejectedValueOnce(new Error('Could not send this revision.'));
+        const implement = panel.button('Implement');
+        await act(async () => implement.click());
+        expect(panel.element.textContent).toContain('Could not send this revision.');
+        await act(async () => implement.focus());
+        expect(panel.element.textContent).toContain('Could not send this revision.');
+        await act(async () => implement.click());
+        expect(panel.element.textContent).not.toContain('Could not send this revision.');
+    });
+    it('reads an externally saved revision before acting, without reads on hover or focus', async () => {
+        const revised = { headerVersion: 4, bodyVersion: 3 };
+        let saved = false;
+        const readDisplayedRevision = vi.fn(async () => saved
+            ? { revision: revised, refinement: { revision: revised, showing: 'refined' as const } } : { revision: centered.revision });
+        const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }),
+            launchInput, async ref => ({ artifactId: ref.artifactId, revision: ref.revision,
+                title: ref.revision.headerVersion === revised.headerVersion ? 'Revised pricing' : 'Original pricing', work: createPricingHeroResult() }),
+            undefined, { readDisplayedRevision });
+        panel.onImplement.mockRejectedValueOnce(new Error('The receiving Session is unavailable.'));
+        await act(async () => panel.button('Implement').click());
+        const outside = document.createElement('button');
+        document.body.append(outside);
+        onTestFinished(() => outside.remove());
+        outside.focus();
+        saved = true;
+        readDisplayedRevision.mockClear();
+        await act(async () => {
+            panel.button('Implement').dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: outside }));
+            panel.button('Implement').focus();
+        });
+        expect.soft(readDisplayedRevision).toHaveBeenCalledTimes(0);
+        expect(panel.element.textContent).toContain('The receiving Session is unavailable.');
+        readDisplayedRevision.mockClear();
+        await act(async () => panel.button('Implement').click());
+        expect(readDisplayedRevision).toHaveBeenCalledTimes(1);
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: revised } }));
+        expect(panel.tab(1).getAttribute('aria-label')).toContain('Revised pricing');
+    });
+
     it('renders retained raster images using a URL admitted by the hosted iframe CSP', async () => {
         const createObjectURL = vi.fn(() => 'blob:https://design.test/preview');
         vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL() {} }));
@@ -137,7 +328,7 @@ describe('mounted Design panel result', () => {
         expect(createObjectURL).not.toHaveBeenCalled();
     });
 
-    it('observes one terminal result and uses each candidate’s pinned Work in the card, Judge and handoffs', async () => {
+    it('observes one terminal result and uses each candidate’s pinned Work in the card and handoffs', async () => {
         let finish!: (value: unknown) => void;
         const terminal = new Promise<unknown>(resolve => { finish = resolve; });
         const admitted = get();
@@ -149,31 +340,176 @@ describe('mounted Design panel result', () => {
         expect(execute.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait']);
         expect(panel.readCandidate.mock.calls.map(([ref]) => ref)).toEqual([centered, split, missing]);
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
-        expect(panel.tab(1).textContent).toBe('Centered headline #1');
-        expect(panel.tab(2).textContent).toBe('Pricing comparison #2');
+        expect(panel.tab(1).getAttribute('aria-label')).toContain('Centered headline');
+        expect(panel.tab(2).getAttribute('aria-label')).toContain('Pricing comparison');
         await act(async () => panel.tab(2).click());
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Pricing that grows with your team');
-        expect(panel.element.querySelector('[aria-label="Judge"]')?.textContent).toContain('Keeps the comparison near the headline.');
-        expect(panel.element.querySelector<HTMLElement>('.djb-col')?.textContent).toContain('#2 Pricing comparison');
-        await act(async () => panel.button('Implement #2').click());
-        expect(panel.onImplement).toHaveBeenCalledWith(expect.objectContaining({ ref: split, frameId: 'f1' }));
-        await act(async () => panel.button('Select to Mix').click());
-        expect(panel.onSelectToMix).toHaveBeenCalledWith(expect.objectContaining({ ref: split }),
-            [expect.objectContaining({ ref: centered }), expect.objectContaining({ ref: split })], expect.any(Function));
-        expect(panel.element.querySelector('.dpc-a')).toBeTruthy();
-        expect(panel.button('In Details').getAttribute('aria-pressed')).toBe('true');
+        await act(async () => panel.button('Implement').click());
+        expect(panel.onImplement.mock.calls.map(([selection]) => selection)).toEqual([
+            expect.objectContaining({ ref: split, frameId: 'f1' }),
+        ]);
+        await act(async () => panel.button('Select parts').click());
+        expect(panel.button('Mix').disabled).toBe(true);
+        expect(panel.prepareMix).not.toHaveBeenCalled();
         expect(panel.readCandidate).toHaveBeenCalledTimes(3);
         expect(execute).toHaveBeenCalledTimes(2);
     });
 
-    it('reuses one exact Work across outcome frames, Judge and card actions', async () => {
+    it('says why the design review did not run, in the host’s words for its typed cause', async () => {
+        const presentFailure = vi.fn(async (error: PluginError) => error.code === 'browser_media_unavailable'
+            ? 'No browser could draw these designs for the review.' : undefined);
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered)], critique: { status: 'failed', reason: 'browser_media_unavailable' },
+        } }), launchInput, undefined, undefined, { presentFailure });
+
+        await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
+            .toBe('No browser could draw these designs for the review.'));
+    });
+
+    it('says why a variant failed in the host’s words for its typed cause, never as a bare code', async () => {
+        const presentFailure = vi.fn(async (error: PluginError) => error.code === 'invalid_parameters'
+            ? 'This request did not match what the design engine accepts.' : undefined);
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered), { index: 1, status: 'failed', reason: 'invalid_parameters' }],
+        } }), launchInput, undefined, undefined, { presentFailure });
+
+        await act(async () => panel.tab(2).click());
+        await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
+            .toContain('This request did not match what the design engine accepts.'));
+        expect(panel.element.textContent).not.toContain('invalid_parameters');
+    });
+
+    it('shows two finished variants in one update after both pinned opens settle', async () => {
+        type Opened = Awaited<ReturnType<Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']>>;
+        const opened = [Promise.withResolvers<Opened>(), Promise.withResolvers<Opened>()];
+        const read = vi.fn((ref: DesignPanelVariantRef) => opened[ref.artifactId === centered.artifactId ? 0 : 1]!.promise);
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered), candidate(1, split)],
+        } }), launchInput, read);
+        expect(read.mock.calls.map(([ref]) => ref)).toEqual([centered, split]);
+        const titles = () => [...panel.element.querySelectorAll('[role=tab]')]
+            .map(tab => tab.getAttribute('aria-label'))
+            .filter(title => title?.includes('finished preview'));
+        await act(async () => opened[0]!.resolve({ artifactId: centered.artifactId, revision: centered.revision,
+            title: 'First finished preview', work: createPricingHeroResult() }));
+        const firstUpdate = titles();
+        await act(async () => opened[1]!.resolve({ artifactId: split.artifactId, revision: split.revision,
+            title: 'Second finished preview', work: createPricingHeroResult() }));
+        expect([firstUpdate.length, titles().length]).toEqual([0, 2]);
+        expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('opens the same saved revision again after a failed open without starting an engine', async () => {
+        const execute = vi.fn(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }));
+        const read = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']>()
+            .mockRejectedValueOnce(new Error('Artifact revision is temporarily unavailable.'))
+            .mockResolvedValueOnce({ artifactId: centered.artifactId, revision: centered.revision, title: 'Centered headline',
+                work: createPricingHeroResult() });
+        const panel = await fixture(execute, launchInput, read);
+        expect(panel.button('Open Variant 1 again')).toBeTruthy();
+        await act(async () => panel.button('Open Variant 1 again').click());
+        expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
+        expect(read.mock.calls.map(([ref]) => ref)).toEqual([centered, centered]);
+        expect(execute.mock.calls).toHaveLength(1);
+    });
+
+    it('says once why a stopped run drew nothing: on each variant, not again under the card', async () => {
+        const engines = ['codex', 'claude'].map(name => ({
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } },
+        }));
+        const panel = await fixture(async () => ({ ...get({ finished: true, inputs: { engines } }), run: { ...run(true), state: 'cancelled' } }));
+        await vi.waitFor(() => expect(panel.element.textContent).toContain('Variant 1 couldn’t be drawn'));
+        for (let turn = 0; turn < 3; turn++) await act(async () => {});
+        expect(panel.element.textContent!.split('Drawing stopped.').length - 1).toBe(1);
+    });
+
+    it.each(['terminal error', 'variant errors'])(
+        'offers one Change parts recovery for %s and retains a successful slot in a partial round', async (failure) => {
+        const previous = { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', round: 1 };
+        const { revision, ...ref } = centered;
+        const frame = { ref, revision, frameId: 'f1', frameRevision: 3 };
+        const name = { name: 'Header', designName: 'Centered headline' };
+        const request = { brief: 'Generated instructions', references: [{ ...frame, nodeIds: ['headline'] }],
+            partLines: [{ ...name, text: 'Keep Header' }], content: [] };
+        const failed = (index: number) => ({ index, status: 'failed', reason: 'workflow_input_too_large' });
+        const explore = { active: vi.fn(async () => false), open: vi.fn(), restore: vi.fn(async () => {}) };
+        const engines = ['codex', 'claude'].map(name => ({
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${name}`, localId: name } },
+        }));
+        const note = failure === 'terminal error' ? '' : 'Keep the comparison';
+        const inputs = { previous, mode: 'styles', request, engines, note };
+        const refused = await fixture(async () => failure === 'terminal error'
+            ? { ...get({ finished: true, inputs }), run: { ...run(true), state: 'failed', errorCode: 'workflow_input_too_large' } }
+            : get({ finished: true, inputs, output: { variants: [failed(0), failed(1)] } }),
+            launchInput, undefined, undefined, { explore });
+        const changeParts = [...refused.element.querySelectorAll('button')].filter(button => button.textContent?.trim() === 'Change parts');
+        expect(changeParts).toHaveLength(1);
+        await act(async () => changeParts[0]!.click());
+        expect(explore.restore).toHaveBeenCalledExactlyOnceWith({ intent: 'explore', previous, mode: 'styles',
+            parts: [{ ...frame, nodeId: 'headline', ...name }] }, note);
+        expect(refused.readCandidate).not.toHaveBeenCalled();
+        const partial = await fixture(async () => get({ finished: true, inputs, output: { variants: [candidate(0, centered), failed(1)] } }),
+            launchInput, undefined, undefined, { explore });
+        expect(partial.button('Change parts')).toBeUndefined();
+        await act(async () => partial.tab(1).click());
+        await act(async () => partial.button('Implement').click());
+        expect(partial.onImplement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ref: centered }));
+    });
+
+    it('restores the generated body against the current head and implements the exact saved revision', async () => {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const work = createPricingHeroResult();
+        const head = { headerVersion: 7, bodyVersion: 6 };
+        const restored = { headerVersion: 8, bodyVersion: 7 };
+        let displayed = { revision: { headerVersion: 5, bodyVersion: 4 }, showing: 'refined' };
+        const artifact = { artifactId: centered.artifactId, header: { kind: work.kind, title: 'Pinned variant' },
+            ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(work), seq: 1, createdAt: 1, updatedAt: 2 };
+        const executeAction = vi.fn(async (id: string, value: Record<string, unknown>) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered)] } });
+            if (id === 'artifact.get') return { artifact: { ...artifact, revision: value.revision ?? head } };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === DESIGN_ACTION_IDS.restore) return { revision: restored };
+            if (id === DESIGN_ACTION_IDS.mixHandoff) return { kind: 'sendResult' };
+            throw new Error(id);
+        });
+        const deviceState = vi.fn(async (request: { operation: 'read' | 'write'; value?: typeof displayed }) => {
+            if (request.operation === 'write') {
+                displayed = request.value!;
+                return { status: 'ready' };
+            }
+            return { status: 'ready', value: displayed };
+        });
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope: { serverId: session.serverId, accountId: 'account-a' } },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, deviceState },
+        }));
+        const button = (text: string) => [...element.querySelectorAll('button')]
+            .find(item => item.getAttribute('aria-label') === text || item.textContent?.trim() === text);
+        await act(async () => button('More')!.click());
+        await act(async () => button('Restore turn')!.click());
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore, {
+            ref: { serverId: session.serverId, artifactId: centered.artifactId }, expectedRevision: head, bodyVersion: centered.revision.bodyVersion,
+        }, expect.anything());
+        expect(deviceState).toHaveBeenCalledWith(expect.objectContaining({ operation: 'write', value: { revision: restored, showing: 'refined' } }), expect.anything());
+        await act(async () => button('Implement')!.click());
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
+            destination: expect.objectContaining({ revision: restored }),
+        }), expect.anything());
+        expect(executeAction.mock.calls.filter(([id, input]) => id === 'artifact.get' && !input.revision)).toHaveLength(1);
+    });
+
+    it('reuses one exact Work across outcome frames and card actions', async () => {
         const secondFrame = { ...candidate(1, centered), results: {
             variant: { variant: centered, frameIds: ['f2'] },
         } };
         const revised = { ...centered, revision: { ...centered.revision, headerVersion: 3 } };
         const panel = await fixture(async () => get({ finished: true, output: {
             variants: [candidate(0, centered), secondFrame, candidate(2, revised)],
-            critique: { status: 'completed', ranking: [{ variant: centered, observations: ['First revision'] }], missing: [revised] },
         } }));
 
         await act(async () => panel.tab(2).click());
@@ -194,7 +530,7 @@ describe('mounted Design panel result', () => {
         await act(async () => panel.tab(3).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Artifact revision is unavailable.');
         expect(panel.button('Open in Details').disabled).toBe(true);
-        expect(panel.button('Implement #3').disabled).toBe(true);
+        expect(panel.button('Implement').disabled).toBe(true);
         await act(async () => panel.tab(4).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
         await act(async () => panel.tab(2).click());
@@ -203,7 +539,7 @@ describe('mounted Design panel result', () => {
             expect.objectContaining({ ref: split, frameId: 'f1' }),
             [expect.objectContaining({ ref: centered }), expect.objectContaining({ ref: split })],
         );
-        expect(panel.element.querySelector('.dpc-a')).toBeTruthy();
+        expect(panel.button('Select parts')).toBeDefined();
         expect(execute).toHaveBeenCalledTimes(1);
     });
 
@@ -217,19 +553,21 @@ describe('mounted Design panel result', () => {
         const retained = { ...seed, viewports: [], frames: Object.fromEntries(
             Object.entries(seed.frames).map(([id, { viewportId: _, ...frame }]) => [id, frame])),
         };
+        const brief = 'Explore a quieter pricing layout.';
         const panelInput = {
-            brief: 'Explore a quieter pricing layout.',
             target: { ref: { serverId: session.serverId, artifactId: 'original-work' }, revision: centered.revision,
                 frames: [{ frameId: 'f1', frameRevision: 3 }] },
             engines: [{ agentTarget: { kind: 'agent', agentId: 'codex' } }],
         };
         const openSurface = vi.fn(async (_id: string, _input: unknown) => {});
         const executeAction = vi.fn(async (id: string, value: Record<string, unknown>) => {
-            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: { ...panelInput, system: null, evidence: [], judgeSelection: [] }, output: { variants: [candidate(0, centered), candidate(1, split)] } });
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true,
+                inputs: { ...panelInput, request: { brief, references: [] }, system: null, evidence: [], judgeSelection: [] },
+                output: { variants: [candidate(0, centered), candidate(1, split)] } });
             if (id === 'artifact.get') return { artifact: {
                 artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant' }, ownerAccountId: 'account-a',
                 access: 'owner', body: JSON.stringify(value.revision ? retained : { ...retained, nodes: {}, roots: [], frames: {} }),
-                revision: { headerVersion: 5, bodyVersion: (value.revision as DesignPanelVariantRef['revision'] | undefined)?.bodyVersion ?? 5 },
+                revision: (value.revision as DesignPanelVariantRef['revision'] | undefined) ?? { headerVersion: 5, bodyVersion: 5 },
                 seq: 1, createdAt: 1, updatedAt: 2,
             } };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [1120, 520] } };
@@ -247,31 +585,36 @@ describe('mounted Design panel result', () => {
             await mountDesignPageFixture(context);
             await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.settings, {}, expect.anything()));
         });
-        const button = (text: string) => [...element.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
+        const button = (text: string) => [...element.querySelectorAll('button')].find(item => item.getAttribute('aria-label') === text || item.textContent?.trim() === text);
         expect(button('Open in Details'), element.querySelector('#status')?.textContent ?? '').toBeTruthy();
         expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, args]) => args)).toEqual([
             { artifactId: centered.artifactId, revision: centered.revision },
             { artifactId: split.artifactId, revision: split.revision },
         ]);
-        await act(async () => button('Select to Mix')!.click());
-        expect(element.querySelector('[aria-label="Mix"]')).toBeTruthy();
-        const mix = element.querySelector('#work > section');
-        expect(mix?.hasAttribute('hidden')).toBe(false);
-        const placements = [...mix!.querySelectorAll<HTMLElement>('[aria-label="Design canvas"] .dce-fr')];
-        expect(placements.map(placement => placement.style.width)).toEqual(['1120px', '520px']);
+        expect([...element.querySelectorAll('[role=tab]')].map(tab => tab.textContent)).toEqual([
+            'Pinned variant #1', 'Pinned variant #2',
+        ]);
+        await act(async () => button('Pinned variant #2')!.click());
+        expect(button('Pinned variant #2')?.getAttribute('aria-selected')).toBe('true');
+        await act(async () => button('Pinned variant #1')!.click());
+        await act(async () => button('Select parts')!.click());
+        expect(button('Explore again')).toBeTruthy();
+        expect(button('Mix')?.disabled).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.settings)).toHaveLength(1);
-        await act(async () => button('Close Mix')!.click());
-        expect(button('Select to Mix')).toBeTruthy();
+        await act(async () => button('Cancel')!.click());
+        expect(button('Select parts')).toBeTruthy();
         await act(async () => button('Open in Details')!.click());
         expect(openSurface).toHaveBeenCalledWith(DESIGN_DETAILS_ID, expect.objectContaining({
             artifactId: centered.artifactId, revision: centered.revision, frameId: 'f1',
         }), expect.anything());
-        await act(async () => button('Implement #1')!.click());
+        expect(button('Select parts')).toBeDefined();
+        expect(button('Refine')).toBeDefined();
+        await act(async () => button('Implement')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.mixHandoff, expect.objectContaining({
             sessionId: session.sessionId, variants: [],
             destination: { ref: { serverId: session.serverId, artifactId: centered.artifactId },
-                revision: { ...centered.revision, headerVersion: 5 },
+                revision: centered.revision,
                 frameId: 'f1', frameRevision: retained.frames.f1!.frameRevision },
         }), expect.anything());
 
@@ -283,10 +626,482 @@ describe('mounted Design panel result', () => {
         await act(async () => button('Regenerate')!.click());
         await vi.waitFor(() => expect(element.querySelector('#status')?.textContent).toBe('Design panel started.'));
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.panelStart, expect.objectContaining({
-            ...panelInput, sessionId: session.sessionId, runId: expect.any(String),
+            ...panelInput, brief, sessionId: session.sessionId, runId: expect.any(String),
         }), expect.anything());
         const started = executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.panelStart)![1];
         expect(started.runId).not.toBe(launchInput.panelRunId);
+    });
+
+    it.each([
+        { decision: 'accept', improving: false },
+        { decision: 'decline', improving: false },
+        { decision: 'accept', improving: true },
+    ] as const)('opens the title-changed head once and routes $decision through the mounted card (improving: $improving)', async ({ decision, improving }) => {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.prepend(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const originSessionId = 'earlier-refinement';
+        const proposalHome = await createDesignMixFixture({ targetSession: session, proposalSessionId: originSessionId });
+        onTestFinished(proposalHome.dispose);
+        const accountScope = { serverId: session.serverId, accountId: 'account-a' };
+        const { ref, revision, frameId: seedFrameId, frameRevision } = pinned('destination');
+        const generated = DesignPanelCandidateSchema.parse(await proposalHome.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+            title: 'Plans', html: '<div>As drawn</div>', hypothesis: 'Lead with the plans',
+            target: { ref, revision, frames: [{ frameId: seedFrameId, frameRevision }] },
+        }));
+        const { variant } = generated;
+        const frameId = generated.frameIds[0]!;
+        const work = proposalHome.rows.get(variant.artifactId)!;
+        const latest = { ...variant.revision, headerVersion: variant.revision.headerVersion + 1 };
+        proposalHome.revisions.set(variant.artifactId, latest);
+        const accepted = { headerVersion: latest.headerVersion + 1, bodyVersion: latest.bodyVersion + 1 };
+        const written = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        const openSideChat = vi.fn(async (_request: unknown) => {});
+        type HostApi = import('@happier-dev/plugin-sdk/ui').PluginUiHostApi;
+        type MountedAction = Parameters<Parameters<NonNullable<HostApi['watchCurrentUiAction']>>[0]>[0];
+        let notify: ((result: MountedAction) => void) | undefined;
+        const publishCurrentUiContext = vi.fn<NonNullable<HostApi['publishCurrentUiContext']>>();
+        const watchCurrentUiAction: NonNullable<HostApi['watchCurrentUiAction']> = async listener => {
+            notify = listener;
+            return { dispose() {} };
+        };
+        type RootReceipt = Extract<ReturnType<typeof DesignProposalDiscussionReceiptSchema.parse>, { firstMessage: unknown }>;
+        let createdProposal: RootReceipt | undefined;
+        let listedProposal: RootReceipt | undefined;
+        const record = { kind: 'design-work', id: variant.artifactId };
+        const prior = { serverId: session.serverId, sessionId: originSessionId, createdAt: 1 };
+        const newest = { serverId: session.serverId, sessionId: 'newest-refinement', createdAt: 2 };
+        const text = 'Make the headline explain why.';
+        let priorRecordChat = false;
+        const send = vi.fn<NonNullable<Parameters<typeof runSessionInputHandoffV1>[1]['send']>>(async () => ({
+            ok: true, result: { status: 'accepted', localId: 'refinement-note' },
+        }));
+        let refusedList = false;
+        let pendingDiscussion: Promise<void> | undefined;
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                if (improving) return get({ finished: true, inputs: {
+                    brief: 'Explain the plans', improve: { ref: { serverId: variant.serverId, artifactId: variant.artifactId },
+                        revision: variant.revision, frameId, rounds: 1 },
+                } });
+                const result = await proposalHome.invoke(DESIGN_ACTION_IDS.panelSummary, {
+                    variants: [{ index: 0, status: 'completed', results: { variant: generated } }],
+                    judgeOutcomes: [{ index: 0, status: 'failed', reason: 'Judge unavailable' }],
+                });
+                return get({ finished: true, output: result });
+            }
+            if (id === 'artifact.get') {
+                const data = ArtifactActionOutputSchemasV1['artifact.get'].parse(await proposalHome.executeNative(id, value));
+                if (!data.artifact) throw new Error('Work is unavailable');
+                const { revision: requested } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+                const title = requested?.headerVersion === variant.revision.headerVersion ? 'Plans' : 'Renamed';
+                return { artifact: { ...data.artifact, header: { ...data.artifact.header, title } } };
+            }
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'ui.side_chat.list') {
+                expect(value).toEqual({ serverId: session.serverId, record });
+                return { status: 'ready', sessions: priorRecordChat ? [newest, prior] : [], nextCursor: null };
+            }
+            if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+                const request = SessionInputHandoffInputV1Schema.parse(value);
+                if (request.sessionChoice.kind !== 'existing' || request.sessionChoice.session.selector !== 'sessions') {
+                    throw new Error('Expected the producing Session');
+                }
+                expect(request).toMatchObject({
+                    delivery: 'send', input: { text },
+                    sessionChoice: { session: { addresses: [{ serverId: prior.serverId, sessionId: prior.sessionId }] } },
+                });
+                return runSessionInputHandoffV1(request, { send }, { resolvedSession: request.sessionChoice.session.addresses[0]! });
+            }
+            if (id === DESIGN_ACTION_IDS.mixHandoff) {
+                return proposalHome.invoke(id, value as Parameters<typeof proposalHome.invoke>[1]);
+            }
+            if (id === DESIGN_ACTION_IDS.proposalsDecide) {
+                return designProposalActions[id].run(CanvasEditDecisionInputV1Schema.parse(value), {
+                    accountScope, signal: lifetime.signal, services: {
+                        decideCanvasEditProposal: ((input, prepare) => executeCanvasEditDecisionV1(input, {
+                            serverId: session.serverId, serverIdentityId: session.serverId, surface: 'ui', authority: 'present_user',
+                        }, {
+                            async readDiscussion() {
+                                if (!createdProposal) throw new Error('No shared proposal was written');
+                                return { v: 1, serverId: session.serverId, discussionId: createdProposal.discussion.id,
+                                    messages: [createdProposal.firstMessage], hasMoreOlder: false, messageSeq: 1, incomplete: false };
+                            },
+                            async accept({ proposalRef, expectedRevision }, admitted) {
+                                if (!admitted) throw new Error('The published proposal was not admitted');
+                                const current = proposalHome.rows.get(variant.artifactId)!;
+                                const revision = proposalHome.revisions.get(variant.artifactId)!;
+                                expect(revision).toEqual(expectedRevision);
+                                const body = prepare(admitted, { header: { kind: current.kind }, body: JSON.stringify(current), revision });
+                                if (typeof body !== 'string') throw new Error('Expected an inline edit to the stored Work');
+                                proposalHome.advance(variant.artifactId, DesignWorkV1Schema.parse(JSON.parse(body)));
+                                return { proposalRef, docEditProposalDispositionV1: { state: 'accepted',
+                                    acceptedRevision: proposalHome.revisions.get(variant.artifactId)!, decidedBy: { accountId: 'account-a', atMs: 42 } } };
+                            },
+                            async decline({ proposalRef }) {
+                                return { proposalRef, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'account-a', atMs: 42 } } };
+                            },
+                        })) satisfies NonNullable<PluginAccountActionContext['services']['decideCanvasEditProposal']>,
+                    },
+                } as unknown as PluginAccountActionContext);
+            }
+            if (id === 'discussion.list') {
+                await pendingDiscussion;
+                if (decision === 'decline') { refusedList = true; throw new Error('Discussions are unavailable.'); }
+                return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false,
+                    discussions: listedProposal ? [{ ...listedProposal.discussion, firstMessage: listedProposal.firstMessage }] : [] };
+            }
+            throw new Error(id);
+        });
+        const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
+            if (request.operation === 'write') written.set(request.key, request.value);
+            if (request.operation === 'update') {
+                const prior = written.get(request.key);
+                const value = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : request.initial;
+                written.set(request.key, { ...value, ...request.set });
+            }
+            return { status: 'ready' as const, value: written.get(request.key) ?? null };
+        });
+        const invocations = WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] });
+        const openCard = (signal: AbortSignal) => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope },
+            launchInput, signal, hostApi: { executeAction, openSideChat, deviceState, watchCurrentUiAction, publishCurrentUiContext,
+                ...(improving ? { readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(invocations)) }) } : {}),
+            },
+        });
+        await act(async () => openCard(lifetime.signal));
+        const button = (label: string) => [...element.querySelectorAll<HTMLButtonElement>('button:not([role="tab"])')]
+            .find(item => item.textContent?.trim() === label);
+        expect(button('Refine'), element.querySelector('#status')?.textContent ?? '').toBeDefined();
+        await act(async () => button('Refine')!.click());
+        expect(openSideChat).not.toHaveBeenCalled();
+        expect(button('Refine latest')).toBeDefined();
+        const discussion = Promise.withResolvers<void>();
+        pendingDiscussion = discussion.promise;
+        const from = executeAction.mock.calls.length;
+        await act(async () => button('Refine latest')!.click());
+        const initialReadCounts = () => ['discussion.list', 'ui.side_chat.list']
+            .map(action => executeAction.mock.calls.slice(from).filter(([id]) => id === action).length);
+        const whileDiscussionPending = initialReadCounts();
+        await act(async () => discussion.resolve());
+        expect.soft(whileDiscussionPending).toEqual([1, 1]);
+        expect(initialReadCounts()).toEqual([1, 1]);
+        if (decision === 'decline') expect(refusedList).toBe(true);
+        expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed',
+            record: { kind: 'design-work', id: variant.artifactId }, seed: expect.objectContaining({
+            currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
+                target: expect.objectContaining({ baseRevision: latest, frameId }),
+            }) }),
+        }) }), expect.anything());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, args]) => args)).toEqual([
+            { artifactId: variant.artifactId, revision: variant.revision }, { artifactId: variant.artifactId },
+        ]);
+        const displayed = expect.objectContaining({ revision: latest, showing: 'refined' });
+        expect([...written.values()]).toEqual([improving ? expect.objectContaining({ 0: displayed }) : displayed]);
+        if (decision === 'accept') {
+            priorRecordChat = true;
+            await act(async () => button('Close refinement')!.click());
+            await act(async () => button('Refine')!.click());
+            expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: newest.serverId,
+                sessionId: newest.sessionId, record }, expect.anything());
+        }
+        const descriptor = publishCurrentUiContext.mock.lastCall?.[0]?.commands?.find(entry =>
+            entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate);
+        if (!descriptor || descriptor.command.kind !== 'executeAction') throw new Error('The active Design did not publish its proposal command.');
+        expect(publishCurrentUiContext.mock.lastCall?.[0]?.commands).toEqual([descriptor]);
+        expect(openSideChat).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
+            prompt: 'Help me refine this Design.', currentUiContext: expect.objectContaining({ detail: expect.objectContaining({
+                guidance: expect.stringContaining('Propose a change'), target: expect.objectContaining({ baseRevision: latest }),
+            }) }),
+        }) }), expect.anything());
+        const tree = work.frames[frameId]!.layerTree;
+        const rootNode = tree.nodes[tree.roots[0]!]!;
+        if (rootNode.kind !== 'element') throw new Error('Expected the fixture frame element');
+        const nodeId = rootNode.children[0]!;
+        await act(async () => {
+            const input = {
+                ...(descriptor.command.input as Record<string, import('@happier-dev/plugin-sdk').JsonValue>),
+                operations: [{ op: 'set_text', nodeId, text: 'Refined' }], localId: 'refine-proposal', rationale: 'Make the main reason clearer.',
+            };
+            if (decision === 'decline') proposalHome.inaccessible.add(variant.artifactId);
+            const result = proposalHome.invoke(DESIGN_ACTION_IDS.proposalsCreate, input);
+            try {
+                await expect(result).resolves.toMatchObject({
+                    designName: 'Renamed',
+                    changeCount: 1, firstMessage: { content: { proposal: { target: { baseRevision: latest } } } },
+                });
+            } finally { proposalHome.inaccessible.delete(variant.artifactId); }
+            const proposal = DesignProposalDiscussionReceiptSchema.parse(await result);
+            if (!('firstMessage' in proposal)) throw new Error('Expected the proposal to start a discussion');
+            createdProposal = proposal;
+            notify?.({ action: DESIGN_ACTION_IDS.proposalsCreate, input, result: await result as import('@happier-dev/plugin-sdk').JsonValue });
+        });
+        expect(element.querySelector('.dce-propchip')?.textContent).toContain('Review');
+        await act(async () => element.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        const ask = button('Ask for another change');
+        expect(ask).toBeDefined();
+        await act(async () => ask!.click());
+        const note = element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+        expect(note).not.toBeNull();
+        expect(document.activeElement).toBe(note);
+        expect(openSideChat).toHaveBeenCalledTimes(decision === 'accept' ? 2 : 1);
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, text);
+            note!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        priorRecordChat = true;
+        await act(async () => button('Send')!.click());
+        expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
+        expect(send.mock.calls.map(([delivery]) => delivery)).toEqual([
+            expect.objectContaining({ session: { serverId: prior.serverId, sessionId: prior.sessionId }, input: { text } }),
+        ]);
+        expect(openSideChat).toHaveBeenLastCalledWith(
+            { kind: 'existing', serverId: prior.serverId, sessionId: prior.sessionId, record }, expect.anything());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(decision === 'accept' ? 2 : 1);
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(decision === 'accept' ? 2 : 1);
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(0);
+        if (decision === 'accept') {
+            await act(async () => button('Close refinement')!.click());
+            listedProposal = createdProposal;
+            await act(async () => button('Refine')!.click());
+            expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: newest.serverId,
+                sessionId: newest.sessionId, record }, expect.anything());
+            expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(3);
+            await act(async () => element.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        }
+        await act(async () => button(decision === 'accept' ? 'Accept' : 'Decline')!.click());
+        expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.proposalsDecide, expect.objectContaining({
+            decision, proposalRef: expect.objectContaining({ messageId: 'root-proposal' }),
+            ...(decision === 'accept' ? { expectedRevision: latest } : {}),
+        }), expect.anything());
+        expect(element.querySelector('.dce-propchip')).toBeNull();
+        await act(async () => button('Close refinement')!.click());
+        if (decision === 'accept') {
+            expect(variant.revision.bodyVersion).toBe(3);
+            expect(proposalHome.revisions.get(variant.artifactId)?.bodyVersion).toBe(4);
+            const ref = { serverId: variant.serverId, artifactId: variant.artifactId };
+            const acceptedFrame = proposalHome.rows.get(variant.artifactId)!.frames[frameId]!;
+            await designActions[DESIGN_ACTION_IDS.edit].run({
+                ref, expectedRevision: accepted, frameId, expectedFrameRevision: acceptedFrame.frameRevision,
+                mutationId: 'second-account-edit', operations: [{ op: 'set_text', nodeId, text: 'Their later revision' }],
+            }, { accountScope: { ...accountScope, accountId: 'account-b' }, signal: lifetime.signal,
+                services: { actions: { execute: proposalHome.executeNative } } } as unknown as PluginAccountActionContext);
+            expect(proposalHome.revisions.get(variant.artifactId)?.bodyVersion).toBe(5);
+            await act(async () => lifetime.abort());
+            element.querySelector('#work')!.replaceChildren();
+            const reopened = new AbortController();
+            disposers.push(() => reopened.abort());
+            await act(async () => openCard(reopened.signal));
+            const shown = () => element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+            expect(shown()).toContain('Refined');
+            expect(shown()).not.toContain('Their later revision');
+            await act(async () => button('As drawn')!.click());
+            expect(shown()).toContain('As drawn');
+            await act(async () => button('Your refinement')!.click());
+        }
+        await act(async () => button('Implement')!.click());
+        const sent = await deliveredFrame(proposalHome);
+        expect(sent).toMatchObject({
+            destination: { ref: { serverId: session.serverId, artifactId: variant.artifactId },
+                revision: decision === 'accept' ? accepted : latest, frameId },
+            bundle: { destination: { frame: { layerTree: { nodes: {
+                [nodeId]: { kind: 'text', text: decision === 'accept' ? 'Refined' : 'As drawn' },
+            } } } } },
+        });
+    });
+
+    it('keeps the card-refined Work through a head edit, remount, and the real Details launch', async () => {
+        const work = createPricingHeroResult();
+        const ref = { serverId: session.serverId, artifactId: centered.artifactId };
+        const frame = work.frames.f1!;
+        frame.layerTree = importDesignHtml('<div>As drawn</div>');
+        const original = { headerVersion: 1, bodyVersion: 3 };
+        const home = await createDesignMixFixture({ targetSession: session });
+        onTestFinished(home.dispose);
+        home.rows.set(ref.artifactId, work);
+        home.revisions.set(ref.artifactId, original);
+        const revision = () => home.revisions.get(ref.artifactId)!;
+        const values = new Map<string, unknown>();
+        const openSurface = vi.fn(async (_id: string, _input: unknown) => {});
+        const openSideChat = vi.fn(async () => {});
+        const accountScope = { serverId: session.serverId, accountId: 'account-a' };
+        const runEdit = (input: unknown, author = accountScope.accountId) => designActions[DESIGN_ACTION_IDS.edit].run(input, {
+            accountScope: { ...accountScope, accountId: author }, signal: new AbortController().signal,
+            services: { actions: { execute: home.executeNative } },
+        } as unknown as PluginAccountActionContext);
+        const executeAction = vi.fn(async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return get({ finished: true, output: { variants: [candidate(0, { ...ref, revision: original })] } });
+            }
+            if (id === 'artifact.get') return home.executeNative(id, value);
+            if (id === DESIGN_ACTION_IDS.edit) return runEdit(value);
+            if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+            throw new Error(id);
+        });
+        const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
+            if (!('scope' in request) || request.scope !== 'plugin') throw new Error('Card and Details need the plugin scope');
+            if (request.operation === 'write') values.set(request.key, request.value);
+            return { status: 'ready' as const, value: values.get(request.key) ?? null };
+        });
+        async function mount(role: 'widget' | 'detailsTab', input: unknown) {
+            const element = document.createElement('main');
+            element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+            document.body.prepend(element);
+            const lifetime = new AbortController();
+            const close = () => { lifetime.abort(); element.remove(); };
+            disposers.push(close);
+            await act(async () => mountDesignPageFixture({
+                surface: { mount: { kind: 'embedded', role }, target: { kind: 'session', sessionId: session.sessionId }, accountScope },
+                launchInput: input, signal: lifetime.signal, hostApi: { executeAction, deviceState, openSurface, openSideChat },
+            }));
+            return { element, close };
+        }
+        const card = await mount('widget', launchInput);
+        const button = (surface: typeof card, label: string) => [...surface.element.querySelectorAll('button')]
+            .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label)!;
+        await act(async () => button(card, 'Refine').click());
+        const textNodeId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'text')![0];
+        const layer = card.element.querySelector('[data-dce-placement^="f1:"]')!.shadowRoot!
+            .querySelector<HTMLElement>(`[data-sc-layer="${frame.layerTree.roots[0]}"]`)!;
+        await act(async () => {
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+            layer.textContent = 'My revision';
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(revision().bodyVersion).toBe(4);
+        const saved = revision();
+        await act(async () => button(card, 'Close refinement').click());
+        const savedFrame = home.rows.get(ref.artifactId)!.frames.f1!;
+        await act(async () => runEdit({ ref, expectedRevision: saved, frameId: 'f1', expectedFrameRevision: savedFrame.frameRevision,
+            mutationId: 'another-person', operations: [{ op: 'set_text', nodeId: textNodeId, text: 'Their revision' }] }, 'another-account'));
+        expect(revision().bodyVersion).toBe(5);
+
+        async function implement(surface: typeof card) {
+            const button = [...surface.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Implement');
+            expect(button).toBeDefined();
+            await act(async () => button!.click());
+            expect(await deliveredFrame(home)).toMatchObject({
+                destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
+                bundle: { destination: { frame: { layerTree: savedFrame.layerTree } } },
+            });
+            expect(surface.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('My revision');
+        }
+        await implement(card);
+        await act(async () => card.close());
+        const remounted = await mount('widget', launchInput);
+        await implement(remounted);
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, input]) => input)).toEqual([
+            { artifactId: ref.artifactId, revision: original }, { artifactId: ref.artifactId },
+            { artifactId: ref.artifactId, revision: saved }, { artifactId: ref.artifactId, revision: saved },
+        ]);
+        const asDrawn = button(remounted, 'As drawn');
+        expect(asDrawn).toBeDefined();
+        await act(async () => asDrawn.click());
+        expect(remounted.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('As drawn');
+        const restored = [...remounted.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Implement')!;
+        await act(async () => restored.click());
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)?.[1]).toMatchObject({
+            destination: { ref, revision: original },
+        });
+        await act(async () => button(remounted, 'Open in Details').click());
+        expect(openSurface).toHaveBeenCalledWith(DESIGN_DETAILS_ID, expect.objectContaining({
+            artifactId: ref.artifactId, originalRevision: original, revision: original, frameId: 'f1',
+        }), expect.anything());
+        await act(async () => remounted.close());
+        const drawnOnReopen = await mount('widget', launchInput);
+        const refinement = [...drawnOnReopen.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Your refinement');
+        expect(refinement).toBeDefined();
+        expect(drawnOnReopen.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('As drawn');
+        await act(async () => refinement!.click());
+        await implement(drawnOnReopen);
+        expect(values.size).toBe(1);
+
+        const deviceReads = () => deviceState.mock.calls.filter(([request]) => request.operation === 'read').length;
+        const beforeDetails = deviceReads();
+        await act(async () => button(drawnOnReopen, 'Open in Details').click());
+        await act(async () => button(drawnOnReopen, 'As drawn').click());
+        await act(async () => drawnOnReopen.close());
+        const details = await mount('detailsTab', openSurface.mock.lastCall![1]);
+        expect.soft(deviceReads() - beforeDetails).toBe(1);
+        const rendered = details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent;
+        expect(rendered).toContain('My revision');
+        const implementInDetails = [...details.element.querySelectorAll('button')]
+            .find(item => /^Implement(?: #\d+)?$/.test(item.textContent?.trim() ?? ''));
+        expect(implementInDetails).toBeDefined();
+        const handoffsBeforeDetails = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).length;
+        await act(async () => implementInDetails!.click());
+        const handoffs = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff);
+        expect(handoffs).toHaveLength(handoffsBeforeDetails + 1);
+        expect(handoffs.at(-1)?.[1]).toMatchObject({
+            destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
+            displayedVersion: 'Your refinement · Revision 4',
+        });
+        // A separate card adopts the new head without changing these already-mounted Details bytes.
+        const other = await mount('widget', launchInput);
+        await act(async () => button(other, 'Refine').click());
+        await act(async () => button(other, 'Refine latest').click());
+        expect(details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('My revision');
+        const chatsBeforeDetails = openSideChat.mock.calls.length;
+        await act(async () => button(details, 'Refine').click());
+        expect(button(details, 'Refine latest')).toBeDefined();
+        expect(openSideChat).toHaveBeenCalledTimes(chatsBeforeDetails);
+        await act(async () => implementInDetails!.click());
+        expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)?.[1]).toMatchObject({
+            destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
+        });
+        expect(details.element.querySelector('[data-dce-placement^="f1:"]')?.shadowRoot?.textContent).toContain('My revision');
+    });
+
+    it('saves Keep unchanged from the mounted card part menu and adopts the saved revision', async () => {
+        const panel = await createDesignMixFixture({ targetSession: session });
+        onTestFinished(panel.dispose);
+        const { ref, revision, frameId } = pinned('destination');
+        const original = panel.rows.get(ref.artifactId)!;
+        const layerId = original.frames[frameId]!.layerTree.roots[0]!;
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.prepend(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        let saved: import('@happier-dev/plugin-sdk').JsonValue = null;
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope: { serverId: session.serverId, accountId: 'account-a' } },
+            launchInput, signal: lifetime.signal, hostApi: {
+                async executeAction(id, value) {
+                    if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                        return get({ finished: true, output: { variants: [{ index: 0, status: 'completed', results: { variant: { variant: { ...ref, revision }, frameIds: [frameId] } } }] } });
+                    }
+                    if (id === 'artifact.get') return panel.executeNative(id, value) as ReturnType<typeof panel.invoke>;
+                    if (id === DESIGN_ACTION_IDS.edit) return panel.invoke(id, value);
+                    if (id === 'discussion.list') return { v: 1, serverId: session.serverId, discussions: [], incomplete: false, nextCursor: null };
+                    if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                    throw new Error(id);
+                },
+                async deviceState(request) {
+                    if (request.operation === 'write') saved = request.value;
+                    return { status: 'ready', value: saved };
+                },
+            },
+        }));
+        const picker = element.querySelector<HTMLElement>('[aria-label*="Enter opens a part"]')!;
+        for (const key of ['ArrowDown', 'Enter']) {
+            await act(async () => picker.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+        }
+        const keep = element.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Keep unchanged"]');
+        expect(keep).not.toBeNull();
+        await act(async () => keep!.click());
+        expect(panel.revisions.get(ref.artifactId)?.bodyVersion).toBe(revision.bodyVersion + 1);
+        const node = panel.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes[layerId]!;
+        expect(node).toMatchObject({ kind: 'element', attributes: expect.objectContaining({ 'data-design-lock': 'full' }) });
+        expect(saved).toMatchObject({ revision: panel.revisions.get(ref.artifactId), showing: 'refined' });
     });
 
     it('releases the exact Run wait when the host unmounts', async () => {
@@ -317,4 +1132,591 @@ describe('mounted Design panel result', () => {
         expect(unrelatedWorkflow.element.querySelector('[role=alert]')).toBeTruthy();
         expect(unrelatedWorkflow.readCandidate).not.toHaveBeenCalled();
     });
+});
+
+describe('Design Panel journeys from the mounted card', () => {
+    const targetSession = session;
+    const scoped = { serverId: targetSession.serverId, accountId: 'account-a' };
+
+    async function mountJourney(
+        panelRunId: string,
+        hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi>,
+        detailsInput?: import('@happier-dev/plugin-sdk').JsonValue,
+        surfaceFacts?: Partial<import('@happier-dev/plugin-sdk/ui').SurfaceContext>,
+    ) {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const close = () => { lifetime.abort(); element.remove(); };
+        disposers.push(close);
+        const binding = resolveConfiguredWidgetInputs({
+            instance: designPanelPublication(panelRunId, targetSession).source.instance,
+            descriptor: { inputs, inputSchema }, providedContext: {}, viewerValues: {},
+        });
+        if (binding.status !== 'ready') throw new Error('The board item could not open its Panel');
+        await act(async () => mountDesignPageFixture({
+            surface: { ...surfaceFacts, mount: { kind: 'embedded', role: detailsInput ? 'detailsTab' : 'widget' },
+                target: { kind: 'session', sessionId: targetSession.sessionId }, accountScope: scoped },
+            launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi,
+        }));
+        async function click(label: string) {
+            const button = [...element.querySelectorAll('button')].find(item =>
+                item.textContent?.trim() === label || item.getAttribute('aria-label') === label);
+            expect(button, label).toBeDefined();
+            expect(button?.disabled).toBe(false);
+            await act(async () => button!.click());
+        }
+        async function pick(keys: string[]) {
+            const parts = element.querySelector<HTMLElement>('[aria-label^="Parts of "]');
+            if (!parts) throw new Error('The Design preview does not accept keyboard part selection');
+            for (const key of keys) await act(async () => parts.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+        }
+        return { element, close, click, pick };
+    }
+
+    it('retains the original Panel Mix selection across a Details launch and reopen', async () => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const variants = ['destination', 'first'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } } };
+        });
+        const values = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        const openSurface = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['openSurface']>();
+        const hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {
+            openSurface,
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    const value = values.get(request.key);
+                    const prior = value && typeof value === 'object' && !Array.isArray(value) ? value : request.initial;
+                    values.set(request.key, { ...prior, ...request.set });
+                }
+                return { status: 'ready', value: values.get(request.key) ?? null };
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        };
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const launched = openSurface.mock.lastCall?.[1];
+        expect(launched).toBeDefined();
+        // The Details placement is multiple-instance, so the host admits an open only with an instance key.
+        expect(designPlacements.find(placement => placement.id === DESIGN_DETAILS_ID)?.instancePolicy).toBe('multiple');
+        expect(openSurface.mock.lastCall?.[2]?.instanceKey).toEqual(expect.stringMatching(/\S/));
+        await act(async () => card.close());
+        const details = await mountJourney(runId, hostApi, launched);
+        await act(async () => details.close());
+        const returned = await mountJourney(runId, hostApi);
+        expect(findVariantTab(returned.element, 1)?.getAttribute('aria-label')).toContain('1 selected');
+        await act(async () => findVariantTab(returned.element, 2)?.click());
+        await returned.pick(['ArrowDown', ' ']);
+        await returned.click('Mix');
+        expect([...returned.element.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain('Back to parts');
+        expect(native.sends).toHaveLength(0);
+    });
+
+    it.each(['Select this part', 'Ask the agent about this', 'Comment'] as const)(
+        'uses the pressed part from the mounted card menu for %s', async label => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const source = pinned('destination');
+        const variants = [{ index: 0, status: 'completed', results: { variant: {
+            variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+        } } }];
+        const deviceValues = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+        const page = await mountJourney(runId, {
+            async watchResource() { return { dispose() {} }; },
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    const prior = deviceValues.get(request.key);
+                    const object = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : request.initial;
+                    deviceValues.set(request.key, { ...object, ...request.set });
+                }
+                return { status: 'ready', value: deviceValues.get(request.key) ?? null };
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        async function openPartMenu() {
+            const preview = page.element.querySelector<HTMLElement>('[role=application]');
+            expect(preview).toBeTruthy();
+            for (const key of ['ArrowDown', 'Enter']) {
+                await act(async () => preview?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+            }
+        }
+        await openPartMenu();
+        // jsdom does not lay out the canvas or its shadow-DOM layers.
+        const measure = HTMLElement.prototype.getBoundingClientRect;
+        const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this.getAttribute('aria-label') === 'Design canvas') return new DOMRect(40, 60, 900, 720);
+            if (this.getAttribute('data-sc-layer') === 'card') return new DOMRect(240, 220, 80, 65);
+            return measure.call(this);
+        });
+        onTestFinished(() => { geometry.mockRestore(); });
+        await page.click(label);
+        if (label === 'Select this part') {
+            expect(findVariantTab(page.element, 1)?.getAttribute('aria-label')).toContain('1 selected');
+        } else {
+            const field = page.element.querySelector('textarea');
+            expect(field?.getAttribute('aria-label')).toBe(label === 'Comment' ? 'Comment' : 'Feedback for the agent');
+            const composer = field?.closest<HTMLElement>('[role="dialog"]');
+            expect(composer?.style.left).toContain('292px');
+            expect(composer?.style.top).toContain('160px');
+            const note = 'Keep this draft for the selected part';
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, note);
+                field!.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await page.click('Close feedback');
+            await openPartMenu();
+            await page.click(label);
+            expect(page.element.querySelector('textarea')).toHaveProperty('value', note);
+            const send = page.element.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Send"]');
+            expect(send?.disabled).toBe(false);
+            await act(async () => send?.click());
+            expect(native.sends).toHaveLength(label === 'Comment' ? 0 : 1);
+            expect(native.proposals).toHaveLength(label === 'Comment' ? 1 : 0);
+        }
+    });
+
+    it('tells the agent about the whole design from the card menu without starting a round', async () => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const source = pinned('destination');
+        const variants = [{ index: 0, status: 'completed', results: { variant: {
+            variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+        } } }];
+        const started: string[] = [];
+        const page = await mountJourney(runId, {
+            // The sheet's provider binds the host's resource reads; this journey reads none.
+            async readResource() { throw new Error('No resource read in this journey'); },
+            async watchResource() { return { dispose() {} }; },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                if (id === SESSION_INPUT_HANDOFF_ACTION_ID_V1) return native.executeNative(id, input);
+                if (id === DESIGN_ACTION_IDS.panelStart || id === WORKFLOW_RUN_START_ACTION_ID_V1) started.push(id);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        }, undefined, createSurfaceContextFixture({ reducedMotion: true }));
+        await page.click('More');
+        await page.click('Feedback');
+        const field = page.element.querySelector('textarea');
+        expect(field?.getAttribute('aria-label')).toBe('Feedback for the agent');
+        const note = 'The plan picker sits too low on a phone';
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, note);
+            field!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await page.click('Send');
+        expect(native.sends).toHaveLength(1);
+        const sent = native.sends[0] as { session: unknown; input: { text?: string } };
+        expect(sent.session).toEqual(targetSession);
+        expect(sent.input.text).toContain(note);
+        expect(sent.input.text).toContain(`Design Work ${source.ref.artifactId}, revision ${source.revision.bodyVersion}`);
+        expect(page.element.textContent).toContain('Delivered to this session');
+        expect(started).toEqual([]);
+    });
+
+    it.each([
+        { entry: 'Explore again', takeParts: true, text: 'Keep this part and show a clearer comparison' },
+        { entry: 'Explore other approaches', takeParts: false, text: '' },
+    ])('starts a new linked round only after sending $entry', async ({ entry, takeParts, text }) => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const secondRun = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac';
+        const destination = pinned('destination');
+        const other = pinned('first');
+        const roundTwo = pinned('second');
+        const otherWork = native.rows.get(other.ref.artifactId)!;
+        const otherTree = otherWork.frames[frameId]!.layerTree;
+        otherTree.nodes.copy = { kind: 'element', namespace: 'html', tag: 'strong',
+            children: ['copy-text'], attributes: {}, styles: {} };
+        otherTree.nodes['copy-text'] = { kind: 'text', text: 'First selected text' };
+        const panelResult = (candidates: readonly ReturnType<typeof pinned>[]) => ({ variants: candidates.map((item, index) => ({
+            index, status: 'completed', results: { variant: { variant: { ...item.ref, revision: item.revision }, frameIds: [frameId] } },
+        })) });
+        const admitted = new Map<string, Record<string, unknown>>();
+        const obs = (id: string) => {
+            const inputs = admitted.get(id);
+            if (!inputs) throw new Error('No Panel was admitted for this board item');
+            const loaded = get({ finished: true, inputs, output: panelResult(id === runId ? [destination, other] : [roundTwo]) });
+            return { ...loaded, run: { ...loaded.run, id } };
+        };
+        const executeNative = async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                const { runId: requested } = value as { runId: string };
+                return obs(requested);
+            }
+            if (id === WORKFLOW_RUN_START_ACTION_ID_V1) {
+                const start = value as { runId: string; inputs: Record<string, unknown> };
+                admitted.set(start.runId, start.inputs);
+                return { kind: 'started' };
+            }
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            return native.executeNative(id, value);
+        };
+        const start = (input: unknown) => designPanelStartAction.run(input, {
+            accountScope: scoped, plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [targetSession] }, services: { actions: { execute: executeNative } },
+        } as unknown as PluginAccountActionContext);
+        await start({ runId, sessionId: targetSession.sessionId, brief: 'Explain the plans',
+            target: { ref: destination.ref, revision: destination.revision, frames: [{ frameId, frameRevision: 1 }] },
+            engines: [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }] });
+        const draft: ComposerSnapshotV1 = {
+            revision: 1, text,
+            ref: { kind: 'session', sessionId: targetSession.sessionId }, references: [], attachments: [], layout: 'wrap',
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        let attachment: NonNullable<ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input']['attachments']>[number] | undefined;
+        const refusal = { status: 'invalidOperation', operationIndex: 0, reason: 'attachment_authority_mismatch' } as const;
+        let refuseBadge = false;
+        const presentFailure = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['presentActionFailure']>>(async () => ({
+            reason: 'The current Session cannot verify this Design badge.',
+            nextStep: null,
+            technicalDetails: [],
+        }));
+        const first = await mountJourney(runId, {
+            version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+            presentActionFailure: presentFailure,
+            executeAction: executeNative as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+            readComposer: async () => ({ status: 'ready', snapshot: draft }),
+            async applyComposer(ref, input) {
+                expect(ref).toEqual(draft.ref);
+                const transaction = ComposerTransactionV1Schema.parse(input);
+                expect(transaction.expectedRevision).toBe(draft.revision);
+                const add = transaction.operations.find(operation => operation.kind === 'attachment.add');
+                if (!add) throw new Error('Part selection did not add an Explore badge');
+                if (refuseBadge) return refusal;
+                attachment = { attachmentLocalId: add.attachmentLocalId, value: { key: add.value.key, value: add.value.value,
+                    presentation: add.value.presentation } };
+                return { status: 'applied', revision: draft.revision + 1 };
+            },
+            focusComposer: async () => ({ status: 'focused' }),
+        });
+        if (!takeParts) {
+            refuseBadge = true;
+            await first.click(entry);
+            expect(presentFailure).toHaveBeenCalledWith(
+                expect.objectContaining({ errorCode: refusal.reason, details: refusal }), expect.anything(),
+            );
+            expect(first.element.querySelector('[role=alert]')?.textContent).toContain('The current Session cannot verify this Design badge.');
+            expect(attachment).toBeUndefined();
+            expect([...admitted.keys()]).toEqual([runId]);
+            refuseBadge = false;
+        }
+        if (takeParts) {
+            await first.click('Select parts');
+            await first.pick(['ArrowDown', ' ']);
+            await act(async () => first.element.querySelectorAll<HTMLButtonElement>('[role=tab]')[1]!.click());
+            await first.pick(['ArrowDown', 'ArrowDown', ' ']);
+        }
+        await first.click(entry);
+        expect([...admitted.keys()]).toEqual([runId]);
+        expect(attachment).toBeDefined();
+        if (!attachment) return;
+        const sent = SessionInputHandoffInputV1Schema.parse({
+            v: 1,
+            sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [targetSession] } },
+            delivery: 'send', idempotencyKey: 'explore-send', input: { text: draft.text, attachments: [attachment] },
+        });
+        await runSessionInputHandoffV1(sent, { async send({ input }) {
+            const resolved = (await native.resolveAttachment(input.attachments![0]!)).attachments[0];
+            if (!resolved || resolved.status !== 'ready' || !resolved.context) throw new Error('The receiving Agent did not get the Explore badge');
+            const { keep, ...badge } = JSON.parse(resolved.context);
+            const exploration = DesignExploreAttachmentValueSchema.parse(badge);
+            expect(exploration.parts).toMatchObject(takeParts ? [{ ...destination, nodeId: 'card' }, { ...other, nodeId: 'copy' }] : []);
+            // The dispatch receipt provides the Action input so the Agent doesn't have to reconstruct its pins.
+            if (takeParts) expect(keep).toEqual([{ ...destination, nodeIds: ['card'] }, { ...other, nodeIds: ['copy'] }]);
+            await start({ runId: secondRun, sessionId: targetSession.sessionId,
+                ...(takeParts ? { brief: 'Generate a clearer plan comparison' } : {}), note: input.text,
+                previous: exploration.previous, mode: exploration.mode, keep,
+            });
+            return { ok: true, result: { status: 'accepted', localId: 'explore-send' } };
+        } }, { resolvedSession: targetSession });
+        expect(admitted.get(secondRun)).toMatchObject({ previous: { runId, round: 1 }, previousBoardItemId: runId,
+            note: draft.text, request: {
+                brief: takeParts ? 'Generate a clearer plan comparison' : 'Explain the plans',
+                references: takeParts ? [{ ...destination, nodeIds: ['card'] }, { ...other, nodeIds: ['copy'] }] : [],
+            } });
+        await act(async () => first.close());
+        const executeAction = executeNative as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>;
+        const second = await mountJourney(secondRun, { executeAction });
+        expect(second.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Second selected text');
+        await act(async () => second.close());
+        const reopened = await mountJourney(runId, { executeAction });
+        expect(reopened.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Existing design');
+    });
+
+    it('can remove an uncopiable part and still mix the retained selection', async () => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        native.rows.get('first')!.frames[frameId]!.stylesheet = '.section { color: red; }';
+        const variants = ['destination', 'first', 'second'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } } };
+        });
+        const page = await mountJourney(runId, {
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        async function openVariant(index: number) {
+            const tab = findVariantTab(page.element, index);
+            if (!tab) throw new Error('The candidate was not published');
+            await act(async () => tab.click());
+        }
+        await page.click('Select parts');
+        await page.pick(['ArrowDown', ' ']);
+        await openVariant(2);
+        await page.pick(['ArrowDown', ' ']);
+        await page.click('Mix');
+        const refusal = page.element.querySelector('[role="alert"]');
+        expect(refusal?.textContent).toContain('stylesheet');
+        expect([...page.element.querySelectorAll('button')]
+            .find(button => button.textContent === 'Explore again')?.disabled).toBe(false);
+        const remove = [...page.element.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.startsWith('Remove '));
+        expect(remove).toBeDefined();
+        await act(async () => remove?.click());
+        expect(page.element.querySelector('[role="alert"]')).toBeNull();
+        expect(findVariantTab(page.element, 1)?.getAttribute('aria-label')).toContain('1 selected');
+        expect(findVariantTab(page.element, 2)?.getAttribute('aria-label')).not.toContain('selected');
+        await openVariant(3);
+        await page.pick(['ArrowDown', ' ']);
+        await page.click('Mix');
+        const preview = page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        expect(preview).toContain('Second selected text');
+        expect(preview).not.toContain('First selected section');
+        expect(native.sends).toHaveLength(0);
+    });
+
+    it.each([false, true])('implements the displayed Mix with the copied section and replaced text intact (applied: %s)', async applyFirst => {
+        const refusal = { ok: false as const, errorCode: 'session_access_denied', error: 'session_access_denied',
+            requestId: 'refused-implement-send' };
+        let refuseSend = false;
+        const native = await createDesignMixFixture({ targetSession, sessionSendRefusal: () => refuseSend ? refusal : undefined });
+        const presentActionFailure = vi.fn(async () => ({ reason: 'The receiving Session denied this send.',
+            nextStep: 'Restore Session access, then try again.', technicalDetails: [] }));
+        onTestFinished(native.dispose);
+        function frameWith(markup: string) {
+            const design = work('Default');
+            design.frames[frameId]!.layerTree = importDesignHtml(markup);
+            return design;
+        }
+        const original = frameWith('<header data-component="title">Old headline</header><main>Exact block</main>');
+        native.rows.set('destination', original);
+        native.titles.set('destination', 'Pricing');
+        native.rows.set('first', frameWith('<section>Inserted tier</section>'));
+        native.rows.set('second', frameWith('<header data-component="title">Replacement headline</header>'));
+        const variants = ['destination', 'first', 'second'].map((artifactId, index) => {
+            const current = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...current.ref, revision: current.revision }, frameIds: [frameId],
+            } } };
+        });
+        let handoffAttempts = 0;
+        const page = await mountJourney(runId, {
+            version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+            presentActionFailure,
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) {
+                    handoffAttempts += 1;
+                    if (handoffAttempts === 1) return { kind: 'approval_request_created', artifactId: 'send-approval', actionId: id };
+                    if (handoffAttempts === 2) return { kind: 'cancelled' };
+                }
+                if (id === DESIGN_ACTION_IDS.mixHandoff || id === DESIGN_ACTION_IDS.mixApply) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        const open = async (number: number) => {
+            const tab = findVariantTab(page.element, number);
+            if (!tab) throw new Error('The candidate was not published');
+            await act(async () => tab.click());
+        };
+        await page.click('Select parts');
+        await page.pick(['ArrowDown', ' ']);
+        await open(2);
+        await page.pick(['ArrowDown', ' ']);
+        await open(3);
+        await page.pick(['ArrowDown', ' ']);
+        await page.click('Mix');
+        const drawing = page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
+        if (!drawing) throw new Error('The Mix preview did not draw a frame');
+        const shown = [...drawing.querySelectorAll('header, main, section')].map(node => [node.localName, node.textContent]);
+        expect(shown).toEqual([['header', 'Replacement headline'], ['main', 'Exact block'], ['section', 'Inserted tier']]);
+        expect(native.sends).toEqual([]);
+        expect(native.rows.get('destination')).toEqual(original);
+        if (applyFirst) {
+            await page.click('Apply to Pricing');
+            expect([...page.element.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('Apply to Pricing');
+            expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+            expect(native.sends).toEqual([]);
+        }
+        await page.click('Implement');
+        const statusText = [...page.element.querySelectorAll('[role="status"]')].map(status => status.textContent?.trim());
+        expect(statusText).toContain('Waiting for approval before it is sent.');
+        expect(page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Replacement headline');
+        expect(native.sends).toHaveLength(0);
+        await page.click('Implement');
+        expect(page.element.textContent).toContain('Not sent.');
+        expect(drawing.textContent).toContain('Replacement headline');
+        expect(native.sends).toHaveLength(0);
+        refuseSend = true;
+        await page.click('Implement');
+        expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+            errorCode: refusal.errorCode, requestId: refusal.requestId,
+        }), expect.anything());
+        expect(page.element.textContent).toContain('The receiving Session denied this send. Restore Session access, then try again.');
+        expect(drawing.textContent).toContain('Replacement headline');
+        expect(native.sends).toHaveLength(0);
+        refuseSend = false;
+        await page.click('Implement');
+        expect(handoffAttempts).toBe(4);
+        expect(native.sends).toHaveLength(1);
+        const delivery = native.sends[0] as { session: unknown; input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
+        expect(delivery.session).toEqual(targetSession);
+        const opened = await native.resolveAttachment(delivery.input.attachments![0]!);
+        const result = opened.attachments[0];
+        if (!result || result.status !== 'ready' || !result.context) throw new Error('The receiving Agent could not open the preview');
+        const envelope = JSON.parse(result.context);
+        const tree = DesignFrameV1Schema.parse(envelope.bundle.destination.frame).layerTree;
+        const received = tree.roots.map(id => {
+            const layer = tree.nodes[id];
+            if (layer?.kind !== 'element') throw new Error('Expected the previewed structural element');
+            const copy = tree.nodes[layer.children[0]!];
+            return [layer.tag, copy?.kind === 'text' ? copy.text : null];
+        });
+        expect(received).toEqual(shown);
+        if (applyFirst) {
+            expect(envelope.destination.revision).toEqual(native.revisions.get('destination'));
+            expect(native.rows.get('destination')?.frames[frameId]?.layerTree).toEqual(tree);
+            await page.click('Back to parts');
+            expect(findVariantTab(page.element, 2)?.getAttribute('aria-label')).not.toContain('selected');
+            expect(findVariantTab(page.element, 3)?.getAttribute('aria-label')).not.toContain('selected');
+        } else {
+            expect(native.rows.get('destination')).toEqual(original);
+        }
+    });
+    it.each(['accept', 'decline'] as const)('waits for a teammate to %s a shared Mix before offering its saved revision', async decision => {
+        const native = await createDesignMixFixture({ team: true, targetSession });
+        onTestFinished(native.dispose);
+        native.titles.set('destination', 'Pricing');
+        const original = native.rows.get('destination');
+        const outcome = { variants: ['destination', 'first'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: { variant: { ...source.ref, revision: source.revision }, frameIds: [frameId] } } };
+        }) };
+        let receipt: ReturnType<typeof DiscussionCreateResultV1Schema.parse> | undefined;
+        let decided: ReturnType<typeof DocEditDecisionResultV1Schema.parse> | undefined;
+        let watch: Parameters<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['watchResource']>[1] | undefined;
+        const readDiscussion = () => {
+            if (!receipt) throw new Error('Review has no published proposal to open');
+            return { v: 1 as const, serverId: targetSession.serverId, discussionId: receipt.discussion.id,
+                messages: [decided ? { ...receipt.firstMessage, docEditProposalDispositionV1: decided.docEditProposalDispositionV1 } : receipt.firstMessage],
+                hasMoreOlder: false, messageSeq: 1, incomplete: false };
+        };
+        let displayed: unknown;
+        const page = await mountJourney(runId, {
+            async watchResource(reference, listener) {
+                if (typeof reference !== 'string' && 'hostRead' in reference && reference.hostRead === 'discussion.get') watch = listener;
+                return { subscriptionId: 'mix-review', dispose() {} };
+            },
+            deviceState: async request => {
+                if (request.operation === 'write') displayed = request.value;
+                return { status: 'ready', ...(displayed === undefined ? {} : { value: displayed as import('@happier-dev/plugin-sdk').JsonValue }) };
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: outcome });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
+                if (id === 'discussion.read') return readDiscussion();
+                if (id === DESIGN_ACTION_IDS.mixApply) {
+                    const result = await native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                    if (!result || typeof result !== 'object' || !('result' in result)) throw new Error('Shared Mix did not publish a proposal');
+                    receipt = DiscussionCreateResultV1Schema.parse(result.result);
+                    return result;
+                }
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        await page.click('Select parts');
+        await page.pick(['ArrowDown', ' ']);
+        const second = [...page.element.querySelectorAll<HTMLButtonElement>('[role=tab]')][1];
+        expect(second).toBeDefined();
+        await act(async () => second?.click());
+        await page.pick(['ArrowDown', ' ']);
+        await page.click('Mix');
+        await page.click('Apply to Pricing');
+        expect(native.sends).toEqual([]);
+        expect(native.rows.get('destination')).toEqual(original);
+        expect(receipt).toBeDefined();
+        if (!receipt) return;
+        expect([...page.element.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('Apply to Pricing');
+        await page.click('Review');
+        expect(watch).toBeUndefined();
+        const received = await designProposalActions[DESIGN_ACTION_IDS.proposalsDecide].run({
+            proposalRef: receipt.firstMessage.messageRef,
+            ...(decision === 'accept' ? { decision, expectedRevision: pinned('destination').revision } : { decision }),
+        }, { accountScope: { serverId: targetSession.serverId, accountId: 'teammate' }, signal: new AbortController().signal,
+            services: { decideCanvasEditProposal: ((input, prepare) => executeCanvasEditDecisionV1(input, {
+                serverId: targetSession.serverId, serverIdentityId: targetSession.serverId, surface: 'ui', authority: 'present_user',
+            }, {
+                async readDiscussion() { return readDiscussion(); },
+                async accept({ proposalRef, expectedRevision }, admitted) {
+                    if (!admitted) throw new Error('The saved Mix proposal did not reach decision admission');
+                    const current = native.rows.get('destination')!;
+                    const revision = native.revisions.get('destination')!;
+                    expect(revision).toEqual(expectedRevision);
+                    const next = prepare(admitted, { header: { kind: current.kind }, body: JSON.stringify(current), revision });
+                    if (typeof next !== 'string') throw new Error('Expected the composed inline Work');
+                    native.advance('destination', DesignWorkV1Schema.parse(JSON.parse(next)));
+                    return { proposalRef, docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: native.revisions.get('destination')!,
+                        decidedBy: { accountId: 'teammate', atMs: 42 } } };
+                },
+                async decline({ proposalRef }) {
+                    return { proposalRef, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'teammate', atMs: 42 } } };
+                },
+            })) satisfies NonNullable<PluginAccountActionContext['services']['decideCanvasEditProposal']> },
+        } as unknown as PluginAccountActionContext);
+        decided = DocEditDecisionResultV1Schema.parse(received);
+        await act(async () => window.dispatchEvent(new Event('focus')));
+        expect(native.sends).toEqual([]);
+        if (decision === 'decline') {
+            expect(native.rows.get('destination')).toEqual(original);
+            await page.click('Mix');
+            expect(native.proposals).toHaveLength(1);
+        } else {
+            expect(displayed).toMatchObject({ revision: native.revisions.get('destination') });
+            await page.click('Implement');
+            expect(native.sends).toHaveLength(1);
+            const sent = native.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
+            const resolved = (await native.resolveAttachment(sent.input.attachments![0]!)).attachments[0];
+            expect(resolved?.status).toBe('ready');
+            if (resolved?.status !== 'ready' || !resolved.context) return;
+            expect(JSON.parse(resolved.context)).toMatchObject({ destination: { revision: native.revisions.get('destination') } });
+        }
+    });
+
 });

@@ -256,6 +256,8 @@ const executionRunInputTurnWitnessFields = () => ({
 
 export const ExecutionRunInputTurnV1Schema = lazyZodSchema(() => z.strictObject({
   ...executionRunInputTurnWitnessFields(),
+  /** Number of admitted Workflow images verified by the provider for this exact input. */
+  consumedWorkflowImageCount: z.optional(z.number().check(z.int(), z.positive())),
   result: z.optional(ExecutionRunTurnResultV1Schema),
   error: z.optional(ExecutionRunErrorSchema),
 }));

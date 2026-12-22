@@ -263,6 +263,13 @@ export function selectWorkflowInvocationOpened(invocations: WorkflowRunInvocatio
     return opened && metadata ? { ...opened, ...metadata } : undefined;
 }
 
+/** Current content follows the retained fact token; historical reads keep their last-known observation. */
+export function selectWorkflowInvocationCurrentOpened(invocations: WorkflowRunInvocations | null | undefined, id: string): WorkflowInvocationGetResultV1['invocation'] | undefined {
+    const fact = invocations?.factsById[id];
+    return fact?.opened?.index.contentRevision === fact?.contentRevision
+        ? selectWorkflowInvocationOpened(invocations, id) : undefined;
+}
+
 export function selectWorkflowInvocationRecoveryAvailability(invocations: WorkflowRunInvocations | null | undefined, id: string): WorkflowInvocationGetResultV1['invocation']['recoveryAvailability'] {
     return invocations?.openedReadMetadataById?.[id]?.recoveryAvailability;
 }

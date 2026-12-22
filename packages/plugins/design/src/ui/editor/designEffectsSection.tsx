@@ -64,7 +64,7 @@ import {
   DesignGradingRow,
   designGradingMenuEntry,
 } from './designGradingSection.js';
-import { DesignSwitch, EffectRow, numberField, RemoveButton, Segmented, Slider } from './designEffectControls.js';
+import { DESIGN_SWITCH_CSS, DesignSwitch, EffectRow, numberField, RemoveButton, Segmented, Slider } from './designEffectControls.js';
 import { canUseDesignLayerAsMask, designLayerMask, setDesignMaskMode } from './designLayerCommands.js';
 import { designMaskGradientCss } from '../../render/designGradients.js';
 
@@ -1287,13 +1287,7 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-select{flex:1;gap:8px;cursor:pointer;text-align:left}
 .dce-fx-select .v{flex:1}
 .dce-fx-blends{max-height:320px;overflow-y:auto}
-.dce-switch{position:relative;flex:none;width:var(--dce-switch-w);height:var(--dce-switch-h);padding:0;border-radius:calc(var(--dce-switch-h) / 2);background:var(--happier-plugin-color-control,var(--dce-field));box-shadow:inset 0 0 0 1px var(--dce-border);transition:background .15s}
-.dce-switch i{position:absolute;top:var(--dce-switch-pad);left:var(--dce-switch-pad);width:var(--dce-switch-thumb);height:var(--dce-switch-thumb);border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.28);transition:transform .15s}
-.dce-switch[aria-checked="true"]{background:var(--dce-sel);box-shadow:none}
-.dce-switch[aria-checked="true"] i{transform:translateX(var(--dce-switch-travel))}
-.dce-switch:disabled{opacity:.5}
-.dce-switch:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:2px}
-@media (prefers-reduced-motion:reduce){.dce-switch,.dce-switch i{transition:none}}
+${DESIGN_SWITCH_CSS}
 .dce-hist{position:relative;height:44px;border-radius:6px;overflow:hidden;background:var(--dce-field)}
 .dce-hist svg{position:absolute;inset:0;width:100%;height:100%;color:var(--dce-text3)}
 .dce-hist .cl{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--dce-text) 22%,transparent) 0 1px,transparent 1px 5px)}

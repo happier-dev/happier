@@ -1,7 +1,17 @@
-import type { AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionInputFilesService, AgentSessionVerifiedImageInput } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { configuration } from '@/configuration';
+import { isSessionMediaImageMimeType, sniffSessionMediaMimeType } from '@/session/media/mime';
 import { verifySessionStructuredImageInput } from './resolveTrustedSessionAttachmentLocalImagePaths';
+
+/** Project bytes already opened by the admitted resource owner into the Agent image service's format. */
+export function projectVerifiedArtifactInputImage(bytes: Uint8Array, declaredMime: string): AgentSessionVerifiedImageInput | null {
+    if (bytes.byteLength > configuration.filesUploadMaxFileBytes) return null;
+    const mimeType = sniffSessionMediaMimeType(bytes);
+    if (!mimeType || !isSessionMediaImageMimeType(mimeType) || mimeType !== declaredMime) return null;
+    const base64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+    return Object.freeze({ url: `data:${mimeType};base64,${base64}`, mimeType });
+}
 
 /** Host byte-verification service shared by Agent Sessions and detached Runs. */
 export function createAgentInputFilesService(params: Readonly<{
@@ -9,12 +19,15 @@ export function createAgentInputFilesService(params: Readonly<{
     directory: string;
     sessionId?: string;
     assertAvailable?(): void;
+    readVerifiedWorkflowImage?: (input: Parameters<AgentSessionInputFilesService['readVerifiedImage']>[0]) => AgentSessionVerifiedImageInput | null;
 }>): AgentSessionInputFilesService {
     return Object.freeze({
         async readVerifiedImage(input, options) {
             params.assertAvailable?.();
             const signal = options?.signal ? AbortSignal.any([params.signal, options.signal]) : params.signal;
             signal.throwIfAborted();
+            const workflowImage = input.kind === 'image' ? params.readVerifiedWorkflowImage?.(input) : null;
+            if (workflowImage) return workflowImage;
             const verification = await verifySessionStructuredImageInput({
                 cwd: params.directory,
                 ...(params.sessionId ? { sessionId: params.sessionId } : {}),

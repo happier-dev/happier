@@ -18,6 +18,9 @@ export type ExecutionRunBackendStartContext = Readonly<{
   /** Host-private selected-model fact, read once during runtime preparation. */
   readSelectedModelStructuredOutputSupport?: (signal: AbortSignal) => Promise<boolean>;
   structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
+  /** Existing Workflow input admission associated with this native input, never a public request field. */
+  recordWorkflowImageConsumption?: (localInputId: string, count: number) => void;
+  readWorkflowInputImages?: (localInputId: string) => import('@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation').ExecutionRunWorkflowObservationSink['openInputImages'];
   localInputId?: string;
   resultContract?: import('@happier-dev/protocol').ExecutionRunResultContractV1;
   retentionPolicy?: import('@happier-dev/protocol').ExecutionRunRetentionPolicy;

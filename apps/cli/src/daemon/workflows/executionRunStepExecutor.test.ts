@@ -1214,11 +1214,13 @@ describe('workflow detached Execution Run step executor', () => {
   });
 
   it.each([
-    { retained: false, source: 'v1' },
-    { retained: true, source: 'native' },
-    { retained: false, source: 'account_provider_connection' },
-    { retained: true, source: 'team_resource' },
-  ] as const)('uses the portable Launch Profile and preserves $source selection with frozen input=$retained and qualified Project context', async ({ retained, source }) => {
+    { retained: false, source: 'v1', targetKey: undefined },
+    { retained: true, source: 'native', targetKey: undefined },
+    { retained: false, source: 'account_provider_connection', targetKey: undefined },
+    { retained: true, source: 'account_provider_connection', targetKey: 'agent:claude' },
+    { retained: true, source: 'account_provider_connection', targetKey: 'agent:codex' },
+    { retained: true, source: 'team_resource', targetKey: undefined },
+  ] as const)('preserves Workflow model selection ($source, frozen=$retained, legacy target=$targetKey)', async ({ retained, source, targetKey }) => {
     let localInputId = '';
     // Native daemon transport is the boundary; the Action executor remains real.
     const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value: unknown) => {
@@ -1254,13 +1256,19 @@ describe('workflow detached Execution Run step executor', () => {
       expectedResourceRevision: 1, deliveryMode: 'brokered' as const };
     const modelSelection = source === 'v1' ? baseParams().execution.modelSelection
       : { v: 2, updatedAt: 1, ref: source === 'native' ? { ...nativeRef, source }
-        : source === 'account_provider_connection' ? { ...nativeRef, source, providerConnectionId: 'provider-1' }
+        : source === 'account_provider_connection' ? { ...nativeRef, source, providerConnectionId: 'provider-1',
+            agentTargetKey: targetKey ?? nativeRef.agentTargetKey }
           : { ...teamRef, source } };
     const result = await execute(baseParams({
       execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext },
       beforeInputAdmission,
       ...(retained ? { input: { ...baseParams().input, renderedText: frozenText } } : {}),
     }));
+    if (targetKey === 'agent:codex') {
+      expect(result).toMatchObject({ kind: 'failed', code: 'invalid_parameters' });
+      expect(executionRunStart).not.toHaveBeenCalled();
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({
       projectContext,

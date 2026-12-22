@@ -147,3 +147,29 @@ it('retains the typed Action refusal during host read admission', async () => {
     expect(presentActionExecutionFailure({ ...outcome, errorCode: outcome.code }).technicalDetails)
         .toEqual(expect.arrayContaining([expect.objectContaining({ key: 'requestId', value: 'host-read-refusal' })]));
 });
+
+it('admits a mounted Workflow history read through the Workflow Action owner', async () => {
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture());
+    const prepared: Array<{ actionId: string; caller: unknown }> = [];
+    const prepare: typeof executor.prepare = async (actionId, input, context) => {
+        prepared.push({ actionId, caller: context?.actionCaller });
+        return await executor.prepare(actionId, input, context);
+    };
+    const read = (actionId: 'workflow.run.invocations.list' | 'workflow.run.invocations.get') => preparePluginSurfaceHostRead({
+        action: actionId, input: { runId: '1283b2cc-47fb-4324-b19a-3053514b5001', includeContent: true },
+        actionRequestId: `history-${actionId}`, callerPluginId: 'acme.preparation', callerContributionLocalId: 'preview',
+        callerBinding: { pluginId: 'acme.preparation', contributionLocalId: 'preview', occurrenceId: 'preview-1',
+            sourceCustody: { kind: 'development', registeredRootId: 'preview-root' } },
+        hostAction: { execute: Object.assign(executor.execute, { prepare }),
+            context: { runtimeAccountId: 'account', serverId: 'home' } },
+    }, actionId);
+
+    const history = await read('workflow.run.invocations.list');
+    expect(history.ok ? null : history.reason).not.toBe('plugin_action_caller_forbidden');
+    expect(prepared).toEqual([{ actionId: 'workflow.run.invocations.list', caller: expect.objectContaining({ kind: 'plugin' }) }]);
+
+    // Only the declared history Resource borrows the Workflow read; other Workflow Actions keep the host gate.
+    const detail = await read('workflow.run.invocations.get');
+    expect(detail).toMatchObject({ ok: false, reason: 'plugin_action_caller_forbidden' });
+    expect(prepared).toHaveLength(1);
+});

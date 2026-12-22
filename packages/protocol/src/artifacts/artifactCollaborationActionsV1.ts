@@ -60,6 +60,15 @@ const canvasCommentFields = () => ({
   content: DiscussionTextMessageContentV1Schema,
 });
 
+/** Normalized accepted note; an absent pin stays anchored to the exact saved canvas revision. */
+export const CanvasDiscussionNoteV1Schema = lazyZodSchema(() => z.strictObject({
+  target: z.union([CanvasNodeRefV1Schema, z.strictObject({
+    v: z.literal(1), ref: CanvasArtifactRefV1Schema, baseRevision: ArtifactRevisionV1Schema,
+  })]),
+  content: DiscussionTextMessageContentV1Schema,
+}));
+export type CanvasDiscussionNoteV1 = z.infer<typeof CanvasDiscussionNoteV1Schema>;
+
 export const CanvasCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...canvasCommentFields(), parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
 }));
@@ -105,7 +114,9 @@ export function deriveCanvasCommentDiscussionCreationLocalIdV1(input: Readonly<{
 export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: string, sessionId?: string):
   Readonly<{ actionId: 'discussion.create'; input: DiscussionCreateInputV1 }>
   | Readonly<{ actionId: 'discussion.reply'; input: z.infer<typeof DiscussionReplyInputV1Schema> }> {
-  const request = z.union([CanvasCommentReplyInputV1Schema, CanvasEditProposeInputV1Schema]).parse(input);
+  const request = z.union([CanvasCommentReplyInputV1Schema, CanvasEditProposeInputV1Schema,
+    z.extend(CanvasDiscussionNoteV1Schema, { localId: z.optional(DiscussionLocalIdSchema) }),
+  ]).parse(input);
   const { target, localId } = request;
   const parentMessageRef = 'parentMessageRef' in request ? request.parentMessageRef : undefined;
   const { ref, baseRevision: revision } = target;
@@ -120,21 +131,21 @@ export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: stri
     ? DiscussionCanvasEditProposalContentV1Schema.parse({ kind: 'canvas_edit_proposal',
       proposal: { v: 1, target, operations: request.operations,
         ...(request.rationale === undefined ? {} : { rationale: request.rationale }) } })
-    : DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
+    : 'frameId' in target ? DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
       content: sessionId === undefined ? request.content : {
         ...request.content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...request.content.parts],
       },
-    });
+    }) : request.content;
   if (parentMessageRef) return { actionId: 'discussion.reply', input: DiscussionReplyInputV1Schema.parse({
     discussionId: parentMessageRef.discussion.discussionId, localId, content: authored,
     replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },
     ...(sessionId === undefined ? {} : { mentionedSessionIds: [sessionId] }),
   }) };
   return { actionId: 'discussion.create', input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse({
-    creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref, localId }),
+    ...(localId === undefined ? {} : { creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref, localId }) }),
     anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'kind' in authored && authored.kind === 'canvas_edit_proposal' ? 'Design proposal' : 'Design comments',
     firstMessage: {
-      localId,
+      ...(localId === undefined ? {} : { localId }),
       content: authored,
       replyTarget: { kind: 'canvas_node', canvas: { ref, revision } },
     },

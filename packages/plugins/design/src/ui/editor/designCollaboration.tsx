@@ -1,24 +1,31 @@
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { sameDesignRevision } from '../designDisplayedRevision.js';
 /**
  * Working on a Design together (Lab 3): who is here, comments pinned to layers, and agent edit proposals.
  *
  * Presence is the server's pushed room snapshot (`watchPresence`), shown as a stack; nothing here polls or keeps a
  * timer. Comments are Discussion threads anchored to a layer of a frame (`CanvasNodeRefV1`): an avatar pin on the
- * layer opens its thread; Ask agent hands the thread to a Session. A proposal (`CanvasEditProposalV1`) is reviewed
+ * layer opens its thread; Tell the agent hands the note to a Session and writes nothing to the Discussion. A proposal (`CanvasEditProposalV1`) is reviewed
  * before and after, side by side or with a slider; only a person decides it, through `proposals/decide`, and a
  * proposal made against an older revision can be declined or sent back, never accepted.
  */
-import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { flushSync } from 'react-dom';
+import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { CanvasCommentReplyInputV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { formatExpressionFallbackV1, type DiscussionMessagePartV1, type readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { DesignDraftDevice } from './designMarkupDrafts.js';
+import { formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { readableDesignMessage } from '../designMessages.js';
-import { DesignFramePreview } from '../designPanelCard.js';
+import { readableDesignMessage, type DesignHandoff } from '../designMessages.js';
+import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } from '../designPanelCard.js';
+import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
+import { designLayerName } from './designWorkProjection.js';
 import { useDesignPointerDrag } from './useDesignPointerDrag.js';
 
 /* ───────── presence ───────── */
@@ -160,6 +167,8 @@ export type DesignCommentThread = Readonly<{
     canRestore?: boolean;
     messages: readonly DesignCommentMessage[];
     parent: unknown;
+    /** A pinned Workflow review can seed Refine from this committed note. */
+    reviewNote?: string;
     /** Guest review on the Work's preview link rather than a Work Discussion. */
     source?: 'link';
     /** Home Discussion admitted by the owner review read. */
@@ -373,22 +382,59 @@ function DesignCommentReactions({ reactions, viewerAccountId, expressionHost, ch
     );
 }
 
-/** Acknowledgment from the submitting host; an adopted thread can survive a failed Side Chat handoff. */
-export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string }>;
+/** Acknowledgment from the submitting host: a posted comment's thread, or what the Session handoff did. */
+export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string; handoff?: DesignHandoff }>;
+
+type DesignFeedbackTarget = 'agent' | 'comment';
+/** Who reads it, always true and read from nowhere: no share list, no counts. */
+function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
+    if (target === 'comment') return thread?.source === 'link' ? 'Everyone with the preview link can read it.'
+        : 'Everyone who can open this design can read it. Agents following the discussion can see it.';
+    if (thread) return 'Opens a Side Chat about this thread. It doesn’t ask for a new design.';
+    return inSession ? 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.' : 'Opens a draft in a new Session. It doesn’t ask for a new design.';
+}
+type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string }>;
+function designTellStatus(result: DesignCommentSubmissionResult | undefined, inSession: boolean, inThread: boolean): DesignTellStatus | null {
+    const handoff = result?.handoff;
+    if (handoff?.approvalPending) return { tone: 'waiting', text: handoff.outcome };
+    if (!result?.accepted) return handoff?.delivered ? { tone: 'waiting', text: handoff.outcome }
+        : { tone: 'failed', text: `${handoff?.outcome ?? 'Couldn’t send it.'} Your note is kept.` };
+    // Only the Session's own answer says "delivered"; a host that opened something else has already shown it.
+    if (!handoff) return inThread ? { tone: 'done', text: 'Opened in Side Chat' } : null;
+    if (handoff.newDraftOpened || !inSession) return { tone: 'done', text: 'Opened as a draft in a new Session' };
+    return handoff.sendResult && 'status' in handoff.sendResult && (handoff.sendResult.status === 'held' || handoff.sendResult.status === 'failed')
+        ? { tone: 'waiting', text: handoff.outcome } : { tone: 'done', text: 'Delivered to this session' };
+}
+
+/** One line until the words need more; the height limit is the stylesheet's. */
+function useGrowingField(ref: React.RefObject<HTMLTextAreaElement | null>, value: string) {
+    useLayoutEffect(() => {
+        const field = ref.current;
+        if (!field) return;
+        field.style.height = 'auto';
+        field.style.height = `${field.scrollHeight}px`;
+    }, [ref, value]);
+}
 
 /** A thread anchored to its pin (or, on a phone, the bottom sheet's body), or the composer of a new one on a layer. */
 export function DesignCommentPopover(props: {
     thread: DesignCommentThread | null;
     where: string;
     placement: 'anchored' | 'sheet';
+    initialTarget?: DesignFeedbackTarget;
     style: React.CSSProperties;
-    canAskAgent: boolean;
+    /** The agent can be told from here, and where that goes: this Session, or a draft in a new one. */
+    tell?: Readonly<{ inSession: boolean }>;
+    /** Only people with a shared discussion can comment; without one the note can only go to the agent. */
+    canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
+    draftDevice?: DesignDraftDevice;
     onDraftChange?: () => void;
     onReply: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
     onAskAgent: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
+    onRefineNote?: () => void;
     /** Hide, show or delete one preview-link comment; offered on link threads the owner moderates. */
     onModerate?: (messageId: string, change: DesignCommentModeration) => void;
     onClose: () => void;
@@ -399,33 +445,73 @@ export function DesignCommentPopover(props: {
     useEffect(() => {
         return threadId ? openThread?.(threadId) : undefined;
     }, [threadId, openThread]);
-    const [draft, setDraft] = useState('');
-    const [pendingExpressions, setPendingExpressions] = useState<readonly DesignCommentExpression[]>([]);
-    const composer = useRef<HTMLInputElement | null>(null);
+    const [value, setValue] = useState<DesignCommentDraft>({ text: '', expressions: [] });
+    const latestDraft = useRef(value);
+    const { request: draftDevice, key: draftKey } = props.draftDevice ?? {};
+    useEffect(() => {
+        if (!draftDevice || !draftKey) return;
+        let open = true;
+        const initial = latestDraft.current;
+        void draftDevice({ operation: 'read', scope: 'plugin', key: draftKey }).then(result => {
+            if (!open || latestDraft.current !== initial || result.status !== 'ready' || !isRecord(result.value)) return;
+            const { text, expressions } = result.value;
+            if (typeof text !== 'string') return;
+            const storedExpressions = CanvasCommentReplyInputV1Schema.shape.content.safeParse({ v: 1, parts: expressions });
+            const restored = { text, expressions: storedExpressions.success ? storedExpressions.data.parts.flatMap(part => {
+                const expression = readDiscussionMessageExpressionV1(part);
+                return expression ? [expression] : [];
+            }) : [] };
+            latestDraft.current = restored;
+            setValue(restored);
+        }, () => {});
+        return () => { open = false; };
+    }, [draftDevice, draftKey]);
+    const draft = value.text;
+    const pendingExpressions = value.expressions ?? [];
+    function updateDraft(next: DesignCommentDraft) {
+        const expressionsChanged = latestDraft.current.expressions !== next.expressions;
+        latestDraft.current = next;
+        setValue(next);
+        if (draftDevice && draftKey) {
+            void draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
+                initial: { text: '', expressions: [] }, set: { text: next.text,
+                    ...(expressionsChanged ? { expressions: [...buildDesignCommentParts({ text: '', expressions: next.expressions })] } : {}),
+                },
+            }).catch(() => undefined);
+        }
+    }
+    const composer = useRef<HTMLTextAreaElement | null>(null);
+    // Default to the agent unless the person explicitly opened Comment.
+    const [chosenTarget, setTarget] = useState<DesignFeedbackTarget>(props.initialTarget ?? 'agent');
+    const target: DesignFeedbackTarget = !props.tell ? 'comment' : props.canComment ? chosenTarget : 'agent';
+    const telling = target === 'agent';
+    const inSession = props.tell?.inSession === true;
+    const audience = useId();
+    const [status, setStatus] = useState<DesignTellStatus | null>(null);
+    useGrowingField(composer, draft);
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
     const [pickerFailed, setPickerFailed] = useState(false);
     const [submitting, setSubmitting] = useState(false);
-    useEffect(() => { props.onDraftChange?.(); }, [draft, pendingExpressions, props.onDraftChange]);
-    const hasContent = Boolean(draft.trim() || pendingExpressions.length > 0);
-    const send = async (ask: boolean) => {
-        if (submitting) return;
-        const text = draft.trim();
-        if (!text && pendingExpressions.length === 0 && (!ask || !threadId)) return;
-        const payload: DesignCommentInput = pendingExpressions.length > 0
-            ? { text: draft, expressions: pendingExpressions }
-            : draft;
+    useEffect(() => { props.onDraftChange?.(); }, [value, props.onDraftChange]);
+    // Expressions belong to the discussion; the Session's input has no place for them, so they wait there.
+    const hasContent = Boolean(draft.trim() || (!telling && pendingExpressions.length > 0));
+    // An open thread can go to the agent as it is, without another word.
+    const canSend = !submitting && (hasContent || (telling && Boolean(threadId)));
+    const send = async () => {
+        if (!canSend) return;
         setSubmitting(true);
+        setStatus(telling ? { tone: 'busy', text: threadId ? 'Opening a Side Chat…' : inSession ? 'Sending to this session…' : 'Opening a draft…' } : null);
+        let result: DesignCommentSubmissionResult | undefined;
         try {
-            const result = await (ask ? props.onAskAgent(payload) : props.onReply(payload));
-            if (result?.accepted || result?.threadId) {
-                setDraft('');
-                setPendingExpressions([]);
-            }
+            result = await (telling ? props.onAskAgent(draft)
+                : props.onReply(pendingExpressions.length > 0 ? { text: draft, expressions: pendingExpressions } : draft));
+            if (!telling && (result?.accepted || result?.threadId)) updateDraft({ text: '', expressions: [] });
         } catch {
             // The host presents submission failures; a rejected callback also keeps the draft.
         } finally {
             setSubmitting(false);
+            if (telling) setStatus(designTellStatus(result, inSession, Boolean(threadId)));
         }
     };
     const canAttachExpression = Boolean(props.expressionHost?.openExpressionPicker);
@@ -449,24 +535,37 @@ export function DesignCommentPopover(props: {
         const picked = await pickExpression();
         if (!picked) return;
         if (picked.kind === 'unicode') {
-            setDraft(current => current.slice(0, from) + picked.emoji + current.slice(to));
+            const current = latestDraft.current;
+            updateDraft({ ...current, text: current.text.slice(0, from) + picked.emoji + current.text.slice(to) });
             composer.current?.focus();
         } else {
-            setPendingExpressions(current => [...current, picked]);
+            const current = latestDraft.current;
+            updateDraft({ ...current, expressions: [...(current.expressions ?? []), picked] });
         }
     };
     const changeReaction = discussionDemand?.changeReaction;
     const reactionDiscussionId = props.thread?.source === 'link' ? props.thread.reactionDiscussionId : threadId;
+    const sheet = props.placement === 'sheet';
+    const sendLabel = telling && threadId && !hasContent ? 'Send this thread to the agent' : telling ? 'Send' : 'Post comment';
+    const clear = telling && draft.length > 0 ? <button type="button" className="dce-btn ghost" disabled={submitting} onClick={() => {
+        updateDraft({ ...latestDraft.current, text: '' });
+        setStatus(null);
+        composer.current?.focus();
+    }}>Clear</button> : null;
+    const submit = <button type="button" className={sheet ? 'dce-btn primary' : 'send'} aria-label={!sheet || telling ? 'Send' : undefined}
+        title={sheet ? undefined : sendLabel} disabled={!canSend} onClick={() => void send()}>
+        {sheet ? (telling ? 'Send' : 'Post comment') : <DesignIcon name="arrowUp" size={15} />}
+    </button>;
     return (
-        <div className={props.placement === 'sheet' ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={props.placement === 'sheet' ? 'group' : 'dialog'} aria-label={`Comments on ${props.where}`} style={props.style}>
-            <div className="th">
-                <span className="where"><DesignIcon name="frame" size={12} />{props.where}</span>
+        <div className={sheet ? 'dce-thread sheet' : 'dce-flt dce-thread'} role={sheet ? undefined : 'dialog'} aria-label={sheet ? undefined : `${props.thread ? 'Comments' : 'Feedback'} on ${props.where}`} style={props.style}>
+            {(!sheet || props.onResolve) ? <div className="th">
+                {!sheet ? <span className="where"><DesignIcon name="frame" size={12} />{props.where}</span> : null}
                 <span className="sp" />
                 {props.onResolve ? <button type="button" className="dce-ib" aria-label="Resolve" title="Resolve" onClick={props.onResolve}><DesignIcon name="check" /></button> : null}
-                {props.placement === 'sheet' ? null : <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button>}
-            </div>
-            <div className="msgs">
-                {props.thread?.messages.map((message) => (
+                {!sheet ? <button type="button" className="dce-ib" aria-label="Close" onClick={props.onClose}><DesignIcon name="x" /></button> : null}
+            </div> : null}
+            {props.thread ? <div className="msgs">
+                {props.thread.messages.map((message) => (
                     <div key={message.id} className={`msg${message.hidden ? ' hid' : ''}`}>
                         <span className={`dce-av sm${message.author.agent ? ' agent' : ''}`} style={message.author.agent ? undefined : { background: message.author.color }}>
                             {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : message.author.initials}
@@ -494,8 +593,17 @@ export function DesignCommentPopover(props: {
                         </div>
                     </div>
                 ))}
-            </div>
-            {pendingExpressions.length > 0 ? (
+            </div> : null}
+            {props.onRefineNote ? <div className="aud">
+                <button type="button" className="dce-btn ghost" onClick={props.onRefineNote}>Refine with this</button>
+            </div> : null}
+            {props.tell && !props.thread?.resolved ? <div className="aud">
+                {props.canComment ? <Segmented name="Who it’s for" value={target} describedBy={audience} disabled={submitting}
+                    options={[['agent', 'Tell the agent'], ['comment', 'Comment on design']]}
+                    onPick={(next) => { setTarget(next); setStatus(null); }} /> : null}
+                <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread)}</span></p>
+            </div> : null}
+            {!telling && pendingExpressions.length > 0 ? (
                 <div className="dce-expr-tray" role="list" aria-label="Attached expressions">
                     {pendingExpressions.map((expr, index) => (
                         <button
@@ -503,7 +611,7 @@ export function DesignCommentPopover(props: {
                             type="button"
                             className="dce-expr-chip"
                             disabled={submitting}
-                            onClick={() => setPendingExpressions((current) => current.filter((_, i) => i !== index))}
+                            onClick={() => updateDraft({ text: draft, expressions: pendingExpressions.filter((_, i) => i !== index) })}
                         >
                             {expr.label} ×
                         </button>
@@ -512,15 +620,28 @@ export function DesignCommentPopover(props: {
             ) : null}
             {pickerFailed ? <div role="status">Expressions are unavailable. Try again.</div> : null}
             {!props.thread?.resolved ? <div className="compose">
-                <input ref={composer} className="dce-prompt" value={draft} disabled={submitting} autoFocus={!props.thread} placeholder={props.thread ? 'Reply or @mention' : 'Add a comment'}
-                    onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') send(false); if (event.key === 'Escape') props.onClose(); }} />
-                {canAttachExpression ? (
+                <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting} autoFocus={!props.thread}
+                    aria-label={telling ? 'Feedback for the agent' : 'Comment'} aria-describedby={props.tell ? audience : undefined}
+                    placeholder={telling ? 'Tell the agent what you think' : props.thread ? 'Reply or @mention' : 'Add a comment'}
+                    onChange={(event) => { updateDraft({ ...value, text: event.target.value }); setStatus(null); }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (hasContent) void send(); }
+                        if (event.key === 'Escape') props.onClose();
+                    }} />
+                {canAttachExpression && !telling ? (
                     <button type="button" className="dce-ib" disabled={submitting} aria-label="Add expression" title="Add expression" onClick={openPicker}>
                         <DesignIcon name="sparkle" size={14} />
                     </button>
                 ) : null}
-                {props.canAskAgent ? <button type="button" className="dce-btn ghost sm" disabled={submitting || (!threadId && !hasContent)} onClick={() => send(true)}><DesignIcon name="sparkle" size={14} />Ask agent</button> : null}
-                <button type="button" className="send" aria-label="Send" disabled={submitting || !hasContent} onClick={() => send(false)}><DesignIcon name="arrowUp" size={15} /></button>
+                {!sheet ? <>{clear}{submit}</> : null}
+            </div> : null}
+            {status ? <p className={`tell ${status.tone}`} role={status.tone === 'failed' ? 'alert' : 'status'}>
+                {status.tone === 'busy' ? <i className="dce-spin" /> : <DesignIcon name={status.tone === 'done' ? 'check' : 'alert'} size={13} />}<span>{status.text}</span>
+            </p> : null}
+            {sheet && !props.thread?.resolved ? <div className="dce-feedback-actions">
+                {submit}
+                {clear}
+                <button type="button" className="dce-btn ghost" onClick={props.onClose}>Cancel</button>
             </div> : null}
         </div>
     );
@@ -533,35 +654,19 @@ export type DesignProposalReviewItem = Readonly<{
     id: string;
     /** The proposal message reference `proposals/decide` takes. */
     ref: DiscussionOpenedMessageV1['messageRef'];
+    producerSessionId?: string;
     /** "Ari's Codex": the agent under the person it acts for. */
     proposer: string;
+    createdAt?: number;
     frameId: string;
     frameTitle: string;
     source: string;
-    baseRevision: number;
-    currentRevision: number;
+    baseRevision: ArtifactRevisionV1;
+    currentRevision: ArtifactRevisionV1;
     operations: readonly DesignLayerEditV1[];
     changes: readonly DesignProposalChange[];
     why?: string;
 }>;
-
-export function DesignProposalBanner(props: { proposal: DesignProposalReviewItem; mode: 'side' | 'slider'; onMode: (mode: 'side' | 'slider') => void; onClose: () => void }) {
-    const { proposal } = props;
-    return (
-        <div className="dce-propbar" role="region" aria-label="Proposal">
-            <span className="dce-av agent lg"><DesignIcon name="sparkle" size={14} /></span>
-            <div className="x">
-                <b>{proposal.proposer} proposes a change to {proposal.frameTitle}</b>
-                <span>{proposal.source} · based on revision {proposal.baseRevision} · {proposal.changes.length === 1 ? '1 change' : `${proposal.changes.length} changes`}</span>
-            </div>
-            <div className="dce-seg" role="tablist" aria-label="Compare">
-                <button type="button" role="tab" aria-selected={props.mode === 'side'} className={props.mode === 'side' ? 'on' : ''} onClick={() => props.onMode('side')}><DesignIcon name="sidebar" size={14} />Side by side</button>
-                <button type="button" role="tab" aria-selected={props.mode === 'slider'} className={props.mode === 'slider' ? 'on' : ''} onClick={() => props.onMode('slider')}><DesignIcon name="mix" size={14} />Slider</button>
-            </div>
-            <button type="button" className="dce-ib" aria-label="Close review" onClick={props.onClose}><DesignIcon name="x" /></button>
-        </div>
-    );
-}
 
 /** The proposed frame: the scene reducer applied to a copy, with each changed layer outlined and numbered. */
 export function designProposedFrame(work: DesignWorkV1, proposal: DesignProposalReviewItem): DesignWorkV1 | null {
@@ -570,100 +675,235 @@ export function designProposedFrame(work: DesignWorkV1, proposal: DesignProposal
     return editDesignWorkLayers(work, proposal.frameId, proposal.operations, frame.frameRevision + 1).work;
 }
 
-export function DesignProposalReview(props: {
-    work: DesignWorkV1;
+type DesignProposalView = 'side' | 'slider' | 'before' | 'after';
+const PAGE_VIEWS = [['side', 'Side by side', 'split'], ['slider', 'Slider', 'slider']] as const;
+const PHONE_VIEWS = [['before', 'Before'], ['slider', 'Compare'], ['after', 'After']] as const;
+
+/** A proposal in the design's place: before and after, each change by name, and the person's decision. */
+export function DesignProposalReview(props: DesignPanelPreview & {
     proposal: DesignProposalReviewItem;
-    mode: 'side' | 'slider';
+    placement: 'page' | 'phone';
     modeId: string | null;
     canDecide: boolean;
     onDecide: (decision: 'accept' | 'decline') => void;
+    onClose: () => void;
     onRequestTweak?: () => void;
+    /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
+    onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+    /** Unlocks the part that refused the change. */
+    onUnlock?: (nodeId: string) => void;
 }) {
-    const { proposal } = props;
+    const { proposal, onAskForAnotherChange, onUnlock } = props;
+    const phone = props.placement === 'phone';
+    const stale = !sameDesignRevision(proposal.baseRevision, proposal.currentRevision);
     const { after, refusal } = useMemo(() => {
+        if (stale) return { after: null, refusal: undefined };
         try {
             return { after: designProposedFrame(props.work, proposal), refusal: undefined };
         } catch (error) {
             // Preview the edit owner's result; proposal decisions still go through the Action owner.
             return { after: null, refusal: isPluginError(error) ? error.data : undefined };
         }
-    }, [props.work, proposal]);
-    const stale = proposal.baseRevision !== proposal.currentRevision;
+    }, [props.work, proposal, stale]);
+    const locked = refusal?.code === 'design_layer_locked';
+    const [chosenView, setView] = useState<DesignProposalView>(phone ? 'slider' : 'side');
+    // Without an After there is nothing to compare: the design as it is, and why.
+    const view = after ? chosenView : 'before';
     const [split, setSplit] = useState(50);
     const [selectedChange, setSelectedChange] = useState<number>();
+    const [asking, setAsking] = useState(false);
+    const [ask, setAsk] = useState('');
+    const [asked, setAsked] = useState<DesignTellStatus | null>(null);
+    const askField = useRef<HTMLTextAreaElement>(null);
+    const askButton = useRef<HTMLButtonElement>(null);
+    useGrowingField(askField, asking ? ask : '');
+    const openAsk = (text = ask) => {
+        setAsk(text);
+        setAsked(null);
+        setAsking(true);
+    };
+    const closeAsk = (status: DesignTellStatus | null = null) => {
+        flushSync(() => { setAsking(false); setAsked(status); });
+        (askButton.current ?? pageRef.current)?.focus({ preventScroll: true });
+    };
+    const sendAsk = async () => {
+        if (!onAskForAnotherChange || !ask.trim() || asked?.tone === 'busy') return;
+        setAsked({ tone: 'busy', text: 'Sending…' });
+        const result = await onAskForAnotherChange(ask).catch(() => undefined);
+        if (!result?.accepted) return setAsked(designTellStatus(result, true, true));
+        setAsk('');
+        closeAsk({ tone: 'done', text: 'Sent to Side Chat' });
+    };
+    const pageRef = useRef<HTMLElement>(null);
+    const bodyRef = useRef<HTMLDivElement>(null);
     const sliderRef = useRef<HTMLDivElement>(null);
     const { start, cancel } = useDesignPointerDrag();
     useLayoutEffect(() => {
-        if (props.mode !== 'slider' || !after) cancel();
-    }, [after, cancel, props.mode]);
-    const height = 480;
-    const viewport = props.work.viewports.find((candidate) => candidate.id === props.work.frames[proposal.frameId]?.viewportId) ?? props.work.viewports[0];
-    const width = viewport ? Math.round(height * (viewport.width / viewport.height)) : 236;
+        pageRef.current?.focus({ preventScroll: true });
+    }, []);
+    useLayoutEffect(() => {
+        if (view !== 'slider') cancel();
+    }, [cancel, view]);
+    // A phone shows the design at a readable size, so the change being looked at is brought into view.
+    useEffect(() => {
+        if (!phone || view === 'before') return;
+        const frame = requestAnimationFrame(() => {
+            const body = bodyRef.current;
+            const mark = body?.querySelector('.dpc-mark')?.getBoundingClientRect();
+            if (!body || !mark) return;
+            const box = body.getBoundingClientRect();
+            if (mark.top >= box.top && mark.bottom <= box.bottom) return;
+            body.scrollTop += mark.top + Math.min(mark.height, box.height) / 2 - (box.top + box.height / 2);
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [phone, view, selectedChange]);
     const drag = (event: React.PointerEvent) => {
         const box = sliderRef.current?.getBoundingClientRect();
         if (!box) return;
         const move = (clientX: number) => setSplit(Math.max(0, Math.min(100, ((clientX - box.left) / box.width) * 100)));
-        move(event.clientX);
+        // A finger may be about to scroll the page, so only its sideways movement moves the divider.
+        if (event.pointerType !== 'touch') move(event.clientX);
         start(event.pointerId, (moveEvent) => move(moveEvent.clientX), () => {});
     };
-    // Each change is numbered on the After frame, matching the change list beside it.
+    // Each change is numbered on the After frame, matching the change list under it.
     const marks = useMemo(() => proposal.changes.flatMap((change, index) =>
         selectedChange === undefined || selectedChange === index ? [{ nodeId: change.nodeId, label: String(index + 1) }] : []
     ), [proposal.changes, selectedChange]);
-    const frameBox = (work: DesignWorkV1, label: React.ReactNode, marked: boolean) => (
-        <figure className="dce-propfig" style={{ width }}>
-            <figcaption>{label}</figcaption>
-            <div className="dce-propframe" style={{ width, height }}>
-                <DesignFramePreview work={work} frameId={proposal.frameId} modeId={props.modeId} height={height} {...(marked ? { marks } : {})} />
-            </div>
+    const viewport = designPreviewViewport(props.work, proposal.frameId, phone);
+    const size = { '--w': viewport.width, '--h': viewport.height } as React.CSSProperties;
+    const drawing = (work: DesignWorkV1, marked: boolean, markFloor?: number) => (
+        <DesignFramePreview work={work} frameId={proposal.frameId} modeId={props.modeId} height="100%" reflow={phone}
+            resolveAsset={props.resolveAsset} fonts={props.fonts}
+            {...(marked ? { marks } : {})} {...(markFloor === undefined ? {} : { markFloor })} />
+    );
+    const before = <span><b>Before</b> · revision {proposal.baseRevision.bodyVersion}</span>;
+    const proposed = <span><b>After</b> · proposal</span>;
+    const figure = (work: DesignWorkV1, caption: React.ReactNode, marked: boolean) => (
+        <figure className="dce-propfig" style={size}>
+            <figcaption>{caption}</figcaption>
+            <div className="dce-propframe">{drawing(work, marked)}</div>
         </figure>
     );
+    const count = proposal.changes.length;
+    const changes = count === 1 ? '1 change' : `${count || 'New'} changes`;
+    const basis = `based on revision ${proposal.baseRevision.bodyVersion}`;
+    const details = refusal?.details;
+    const lockedNodeId = locked && isRecord(details) && typeof details.nodeId === 'string' ? details.nodeId : null;
+    const lockedName = lockedNodeId === null ? null
+        : { id: lockedNodeId, name: designLayerName(props.work.frames[proposal.frameId]!, lockedNodeId) };
+    const sendingAsk = asked?.tone === 'busy';
+    const choices = (
+        <Segmented<DesignProposalView> name="Compare" value={view} options={phone ? PHONE_VIEWS : PAGE_VIEWS} onPick={setView} />
+    );
     return (
-        <div className="dce-propview">
-            <div className="dce-propbody">
-                {props.mode === 'side' ? (
-                    <div className="dce-propside">
-                        {frameBox(props.work, <><b>Before</b> · revision {proposal.baseRevision}</>, false)}
-                        {after ? frameBox(after, <><b>After</b> · proposal</>, true) : null}
+        <section ref={pageRef} className={`dce-propview ${props.placement}`} aria-label="Proposal" tabIndex={-1}
+            onKeyDown={(event) => {
+                // The canvas under the review moves and deletes layers on the same keys.
+                event.stopPropagation();
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                props.onClose();
+            }}>
+            {phone ? (
+                <button type="button" className="dce-btn ghost back" aria-label="Close review" onClick={props.onClose}>
+                    <DesignIcon name="back" size={18} />{proposal.frameTitle}
+                </button>
+            ) : null}
+            <header className="dce-propbar">
+                <span className="dce-av agent lg"><DesignIcon name="sparkle" size={14} /></span>
+                <div className="x">
+                    <b>{changes} proposed{phone ? '' : ` for ${proposal.frameTitle}`}</b>
+                    <span>{proposal.proposer} · {basis}</span>
+                </div>
+                {phone || !after ? null : choices}
+                {phone ? null : <button type="button" className="dce-ib" aria-label="Close review" onClick={props.onClose}><DesignIcon name="x" /></button>}
+            </header>
+            {phone && after ? choices : null}
+            <div ref={bodyRef} className="dce-propbody">
+                {!stale && !after ? (
+                    <div className="dce-proprefused" role="alert">
+                        <DesignIcon name={locked ? 'lock' : 'alert'} size={16} />
+                        <div>
+                            <b>{lockedName ? `${lockedName.name} is locked.` : 'The proposal preview is unavailable.'}</b>
+                            <span>{lockedName ? `Ask the agent to adjust the surrounding layout, or unlock ${lockedName.name} to change it.`
+                                : readableDesignMessage(refusal?.message) ?? 'You can still decide on the changes listed here.'}</span>
+                            {lockedName && props.canDecide && (onAskForAnotherChange || onUnlock) ? (
+                                <span className="ac">
+                                    {onAskForAnotherChange ? <button type="button" className="dce-btn secondary" onClick={() => openAsk(`Adjust the surrounding layout and leave ${lockedName.name} unchanged.`)}>Adjust around it</button> : null}
+                                    {onUnlock ? <button type="button" className="dce-btn ghost" onClick={() => onUnlock(lockedName.id)}><DesignIcon name="unlock" size={14} />Unlock {lockedName.name}</button> : null}
+                                </span>
+                            ) : null}
+                        </div>
                     </div>
-                ) : (
-                    <figure className="dce-propfig" style={{ width }}>
-                        <figcaption><span>Before · revision {proposal.baseRevision}</span>{after ? <span>After · proposal</span> : null}</figcaption>
-                        <div ref={sliderRef} className={after ? 'dce-propframe slider' : 'dce-propframe'} style={{ width, height }} onPointerDown={after ? drag : undefined}>
-                            <DesignFramePreview work={props.work} frameId={proposal.frameId} modeId={props.modeId} height={height} />
-                            {after ? <div className="after" style={{ clipPath: `inset(0 0 0 ${split}%)` }}><DesignFramePreview work={after} frameId={proposal.frameId} modeId={props.modeId} height={height} marks={marks} markFloor={split / 100} /></div> : null}
-                            {after ? <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label="Compare before and after" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
-                                onKeyDown={(event) => { if (event.key === 'ArrowLeft') setSplit((value) => Math.max(0, value - 5)); if (event.key === 'ArrowRight') setSplit((value) => Math.min(100, value + 5)); }}><DesignIcon name="chevUD" size={13} /></span></div> : null}
+                ) : null}
+                {stale ? null : view === 'side' && after ? (
+                    <div className="dce-propside">
+                        {figure(props.work, before, false)}
+                        {figure(after, proposed, true)}
+                    </div>
+                ) : view === 'slider' && after ? (
+                    <figure className="dce-propfig" style={size}>
+                        <figcaption>{before}{proposed}</figcaption>
+                        <div ref={sliderRef} className="dce-propframe slider" onPointerDown={drag}>
+                            {drawing(props.work, false)}
+                            <div className="after" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>{drawing(after, true, split / 100)}</div>
+                            <div className="rule" style={{ left: `${split}%` }}><span className="knob" role="slider" aria-label="Compare before and after" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(split)} tabIndex={0}
+                                onKeyDown={(event) => {
+                                    const step = event.key === 'ArrowLeft' ? -5 : event.key === 'ArrowRight' ? 5 : 0;
+                                    if (step) setSplit((value) => Math.max(0, Math.min(100, value + step)));
+                                }}><DesignIcon name="chevUD" size={14} /></span></div>
                         </div>
                     </figure>
-                )}
-                <aside className="dce-propchanges">
-                    {!after ? <p className="dce-none" role="alert">{readableDesignMessage(refusal?.message)
-                        ?? 'The proposal preview is unavailable.'}</p> : null}
-                    <div className="h">{proposal.changes.length === 1 ? '1 change' : `${proposal.changes.length} changes`}</div>
+                ) : view === 'after' && after ? figure(after, proposed, true) : figure(props.work, before, false)}
+                <div className="dce-propchanges">
                     {proposal.changes.map((change, index) => (
                         <button key={`${change.nodeId}-${index}`} type="button" className="chg"
-                            aria-pressed={selectedChange === index} onClick={() => setSelectedChange(index)}>
+                            aria-pressed={selectedChange === index} onClick={() => setSelectedChange(selectedChange === index ? undefined : index)}>
                             <span className="num">{index + 1}</span><span><b>{change.label}</b><em>{change.detail}</em></span>
                         </button>
                     ))}
                     {proposal.why ? <p className="why"><b>Why</b> · {proposal.why}</p> : null}
-                </aside>
+                </div>
             </div>
-            <footer className="dce-propfoot">
-                {stale
-                    ? <span className="st warn"><DesignIcon name="alert" size={14} />Based on revision {proposal.baseRevision} · the work is now at {proposal.currentRevision}</span>
-                    : <span className="st"><DesignIcon name="check" size={14} />Based on revision {proposal.baseRevision} · current</span>}
-                <span className="sp" />
-                {props.canDecide ? (
-                    <>
-                        <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>Reject</button>
-                        {props.onRequestTweak ? <button type="button" className="dce-btn secondary" onClick={props.onRequestTweak}>{stale ? `Ask ${proposal.proposer} to update it` : 'Request tweak'}</button> : null}
-                        {stale ? null : <button type="button" className="dce-btn primary" disabled={refusal?.code === 'design_layer_locked' || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />Accept</button>}
-                    </>
-                ) : <span className="dce-none">Only people who can edit this work decide proposals.</span>}
-            </footer>
-        </div>
+            {asking ? (
+                <footer className="dce-propfoot ask">
+                    <div className="field">
+                        <div className="compose">
+                            <textarea ref={askField} className="dce-prompt" rows={1} value={ask} readOnly={sendingAsk} autoFocus
+                                aria-label="Ask for another change" placeholder="What should change?"
+                                onChange={(event) => { setAsk(event.target.value); setAsked(null); }}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendAsk(); }
+                                    if (event.key !== 'Escape') return;
+                                    // Escape leaves the field first, and the review with the next press.
+                                    event.stopPropagation();
+                                    closeAsk();
+                                }} />
+                            {phone ? <button type="button" className="send" aria-label="Send" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}><DesignIcon name="arrowUp" size={15} /></button> : null}
+                        </div>
+                        {asked && !sendingAsk ? <p role="alert">{asked.text}</p> : null}
+                    </div>
+                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => closeAsk()}>Cancel</button>
+                    {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}>
+                        <DesignIcon name="arrowUp" size={14} />Send</button>}
+                </footer>
+            ) : (
+                <footer className="dce-propfoot">
+                    {asked ? <span className="st" role="status"><DesignIcon name="check" size={14} />{asked.text}</span> : stale
+                        ? <span className="st warn"><DesignIcon name="history" size={14} />Based on revision {proposal.baseRevision.bodyVersion} · the work is now at {proposal.currentRevision.bodyVersion}</span>
+                        : props.canDecide && !locked ? <span className="st"><DesignIcon name="checkCircle" size={14} />Accepting saves revision {proposal.currentRevision.bodyVersion + 1}</span> : null}
+                    <span className="sp" />
+                    {props.canDecide ? (
+                        <>
+                            <button type="button" className="dce-btn ghost" onClick={() => props.onDecide('decline')}>Decline</button>
+                            {onAskForAnotherChange && !lockedName ? <button ref={askButton} type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={() => openAsk()}>Ask for another change</button> : null}
+                            {props.onRequestTweak ? <button type="button" className={`dce-btn ${stale ? 'primary' : 'secondary'}`} onClick={props.onRequestTweak}>{stale ? `Ask ${proposal.proposer} to update it` : 'Request tweak'}</button> : null}
+                            {stale ? null : <button type="button" className="dce-btn primary" disabled={locked || refusal?.code === 'design_invalid_edit'} onClick={() => props.onDecide('accept')}><DesignIcon name="check" size={14} />Accept</button>}
+                        </>
+                    ) : <span className="dce-none">Only people who can edit this work decide proposals.</span>}
+                </footer>
+            )}
+        </section>
     );
 }
 
@@ -706,13 +946,14 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-pin{position:absolute;padding:3px;border-radius:14px 14px 14px 3px;background:var(--dce-base);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 12%,transparent),0 3px 10px rgba(0,0,0,.16);display:grid;pointer-events:auto;cursor:pointer;transform:translate(-30%,-80%)}
 .dce-pin span{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;font-size:8px;font-weight:var(--dce-semi);color:#fff}
 .dce-pin.on{box-shadow:0 0 0 2px var(--dce-sel),0 3px 10px rgba(0,0,0,.16)}
-.dce-thread{width:380px;border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
-.dce-thread.sheet{width:auto;flex:1;min-height:0;border-radius:0;margin:0 -16px}
-.dce-sheet.fit .dce-thread.sheet{flex:0 1 auto}
-.dce-thread.sheet .msgs{max-height:none;flex:1}
+.dce-pin span.agent{background:var(--dce-base);color:var(--dce-text);box-shadow:inset 0 0 0 1px var(--dce-border)}
+.dce-thread{width:340px;max-width:calc(100% - 16px);border-radius:16px;display:flex;flex-direction:column;overflow:hidden}
+.dce-thread.sheet{width:100%;max-width:none;min-height:0;border-radius:0;overflow-y:auto}
+.dce-thread.sheet>*{flex:none}
+.dce-thread.sheet .msgs{max-height:none;overflow:visible}
 .dce-thread .th{display:flex;align-items:center;gap:6px;padding:8px 8px 4px 14px}
 .dce-thread .th .sp{flex:1}
-.dce-thread .where{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;background:var(--dce-field);font-size:var(--dce-meta-size);color:var(--dce-text)}
+.dce-thread .where{display:inline-flex;align-items:center;gap:6px;min-width:0;height:24px;font-size:var(--dce-meta-size);font-weight:var(--dce-medium);color:var(--dce-text2)}
 .dce-thread .where svg{color:var(--dce-text3)}
 .dce-thread .msgs{display:flex;flex-direction:column;gap:14px;padding:8px 16px 12px;max-height:320px;overflow-y:auto}
 .dce-thread .msg{display:flex;gap:10px}
@@ -726,44 +967,102 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread .reactions button.react{display:inline-grid;place-items:center;padding:1px 4px;background:transparent;color:var(--dce-text3)}
 .dce-thread .reactions button.react:hover,.dce-thread .reactions button.react:focus-visible{background:var(--dce-field)}
-.dce-thread .compose{display:flex;align-items:center;gap:6px;margin:0 10px 10px;padding:4px 4px 4px 0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-border)}
-.dce-thread .compose .dce-prompt{border:0;background:none}
-.dce-thread .send{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);flex:none}
-.dce-thread .send:disabled{background:var(--dce-field);color:var(--dce-text3)}
-.dce-propbar{display:flex;align-items:center;gap:12px;height:60px;padding:0 16px;border-bottom:1px solid var(--dce-divider);flex:none;background:var(--dce-base)}
+.dce-thread .aud{display:flex;flex-direction:column;gap:6px;padding:4px 12px 10px}
+.dce-thread .aud p{display:flex;gap:6px;margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-thread .aud svg{flex:none;margin-top:2px;color:var(--dce-text3)}
+:is(.dce-thread,.dce-propfoot) .compose{display:flex;align-items:flex-end;gap:6px;margin:0 12px 12px;padding:6px;border-radius:12px;background:var(--dce-field);box-shadow:inset 0 0 0 1px var(--dce-border)}
+:is(.dce-thread,.dce-propfoot) .compose:focus-within{box-shadow:inset 0 0 0 1px var(--dce-text3)}
+:is(.dce-thread,.dce-propfoot) .compose .dce-prompt{height:28px;max-height:140px;padding:4px;border:0;background:none;resize:none;overflow-y:auto;line-height:var(--dce-label-line);font-size:var(--dce-label-size);font-family:inherit}
+.dce-thread .tell{display:flex;align-items:flex-start;gap:6px;margin:-4px 14px 12px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-thread .tell svg,.dce-thread .tell i{flex:none;margin-top:2px}
+.dce-thread .tell.done svg{color:var(--happier-plugin-color-success)}
+.dce-thread .tell.failed svg{color:var(--happier-plugin-color-danger)}
+.dce-thread.sheet :is(.th,.msgs,.aud){padding-inline:0}
+.dce-thread.sheet .compose{margin:0 0 12px;padding:8px}
+.dce-thread.sheet .compose .dce-prompt{font-size:16px}
+.dce-thread.sheet .tell{margin:0 0 12px}
+.dce-feedback-actions{display:grid;gap:4px;padding-block-end:8px}
+.dce-feedback-actions .dce-btn{justify-content:center;min-height:44px}
+.dce-touch .dce-thread .aud .dce-seg button{height:36px}
+.dce-touch .dce-thread .send,.dce-touch .dce-thread .compose .dce-ib{position:relative}
+.dce-touch .dce-thread .send::after,.dce-touch .dce-thread .compose .dce-ib::after{content:'';position:absolute;inset:-8px}
+:is(.dce-thread,.dce-propfoot) .send{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);flex:none}
+:is(.dce-thread,.dce-propfoot) .send:disabled{background:var(--dce-field);color:var(--dce-text3)}
+.dce-propview{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--dce-base);outline:none;container:propview/inline-size;animation:dce-prop-in 180ms var(--dce-ease)}
+@keyframes dce-prop-in{from{opacity:0;transform:translateY(6px)}}
+.dce-propbar{display:flex;align-items:center;gap:12px;height:64px;padding:0 16px 0 12px;border-bottom:1px solid var(--dce-divider);flex:none}
 .dce-propbar .x{flex:1;min-width:0;display:flex;flex-direction:column}
+.dce-propbar .x>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-propbar .x b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
-.dce-propbar .x span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
-.dce-propbar .dce-seg button{padding:0 10px;font-size:var(--dce-body-size);white-space:nowrap}
-.dce-propview{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--dce-canvas)}
-.dce-propbody{flex:1;min-height:0;display:flex;justify-content:center;gap:40px;padding:24px;overflow:auto}
-.dce-propside{display:flex;gap:40px}
-.dce-propfig{margin:0;display:flex;flex-direction:column;gap:8px}
-.dce-propfig figcaption{display:flex;justify-content:space-between;gap:12px;font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dce-propbar .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-propbar .dce-seg{flex:none}
+.dce-propbody{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:20px;padding:24px;overflow:auto;overscroll-behavior:contain}
+.dce-propbody>*{flex:none}
+.dce-propside{display:flex;justify-content:center;gap:24px;width:100%}
+.dce-propfig{--frame-w:min(100%,calc(520px * var(--w) / var(--h)));margin:0;display:flex;flex-direction:column;align-items:center;gap:8px;width:100%}
+.dce-propside .dce-propfig{flex:1 1 0;min-width:0;max-width:500px;width:auto}
+.dce-propfig figcaption{display:flex;justify-content:center;gap:12px;width:var(--frame-w);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-propfig figcaption:has(>span+span){justify-content:space-between}
 .dce-propfig figcaption b{color:var(--dce-text);font-weight:var(--dce-semi)}
-.dce-propfig:not(:has(.slider)) figcaption{justify-content:center}
-.dce-propframe{position:relative;border-radius:14px;overflow:hidden;box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 9%,transparent),0 2px 8px rgba(0,0,0,.06)}
-.dce-propframe .dpc-preview{position:absolute;inset:0}
-.dce-propframe.slider{cursor:ew-resize;touch-action:none}
-.dce-propframe .after{position:absolute;inset:0}
+.dce-propframe{position:relative;width:var(--frame-w);aspect-ratio:var(--w) / var(--h);border-radius:12px;box-shadow:0 0 0 1px var(--dce-divider),0 12px 32px -18px rgba(0,0,0,.25)}
+.dce-propframe .dpc-preview{border-radius:inherit}
+.dce-propframe.slider{cursor:ew-resize;touch-action:pan-y;user-select:none}
+.dce-propframe .after{position:absolute;inset:0;border-radius:inherit}
 .dce-propframe .rule{position:absolute;top:-8px;bottom:-8px;width:2px;margin-left:-1px;background:var(--dce-base);box-shadow:0 0 0 .5px color-mix(in srgb,var(--dce-text) 30%,transparent)}
-.dce-propframe .knob{position:absolute;top:44%;left:50%;width:30px;height:30px;margin-left:-15px;border-radius:15px;display:grid;place-items:center;background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent),0 1px 4px rgba(0,0,0,.3);transform:rotate(90deg)}
+.dce-propframe .knob{position:sticky;top:calc(50% - 15px);bottom:calc(50% - 15px);display:grid;place-items:center;width:30px;height:30px;margin:0 0 0 -14px;border-radius:15px;background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent),0 1px 4px rgba(0,0,0,.3);transform:rotate(90deg)}
+.dce-propframe .rule::before{content:'';display:block;height:calc(50% - 15px)}
 .dpc-mark{position:absolute;pointer-events:none;border-radius:4px;box-shadow:0 0 0 2px var(--dce-sel)}
 .dpc-mark b{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:9px;display:grid;place-items:center;background:var(--dce-sel);color:var(--dce-on-accent,#fff);font-size:var(--dce-micro-size);font-weight:var(--dce-semi)}
-.dce-propchanges{width:280px;flex:none;display:flex;flex-direction:column;padding-top:28px}
-.dce-propchanges .h{font-size:var(--dce-body-size);color:var(--dce-text2);padding-bottom:8px;border-bottom:1px solid var(--dce-divider)}
-.dce-propchanges .chg{display:flex;gap:10px;width:100%;padding:10px 0;color:inherit;font:inherit;text-align:start;background:none;border:0;border-bottom:1px solid var(--dce-divider);cursor:pointer}
-.dce-propchanges .chg[aria-pressed=true]{background:var(--dce-row-sel)}
-.dce-propchanges .num{width:18px;height:18px;border-radius:9px;flex:none;display:grid;place-items:center;background:var(--dce-sel);color:#fff;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);margin-top:1px}
-.dce-propchanges .chg > span:last-child{display:flex;flex-direction:column}
-.dce-propchanges .chg b{font-size:var(--dce-label-size);font-weight:var(--dce-medium)}
-.dce-propchanges .chg em{font-style:normal;font-size:var(--dce-body-size);color:var(--dce-text2)}
-.dce-propchanges .why{margin:10px 0 0;font-size:var(--dce-body-size);color:var(--dce-text2)}
-.dce-propchanges .why b{color:var(--dce-text);font-weight:var(--dce-semi)}
-.dce-propfoot{display:flex;align-items:center;gap:8px;height:56px;padding:0 12px 0 16px;border-top:1px solid var(--dce-divider);background:var(--dce-base);flex:none}
+.dce-propchanges{display:flex;flex-wrap:wrap;gap:12px 24px;width:100%;max-width:1024px}
+.dce-propchanges>*{flex:1 1 0;min-width:200px;margin:0;border-top:1px solid var(--dce-divider);padding:10px 0 0;font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2);text-align:start;text-wrap:pretty}
+.dce-propchanges .chg{display:flex;align-items:flex-start;gap:10px}
+.dce-propchanges .chg[aria-pressed=true]{border-top-color:var(--dce-sel)}
+.dce-propchanges .num{width:18px;height:18px;border-radius:9px;flex:none;display:grid;place-items:center;background:var(--dce-sel);color:#fff;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);font-variant-numeric:tabular-nums}
+.dce-propchanges .chg > span:last-child{display:flex;flex-direction:column;min-width:0}
+.dce-propchanges .chg b{font-weight:var(--dce-medium);color:var(--dce-text)}
+.dce-propchanges .chg em{font-style:normal}
+.dce-propchanges .why b{color:var(--dce-text);font-weight:var(--dce-medium)}
+.dce-proprefused{display:flex;gap:10px;width:100%;max-width:560px;padding:12px;border-radius:12px;background:color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 8%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 22%,transparent);font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2)}
+.dce-proprefused>svg{flex:none;margin-top:2px;color:var(--happier-plugin-color-attention,#C77700)}
+.dce-proprefused div{display:flex;flex-direction:column;gap:2px}
+.dce-proprefused b{font-weight:var(--dce-semi);color:var(--dce-text)}
+.dce-proprefused .dce-btn{color:var(--dce-text)}
+.dce-proprefused .ac{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.dce-propfoot{display:flex;align-items:center;gap:8px;min-height:60px;padding:8px 20px;border-top:1px solid var(--dce-divider);flex:none}
+.dce-propfoot .dce-btn{height:32px;padding:0 10px;font-size:var(--dce-body-size)}
+.dce-propfoot .dce-btn.ghost{color:var(--dce-text2)}
 .dce-propfoot .sp{flex:1}
-.dce-propfoot .st{display:inline-flex;align-items:center;gap:6px;font-size:var(--dce-body-size);color:var(--dce-text2)}
-.dce-propfoot .st.warn{color:var(--happier-plugin-color-attention,#C77700)}
+.dce-propfoot.ask{align-items:flex-start;padding-block:14px}
+.dce-propfoot .field{flex:1;min-width:0}
+.dce-propfoot .compose{margin:0;padding:2px 6px}
+.dce-propfoot .field p{margin:4px 2px 0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--happier-plugin-color-danger,#E5484D)}
+.dce-propfoot .st{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:var(--dce-body-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
+.dce-propfoot .st svg{flex:none}
+.dce-propfoot .st.warn svg{color:var(--happier-plugin-color-attention,#C77700)}
+.dce-propview.phone{position:absolute;inset:0;z-index:30;padding-top:env(safe-area-inset-top,0px)}
+.dce-propview.phone>.back{align-self:flex-start;height:44px;padding:0 12px 0 8px;font-size:15px;font-weight:var(--dce-regular);color:var(--dce-text)}
+.dce-propview.phone .dce-propbar{height:auto;padding:4px 16px 8px;border:0}
+.dce-propview.phone>.dce-seg{flex:none;margin:0 16px 8px}
+.dce-propview.phone .dce-propbody{gap:16px;padding:8px 16px 20px}
+.dce-propview.phone .dce-propfig{--frame-w:100%;gap:0}
+.dce-propview.phone .dce-propfig figcaption{position:sticky;top:-8px;z-index:1;padding:8px 0;background:var(--dce-base)}
+.dce-propview.phone .dce-propchanges{flex-direction:column;gap:0}
+.dce-propview.phone .dce-propchanges>*{flex:none;padding:12px 0}
+.dce-propview.phone .dce-propfoot{flex-direction:column;align-items:stretch;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+.dce-propview.phone .dce-propfoot .sp{display:none}
+.dce-propview.phone .dce-propfoot .dce-btn{height:44px;justify-content:center;border-radius:12px;font-size:var(--dce-label-size)}
+.dce-propview.phone .dce-propfoot :is(.primary,.st){order:-1}
+.dce-propview.phone .dce-propfoot .st{order:-2;justify-content:center}
+.dce-propview.phone .dce-propfoot .ghost{order:1}
+.dce-propview.phone .dce-propfoot.ask{flex-direction:row}
+.dce-propview.phone .dce-propfoot .compose{padding:8px}
+.dce-propview.phone .dce-propfoot .compose .dce-prompt{font-size:16px}
+@container propview (width < 680px){
+.dce-propview:not(.phone) .dce-propside{flex-direction:column;align-items:center}
+.dce-propview:not(.phone) .dce-propside .dce-propfig{flex:none;width:100%}
+}
+@media (pointer:coarse){.dce-propframe .knob::after{content:'';position:absolute;inset:-8px}}
+@media (prefers-reduced-motion:reduce){.dce-propview{animation:none}}
 .dce-propchip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);background:color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent);color:var(--dce-text)}
 .dce-propchip i{width:7px;height:7px;border-radius:4px;background:var(--happier-plugin-color-attention,#C77700)}
 .dce-frozen{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:var(--dce-field);font-size:var(--dce-meta-size);color:var(--dce-text2)}

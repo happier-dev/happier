@@ -1207,6 +1207,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
       }
       const executionTarget = resolved.executionTarget ?? input.context.executionTarget;
+      if (leaf.kind === 'step' && leaf.imageInputs?.length
+        && (boundEngines?.selections ?? [{ executionTarget }]).some(
+          (choice: Readonly<{ executionTarget: WorkflowRunExecutionTargetV1 }>) => choice.executionTarget.kind !== 'detached_run',
+        )) {
+        return invalidInput(leaf.id, [{ code: 'invalid_input', blockId: leaf.id,
+          path: `/blocks/${leaf.id}/imageInputs`, message: 'Image inputs require a detached Run step', severity: 'error' }]);
+      }
       let selection = resolved.selection;
       let selectedRole = resolved.role;
       let admittedPresetSecretBindingsV1 = frozen?.admittedPresetSecretBindingsV1;

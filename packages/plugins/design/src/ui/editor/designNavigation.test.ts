@@ -12,7 +12,6 @@ import {
   designLevelNav,
   designMixCounts,
   designMixPart,
-  designPanelCardDensity,
   toggleDesignMixPart,
 } from './designNavigation.js';
 
@@ -118,16 +117,6 @@ describe('Design result navigation', () => {
     ]);
     parts = toggleDesignMixPart(parts, header);
     expect(parts.map((part) => part.label)).toEqual(['#2 · PlanCard']);
-  });
-
-  it('shows the newest result as the hero and settles older or in-Details results into the strip', () => {
-    expect(designPanelCardDensity({ newest: true, inDetails: false })).toBe(
-      'B',
-    );
-    expect(designPanelCardDensity({ newest: true, inDetails: true })).toBe('A');
-    expect(designPanelCardDensity({ newest: false, inDetails: false })).toBe(
-      'A',
-    );
   });
 });
 

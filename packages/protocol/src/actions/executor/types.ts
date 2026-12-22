@@ -3460,6 +3460,8 @@ export type ActionExecutorDeps = Readonly<{
     reportStale?: ReportApprovalOriginStale;
     /** The daemon reports this only when a portable Home passed its own currentness check. */
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
+    /** Verified native Discussion replay retains the same admitted result in host-private context. */
+    onVerifiedCanvasDiscussionReplay?: (bind: <T extends ActionExecutorContext>(context: T) => T) => void;
   }>) => Promise<boolean>;
   /** Reacquires host-private requester ports for a verified exact-daemon replay. Never persisted. */
   prepareApprovalExecutionAuthorization?: (args: Readonly<{

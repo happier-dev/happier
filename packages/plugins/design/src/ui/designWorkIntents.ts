@@ -1,7 +1,8 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { SelectActionInputResult } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
@@ -10,6 +11,7 @@ import type { DesignLintResultV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
 import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
+import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
 /**
@@ -159,7 +161,7 @@ export function designMarkupHandoff(
     ? `"${input.title}" (Design Work ${input.artifactId})`
     : `"${input.title}"`;
   const text = [
-    `Change ${work}, revision ${typeof input.image.revision === 'number' ? input.image.revision : JSON.stringify(input.image.revision)}: ${input.note.trim() || 'see the marked areas.'}`,
+    `Feedback on ${work}, revision ${typeof input.image.revision === 'number' ? input.image.revision : JSON.stringify(input.image.revision)}: ${input.note.trim() || 'see the marked areas.'}`,
     `Frames: ${input.image.frames.map(frame => `${frame.title} (${frame.frameId}, revision ${frame.frameRevision})`).join('; ')}.`,
     ...(regions.length
       ? [
@@ -262,6 +264,7 @@ export function designPanelStartInput(
   input: Readonly<{
     sessionId?: string;
     brief: string;
+    mode?: DesignExplorationMode;
     ref: Readonly<{ serverId: string; artifactId: string }>;
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
     frame: Readonly<{ frameId: string; frameRevision: number }>;
@@ -275,6 +278,7 @@ export function designPanelStartInput(
     runId: globalThis.crypto.randomUUID(),
     ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
     brief: input.brief.trim(),
+    ...(input.mode ? { mode: input.mode } : {}),
     target: {
       ref: { serverId, artifactId },
       revision: { headerVersion, bodyVersion },
@@ -303,9 +307,19 @@ export function designPanelEngines(result: unknown): readonly DesignPanelEngine[
 }
 
 /**
- * The models a panel in this Session can run: the core options resolver over the panel's `engines` source
- * (`execution.backends.enabled`, read for the Session's Machine). The id is the SDK's typed host Action.
+ * The listed model a Panel run accepted. A run keeps each engine as the Workflow owner parsed it, so a row matches when the
+ * same parser reads its option key to the same selection; a model no longer listed has no row.
  */
+export function designPanelEngineFor(rows: readonly DesignPanelEngine[], accepted: unknown): DesignPanelEngine | undefined {
+  const selection = parseWorkflowLiteralEngineSelectionV1(accepted);
+  if (!selection.success) return undefined;
+  return rows.find((row) => {
+    const listed = parseWorkflowLiteralEngineSelectionV1(row.value);
+    return listed.success && pluginJsonValuesEqual(listed.data, selection.data);
+  });
+}
+
+/** Read the models for the Panel’s Session or selected Machine. */
 export function designPanelEnginesRequest(
   placement: Readonly<{ sessionId: string }> | Readonly<{ machineId: string }>,
 ): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {

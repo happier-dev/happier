@@ -34,6 +34,8 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'review.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   [REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1]: HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'reviews.comments.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  // A mounted Workflow history Resource borrows the Run owner's read for its person.
+  'workflow.run.invocations.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'deployments.environments.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.query': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.prices.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,

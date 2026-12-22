@@ -508,6 +508,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         && (!localInputId || ctrl2.lastInputTurn?.inputIds.includes(localInputId))
         ? ctrl2.lastInputTurn : undefined;
       const completedTurnId = observedTurn?.turnId ?? turnId;
+      const consumedWorkflowImageCount = ctrl2.currentInputTurn?.consumedWorkflowImageCount;
       releaseTurnInteraction();
       if (localInputId) {
         const error = observedTurn?.error ?? (decoded.ok ? undefined
@@ -517,6 +518,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           turnId: completedTurnId,
           inputIds: [localInputId],
           state: error ? 'failed' : 'completed',
+          ...(!error && consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount } : {}),
           ...(error ? { error } : result ? { result } : {}),
         };
         ctrl2.currentInputTurn = undefined;

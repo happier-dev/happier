@@ -49,6 +49,43 @@ it('creates a pinned canvas thread and addresses only the selected Session on an
   expect(() => prepareCanvasDiscussionMutationV1(initial, ref.serverId, 'reviewer')).toThrow();
 });
 
+it('creates an unpinned note on the exact canvas revision without fabricating a node', () => {
+  const ref = { serverId: 'home-1', artifactId: 'design-1' };
+  const baseRevision = { headerVersion: 2, bodyVersion: 3 };
+  const target = { v: 1, ref, baseRevision };
+  const content = { v: 1, parts: [{ t: 'text', text: 'Increase visual hierarchy' }] };
+  const prepared = prepareCanvasDiscussionMutationV1({ target, localId: 'judge-note-1', content }, ref.serverId);
+  expect(prepared).toMatchObject({ actionId: 'discussion.create', input: {
+    anchor: { kind: 'canvas', canvas: { ref, revision: baseRevision } },
+    firstMessage: { localId: 'judge-note-1', content,
+      replyTarget: { kind: 'canvas_node', canvas: { ref, revision: baseRevision } } },
+  } });
+  expect(() => prepareCanvasDiscussionMutationV1({ target, localId: 'judge-note-1', content }, 'another-home')).toThrow();
+  expect(() => prepareCanvasDiscussionMutationV1({ target: { ...target, frameId: 'partial-pin' },
+    localId: 'judge-note-1', content }, ref.serverId)).toThrow();
+});
+
+it.each([
+  ['unpinned', {}],
+  ['pinned', { frameId: 'review', frameRevision: 4, nodeId: 'heading' }],
+])('prepares an ID-free %s note for the ordinary Discussion create Action', (_name, pin) => {
+  const ref = { serverId: 'home-1', artifactId: 'design-1' };
+  const baseRevision = { headerVersion: 2, bodyVersion: 3 };
+  const target = { v: 1, ref, baseRevision, ...pin };
+  const content = { v: 1, parts: [{ t: 'text', text: 'Increase visual hierarchy' }] };
+  const canvas = { ref, revision: baseRevision };
+  const prepared = prepareCanvasDiscussionMutationV1({ target, content }, ref.serverId);
+
+  expect(prepared).toEqual({ actionId: 'discussion.create', input: {
+    title: 'Design comments',
+    anchor: { kind: 'canvas', canvas },
+    firstMessage: {
+      content: 'frameId' in pin ? { kind: 'canvas_node_comment', node: target, content } : content,
+      replyTarget: { kind: 'canvas_node', canvas },
+    },
+  } });
+});
+
 it('retains a closed visual candidate with stable operations and without decision authority', () => {
   const proposal = { v: 1, target: { v: 1, ref: { serverId: 'home', artifactId: 'work' },
     baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'frame', frameRevision: 1, nodeId: 'label' },

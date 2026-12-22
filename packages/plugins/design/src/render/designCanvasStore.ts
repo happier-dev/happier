@@ -13,8 +13,7 @@ export type DesignCanvasTool =
   | 'frame'
   | 'text'
   | 'draw'
-  | 'comment'
-  | 'mix';
+  | 'comment';
 export type DesignCamera = Readonly<{ x: number; y: number; zoom: number }>;
 /** A layer's box in design pixels (the frame's own coordinate space), live while it is dragged or resized. */
 export type DesignLiveGeometry = Readonly<{

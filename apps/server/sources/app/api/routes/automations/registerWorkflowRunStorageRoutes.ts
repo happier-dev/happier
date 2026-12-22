@@ -1,4 +1,9 @@
 import { WorkflowPaidWorkObservationV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import { DiscussionCreateRequestV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
+import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
+import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
 import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineAutomationRunClaimGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowRunTriageSubjectIndexV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -11,7 +16,7 @@ import { AutomationAccountCurrentnessWitnessV1Schema } from '@happier-dev/protoc
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH as PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowInvocationLifecycleV1Schema, WorkflowRunDirectOriginV1Schema, WorkflowRunStateV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunDestinationWriteV1Schema, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowInvocationListRequestV1Schema, WorkflowRunCancelRequestV1Schema, WorkflowRunSummariesRequestV1Schema, WorkflowRunWaitConditionsV1Schema, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { WorkflowDefinitionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { WorkflowDefinitionIdV1Schema, WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { WorkflowRunAdmissionPreparationInputV1Schema, WorkflowRunExecutionAdmissionV1Schema, WorkflowRunRecipientCensusInputV1Schema, WorkflowRunRecipientKeyEnvelopeCommitInputV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowRunOnCompleteV1Schema } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { WorkflowDiscussionRoundProgressV1Schema } from '@happier-dev/protocol/workflows';
@@ -124,6 +129,10 @@ const TriggerAdmissionRecordShape = {
 };
 
 const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
+    z.strictObject({ operation: z.literal('discussion.canvas.create'),
+        publisherMachineId: z.string().check(z.minLength(1)), runId: WorkflowRunIdV1Schema,
+        source: WorkflowCanvasDiscussionSourceV1Schema, producer: DiscussionWorkflowProducerV1Schema,
+        request: DiscussionCreateRequestV1Schema }),
     extend(WorkflowRunReadStateSetRequestV1Schema, { operation: z.literal("read_state.set") }),
     extend(WorkflowRunRecipientCensusInputV1Schema, { operation: z.literal("run-key.census"), publisherMachineId: z.optional(z.string().check(z.minLength(1))) }),
     extend(WorkflowRunRecipientKeyEnvelopeCommitInputV1Schema, { operation: z.literal("run-key.commit"), publisherMachineId: z.optional(z.string().check(z.minLength(1))) }),
@@ -271,6 +280,22 @@ export function registerWorkflowRunStorageRoutes(
                     io: app.machineDaemonPresence })
                 : undefined;
             switch (body.operation) {
+                case 'discussion.canvas.create': {
+                    if (!isDiscussionRequestWithinTransportBudgetV1(body.request)) {
+                        return reply.code(400).send({ error: 'discussion_invalid_content' });
+                    }
+                    if (body.runId !== body.source.result.runId) {
+                        return reply.code(403).send({ error: 'discussion_workflow_producer_mismatch' });
+                    }
+                    const input = { actorAccountId: request.userId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request),
+                        request: body.request, producer: body.producer,
+                        workflowCanvasCreation: { source: body.source } };
+                    const result = await inTx(tx => createDiscussionInTx(tx, input), {
+                        prepare: () => prepareDiscussionCreationMutationAccounts(input),
+                    });
+                    return result.ok ? result.value : reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+                }
                 case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication }), { transactionClass: "workflow-run-key-census" });
                 case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId }), { transactionClass: "workflow-run-key-commit" });
                 case "admit": {

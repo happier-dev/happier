@@ -1,10 +1,12 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
 import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { configuration } from '@/configuration';
-import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
+import { HappierStructuredInputV1Schema, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { AgentRuntimeDiagnosticDataV1Schema, type AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
@@ -97,6 +99,7 @@ import {
 import type { ExecutionRunHostRuntime, ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 import { toRuntimePermissionResponseOutcome } from './executionRunHostRuntime';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
+import type { ExecutionRunWorkflowInputImage } from './executionRunWorkflowObservation';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createNativeAgentExecutionRunHostServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionHostServiceOwners';
@@ -286,6 +289,11 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     const runBackendId = params.backendTarget === undefined
         ? params.lease.agentId
         : resolveExecutionRunRuntimeBackendId(params.backendTarget);
+    let workflowImages: Readonly<{
+        localInputId: string;
+        images: readonly ExecutionRunWorkflowInputImage[];
+        unreadIds: Set<string>;
+    }> | undefined;
     let readMcpToolContext: () => McpToolPolicyContext | null = () => null;
     const permissionHandler = createExecutionRunPermissionHandler({
         permissionMode: params.permissionMode,
@@ -461,6 +469,17 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             agentId: params.lease.agentId,
             ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
             ...(nativeHome ? { nativeHome } : {}),
+            ...(params.start.readWorkflowInputImages ? { readVerifiedWorkflowImage: (image) => {
+                const batch = workflowImages;
+                if (!batch || readActiveTurnAdmissionWitness?.()?.inputId !== batch.localInputId) return null;
+                const verified = batch.images.find(candidate => candidate.id === image.id && candidate.url === image.url
+                    && candidate.mimeType === image.mimeType);
+                if (!verified) return null;
+                if (batch.unreadIds.delete(verified.id) && batch.unreadIds.size === 0) {
+                    params.start.recordWorkflowImageConsumption?.(batch.localInputId, batch.images.length);
+                }
+                return verified;
+            } } : {}),
             ...(params.refreshRuntimeAuthViaDaemon ? { refreshRuntimeAuthViaDaemon: params.refreshRuntimeAuthViaDaemon } : {}),
         });
         let context: AgentExecutionRunRuntimeContextV1;
@@ -472,6 +491,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         let mcpToolPolicy: AgentSessionOpenRequest['mcpToolPolicy'];
         let runnerSkills: RunnerSkillsResult | null = null;
         const dispose = async (reason: string) => {
+            workflowImages = undefined;
             try { await happierBridge?.dispose(); }
             finally {
                 try { await mcpPool?.dispose(); }
@@ -698,14 +718,34 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             localId: string;
             signal: AbortSignal;
         }>) {
+            workflowImages = undefined;
             const parsed = HappierStructuredInputV1Schema.safeParse(input.input.structuredInput);
-            if (!parsed.success) return { ...input.input, text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }) };
-            const envelope = parsed.data as Readonly<Record<string, unknown>>;
-            if (!Object.hasOwn(envelope, 'mentions') && !Object.hasOwn(envelope, 'composerAttachments')) {
-                return { ...input.input, text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }) };
+            const envelope = parsed.success ? parsed.data : undefined;
+            const empty: HappierStructuredInputV1 = { v: 1 };
+            const { workflowImageInputCount, ...existing } = envelope ?? empty;
+            const openImages = params.start.readWorkflowInputImages?.(input.localId);
+            const images = workflowImageInputCount && openImages ? await openImages(input.signal) : [];
+            if (workflowImageInputCount !== undefined && images.length !== workflowImageInputCount) {
+                throw new AgentInputImageUnavailableError();
+            }
+            if (images.length) workflowImages = {
+                localInputId: input.localId, images, unreadIds: new Set(images.map(image => image.id)),
+            };
+            const workflowImageInputs = images.map(({ id, url, mimeType }) => ({ id, kind: 'image' as const, url, mimeType }));
+            const structuredInput = workflowImageInputs.length ? {
+                ...existing,
+                v: 1 as const,
+                imageInputs: [...(existing.imageInputs ?? []), ...workflowImageInputs],
+            } : envelope;
+            if (!structuredInput || (!Object.hasOwn(structuredInput, 'mentions') && !Object.hasOwn(structuredInput, 'composerAttachments'))) {
+                return {
+                    ...input.input,
+                    ...(workflowImageInputs.length ? { structuredInput: projectNativeJsonValueForTransport(structuredInput) } : {}),
+                    text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }),
+                };
             }
             const resolved = await resolveStructuredInputProviderDispatchContext({
-                structuredInput: parsed.data,
+                structuredInput,
                 ...(params.runtimeRegistry?.composerReferences
                     ? {
                         composerReferences: {

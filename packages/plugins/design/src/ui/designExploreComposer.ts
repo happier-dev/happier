@@ -1,0 +1,63 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { ComposerOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
+import {
+    DesignExploreAttachmentValueSchema, designExploreBadge, designExplorePartKey,
+    type DesignExploreAttachmentValue,
+} from '../artifacts/designExplore.js';
+
+export function createDesignExploreComposer(
+    host: Pick<PluginUiHostApi, 'readComposer' | 'applyComposer' | 'focusComposer'>,
+    sessionId: string,
+    options: { signal: AbortSignal },
+) {
+    const ref = { kind: 'session' as const, sessionId };
+    async function read() {
+        const result = await host.readComposer(ref, options);
+        if (result.status !== 'ready') return null;
+        const attachment = result.snapshot.attachments.find(item => item.attachment.pluginId === DESIGN_PLUGIN_ID
+            && item.attachment.localId === DESIGN_MIX_ATTACHMENT_ID);
+        const parsed = DesignExploreAttachmentValueSchema.safeParse(attachment?.value);
+        return { snapshot: result.snapshot, attachment, explore: parsed.success ? parsed.data : undefined };
+    }
+
+    return {
+        async active(previous: DesignExploreAttachmentValue['previous']) {
+            const current = await read();
+            return current?.explore?.previous.runId === previous.runId;
+        },
+        async write(next: DesignExploreAttachmentValue, recovery?: { note: string; restore?: boolean }) {
+            const current = await read();
+            if (!current?.snapshot.state.editable) throw new Error('Open the Session composer to explore again.');
+            const existing = recovery?.restore ? undefined : current.explore;
+            const parts = new Map((existing?.parts ?? []).map(part => [designExplorePartKey(part), part]));
+            for (const part of next.parts) parts.set(designExplorePartKey(part), part);
+            const draft: DesignExploreAttachmentValue = existing
+                ? { ...existing, parts: [...parts.values()] } : next;
+            const value = projectNativeJsonValueForTransport(draft);
+            const presentation = { label: designExploreBadge(draft).label };
+            const operations: ComposerOperationV1[] = [current.attachment ? {
+                kind: 'attachment.update', instanceId: current.attachment.instanceId,
+                update: { value, presentation },
+            } : { kind: 'attachment.add', attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value: { key: 'exploration', value, presentation } }];
+            if (recovery?.note && !current.snapshot.text) operations.push({ kind: 'text.set', text: recovery.note });
+            const result = await host.applyComposer(ref, { expectedRevision: current.snapshot.revision, operations }, options);
+            if (result.status !== 'applied') {
+                throw new PluginError({
+                    code: result.status === 'invalidOperation' ? result.reason : result.status,
+                    details: result,
+                    message: result.status === 'conflict' ? 'The composer changed. Try adding these parts again.'
+                        : result.status === 'invalidOperation' && result.reason === 'attachment_authority_mismatch'
+                            ? 'The Session composer could not verify this Design badge.'
+                            : 'The Explore badge could not be added.',
+                });
+            }
+            // Focus is presentation. The composer has already accepted the badge.
+            void host.focusComposer(ref, options).catch(() => undefined);
+            return draft;
+        },
+    };
+}

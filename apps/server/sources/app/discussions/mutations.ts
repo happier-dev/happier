@@ -1,3 +1,6 @@
+import { deriveCanvasCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import type { WorkflowCanvasDiscussionSourceV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
+import { deriveWorkflowCanvasDiscussionLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -251,6 +254,8 @@ export async function changePublicReviewDiscussionMessageInTx(tx: Tx, input: Rea
 
 type DiscussionCreationInput = Actor & Readonly<{
     request: DiscussionCreateRequestV1; producer?: DiscussionProducerV1;
+    /** Verified requester-bound Workflow storage ingress; never public Discussion input. */
+    workflowCanvasCreation?: Readonly<{ source: WorkflowCanvasDiscussionSourceV1 }>;
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
 }>;
 
@@ -303,7 +308,7 @@ export async function createDiscussionInTx(
 ): Promise<DiscussionResult<DiscussionCreateResponseV1>> {
     const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
-    const request = parsed.data;
+    let request = parsed.data;
     const creationAdmission = preparedAdmission ?? await readDiscussionCreationAdmissionInTx(tx, { ...input, request });
     if (!preparedAdmission) await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
     if (!await isDiscussionCredentialCurrentInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
@@ -314,12 +319,42 @@ export async function createDiscussionInTx(
     let producer: DiscussionProducerV1 | undefined;
     if (rawProducer) {
         const parsedProducer = DiscussionProducerV1Schema.safeParse(rawProducer);
-        if (!parsedProducer.success || parsedProducer.data.kind !== 'agent' || parsedProducer.data.replyReturn !== undefined || parsedProducer.data.actionRequestAttributionV1 !== undefined
-            || (runtime && runtime.sessionId !== parsedProducer.data.sessionId)) return discussionFailure('discussion_post_denied');
-        const session = await tx.session.findUnique({ where: { id: parsedProducer.data.sessionId }, select: { accountId: true, archivedAt: true } });
-        if (!session || session.accountId !== input.actorAccountId || session.archivedAt) return discussionFailure('discussion_post_denied');
+        if (!parsedProducer.success) return discussionFailure('discussion_post_denied');
+        if (parsedProducer.data.kind === 'workflow') {
+            const custody = input.workflowCanvasCreation;
+            const identity = parsedProducer.data;
+            if (!custody) return discussionFailure('discussion_workflow_custody_missing');
+            const { result, save } = custody.source;
+            if (runtime || request.anchor?.kind !== 'canvas' || request.firstMessage.replyTarget?.kind !== 'canvas_node'
+                || identity.outcome !== 'answer' || identity.execution.kind === 'not_started'
+                || identity.runId !== result.runId || identity.invocationRecordId !== result.invocationRecordId
+                || identity.invocationAttempt !== result.invocationAttempt) {
+                return discussionFailure('discussion_workflow_producer_mismatch');
+            }
+            const rows = await tx.workflowRunInvocation.findMany({ where: {
+                id: { in: [result.invocationRecordId, save.invocationRecordId] },
+                runId: identity.runId,
+                run: { accountId: input.actorAccountId, workflowAcceptedSnapshotEnvelope: { not: null } },
+            }, select: { id: true, attempt: true, lifecycle: true } });
+            if (![result, save].every(address => rows.some(row => row.id === address.invocationRecordId
+                && row.attempt.toString() === address.invocationAttempt && row.lifecycle === 'completed'))) {
+                return discussionFailure('discussion_workflow_producer_mismatch');
+            }
+            const localId = deriveWorkflowCanvasDiscussionLocalIdV1(custody.source);
+            request = {
+                ...request,
+                creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref: request.anchor.canvas.ref, localId }),
+                firstMessage: { ...request.firstMessage, localId },
+            };
+        } else {
+            if (input.workflowCanvasCreation || parsedProducer.data.kind !== 'agent'
+                || parsedProducer.data.replyReturn !== undefined || parsedProducer.data.actionRequestAttributionV1 !== undefined
+                || (runtime && runtime.sessionId !== parsedProducer.data.sessionId)) return discussionFailure('discussion_post_denied');
+            const session = await tx.session.findUnique({ where: { id: parsedProducer.data.sessionId }, select: { accountId: true, archivedAt: true } });
+            if (!session || session.accountId !== input.actorAccountId || session.archivedAt) return discussionFailure('discussion_post_denied');
+        }
         producer = parsedProducer.data;
-    }
+    } else if (input.workflowCanvasCreation) return discussionFailure('discussion_workflow_producer_mismatch');
     // Atomic creation has no existing participant roster. The credential's
     // exact runtime was checked above; only this create/rejoin projection uses
     // its owner's Account access. Ordinary reads/posts retain participant admission.

@@ -10,8 +10,11 @@ import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sess
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
+import type { WorkflowBlock } from './workflowV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 
 export {
   WorkflowBlockIdProtocolSchema,
@@ -45,12 +48,18 @@ export const WorkflowResolvedInputsV1Schema = lazyZodSchema(() => z.record(z.str
 })));
 export type WorkflowResolvedInputsV1 = z.infer<typeof WorkflowResolvedInputsV1Schema>;
 
-export const WorkflowReferenceScopeSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export type WorkflowReferenceScope =
+  | { kind: 'current' }
+  | { kind: 'previous_iteration'; loopBlockId: string }
+  | { kind: 'outer'; levels: number }
+  | { kind: 'item'; loopBlockId: string; index: WorkflowValueReference };
+
+export const WorkflowReferenceScopeSchema: z.ZodMiniType<WorkflowReferenceScope> = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('current') }),
   z.strictObject({ kind: z.literal('previous_iteration'), loopBlockId: WorkflowBlockIdSchema }),
   z.strictObject({ kind: z.literal('outer'), levels: z.number().check(z.int(), z.positive(), z.int()) }),
+  z.strictObject({ kind: z.literal('item'), loopBlockId: WorkflowBlockIdSchema, index: z.lazy(() => WorkflowValueReferenceSchema) }),
 ]));
-export type WorkflowReferenceScope = z.infer<typeof WorkflowReferenceScopeSchema>;
 
 /** The token's binding address, shared by validation, editing and materialization. */
 export function readWorkflowStepInputIndexV1(ref: string): number | null {
@@ -62,6 +71,7 @@ export function readWorkflowStepInputIndexV1(ref: string): number | null {
 
 /** Lexical block lists, rooted at the enclosing Workflow frame. */
 export type WorkflowLexicalScope = Readonly<{
+  blocks: readonly WorkflowBlock[];
   loop?: Readonly<{
     blockId: string;
     kind: 'count' | 'items' | 'until' | 'evaluate';
@@ -72,6 +82,7 @@ export type WorkflowLexicalScope = Readonly<{
 export type WorkflowLexicalScopeSelection =
   | Readonly<{ kind: 'current'; levelIndex: number }>
   | Readonly<{ kind: 'previous_iteration'; levelIndex: number; loopBlockId: string }>
+  | Readonly<{ kind: 'item'; levelIndex: number; loop: Extract<WorkflowBlock, { kind: 'loop' }> }>
   | Readonly<{ kind: 'invalid'; code: 'invalid_reference_scope' }>;
 
 /** Choose a lexical list, without loading or deciding availability of its rows. */
@@ -85,6 +96,11 @@ export function selectWorkflowLexicalScope(
       const levelIndex = levels.length - 1 - scope.levels;
       if (Number.isSafeInteger(scope.levels) && scope.levels > 0 && levelIndex >= 0) {
         return { kind: 'current', levelIndex };
+      }
+    } else if (scope.kind === 'item') {
+      for (let levelIndex = levels.length - 1; levelIndex >= 0; levelIndex -= 1) {
+        const loop = levels[levelIndex]!.blocks.find(block => block.id === scope.loopBlockId);
+        if (loop?.kind === 'loop' && loop.repetition.kind === 'items') return { kind: 'item', levelIndex, loop };
       }
     } else {
       for (let levelIndex = levels.length - 1; levelIndex >= 0; levelIndex -= 1) {
@@ -119,6 +135,12 @@ export const WorkflowAuthoredResultReferenceSchema = lazyZodSchema(() => z.stric
   optional: z.optional(z.literal(true)),
 }));
 export type WorkflowAuthoredResultReference = z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
+
+/** An immutable binary Artifact address. The detached Run host opens it with the admitted requester. */
+export const WorkflowArtifactImageInputV1Schema = lazyZodSchema(() => z.extend(CanvasArtifactRefV1Schema, {
+  revision: ArtifactRevisionV1Schema,
+}));
+export type WorkflowArtifactImageInputV1 = z.infer<typeof WorkflowArtifactImageInputV1Schema>;
 
 /**
  * Authored projection of one exact producer invocation's persisted workspace.

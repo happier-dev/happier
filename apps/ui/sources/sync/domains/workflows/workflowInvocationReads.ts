@@ -1,7 +1,7 @@
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowInvocationListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { storage } from '@/sync/domains/state/storageStore';
-import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { selectWorkflowInvocationCurrentOpened, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 
 import { WorkflowActionError } from './workflowActionError';
 import { createWorkflowRunDetailActions } from './workflowRunDetailActions';
@@ -20,7 +20,7 @@ export async function refreshWorkflowRunInvocationHistory(input: Readonly<{
         const recordKnown = (id: string) => {
             if (id in knownContentRevisions) return;
             const fact = known.factsById[id];
-            if (!fact || (input.includeContent && fact.opened?.index.contentRevision !== fact.contentRevision)) return;
+            if (!fact || (input.includeContent && !selectWorkflowInvocationCurrentOpened(known, id))) return;
             knownContentRevisions[fact.id] = fact.contentRevision;
         };
         for (const id of known.history.invocationIds) recordKnown(id);

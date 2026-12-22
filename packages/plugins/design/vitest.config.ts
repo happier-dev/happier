@@ -6,6 +6,7 @@ import { SOURCE_CONDITION } from '../../cli-common/sourceRuntimeEntries.mjs';
 
 import rootConfig from '../../../vitest.config';
 import { workspacePackageSourcesPlugin } from '../../../apps/cli/scripts/vitestWorkspacePackageResolution';
+import { serverWorkspacePackageSourcesPlugin } from '../../../apps/server/vitestWorkspacePackageResolution';
 import { createWorkspaceHostSourceAlias } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -25,7 +26,8 @@ const reactNativeWebAliases = [
 
 const merged = mergeConfig(rootConfig, defineConfig({
     root: fileURLToPath(new URL('./', import.meta.url)),
-    plugins: [workspacePackageSourcesPlugin],
+    // Signed Panel journeys import the real Home, including its workspace dependencies.
+    plugins: [workspacePackageSourcesPlugin, serverWorkspacePackageSourcesPlugin],
     test: {
         // The native Workflow normalizer uses Node's require outside Vite's aliases.
         execArgv: [

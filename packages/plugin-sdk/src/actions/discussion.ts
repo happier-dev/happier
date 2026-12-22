@@ -1,4 +1,5 @@
 export {
+    DiscussionCreateInputV1Schema,
     DiscussionCreateResultV1Schema,
     DiscussionDetailsResultV1Schema,
     DiscussionListResultV1Schema,

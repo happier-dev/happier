@@ -17,7 +17,7 @@ export type { ActionFailureCauseV1 as SessionMessageSendFailureCauseV1 } from '@
 type SessionSendReceipt = Extract<PluginActionResultById['session.message.send'], { status: string }>;
 export type SessionComposerMessageAdmission =
     | Readonly<{ kind: 'accepted'; receipt: Exclude<SessionSendReceipt, { status: 'rejected' | 'outcomeUnknown' }> }>
-    | Readonly<{ kind: 'unaccepted'; code: string }>;
+    | Readonly<{ kind: 'unaccepted'; code: string; receipt: Extract<SessionSendReceipt, { status: 'rejected' | 'outcomeUnknown' }> | null }>;
 
 /** Interpret the owner's receipt without giving callers another admission predicate. */
 export const readSessionComposerMessageAdmission: (value: unknown) => SessionComposerMessageAdmission =

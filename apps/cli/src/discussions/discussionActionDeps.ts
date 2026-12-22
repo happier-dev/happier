@@ -1,6 +1,7 @@
 import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -47,6 +48,12 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { resolveExternalActionServerRequestHeaders, type ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
 import { deriveApprovedDiscussionMutationLocalId } from './discussionPublicationIdentity';
+import { deriveCanvasCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { deriveWorkflowCanvasDiscussionLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
+import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
+import { readWorkflowCanvasDiscussionAdmission, withWorkflowCanvasDiscussionReplay } from '@/daemon/workflows/workflowActionAdmission';
+import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -162,6 +169,8 @@ export function createDiscussionActionDeps(options: Readonly<{
     /** Resolved by the exact Task lookup. Consumed only by the local daemon publication bridge. */
     taskThread?: Pick<DiscussionSummaryV1, 'id' | 'anchor'>;
   }>) => Promise<DiscussionAgentPublisherResponseV1>;
+  /** The existing signed storage transport uses the local installation signer. */
+  createWorkflowPublisherHeader?: CreatePluginInstallationPublisherHeader;
   /** Exact accepted Workflow custody, supplied only by its host publication owner. */
   postWorkflowMessage?: (request: Readonly<{ discussionId: string; request: import('@happier-dev/protocol/discussions/api').DiscussionPostRequestV1 }>,
     options: Readonly<{ signal?: AbortSignal; context: ActionExecutorContext;
@@ -293,8 +302,22 @@ export function createDiscussionActionDeps(options: Readonly<{
       && (context.externalActionCredential || context.externalActionExecutionAuthorization)) {
       return failure('discussion_attachment_upload_authority_unavailable');
     }
+    const workflowCanvas = actionId === DISCUSSION_CREATE_ACTION_ID_V1 ? readWorkflowCanvasDiscussionAdmission(context) : undefined;
+    if (workflowCanvas?.acquireRequester) {
+      const { acquireRequester, ...retained } = workflowCanvas;
+      const requester = await acquireRequester(signal);
+      if (!requester) return failure('requester_account_unavailable');
+      try {
+        return await createDiscussionActionDeps({ ...options, credentials: requester.credentials }).discussionAction!({
+          actionId, input, context: withWorkflowCanvasDiscussionReplay(context, retained), signal,
+        });
+      } finally {
+        try { await requester.release(); }
+        catch { logger.warn('[discussions] Failed to release Workflow approval requester custody'); }
+      }
+    }
     const initiatingCaller = readInitiatingActionCallerV1(context.actionCaller);
-    const agentOrigin = context.surface === 'agent' || initiatingCaller?.kind === 'session';
+    const agentOrigin = !workflowCanvas && (context.surface === 'agent' || initiatingCaller?.kind === 'session');
     const workflowReturn = context.discussionReplyReturn && 'kind' in context.discussionReplyReturn
       ? context.discussionReplyReturn : undefined;
     const admittedSessionId = initiatingCaller?.kind === 'session' ? initiatingCaller.sessionId : context.defaultSessionId;
@@ -487,15 +510,18 @@ export function createDiscussionActionDeps(options: Readonly<{
       if (actionId === 'discussion.create') {
         const args = DiscussionCreateInputV1Schema.parse(parsed.data);
         const participants = args.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(args.participants);
-        const creationLocalId = args.creationLocalId ?? omittedLocalId('creation');
-        const localId = args.firstMessage.localId ?? omittedLocalId('first_message');
+        const localId = workflowCanvas ? deriveWorkflowCanvasDiscussionLocalIdV1(workflowCanvas.creation.source)
+          : args.firstMessage.localId ?? omittedLocalId('first_message');
+        const creationLocalId = workflowCanvas && args.anchor?.kind === 'canvas'
+          ? deriveCanvasCommentDiscussionCreationLocalIdV1({ ref: args.anchor.canvas.ref, localId })
+          : args.creationLocalId ?? omittedLocalId('creation');
         const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
         const currentness = !internalTask ? await fetchAccountEncryptionCurrentness({
           credentials: options.credentials, token: options.credentials.token, serverBaseUrl: serverUrl, allowCredentialRecovery: false, signal,
           request: () => rawRequest('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
         }) : null;
         const existing = signedBinding?.discussionTask === undefined
-          && (args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
+          && (workflowCanvas || args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
           ? await recoverCreation(creationLocalId) : null;
         let ownerContentPublicKeyFingerprint: string | undefined;
         let taskKey: DiscussionCreateRequestV1['taskKey'] = existing?.taskKey ? { wrappedDiscussionKey: existing.taskKey.wrappedDiscussionKey } : undefined;
@@ -554,7 +580,20 @@ export function createDiscussionActionDeps(options: Readonly<{
             requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) },
         });
         let value;
-        if (agentOrigin) {
+        if (workflowCanvas) {
+          const { source, producer } = workflowCanvas.creation;
+          const storage = createWorkflowRunStorageClient({ token: options.credentials.token, machineId: workflowCanvas.machineId,
+            serverHttpBaseUrl: serverUrl,
+            ...(options.createWorkflowPublisherHeader ? { createPublisherHeader: options.createWorkflowPublisherHeader } : {}) });
+          try {
+            value = DiscussionCreateResponseV1Schema.parse(await storage.execute({ operation: 'discussion.canvas.create',
+              runId: source.result.runId, source, producer, request: body }, { signal }));
+          } catch (error) {
+            const code = readAxiosResponseErrorCode(error);
+            if (code) return failure(code);
+            throw error;
+          }
+        } else if (agentOrigin) {
           if (readDiscussionAttachmentReferencesV1(firstMessage.content).length && !args.attachmentSources) return failure('discussion_attachment_source_unavailable');
           if (!options.postAgentMessage) return failure('discussion_action_session_publisher_missing');
           if (!admittedSessionId) return failure('discussion_action_session_missing');

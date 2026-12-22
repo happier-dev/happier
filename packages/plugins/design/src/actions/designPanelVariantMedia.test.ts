@@ -9,9 +9,10 @@ import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
+import { designFramePlacements } from '../ui/editor/designWorkProjection.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 
-it.each(['image', 'font', 'font-token', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
+it.each(['image', 'font', 'font-token', 'font-token-mixed-style', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
     const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
     const unused = createDesignPackageAssetV1('image/png', Uint8Array.of(1, 2, 3));
@@ -25,9 +26,9 @@ it.each(['image', 'font', 'font-token', 'both', 'neither', 'missing'] as const)(
         sha256: computeSha256HexDigest(content), sizeBytes: content.length });
     const revision = { headerVersion: 1, bodyVersion: 2 };
     const ref = { serverId: 'home', artifactId: 'seed' };
-    const frameId = Object.keys(seed.frames)[0]!;
+    const frameId = kind === 'image' ? 'checkout' : Object.keys(seed.frames)[0]!;
     const wantsImage = kind === 'image' || kind === 'both' || kind === 'missing';
-    const wantsFont = kind === 'font' || kind === 'font-token' || kind === 'both';
+    const wantsFont = kind === 'font' || kind === 'font-token' || kind === 'font-token-mixed-style' || kind === 'both';
     const expectedIds = [...(wantsImage ? [image.assetId] : []), ...(wantsFont ? [font.assetId] : [])];
     const reads: unknown[] = [];
     let saved: { body: unknown; header: Record<string, unknown>; bytes?: Uint8Array } | undefined;
@@ -51,8 +52,10 @@ it.each(['image', 'font', 'font-token', 'both', 'neither', 'missing'] as const)(
             return { artifactId: 'variant', revision };
         } } },
     } as unknown as PluginAccountActionContext;
-    const family = kind === 'font-token' ? 'var(--sc-panel-font)' : '&quot;Brand Face&quot;';
-    const html = `<section${wantsFont ? ` style="font-family: ${family}"` : ''}>Hello${wantsImage ? `<img data-design-asset-id="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
+    const family = kind === 'font-token' || kind === 'font-token-mixed-style'
+        ? 'var(--sc-panel-font)' : '&quot;Brand Face&quot;';
+    const extraStyle = kind === 'font-token-mixed-style' ? '; -webkit-font-smoothing: antialiased' : '';
+    const html = `<section${wantsFont ? ` style="font-family: ${family}${extraStyle}"` : ''}>Hello${wantsImage ? `<img data-design-asset-id="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
     const seedResult = await designActions[DESIGN_ACTION_IDS.read].run({ ref, revision }, context);
     expect(seedResult).toMatchObject({ breakpoints: [1024, 390],
         breakpointProjection: { breakpoints: [1024], personalBreakpoints: [390] } });
@@ -72,9 +75,22 @@ it.each(['image', 'font', 'font-token', 'both', 'neither', 'missing'] as const)(
     expect([...reopened.work.assets].sort()).toEqual(expectedIds.sort());
     expect(reopened.media?.fontFaces ?? []).toEqual(wantsFont ? [face] : []);
     expect(reopened.work.breakpoints).toEqual([1024]);
+    const reopenWidths = (personalBreakpoints: number[]) =>
+        designFramePlacements(reopened.work, 'variant', { breakpoints: [1024], personalBreakpoints })
+            .map(({ viewport }) => viewport.width);
+    if (kind === 'both') {
+        expect(reopenWidths([744])).toEqual([1440, 390, 744]);
+        expect(reopenWidths([516])).toEqual([1440, 390, 516]);
+    }
+    if (kind === 'image') expect(reopenWidths([744])).toEqual([390]);
     expect(saved.header).toMatchObject({ projectKey: 'brand-project', projectSourceId: 'brand-source' });
     if (wantsImage) expect(Object.values(reopened.work.frames.variant!.layerTree.nodes))
         .toContainEqual(expect.objectContaining({ kind: 'element', tag: 'img', assetId: image.assetId }));
+    if (kind === 'font-token-mixed-style') {
+        const [root] = reopened.work.frames.variant!.layerTree.roots;
+        expect(reopened.work.frames.variant!.layerTree.nodes[root!])
+            .toMatchObject({ kind: 'element', styles: { 'font-family': 'var(--sc-panel-font)' } });
+    }
     if (saved.bytes) {
         const packed = decodeDesignPackageV1(saved.bytes);
         expect([...packed.assets.keys()].sort()).toEqual(expectedIds.sort());

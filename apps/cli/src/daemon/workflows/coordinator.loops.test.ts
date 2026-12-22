@@ -53,6 +53,27 @@ describe('workflow loop outcomes', () => {
     ]);
   });
 
+  it('resolves an earlier parallel loop member by its original index after an earlier member failed', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const authored = workflow([
+      { kind: 'loop', id: 'variants', name: 'Variants', repetition: { kind: 'items', execution: 'parallel',
+        failurePolicy: 'collect_outcomes', items: { kind: 'literal', value: ['failed', 'saved'] } }, body: [{ ...step('save'), name: 'Save' }] },
+      { kind: 'loop', id: 'reviews', name: 'Reviews', repetition: { kind: 'items', execution: 'sequential',
+        failurePolicy: 'fail_stop', items: { kind: 'literal', value: [{ variantIndex: 1 }] } },
+        body: [{ ...step('read'), name: 'Read', input: [{ kind: 'result', path: [], producer: { blockId: 'save',
+          scope: { kind: 'item', loopBlockId: 'variants', index: { kind: 'item', field: 'value', path: ['variantIndex'] } },
+        } }] }] },
+    ] as WorkflowDefinitionV1['blocks']);
+    expect(validateWorkflowDefinition(authored).issues).toEqual([]);
+    const outputs: unknown[] = [];
+    await expect(createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'save' && params.item?.index === 0) return { kind: 'failed', code: 'provider_unavailable' };
+      if (params.step.id === 'read') outputs.push(...params.input.values);
+      return { kind: 'completed', result: 'saved second variant' };
+    })).run(run(authored))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(outputs).toEqual(['saved second variant']);
+  });
   it('retains a child round bound after live context changes during reclaim', async () => {
     const first = createInMemoryWorkflowCoordinatorStore();
     const childRef = 'builtin:repair';

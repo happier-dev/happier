@@ -988,6 +988,16 @@ async function startAdmittedExecutionRunInWorkspace(
         start: backendStartContext = {
           ...startParams,
           ...(heldChildJobs ? { prepareHeldChildJobEnvironment: heldChildJobs.prepareEnvironment } : {}),
+          ...(args.params.workflowRunId ? { recordWorkflowImageConsumption: (localInputId: string, count: number) => {
+            const turn = ctrl?.currentInputTurn;
+            if (ctrl && turn?.inputIds.includes(localInputId)) {
+              ctrl.currentInputTurn = { ...turn, consumedWorkflowImageCount: count };
+            }
+          } } : {}),
+          ...(args.params.workflowRunId ? { readWorkflowInputImages: (localInputId: string) => {
+            const binding = ctrl?.workflowObservation;
+            return binding?.localInputId === localInputId ? binding.sink.openInputImages : undefined;
+          } } : {}),
           ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
           ...(args.params.intent === 'review' ? {
             readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined

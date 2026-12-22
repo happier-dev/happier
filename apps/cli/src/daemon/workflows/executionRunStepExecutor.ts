@@ -6,6 +6,7 @@ import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchem
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
 
@@ -14,8 +15,9 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
   Readonly<{ kind: 'provider_session.v1' }>
 >;
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
-import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
+import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
+import { projectVerifiedArtifactInputImage } from '@/session/attachments/createAgentInputFilesService';
 
 import type {
   RpcActionExecutor,
@@ -110,7 +112,7 @@ async function actionContextFor(
   const ownerContext = await deps.buildActionContext({ ...params, workDepth: deps.workDepth });
   const approvalProfileId = observation ? observation.runtimeSelection.approvalProfileId : params.execution.approvalProfileId;
   const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId });
-  return {
+  const context: RpcActionExecutorContext = {
     ...ownerContext,
     ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
     approvalProfileChange: workflowContext.approvalProfileChange,
@@ -121,6 +123,9 @@ async function actionContextFor(
       ? {
           executionRunWorkflowObservationSink: {
             workflowRunId: params.runId,
+            ...(!params.observationOnly && params.input.imageInputs?.length ? {
+              openInputImages: (signal: AbortSignal) => openWorkflowExecutionRunImages(deps, params, context, signal),
+            } : {}),
             commit: async (value: ExecutionRunWorkflowObservation) => {
               if (value.localInputId !== observation.localInputId) {
                 throw new Error('workflow_invocation_fact_conflict');
@@ -171,6 +176,7 @@ async function actionContextFor(
       : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   };
+  return context;
 }
 
 function classifyActionFailure(
@@ -221,9 +227,19 @@ function classifyActionFailure(
 
 function projectObservation(
   observation: Exclude<WorkflowDetachedExecutionRunObservation, { kind: 'pending' }>,
+  params: Parameters<WorkflowStepExecutor>[0],
 ): WorkflowStepExecutionResult {
   switch (observation.kind) {
-    case 'completed': return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
+    case 'completed': {
+      if (params.step.imageInputs === undefined) {
+        return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
+      }
+      const consumedImageCount = observation.consumedWorkflowImageCount ?? 0;
+      if (consumedImageCount !== (params.input.imageInputs?.length ?? 0)) {
+        return { kind: 'failed', code: 'browser_media_unavailable' };
+      }
+      return { kind: 'completed', result: observation.result, resultEncoding: 'typed', consumedImageCount };
+    }
     case 'failed':
     case 'needs_attention':
     case 'outcome_uncertain': return observation;
@@ -349,7 +365,7 @@ async function observeExactRunInput(params: Readonly<{
       ? await settleOwnedRunInputAfterAbort(params)
       : actionFailure.current;
   }
-  if (observation && observation.kind !== 'pending') return projectObservation(observation);
+  if (observation && observation.kind !== 'pending') return projectObservation(observation, params.executionParams);
   if (params.executionParams.signal?.aborted) return await settleOwnedRunInputAfterAbort(params);
   return { kind: 'outcome_uncertain', code: 'execution_run_input_result_unavailable' };
 }
@@ -388,7 +404,7 @@ async function settleOwnedRunInputAfterAbort(params: Readonly<{
   });
   return settled.kind === 'unresolved'
     ? { ...settled, kind: 'outcome_uncertain' }
-    : projectObservation(settled);
+    : projectObservation(settled, params.executionParams);
 }
 
 function validateConversation(
@@ -524,12 +540,44 @@ async function resolveRetainedConversation(
   return conversation;
 }
 
-function buildWorkflowStructuredInput(
-  input: Parameters<WorkflowStepExecutor>[0]['input'],
-) {
-  if (input.references.length === 0 && input.attachments.length === 0) return undefined;
+async function openWorkflowExecutionRunImages(
+  deps: WorkflowDetachedExecutionRunStepExecutorDeps,
+  params: Parameters<WorkflowStepExecutor>[0],
+  context: RpcActionExecutorContext,
+  nativeSignal: AbortSignal,
+): Promise<readonly ExecutionRunWorkflowInputImage[]> {
+  const signal = params.signal ? AbortSignal.any([params.signal, nativeSignal]) : nativeSignal;
+  const images: ExecutionRunWorkflowInputImage[] = [];
+  for (const { serverId, artifactId, revision } of params.input.imageInputs ?? []) {
+    signal.throwIfAborted();
+    let bytes: Uint8Array | undefined;
+    const read = await deps.actionExecutor.execute('artifact.get', { artifactId, revision }, {
+      ...context, signal, artifactReadOnly: true,
+      artifactBinaryTransfer: {
+        expectedHomeServerId: serverId,
+        opened(id, content) { if (id === artifactId) bytes = content; },
+      },
+    });
+    signal.throwIfAborted();
+    if (!read.ok) throw Object.assign(new Error(read.error), { code: read.errorCode, failureCause: read.failureCause });
+    const parsed = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(read.result);
+    const artifact = parsed.success ? parsed.data.artifact : null;
+    if (artifact?.artifactId !== artifactId || artifact.revision.bodyVersion !== revision.bodyVersion
+      || artifact.revision.headerVersion !== revision.headerVersion) throw new WorkflowExecutionRunCompositionError('artifact_revision_unavailable');
+    const declaredMime = typeof artifact.body === 'object' && typeof artifact.body?.mime === 'string' ? artifact.body.mime : undefined;
+    const image = bytes && declaredMime && projectVerifiedArtifactInputImage(bytes, declaredMime);
+    if (!image) throw new WorkflowExecutionRunCompositionError('artifact_content_unavailable');
+    images.push({ id: artifactId, ...image });
+  }
+  return images;
+}
+
+function buildWorkflowStructuredInput(input: Parameters<WorkflowStepExecutor>[0]['input']) {
+  const imageCount = input.imageInputs?.length ?? 0;
+  if (input.references.length === 0 && input.attachments.length === 0 && imageCount === 0) return undefined;
   return HappierStructuredInputV1Schema.parse({
     v: 1,
+    ...(imageCount > 0 ? { workflowImageInputCount: imageCount } : {}),
     ...(input.references.length > 0 ? { mentions: input.references } : {}),
     ...(input.attachments.length > 0 ? { composerAttachments: input.attachments } : {}),
   });
@@ -707,7 +755,6 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
     const resultContract: ExecutionRunResultContractV1 = resolveWorkflowStepResultContractV1(params.step);
     const renderedText = params.input.renderedText
       ?? withWorkflowRoleInstructions(params.input.text, deps.resolveRoleInstructions?.(params));
-    const structuredInput = buildWorkflowStructuredInput(params.input);
     const context = await actionContextFor(deps, params, { localInputId, runtimeSelection });
     const retainApproval = async (actionId: 'execution.run.start' | 'execution.run.send', value: unknown,
       retainedRunId?: string, providerResumeIdentity?: ExecutionRunResumeHandleProviderSessionV1): Promise<boolean> => {
@@ -736,6 +783,8 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         deadline,
       });
     }
+
+    const structuredInput = buildWorkflowStructuredInput(params.input);
 
     if (retainedConversation) {
       await params.beforeInputAdmission(renderedText);

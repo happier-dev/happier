@@ -1,6 +1,6 @@
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -144,6 +144,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
   resolveResultPath?: (
     producer: WorkflowAuthoredProducerRef,
     path: readonly (string | number)[],
+    missingPathCode?: 'invalid_reference_scope' | 'missing_reference',
   ) => Promise<WorkflowJsonValue>;
   resolveResultSource?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{
     author: DiscussionPromptAuthorV1; source: WorkflowJsonValue;
@@ -264,9 +265,10 @@ export async function resolveWorkflowValueReference(
       return value;
     }
     case 'result': {
-      if (runtime.resolveResultPath) return await runtime.resolveResultPath(reference.producer, reference.path);
+      const missingPathCode = reference.optional ? 'missing_reference' : undefined;
+      if (runtime.resolveResultPath) return await runtime.resolveResultPath(reference.producer, reference.path, missingPathCode);
       const result = await runtime.resolveResult(reference.producer);
-      return selectWorkflowResultPath(result, reference.path);
+      return selectWorkflowResultPath(result, reference.path, missingPathCode);
     }
     case 'workspace': {
       const workspace = await runtime.resolveWorkspace(reference.producer);
@@ -469,12 +471,14 @@ export type MaterializedWorkflowStepInput = Readonly<{
   references: WorkflowStepComposerDocument['references'];
   attachments: WorkflowStepComposerDocument['attachments'];
   values: readonly WorkflowJsonValue[];
+  imageInputs?: readonly WorkflowArtifactImageInputV1[];
   discussionReplyTo?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
 }>;
 
 export async function materializeWorkflowStepInput(params: Readonly<{
   document: WorkflowStepComposerDocument;
   references: readonly WorkflowValueReference[];
+  imageReferences?: readonly WorkflowAuthoredResultReference[];
   retainedInput?: WorkflowAuthoredInputV1;
   runtime: WorkflowValueResolutionRuntime;
   reviewContext?: Readonly<{ runId: string; invocationRecordId: string; contentRevision: string }>;
@@ -489,6 +493,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       references: retained.document.references.filter(mention => mention.kind !== MENTION_KIND_V1.workflowInput),
       attachments: retained.document.attachments,
       values: retained.input,
+      ...(retained.imageInputs === undefined ? {} : { imageInputs: retained.imageInputs }),
     };
   }
   const values: WorkflowJsonValue[] = [];
@@ -501,6 +506,24 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   }
   const resolvedInputs: { token?: string; reference: WorkflowValueReference; value: WorkflowJsonValue }[] = [];
   const runtime = captureWorkflowDiscussionContext(params.runtime);
+  const imageInputs: WorkflowArtifactImageInputV1[] = [...(retained?.imageInputs ?? [])];
+  if (!retained) {
+    for (const reference of params.imageReferences ?? []) {
+      let value: WorkflowJsonValue;
+      try {
+        value = await resolveWorkflowValueReference(reference, runtime);
+      } catch (error) {
+        if (reference.optional && error instanceof WorkflowInputResolutionError
+          && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run')) continue;
+        throw error;
+      }
+      for (const image of Array.isArray(value) ? value : [value]) {
+        const parsed = WorkflowArtifactImageInputV1Schema.safeParse(image);
+        if (!parsed.success) throw new WorkflowInputResolutionError('invalid_input');
+        imageInputs.push(parsed.data);
+      }
+    }
+  }
   const references = runtime.resolveDiscussionContext && !params.references.some(reference => reference.kind === 'discussion_context')
     ? [...params.references, { kind: 'discussion_context' as const, scope: 'addressing_message' as const }]
     : params.references;
@@ -578,5 +601,6 @@ export async function materializeWorkflowStepInput(params: Readonly<{
     references: params.document.references.filter((mention) => mention.kind !== MENTION_KIND_V1.workflowInput),
     attachments: params.document.attachments,
     values,
+    ...(imageInputs.length ? { imageInputs } : {}),
   };
 }

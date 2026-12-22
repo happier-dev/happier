@@ -1,3 +1,4 @@
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -464,6 +465,8 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   execution: z.optional(WorkflowStepSelectionV1Schema),
   input: z._default(z.array(WorkflowValueReferenceSchema), []),
+  /** Previous results carrying Artifact images, separate from the prompt text. */
+  imageInputs: z.optional(z.array(WorkflowAuthoredResultReferenceSchema)),
   /** Publish this leaf as a reply to the exact producer's committed Discussion result. */
   discussionReplyTo: z.optional(WorkflowAuthoredProducerRefSchema),
   result: zMini._default(WorkflowResultContractSchema, { kind: 'text' }),
@@ -477,6 +480,8 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
 
 export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
+}), z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none', {
+  path: ['imageInputs'], message: 'Image inputs require a step with a prompt',
 }), z.refine((step) => step.decisionMode === undefined || !RAW_TEMPLATE_INTERPOLATION_PATTERN.test(step.document.text), {
   path: ['document', 'text'],
   message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
@@ -486,7 +491,10 @@ export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 export const WorkflowAgentLeafV1Schema = WorkflowStepSchema;
 export type WorkflowAgentLeafV1 = WorkflowStep;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
-function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1> }>, context: z.core.$RefinementCtx) {
+function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown }>, context: z.core.$RefinementCtx) {
+  if (value.canvasDiscussionPublication && value.actionId !== DISCUSSION_CREATE_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['canvasDiscussionPublication'], message: 'Canvas publication requires the Discussion create Action' });
+  }
   for (const [field, binding] of Object.entries(value.input)) {
     if (!isWorkflowActionLiteralFieldV1(value.actionId, field)) continue;
     const literal = binding.kind === 'literal'
@@ -504,6 +512,10 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')
     || isWorkflowRunSummaryActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
+  canvasDiscussionPublication: z.optional(z.strictObject({
+    result: WorkflowAuthoredProducerRefSchema,
+    save: WorkflowAuthoredProducerRefSchema,
+  })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
 }).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)));

@@ -176,9 +176,146 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect(result.invocations[0]?.id).toBe('opinion');
     });
 
+    it('refreshes current Plugin Workflow invocation content after the exact Run changes', async () => {
+        const { PluginUiHostReadReferenceV1Schema } = await import('@happier-dev/protocol/plugins/ui/client');
+        const { getAccountPluginHostReadEntry } = await import('@/components/plugins/surfaces/accountPluginHostReadResources');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { refreshWorkflowRunInvocationHistory } = await import('./workflowInvocationReads');
+
+        const runId = 'plugin-run';
+        const first = createWorkflowInvocationIndexFixture({ runId, id: 'plugin-invocation', lifecycle: 'completed', contentRevision: '1' });
+        const updated = { ...first, contentRevision: '2' };
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+            runId, ownerAccountId: 'detail-owner', access: 'owner', encryptionMode: 'plain',
+            dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        function answerProgress(index: typeof first, parentRevision: number, result: string) {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'step-1', scope: [] },
+                logicalInvocationRecordId: index.id, attempt: index.attempt, result,
+            });
+            const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', progress,
+                binding: { v: 1, purpose: 'invocation_progress', accountId: keyCensus.ownerAccountId,
+                    runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                    memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+            }));
+            home.answer(serverId, route, { select: input => {
+                expect(input).toMatchObject({ operation: 'invocations.list', runId, progressEnvelopes: true });
+                return { body: { invocations: [index], parentRevision, keyCensus,
+                    progressEnvelopesByInvocationId: { [index.id]: envelope } } };
+            } });
+        }
+
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the mounted Account lifetime');
+        const reference = PluginUiHostReadReferenceV1Schema.parse({ hostRead: 'workflow.run.invocations.list',
+            input: { runId, includeContent: true } });
+        const entry = getAccountPluginHostReadEntry(accountLifetime, reference);
+        if (!entry) throw new Error('Expected the mounted Workflow host read');
+        const expectContent = (parentRevision: number, contentRevision: string, result: string) => {
+            const bytes = entry.getSnapshot().value?.bytes;
+            expect(bytes && WorkflowInvocationListResultV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes))))
+                .toMatchObject({ parentRevision, invocationDetails: [{ index: { id: first.id, contentRevision }, progress: { result } }] });
+        };
+
+        answerProgress(first, 1, 'first committed content');
+        const unsubscribe = entry.subscribe(() => undefined, true);
+        try {
+            await vi.waitFor(() => expectContent(1, '1', 'first committed content'));
+
+            // A real index-only Run reader learns the revision before private content is opened.
+            home.answer(serverId, route, { body: { invocations: [updated], parentRevision: 2 } });
+            await refreshWorkflowRunInvocationHistory({ runId, accountLifetime, signal: new AbortController().signal });
+            const readsBeforeWake = home.requestsFor(route).length;
+            answerProgress(updated, 2, 'new committed content');
+            publishHomeAccountChange(serverId, ['workflow-run:unrelated']);
+            publishHomeAccountChange('another-home', [`workflow-run:${runId}`]);
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`]);
+            await vi.waitFor(() => expectContent(2, '2', 'new committed content'));
+            expect(home.requestsFor(route).slice(readsBeforeWake).map(request => request.input)).toEqual([
+                expect.objectContaining({ operation: 'invocations.list', runId, progressEnvelopes: true, knownContentRevisions: {} }),
+            ]);
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it('rejects a response the canonical result schema cannot accept', async () => {
         home.answer(serverId, route, { body: { invocations: [{ id: 'inv-1' }], parentRevision: 1 } });
         await expect(actions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
+    });
+
+    it.each([1, 2])('reads %s changed Run page(s) after a scoped wake and keeps the opened revision frontier', async pageCount => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { workflowRunStoreKey, selectWorkflowInvocationOpened } = await import('@/sync/store/domains/workflowRuns');
+        const { refreshWorkflowRunInvocationHistory } = await import('./workflowInvocationReads');
+        const { subscribeVisibleWorkflowRunListInvalidation } = await import('./workflowRunListInvalidation');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the active test Account');
+        const runId = `run-history-${pageCount}`;
+        const { accountId } = accountLifetime.scope;
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+            runId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+            dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        const stable = createWorkflowInvocationIndexFixture({ id: 'retained', runId, sequence: '1', lifecycle: 'completed', contentRevision: '1' });
+        const changed = createWorkflowInvocationIndexFixture({ id: 'changed', runId, sequence: '2', lifecycle: 'completed', contentRevision: '2' });
+        const later = createWorkflowInvocationIndexFixture({ id: 'later', runId, sequence: '3', lifecycle: 'completed', contentRevision: '1' });
+        function page(index: typeof stable, parentRevision: number, content: string, nextCursor?: string) {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'draft', scope: [] },
+                logicalInvocationRecordId: index.id, attempt: index.attempt, result: content,
+            });
+            const progressEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', progress,
+                binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+                    parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+            }));
+            return { body: { invocations: [index], parentRevision, keyCensus,
+                progressEnvelopesByInvocationId: { [index.id]: progressEnvelope },
+                ...(nextCursor === undefined ? {} : { nextCursor }) } };
+        }
+        const refresh = () => refreshWorkflowRunInvocationHistory({ runId, accountLifetime, includeContent: true,
+            signal: new AbortController().signal });
+        const key = workflowRunStoreKey(runId, accountLifetime.scope);
+        const opened = (id: string) => selectWorkflowInvocationOpened(storage.getState().workflowRunInvocationsByRunId[key], id);
+        home.answer(serverId, route, page(stable, 1, 'Retained content'));
+        await refresh();
+        expect(opened(stable.id)?.progress.result).toBe('Retained content');
+
+        home.answer(serverId, route, { select: raw => {
+            if (raw && typeof raw === 'object' && 'cursor' in raw) return page(later, 2, 'Second changed page');
+            return page(changed, 2, 'First changed page', pageCount === 2 ? 'remaining-delta' : undefined);
+        } });
+        const requestsBeforeWake = home.requestsFor(route).length;
+        const refreshes: Promise<void>[] = [];
+        const dispose = subscribeVisibleWorkflowRunListInvalidation({
+            lifetime: accountLifetime, runId, isVisibleWindowLoaded: () => true,
+            invalidate: () => { refreshes.push(refresh()); },
+        });
+        try {
+            publishHomeAccountChange(serverId, ['workflow-run:another-run']);
+            publishHomeAccountChange('another-home', [`workflow-run:${runId}`]);
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`]);
+            await Promise.all(refreshes);
+            expect(refreshes).toHaveLength(1);
+            const delta = { operation: 'invocations.list', runId, progressEnvelopes: true,
+                knownContentRevisions: { [stable.id]: stable.contentRevision } };
+            expect(home.requestsFor(route).slice(requestsBeforeWake).map(request => request.input)).toEqual([
+                expect.objectContaining(delta),
+                ...(pageCount === 2 ? [expect.objectContaining({ ...delta, cursor: 'remaining-delta' })] : []),
+            ]);
+            expect(opened(stable.id)?.progress.result).toBe('Retained content');
+            expect(opened(changed.id)?.progress.result).toBe('First changed page');
+            expect(opened(later.id)?.progress.result).toBe(pageCount === 2 ? 'Second changed page' : undefined);
+        } finally {
+            dispose();
+        }
     });
 
     it.each([

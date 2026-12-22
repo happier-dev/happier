@@ -1,3 +1,4 @@
+import { configuration } from '@/configuration';
 import { resolveMachineControlLocalityProof } from '@/session/machineControlLocality';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -21,6 +22,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -37,10 +39,15 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { timeApprovalPhase, withApprovalActionTrace } from './webLatencyTrace';
 import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWorkflowRunEncryptionResolver,
-  projectWorkflowApprovalReplayAdmission, readWorkflowActionInvocationEffect,
-  type WorkflowApprovalReplayAdmission, type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+  projectWorkflowApprovalReplayAdmission, readWorkflowActionInvocationEffect, withWorkflowCanvasDiscussionReplay,
+  type WorkflowApprovalReplayAdmission, type WorkflowCanvasDiscussionAdmission,
+  type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
+import { acquireWorkflowApprovalRequester, readAdmittedWorkflowApprovalRequester,
+  type AdmittedWorkflowApprovalRequester } from '../workflows/requesterCustody';
+
+export type { AdmittedWorkflowApprovalRequester } from '../workflows/requesterCustody';
 
 type CurrentMachineExecutionOrigin = Readonly<{
   serverIdentityId: string;
@@ -49,17 +56,6 @@ type CurrentMachineExecutionOrigin = Readonly<{
 
 /** Closed diagnostic codes only; never log origin, policy, or credential content. */
 export type DaemonApprovalExecutionOriginStaleReason = ApprovalStaleReason;
-
-export type AdmittedWorkflowApprovalRequester = Readonly<{
-  serverId: string;
-  homeServerIdentityId: string;
-  accountId: string;
-  machineId: string;
-  runId: string;
-  requestId: string;
-  /** A host-principal Run is a host Workflow requester; other principals keep their own source. */
-  principal: 'host' | 'requester';
-}>;
 
 export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   origin: ApprovalExecutionOriginV1;
@@ -70,6 +66,7 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   reportStale?: (reason: DaemonApprovalExecutionOriginStaleReason) => void;
   onWorkflowRequesterAdmitted?: (requester: AdmittedWorkflowApprovalRequester) => void;
   onWorkflowStepAdmission?: (admission: WorkflowApprovalReplayAdmission) => void;
+  onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   onVerifiedDaemonReplayHome?: (homeId: string) => void;
 }>) => Promise<boolean>;
 
@@ -148,6 +145,8 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   ) => Promise<string | null>;
   /** Opens the immutable accepted ceiling for a signed Workflow root, never an editable approval assertion. */
   readWorkflowActionAdmission?: ReturnType<typeof createWorkflowActionAdmissionReader>;
+  acquireCanvasDiscussionRequester?: (requester: AdmittedWorkflowApprovalRequester, signal?: AbortSignal) =>
+    ReturnType<NonNullable<WorkflowCanvasDiscussionAdmission['acquireRequester']>>;
   resolveCurrentSessionAgentSpawnPolicyV1?: (
     origin: ApprovalExecutionOriginV1,
     signal?: AbortSignal,
@@ -155,7 +154,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onVerifiedDaemonReplayHome }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -173,7 +172,22 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const effect = readWorkflowActionInvocationEffect(execution);
       const approved = readWorkflowActionInvocationEffect({ kind: 'action', actionId,
         input: request?.v === 2 ? request.actionArgs : actionInput });
-      return effect && approved && effect.actionId === approved.actionId ? { admission, effect, approved } : null;
+      if (!effect || !approved || effect.actionId !== approved.actionId) return null;
+      const matchesApprovedEffect = sameStrictJsonValue(effect.input, approved.input);
+      const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission) : null;
+      return { admission, execution, requester, matchesApprovedEffect };
+    };
+    const bindCanvasDiscussionReplay = (resolved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
+      const creation = resolved.execution.canvasDiscussionCreation;
+      if (!creation) return true;
+      const { requester } = resolved;
+      if (!requester) return false;
+      if (!onVerifiedCanvasDiscussionReplay) return true;
+      const acquire = input.acquireCanvasDiscussionRequester;
+      if (!acquire) return false;
+      onVerifiedCanvasDiscussionReplay(context => withWorkflowCanvasDiscussionReplay(context, { creation,
+        machineId: requester.machineId, acquireRequester: signal => acquire(requester, signal) }));
+      return true;
     };
     const carryApprovedAutomation = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
       if (!onWorkflowStepAdmission) return;
@@ -184,7 +198,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     // its live steps do, whether or not its Start was signed.
     const admitApprovedWorkflow = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
       runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>) => {
-      if (!sameStrictJsonValue(approved.effect.input, approved.approved.input)) return;
+      if (!approved.matchesApprovedEffect) return;
       carryApprovedAutomation(approved);
       if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
@@ -326,6 +340,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             // only its accepted ceiling, never fresh authority over its operands.
             if (origin.callerPermissionMode === undefined || !doesCurrentPermissionModeAdmitApprovedMode(origin,
               approved.admission.accepted.authorization.admittedPermissionCeiling)) return stale('permission_changed');
+            if (!bindCanvasDiscussionReplay(approved)) return stale('workflow_authorization_changed');
             admitApprovedWorkflow(approved, retainedCaller);
           }
           return current();
@@ -433,12 +448,17 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         if (!token) return stale('credential_changed');
         if (token.expiresAt !== null && Date.parse(token.expiresAt) <= now()) return stale('credential_expired');
       }
-      if ((onWorkflowRequesterAdmitted || onWorkflowStepAdmission) && origin.caller.kind === 'workflowRun'
-        && !externalAuthorization && origin.accountId && origin.machineId && origin.serverIdentityId && request?.v === 2) {
+      if (origin.caller.kind === 'workflowRun' && !externalAuthorization && origin.accountId && origin.machineId
+        && origin.serverIdentityId && request?.v === 2
+        && (onWorkflowRequesterAdmitted || onWorkflowStepAdmission
+          || onVerifiedCanvasDiscussionReplay && request.actionId === DISCUSSION_CREATE_ACTION_ID_V1)) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved) admitApprovedWorkflow(approved, origin.caller);
+        if (approved) {
+          if (!bindCanvasDiscussionReplay(approved)) return stale('workflow_authorization_changed');
+          admitApprovedWorkflow(approved, origin.caller);
+        }
       }
       return current();
     } catch (error) {
@@ -567,6 +587,10 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
         credentials: input.credentials, serverHttpBaseUrl: input.serverApiUrl,
       })({ ...(signal ? { signal } : {}) }),
     },
+    ...(installationIdentity ? { acquireCanvasDiscussionRequester: (requester, signal) =>
+      acquireWorkflowApprovalRequester({ requester, serverHttpBaseUrl: input.serverApiUrl,
+        happyHomeDir: input.currentMachineHomeDir ?? configuration.happyHomeDir, installationId: installationIdentity.installationId, signal }),
+    } : {}),
     readWorkflowActionAdmission: request => createCredentialedWorkflowActionAdmissionReader({
       credentials: input.credentials, serverHttpBaseUrl: input.serverApiUrl })(request),
     resolveCurrentPermissionMode: input.resolveCurrentPermissionMode ?? (async (origin, signal) => {

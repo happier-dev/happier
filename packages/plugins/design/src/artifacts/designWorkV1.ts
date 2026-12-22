@@ -498,8 +498,8 @@ export function designLayerLocks(tree: DesignLayerTreeV1): ReadonlyMap<string, D
     return locks;
 }
 
-/** Effective covering lock for one layer (`full` or `content`), walking only its ancestor chain. */
-export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): DesignLayerLock | undefined {
+/** The lock covering one layer and the layer that holds it (the layer itself or a group around it). */
+export function designLayerLockHolder(tree: DesignLayerTreeV1, layerId: string): { layerId: string; lock: DesignLayerLock } | undefined {
     if (!Object.hasOwn(tree.nodes, layerId)) return undefined;
     const chain: string[] = [];
     const seen = new Set<string>();
@@ -511,15 +511,21 @@ export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): De
         if (!loc) break;
         at = loc.parentId;
     }
-    let lock: DesignLayerLock | undefined;
+    let held: { layerId: string; lock: DesignLayerLock } | undefined;
     for (let i = chain.length - 1; i >= 0; i -= 1) {
-        const layer = tree.nodes[chain[i]!];
+        const id = chain[i]!;
+        const layer = tree.nodes[id];
         if (!layer) continue;
-        const own = ownLayerLock(layer);
-        if (own === 'full') return 'full';
-        if (own) lock = own;
+        const lock = ownLayerLock(layer);
+        if (lock === 'full') return { layerId: id, lock };
+        if (lock) held = { layerId: id, lock };
     }
-    return lock;
+    return held;
+}
+
+/** Effective covering lock for one layer (`full` or `content`), walking only its ancestor chain. */
+export function designLayerLockFor(tree: DesignLayerTreeV1, layerId: string): DesignLayerLock | undefined {
+    return designLayerLockHolder(tree, layerId)?.lock;
 }
 
 type DesignLayerEditOptions = { allowLocked?: boolean };

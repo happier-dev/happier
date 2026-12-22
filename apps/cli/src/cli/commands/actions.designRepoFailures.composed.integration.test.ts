@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -48,7 +49,8 @@ import { DesignWorkV1Schema } from '../../../../../packages/plugins/design/src/a
 import { copyDesignWorkToRepo, openDesignRepoWork } from '../../../../../packages/plugins/design/src/actions/designRepoWork';
 import { designArtifactRef } from '../../../../../packages/plugins/design/src/actions/designActions';
 import { DESIGN_REPO_MANIFEST, DesignRepoSaveBasisSchema } from '../../../../../packages/plugins/design/src/actions/designRepoContracts';
-import { handleActionsCommand } from './actions';
+import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
+import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
 import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 
 const { machineRpc } = vi.hoisted(() => ({ machineRpc: vi.fn() }));
@@ -68,7 +70,7 @@ beforeAll(async () => {
     expect(prepared).toMatchObject({ pluginFailures: [] });
 });
 
-it('preserves actual repo causes through public Account Design Actions, daemon RPC, and CLI JSON', async () => {
+it('preserves repo failures and admits retained Explore through public Design Actions and CLI JSON', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-cli-'));
     const app = fastify();
     const serverId = 'srv_design_cli';
@@ -90,18 +92,21 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
     const ref = { kind: 'repo', machineId, workspaceId: 'selected-checkout', path: '.happier/designs/launch/work.json' } as const;
     const port = await openLocalWorktreeCheckout({ rootPath: selected, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
     if (!port) throw new Error('Temporary checkout unavailable');
-    await copyDesignWorkToRepo(port, { ref, title: 'Requester edition', work: DesignWorkV1Schema.parse({
+    const draft = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Launch', children: [] } },
         frames: { frame: { frameId: 'frame', frameRevision: 1, styles: {}, stylesheet: '',
             layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text: 'Before' } } } } },
         viewports: [], themeModes: [], assets: [],
-    }) });
-    // A deliberate requester preference permits this CLI edit without an approval UI.
+    });
+    await copyDesignWorkToRepo(port, { ref, title: 'Requester edition', work: draft });
+    // The requester waives CLI confirmation for these Actions to exercise their handlers.
     const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
         [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.copyToAccount })]: { approvalRequiredSurfaces: ['plugin'] },
         [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.copyToRepo })]: { approvalRequiredSurfaces: ['plugin'] },
     }, approvalWaivedSurfaces: {
         [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.update })]: ['cli'],
+        [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart })]: ['cli'],
+        [formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelSaveVariant })]: ['cli'],
     } } });
     const features = registerAccountHomeHttp(app, { accountId: requesterId, serverId, settings });
     app.get('/v1/features', async () => features);
@@ -260,13 +265,15 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
             if (typeof callback === 'function') callback();
             return true;
         });
-        const invoke = async (localId: string, input: unknown) => {
+        const cliDeps = {
+            readCredentialsFn: async () => credentials(requesterId),
+            createExecutorFn: () => ({ execute: executor.execute,
+                resolveSessionTarget: async () => { throw new Error('No Session target in this CLI call'); } }),
+        };
+        const invoke = async (localId: string, input: unknown, targetFlags: readonly string[] = []) => {
             output = ''; process.exitCode = undefined;
-            await handleActionsCommand(['invoke', `${DESIGN_PLUGIN_ID}/actions/${localId}`, '--input-json', JSON.stringify(input), '--json'], {
-                readCredentialsFn: async () => credentials(requesterId),
-                createExecutorFn: () => ({ execute: executor.execute,
-                    resolveSessionTarget: async () => { throw new Error('No Session target in this CLI call'); } }),
-            });
+            const actionId = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId });
+            await handleActionsCommand(['invoke', actionId, ...targetFlags, '--input-json', JSON.stringify(input), '--json'], cliDeps);
             return JSON.parse(output);
         };
         const read = await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: false });
@@ -404,5 +411,22 @@ it('preserves actual repo causes through public Account Design Actions, daemon R
         ]));
         expect(accountReads.length).toBeGreaterThan(0);
         expect(new Set(accountReads)).toEqual(new Set([requesterId]));
+
+        const explore = await invoke(DESIGN_ACTION_IDS.panelStart, {
+            runId: randomUUID(),
+            mode: 'styles',
+            keep: [],
+            previous: { runId: randomUUID(), round: 1 },
+        }, ['--machine-id', machineId]);
+        expect(explore, JSON.stringify(explore)).toMatchObject({
+            ok: false, error: { code: 'session_target_unavailable' },
+        });
+        expect(process.exitCode).toBe(1);
+
+        const panelId = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart });
+        const panelSpec = await resolveActionDefinitionForCliCompletion(panelId, [], cliDeps);
+        expect(panelSpec?.id).toBe(panelId);
+        const panelFields = panelSpec ? compileActionCliFieldsFromJsonSchema({ jsonSchema: panelSpec.inputSchema }) : [];
+        expect(panelFields.map(field => field.path)).toEqual(expect.arrayContaining(['previous', 'mode', 'keep', 'improve']));
     });
 });

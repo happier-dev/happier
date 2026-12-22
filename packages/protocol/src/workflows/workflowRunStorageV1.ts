@@ -83,6 +83,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
 /** Storage operations sent by workflow owners and workers. */
 export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation:
+    | 'discussion.canvas.create'
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'summaries' | 'recovery.list'
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'

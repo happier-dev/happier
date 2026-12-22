@@ -1,5 +1,6 @@
-import { parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { parsePluginHostActionInvocation, parseQualifiedPluginActionId, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
     CanvasCommentAskAgentInputV1Schema, CanvasCommentListInputV1Schema, CanvasCommentReplyInputV1Schema,
     prepareCanvasDiscussionMutationV1,
@@ -9,20 +10,28 @@ import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDis
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
-import { DesignLayerEditV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DiscussionListResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { DesignLayerEditV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
-import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
 
+function isDesignReview(message: DiscussionOpenedMessageV1): boolean {
+    const producer = message.producerV1;
+    const action = producer?.kind === 'workflow' && producer.execution.kind === 'action'
+        ? parseQualifiedPluginActionId(producer.execution.actionId) : null;
+    return action?.pluginId === DESIGN_PLUGIN_ID && (action.localId === ids.panelSummary || action.localId === ids.panelSaveVariant);
+}
+
 function authorName(message: DiscussionOpenedMessageV1): string {
+    if (isDesignReview(message)) return 'Design review';
     const agent = message.producerV1?.kind === 'agent';
     const actor = agent ? message.requesterAccountActor : message.accountActor;
     const label = actor ? classifyAccountActorLabelV1(actor, false) : null;
     if (label?.kind === 'profile') return agent ? `${label.label}’s agent` : label.label;
-    return agent ? 'Agent' : 'Someone';
+    return agent ? 'Agent' : message.producerV1?.kind === 'workflow' ? 'Workflow' : 'Someone';
 }
 
 export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
@@ -36,16 +45,97 @@ export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
         if (expression) return [{ text: formatExpressionFallbackV1(expression), expression }];
         return part.t === 'reference' ? [{ text: part.reference.label ?? part.reference.token }] : [];
     }) : [];
-    const body = parts.map(part => part.text).join('');
-    if (!body) return { row, comment: null };
+    const proposal = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal : undefined;
+    const operations = proposal ? DesignLayerEditV1Schema.array().safeParse(proposal.operations).data : undefined;
+    const disposition = row.docEditProposalDispositionV1?.state;
+    const decision = disposition === 'accepted' ? 'Accepted proposal' : disposition === 'declined' ? 'Declined proposal' : undefined;
+    const body = proposal && decision
+        ? [decision, proposal.rationale, ...new Set(operations?.map(changeDetail))].filter(Boolean).join(' · ')
+        : parts.map(part => part.text).join('');
+    const projectedProposal = proposal ? { ...proposal, operations } : undefined;
+    if (!body) return { row, comment: null, proposal: projectedProposal };
     const name = authorName(row);
     return { row, comment: {
-        id: row.id, text: body, parts,
+        id: row.id, text: body, ...(parts.length ? { parts } : {}),
         ...(row.reactions?.length ? { reactions: row.reactions } : {}),
         author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
             color: 'var(--dce-accent)', agent: row.producerV1?.kind === 'agent' },
         at: formatDesignTime(row.createdAt),
-    } };
+    }, proposal: projectedProposal };
+}
+
+const quoted = (text: string) => `“${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”`;
+
+function changeDetail(edit: DesignLayerEditV1): string {
+    switch (edit.op) {
+        case 'set_text': return `Now reads ${quoted(edit.text.trim())}`;
+        case 'set_styles': case 'set_frame_styles': return `New ${Object.keys(edit.styles).map(name => name.replaceAll('-', ' ')).join(', ')}`;
+        case 'set_asset': return 'New image';
+        case 'move': return 'Moved';
+        case 'delete': return 'Removed';
+        case 'duplicate': return 'Duplicated';
+        case 'replace_html': return 'Redrawn';
+        case 'insert_html': case 'insert_layers': return 'Adds a part here';
+        case 'set_stylesheet': return 'New shared styles';
+        default: return 'New settings';
+    }
+}
+
+export function groupDesignProposalOperations<Operation extends Readonly<{ op: string; nodeId?: string; parentId?: string | null }>>(
+    operations: readonly Operation[], targetNodeId: string,
+) {
+    const byPart = new Map<string, Operation[]>();
+    for (const edit of operations) {
+        const nodeId = edit.nodeId ?? edit.parentId ?? targetNodeId;
+        const part = byPart.get(nodeId);
+        if (part) part.push(edit);
+        else byPart.set(nodeId, [edit]);
+    }
+    return byPart;
+}
+
+/** What a proposal does, one entry for each part it touches, in the order it touches them. */
+export function designProposalChanges(operations: readonly DesignLayerEditV1[], frame: DesignWorkV1['frames'][string], targetNodeId: string) {
+    return [...groupDesignProposalOperations(operations, targetNodeId)].map(([nodeId, edits]) => ({
+        nodeId, label: designLayerName(frame, nodeId), detail: [...new Set(edits.map(changeDetail))].join(' · '),
+    }));
+}
+
+type DesignCanvasDiscussionPage = Readonly<{
+    state: 'active' | 'archived';
+    cursor?: string | null;
+    producerRunId?: string;
+}>;
+
+function designCanvasDiscussionQuery(artifactId: string, page: DesignCanvasDiscussionPage) {
+    return {
+        state: page.state, anchorCanvasArtifactId: artifactId,
+        ...(page.producerRunId === undefined ? {} : { producerRunId: page.producerRunId }),
+        ...(page.cursor == null ? {} : { cursor: page.cursor }),
+    };
+}
+
+/**
+ * One page of the Discussions on a Design Work's canvas (`discussion.list`), as Details and the panel card read them:
+ * each thread with its canvas anchor and first message. A page from another Home reads as nothing.
+ */
+export async function readDesignCanvasDiscussions(
+    executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>,
+    ref: CanvasNodeRefV1['ref'],
+    page: DesignCanvasDiscussionPage,
+    signal: AbortSignal,
+) {
+    const input = designCanvasDiscussionQuery(ref.artifactId, page);
+    const result = DiscussionListResultV1Schema.parse(await executeAction('discussion.list', input, { signal }));
+    if (result.serverId !== ref.serverId) return undefined;
+    return {
+        next: result.nextCursor,
+        threads: result.discussions.flatMap(thread => {
+            const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
+            return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage
+                ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, canRestore: thread.capabilities.restore }] : [];
+        }),
+    };
 }
 
 /** Project an opened Canvas Discussion onto the selected Work, keeping its committed message references. */
@@ -57,41 +147,45 @@ export function projectDesignDiscussionRead(
     revision: ArtifactRevisionV1,
 ): { thread?: DesignCommentThread; proposals: DesignProposalReviewItem[] } {
     const rootContent = root.content;
-    if (root.seq !== 1 || !rootContent || !('kind' in rootContent) || rootContent.kind !== 'canvas_node_comment'
-        || root.messageRef.discussion.serverId !== ref.serverId) return { proposals: [] };
-    const { frameId, nodeId } = rootContent.node;
+    if (root.seq !== 1 || !rootContent || !('kind' in rootContent) || root.messageRef.discussion.serverId !== ref.serverId) {
+        return { proposals: [] };
+    }
+    const rootTarget = rootContent.kind === 'canvas_node_comment' ? rootContent.node
+        : rootContent.kind === 'canvas_edit_proposal' ? rootContent.proposal.target : undefined;
+    if (!rootTarget) return { proposals: [] };
+    const { frameId, nodeId } = rootTarget;
     const isThisWork = (candidate: CanvasNodeRefV1['ref']) => candidate.serverId === ref.serverId && candidate.artifactId === ref.artifactId;
-    if (!isThisWork(rootContent.node.ref)) return { proposals: [] };
+    if (!isThisWork(rootTarget.ref)) return { proposals: [] };
     const frame = Object.hasOwn(work.frames, frameId) ? work.frames[frameId] : undefined;
     const proposals: DesignProposalReviewItem[] = [];
     const comments: DesignCommentThread['messages'][number][] = [];
-    for (const { row: message, comment } of messages) {
+    let hasDecision = false;
+    for (const { row: message, comment, proposal } of messages) {
         if (comment) comments.push(comment);
-        const content = message.content;
-        if (!content) continue;
-        if ('kind' in content && content.kind === 'canvas_edit_proposal') {
-            const { target, operations, rationale } = content.proposal;
+        if (proposal) {
+            hasDecision ||= comment !== null;
+            const { target, operations, rationale } = proposal;
             const targetFrame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
-            if (message.docEditProposalDispositionV1?.state !== 'open' || !isThisWork(target.ref) || !targetFrame) continue;
-            const parsed = DesignLayerEditV1Schema.array().safeParse(operations);
-            if (!parsed.success) continue;
+            if (message.docEditProposalDispositionV1?.state !== 'open' || !isThisWork(target.ref) || !targetFrame || !operations) continue;
             proposals.push({
-                id: `${message.discussionId}:${message.id}`, ref: message.messageRef, proposer: authorName(message),
-                frameId: target.frameId, frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: 'From a Design comment',
-                baseRevision: target.baseRevision.bodyVersion, currentRevision: revision.bodyVersion, operations: parsed.data,
-                changes: operations.map(operation => {
-                    const changedId = 'nodeId' in operation ? operation.nodeId : target.nodeId;
-                    return { nodeId: changedId, label: designLayerName(targetFrame, changedId), detail: operation.op.replaceAll('_', ' ') };
-                }),
+                id: `${message.discussionId}:${message.id}`, ref: message.messageRef, proposer: authorName(message), createdAt: message.createdAt,
+                ...(message.producerV1?.kind === 'agent' ? { producerSessionId: message.producerV1.sessionId } : {}),
+                frameId: target.frameId, frameTitle: work.nodes[target.frameId]?.title ?? target.frameId, source: rootContent.kind === 'canvas_node_comment' ? 'From a Design comment' : 'Refinement',
+                baseRevision: target.baseRevision, currentRevision: revision, operations,
+                changes: designProposalChanges(operations, targetFrame, target.nodeId),
                 ...(rationale ? { why: rationale } : {}),
             });
         }
     }
+    const pinned = frame && Object.hasOwn(frame.layerTree.nodes, nodeId);
     return {
         proposals,
-        ...(frame && Object.hasOwn(frame.layerTree.nodes, nodeId) && comments.length ? { thread: {
-            id: root.discussionId, frameId, nodeId, where: `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`,
+        ...(comments.length && (pinned || hasDecision) ? { thread: {
+            id: root.discussionId, frameId, nodeId, where: pinned ? `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`
+                : work.nodes[frameId]?.title ?? 'Design',
+            ...(pinned ? {} : { unpinned: true, earlier: true }),
             resolved: false, messages: comments, parent: root.messageRef,
+            ...(pinned && isDesignReview(root) ? { reviewNote: comments.find(comment => comment.id === root.id)?.text } : {}),
         } } : {}),
     };
 }
@@ -209,8 +303,8 @@ export const designCommentActions = {
                 if (ref.serverId !== currentHome(context)) {
                     throw new PluginError({ code: 'server_target_mismatch', message: 'Select a Design work on this Home.' });
                 }
-                const request = parsePluginHostActionInvocation('discussion.list', { state: 'active', anchorCanvasArtifactId: ref.artifactId,
-                    ...(cursor === undefined ? {} : { cursor }) });
+                const input = designCanvasDiscussionQuery(ref.artifactId, { state: 'active', cursor: cursor ?? null });
+                const request = parsePluginHostActionInvocation('discussion.list', input);
                 const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
                 return projectNativeJsonValueForTransport(result);
             }, { invokingUi: true }),
@@ -225,16 +319,3 @@ export const designCommentActions = {
         confirmation: { title: 'Ask this agent?', body: 'Send the comment to the selected Session.', confirmLabel: 'Ask' },
     },
 };
-
-export function groupDesignProposalOperations<Operation extends Readonly<{ op: string; nodeId?: string; parentId?: string | null }>>(
-    operations: readonly Operation[], targetNodeId: string,
-) {
-    const byPart = new Map<string, Operation[]>();
-    for (const edit of operations) {
-        const nodeId = edit.nodeId ?? edit.parentId ?? targetNodeId;
-        const part = byPart.get(nodeId);
-        if (part) part.push(edit);
-        else byPart.set(nodeId, [edit]);
-    }
-    return byPart;
-}

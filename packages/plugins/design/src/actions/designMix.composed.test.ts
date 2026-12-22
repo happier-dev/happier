@@ -4,7 +4,9 @@ import { expect, it } from 'vitest';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
+import { DesignProposalCreateResultSchema, DesignProposalDiscussionReceiptSchema } from './designProposalContracts.js';
 import { createDesignMixFixture, frameId, parentMessageRef, pinned, revision, selection, session, work } from '../../testkit/designMixFixture.js';
 
 function sentInput(sends: readonly unknown[]) {
@@ -31,16 +33,13 @@ it('opens one pinned body when the destination and two selections share that bod
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
         const context = JSON.parse(outcome.context!);
-        expect(context).toMatchObject({ intentNotes: { responsive: 'Stack cards on narrow screens.' }, bundle: { variants: [
-            { selections: [{ frame: { layerTree: { roots: ['card'] } } }] },
-            { selections: [{ frame: { layerTree: { roots: ['card'] } } }] },
-        ] } });
+        expect(context).toMatchObject({ intentNotes: { responsive: 'Stack cards on narrow screens.' }, bundle: {
+            destination: { frame: { layerTree: { nodes: { card: { children: [expect.any(String), expect.any(String), 'copy'] } } } } },
+        } });
         expect(context.bundle.destination.tokens).toEqual([{ id: 'day', name: 'Day', kind: 'light', tokens: {
             '--sc-size': 'var(--sc-base)', '--sc-base': '20px',
         } }]);
-        const deliveredBundles: readonly object[] = [context.bundle.destination,
-            ...context.bundle.variants.flatMap((variant: { selections: readonly object[] }) => variant.selections)];
-        for (const bundle of deliveredBundles) expect(bundle).not.toHaveProperty('tokenNames');
+        expect(context.bundle.destination).not.toHaveProperty('tokenNames');
         expect(bodyReads).toBe(1);
         expect(f.sends).toHaveLength(1);
     } finally { await f.dispose(); }
@@ -71,6 +70,45 @@ it('retains authored intent and pinned recovery references when the inline attac
     } finally { await f.dispose(); }
 });
 
+it('delivers the rejected round draft through Session handoff and preserves the original Work revision', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        const { destination } = selection;
+        const draftFrame = work('The rejected round writes this.').frames[frameId]!;
+        await expect(f.invoke(ids.mixHandoff, {
+            destination, variants: [], draftFrame, displayedVersion: 'Round 1',
+            sessionId: session.sessionId, idempotencyKey: 'implement-rejected-round',
+        })).resolves.toMatchObject({ kind: 'sendResult' });
+        const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
+        const outcome = delivered.attachments[0];
+        if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
+        expect(JSON.parse(outcome.context!)).toMatchObject({ bundle: { destination: { frame: draftFrame } } });
+        expect(sentInput(f.sends).text).toContain('Round 1');
+        expect(f.revisions.get(destination.ref.artifactId)).toEqual(destination.revision);
+    } finally { await f.dispose(); }
+});
+
+it('waits for Apply and a new Implement press when the composed frame exceeds the attachment limit', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        f.rows.set('first', work('Design content. '.repeat(2_000)));
+        const destination = selection.destination;
+        await expect(f.invoke(ids.mixHandoff, { ...selection,
+            sessionId: session.sessionId, idempotencyKey: 'over-limit-unsaved',
+        })).rejects.toMatchObject({ code: 'design_mix_apply_first' });
+        expect(f.sends).toHaveLength(0);
+        const saved = await f.invoke(ids.mixApply, selection);
+        expect(saved).toMatchObject({ kind: 'applied', revision: { bodyVersion: 2 } });
+        expect(f.sends).toHaveLength(0);
+        const next = { ...destination, revision: f.revisions.get('destination')!,
+            frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision };
+        await expect(f.invoke(ids.mixHandoff, { destination: next, variants: [],
+            sessionId: session.sessionId, idempotencyKey: 'implement-saved',
+        })).resolves.toMatchObject({ kind: 'sendResult' });
+        expect(f.sends).toHaveLength(1);
+    } finally { await f.dispose(); }
+});
+
 it('mixes the retained selection after its source head advances into the specified positions', async () => {
     const f = await createDesignMixFixture();
     try {
@@ -88,6 +126,28 @@ it('mixes the retained selection after its source head advances into the specifi
         expect(tree.nodes.copy).toBeUndefined();
         expect(f.rows.get('first')).toEqual(work('New source head'));
     } finally { await f.dispose(); }
+});
+
+it('reads grants while the three selected Works are opening, then applies once', async () => {
+    const works = Promise.withResolvers<void>();
+    const opened = Promise.withResolvers<void>();
+    const requests: string[] = [];
+    const f = await createDesignMixFixture({ beforeAction(id) {
+        requests.push(id);
+        if (id === 'artifact.get') {
+            if (requests.filter(request => request === id).length === 3) opened.resolve();
+            return works.promise;
+        }
+    } });
+    try {
+        const applying = f.invoke(ids.mixApply, selection);
+        await opened.promise;
+        const grantsWhileWorksPending = requests.filter(id => id === 'artifact.access.grants.list').length;
+        works.resolve();
+        await expect(applying).resolves.toMatchObject({ kind: 'applied', revision: { bodyVersion: 2 } });
+        expect.soft(grantsWhileWorksPending).toBe(1);
+        expect(requests.toSorted()).toEqual(['artifact.access.grants.list', ...Array(3).fill('artifact.get'), 'artifact.update']);
+    } finally { works.resolve(); await f.dispose(); }
 });
 
 it('guards the destination write with the selected revision and still hands off the retained selection', async () => {
@@ -127,6 +187,31 @@ it('publishes the Team requester’s mappings as a Canvas proposal and leaves th
     } finally { await f.dispose(); }
 });
 
+it.each(['agent', 'Mix'] as const)('opens a proposal review from the %s on a Work without a comment', async origin => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        const target = { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision };
+        const operations = [{ op: 'set_text', nodeId: 'copy', text: 'Proposed text' }];
+        const invocation = origin === 'agent'
+            ? f.invoke(ids.proposalsCreate, { target, operations, localId: 'fresh-proposal' })
+            : f.invoke(ids.mixApply, { ...selection, proposal: { localId: 'fresh-mix' } });
+        const proposal = { firstMessage: { content: { kind: 'canvas_edit_proposal' } } };
+        await expect(invocation).resolves.toMatchObject(origin === 'agent' ? proposal : { kind: 'proposed', result: proposal });
+        const result = await invocation;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(origin === 'agent' ? result : (result as { result: unknown }).result);
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const { firstMessage } = receipt;
+        const snapshot = f.rows.get(ref.artifactId)!;
+        const head = { ...revision, headerVersion: revision.headerVersion + 1 };
+        const offered = projectDesignDiscussionRead(firstMessage, [projectDesignDiscussionMessage(firstMessage)], ref, snapshot, head);
+        expect(offered.proposals).toEqual([expect.objectContaining({ ref: firstMessage.messageRef, baseRevision: revision, currentRevision: head })]);
+        expect(offered.thread).toBeUndefined();
+        expect(f.rows.get('destination')).toEqual(work('Existing design'));
+        expect(f.revisions.get('destination')).toEqual(revision);
+    } finally { await f.dispose(); }
+});
+
 it('preserves the Artifact boundary refusal for a variant unavailable to the Team requester', async () => {
     const f = await createDesignMixFixture({ team: true });
     try {
@@ -141,7 +226,71 @@ it('preserves the Artifact boundary refusal for a variant unavailable to the Tea
     } finally { await f.dispose(); }
 });
 
-it('sends the pinned destination and selected variant content with authored instructions', async () => {
+it.each([false, true])('returns the Design name, grouped changes, and pinned base in the proposal receipt (reply=%s)', async reply => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        f.titles.set(ref.artifactId, 'Plan picker');
+        f.advance(ref.artifactId, work('Newer Design head'));
+        const target = { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision };
+        const operations = [
+            { op: 'set_text', nodeId: 'copy', text: 'Choose a plan' },
+            { op: 'set_styles', nodeId: 'copy', styles: { color: 'red' } },
+            { op: 'insert_layers', parentId: 'card', layerTree: { roots: ['badge'], nodes: { badge: { kind: 'text', text: 'New' } } } },
+        ];
+        const result = await f.invoke(ids.proposalsCreate, { target, operations, localId: 'proposal-summary', designName: 'Shown Design',
+            ...(reply ? { parentMessageRef } : {}) });
+        expect(DesignProposalCreateResultSchema.safeParse(result)).toMatchObject({ success: true, data: {
+            designName: 'Shown Design', changeCount: 2,
+            [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: revision } } } },
+        } });
+    } finally { await f.dispose(); }
+});
+
+it('writes the proposal even when its transcript title is unavailable', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        f.inaccessible.add(ref.artifactId);
+        await expect(f.invoke(ids.proposalsCreate, {
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Choose a plan' }],
+            localId: 'proposal-without-title',
+        })).resolves.toMatchObject({ designName: 'Design', changeCount: 1,
+            firstMessage: { content: { proposal: { target: { ref, baseRevision: revision } } } },
+        });
+        expect(f.proposals).toHaveLength(1);
+        expect(f.artifactReads).toEqual([]);
+    } finally { await f.dispose(); }
+});
+
+it('refuses the same Session id on a foreign Home before admitting a message', async () => {
+    const f = await createDesignMixFixture({ team: true, targetSession: { ...session, serverId: 'foreign-home' } });
+    try {
+        await expect(f.invoke(ids.mixHandoff, { ...selection, sessionId: session.sessionId, idempotencyKey: 'foreign-implement' }))
+            .rejects.toMatchObject({ code: 'session_target_unavailable' });
+        expect(f.messageWrites).toEqual([]);
+    } finally { await f.dispose(); }
+});
+
+
+it('admits Implement as the Team requester in the exact receiving Session', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        await expect(f.invoke(ids.mixHandoff, { ...selection, sessionId: session.sessionId, idempotencyKey: 'team-implement' }))
+            .resolves.toMatchObject({ kind: 'sendResult', session, result: { status: 'accepted', localId: 'pending' } });
+        expect(f.messageWrites).toEqual([expect.objectContaining({ ...session,
+            context: expect.objectContaining({ expectedAccountId: 'requester', runtimeAccountId: 'requester' }),
+            requestedAction: { v: 1, kind: 'enqueue' },
+            message: expect.stringContaining(selection.instruction),
+            attachments: [expect.objectContaining({ value: expect.objectContaining({
+                value: expect.objectContaining({ destination: selection.destination }),
+            }) })],
+        })]);
+    } finally { await f.dispose(); }
+});
+
+it('sends the composed frame that Apply writes, with its pinned recipe and authored instructions', async () => {
     const f = await createDesignMixFixture();
     try {
         await expect(f.invoke(ids.mixHandoff, { ...selection, sessionId: session.sessionId, idempotencyKey: 'implement-mix' }))
@@ -158,15 +307,16 @@ it('sends the pinned destination and selected variant content with authored inst
         const request = f.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
         expect(request.input.text).toContain('Keep its typography');
         const delivered = await f.resolveAttachment(request.input.attachments![0]!);
-        expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
-            { destination: selection.destination, bundle: { destination: { frame: { layerTree: { nodes: {
-                copy: { text: 'Existing design' },
-            } } } }, variants: [
-                { selections: [{ frame: { layerTree: { nodes: { copy: { text: 'First selected section' } } } } }] },
-                { selections: [{ frame: { layerTree: { nodes: { copy: { text: 'Second selected text' } } } } }] },
-            ] } },
-        ]);
         expect(f.rows.get('destination')).toEqual(work('Existing design'));
+        await expect(f.invoke(ids.mixApply, selection)).resolves.toMatchObject({ kind: 'applied' });
+        const applied = f.rows.get('destination')!.frames[frameId]!;
+        expect(Object.values(applied.layerTree.nodes)).toEqual(expect.arrayContaining([
+            { kind: 'text', text: 'First selected section' }, { kind: 'text', text: 'Second selected text' },
+        ]));
+        expect(applied.layerTree.nodes.copy).toBeUndefined();
+        expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
+            { destination: selection.destination, bundle: { destination: { frame: { layerTree: applied.layerTree } } } },
+        ]);
     } finally { await f.dispose(); }
 });
 
@@ -193,7 +343,7 @@ it('hands off one exact Panel frame from a retained Design package with no Mix s
         expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
             { destination, variants: [], bundle: { destination: { frame: { layerTree: { nodes: {
                 copy: { text: 'First selected section' },
-            } } } }, variants: [] } },
+            } } } } } },
         ]);
     } finally { await f.dispose(); }
 });
@@ -215,15 +365,8 @@ it('does not substitute a different Work’s asset with the same local id', asyn
         await expect(f.invoke(ids.mixApply, input)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
         expect(f.revisions.get('destination')).toEqual(revision);
         await expect(f.invoke(ids.mixHandoff, { ...input, sessionId: session.sessionId, idempotencyKey: 'implement-mix' }))
-            .resolves.toMatchObject({ kind: 'sendResult', session });
-        const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
-        const outcome = delivered.attachments[0];
-        if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
-        expect(JSON.parse(outcome.context!)).toMatchObject({
-            destination: selection.destination,
-            variants: [{ ref: pinned('first').ref }],
-            bundle: { destination: { assetIds: ['cover'] }, variants: [{ selections: [{ assetIds: ['cover'] }] }] },
-        });
+            .rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+        expect(f.sends).toHaveLength(0);
     } finally { await f.dispose(); }
 });
 

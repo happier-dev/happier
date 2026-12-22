@@ -522,10 +522,14 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     case 'step': return {
       ...block, ...guarded, ...failure, ...execution,
       input: block.input.map(reference),
+      ...(block.imageInputs ? { imageInputs: block.imageInputs.map(image => ({ ...image, producer: producer(image.producer) })) } : {}),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
     };
     case 'action': return {
       ...block, ...guarded, ...failure, ...execution,
+      ...(block.canvasDiscussionPublication ? { canvasDiscussionPublication: {
+        result: producer(block.canvasDiscussionPublication.result), save: producer(block.canvasDiscussionPublication.save),
+      } } : {}),
       input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key,
         mapWorkflowActionFieldReferencesV1(value, (item) => item.kind === 'origin_session_id' ? item : reference(item))])),
     };
@@ -576,8 +580,10 @@ export function copyWorkflowBlocks(
   const sourceBlocks = new Map(walkWorkflowBlocks(blocks).map((block) => [block.id, block]));
   const producer = (ref: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => ({ ...ref,
     blockId: ids.get(ref.blockId) ?? ref.blockId,
-    scope: ref.scope.kind === 'previous_iteration'
-      ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId } : ref.scope,
+    scope: ref.scope.kind === 'item'
+      ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId, index: reference(ref.scope.index) }
+      : ref.scope.kind === 'previous_iteration'
+        ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId } : ref.scope,
   });
   const result = (ref: WorkflowAuthoredResultReference): WorkflowAuthoredResultReference => {
     // A loop's aggregate is keyed by its child block ids; named JSON result fields are not ids.

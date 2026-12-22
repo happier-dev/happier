@@ -41,6 +41,7 @@ const schemeOf = (colorScheme: string | undefined) =>
 export function watchDesignAppearance(
   context: Pick<RenderContext, 'hostApi' | 'surface' | 'signal'>,
   view: Window = window,
+  onContextChange?: () => void,
 ): DesignAppearanceSource & Readonly<{
   postedGifAvailability: NonNullable<DesignCommentExpressionHost['postedGifAvailability']>;
 }> {
@@ -89,6 +90,7 @@ export function watchDesignAppearance(
             postedGifRevision = surface.postedGifRevision;
             for (const listener of postedGifListeners) listener();
           }
+          onContextChange?.();
           update({
             mode: schemeOf(surface.colorScheme),
             theme: surface.theme,

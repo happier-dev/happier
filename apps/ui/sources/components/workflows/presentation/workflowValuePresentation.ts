@@ -35,6 +35,7 @@ export function formatWorkflowFieldLabel(name: string, title?: string): string {
 
 export function formatWorkflowReferenceScopeLabel(scope: WorkflowReferenceScope): string {
     if (scope.kind === 'outer') return t('workflows.input.scopeOuter', { levels: scope.levels });
+    if (scope.kind === 'item') return formatWorkflowFieldLabel(scope.loopBlockId);
     if (scope.kind === 'previous_iteration') return t('workflows.input.scopePreviousIteration');
     return t('workflows.input.scopeCurrent');
 }
@@ -69,9 +70,12 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
     // A step's name already names one step, so a result read from an enclosing list reads as that
     // step ("Gather changes · Issues", lab E1); only the previous round is another value of it. The
     // producer select still says each scope (its option subtitles), where the choice is made.
-    const producerLabel = (producer: Readonly<{ blockId: string; scope: WorkflowReferenceScope }>) => (
-        producer.scope.kind === 'previous_iteration' ? `${blockLabel(producer.blockId)} · ${formatWorkflowReferenceScopeLabel(producer.scope)}` : blockLabel(producer.blockId)
-    );
+    const producerLabel = ({ blockId, scope }: Readonly<{ blockId: string; scope: WorkflowReferenceScope }>) => {
+        if (scope.kind === 'item') {
+            return `${blockLabel(blockId)} · ${blockLabel(scope.loopBlockId)} · ${formatWorkflowValueReference(draft, scope.index)}`;
+        }
+        return scope.kind === 'previous_iteration' ? `${blockLabel(blockId)} · ${formatWorkflowReferenceScopeLabel(scope)}` : blockLabel(blockId);
+    };
     switch (reference.kind) {
         case 'origin_session_id':
             return t('workflows.page.inspector.originSession');

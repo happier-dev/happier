@@ -96,6 +96,8 @@ export function resolveWorkflowProducerOccurrencePath(
   producer: WorkflowAuthoredProducerRef,
   consumerOccurrencePath: WorkflowInvocationPathV1,
 ): WorkflowInvocationPathV1 | null {
+  // The consumer's visible path cannot identify a different loop's selected item.
+  if (producer.scope.kind === 'item') return null;
   const fallback = resolveWorkflowStepOccurrencePath(draft, producer.blockId);
   const scope = fallback.scope.map((entry) => consumerOccurrencePath.scope.find(
     (candidate) => candidate.kind === entry.kind && candidate.blockId === entry.blockId,
