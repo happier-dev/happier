@@ -106,10 +106,8 @@ test('packed fixture writes portable archive specifiers and invokes npm through 
     packageJson.dependencies['@happier-dev/channels-protocol'],
     /^file:\/[^/]/u,
   );
-  // A release candidate is a prerelease version, which the provider archive's
-  // ordinary registry ranges never accept. Without overrides npm resolves both
-  // public packages from the registry and the candidate under test is never
-  // installed, so the whole proof silently becomes a registry install.
+  // Both fixture dependencies must resolve to the candidate archives even
+  // when the candidate versions fall outside the fixture's declarations.
   assert.deepEqual(packageJson.overrides, {
     '@happier-dev/channels-protocol': pathToFileURL(protocolTarball).href,
     '@happier-dev/plugin-sdk': pathToFileURL(sdkTarball).href,

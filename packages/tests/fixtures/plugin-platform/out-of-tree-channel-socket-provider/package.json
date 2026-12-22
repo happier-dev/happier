@@ -8,12 +8,16 @@
     ".": "./src/index.mjs"
   },
   "private": true,
+  "keywords": ["happier-plugin"],
+  "happier": {
+    "manifest": ".happier-plugin/plugin.json"
+  },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "@happier-dev/channels-protocol": ">=0.0.0 <1.0.0",
-    "@happier-dev/plugin-sdk": ">=0.0.0 <1.0.0"
+    "@happier-dev/plugin-sdk": "0.0.0"
   },
   "files": [
     ".happier-plugin/plugin.json",
