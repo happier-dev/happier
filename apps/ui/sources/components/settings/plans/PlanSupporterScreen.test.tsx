@@ -259,6 +259,8 @@ describe('PlanSupporterScreen', () => {
 
     it.each(['off', 'allowed'] as const)('uses the Account Action policy (%s) when the thank-you enables the Supporter ring', async (policy) => {
         const { SupporterThanksForAccount } = await import('@/components/plans/offer/SupporterThanks');
+        const { settleFirstSupporterRing } = await import('@/sync/domains/purchases/settleFirstSupporterRing');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const accountId = 'supporter-thanks-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -287,7 +289,8 @@ describe('PlanSupporterScreen', () => {
             if (!scope) throw new Error('Expected the signed Supporter Home');
             // The ring is written once the Account plan shows the pass number, as after a real purchase.
             await refreshAccountPlan();
-            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault />);
+            const ringSettlement = settleFirstSupporterRing(createDefaultActionExecutor(), scope, true);
+            const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} ringSettlement={ringSettlement} />);
             try {
                 if (policy === 'off') {
                     await vi.waitFor(() => expect(
@@ -383,7 +386,7 @@ describe('PlanSupporterScreen', () => {
                 <>
                     <AccountAvatar id={accountId} size={24} />
                     <PlanSupporterScreen plans supporter />
-                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault={false} />
+                    <SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} />
                 </>,
             );
             try {

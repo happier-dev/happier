@@ -22,6 +22,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { settleFirstSupporterRing, type FirstSupporterRingSettlement } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import type { Package } from '@/sync/domains/purchases/types';
 import { shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -128,7 +129,13 @@ export function OfferSheet(props: OfferSheetProps) {
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
     const enableRingByDefault = useAccountPlanValue(selectFirstRing);
-    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{ enableRingByDefault: boolean; returning?: boolean }> | null>(null);
+    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{
+        ringSettlement?: FirstSupporterRingSettlement;
+        returning?: boolean;
+    }> | null>(null);
+    const confirmFirstSupport = React.useCallback((account: ServerAccountScopeLifetime, enableRing: boolean) => {
+        setConfirmedFirstSupport({ ringSettlement: settleFirstSupporterRing(actions, account, enableRing) });
+    }, [actions]);
     const pendingCheckout = React.useRef<{
         checkoutId?: string;
         acceptsSupporterCode: boolean;
@@ -180,7 +187,7 @@ export function OfferSheet(props: OfferSheetProps) {
             // Someone who already holds a number and buys again in the store is paid and confirmed:
             // thanked again at once, with the ring left as they set it.
             if (joinedAtStart && opened.storePurchaseCompleted) {
-                setConfirmedFirstSupport({ enableRingByDefault: false, returning: true });
+                setConfirmedFirstSupport({ returning: true });
                 return;
             }
             if (joinedAtStart && opened.checkoutId === undefined) {
@@ -194,14 +201,14 @@ export function OfferSheet(props: OfferSheetProps) {
                 enableRingByDefault,
                 scope,
             };
-            if (opened.storePurchaseCompleted) setConfirmedFirstSupport({ enableRingByDefault });
+            if (opened.storePurchaseCompleted) confirmFirstSupport(scope, enableRingByDefault);
             setStep('pending');
         } catch {
             setError(t('planSurface.checkoutOpenFailed'));
         } finally {
             setBusy(false);
         }
-    }, [actions, amountMinor, belowMinimum, checkoutAvailable, enableRingByDefault, hosted, interval, joined, onClose, scope]);
+    }, [actions, amountMinor, belowMinimum, checkoutAvailable, confirmFirstSupport, enableRingByDefault, hosted, interval, joined, onClose, scope]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy || !scope?.isCurrent()) return;
@@ -213,7 +220,7 @@ export function OfferSheet(props: OfferSheetProps) {
             if (checkout && result.status === 'settled') {
                 pendingCheckout.current = null;
                 if (checkout.joinedAtStart) setStep('choose');
-                else setConfirmedFirstSupport({ enableRingByDefault: checkout.enableRingByDefault });
+                else confirmFirstSupport(checkout.scope, checkout.enableRingByDefault);
             } else if (result.status === 'refused') {
                 pendingCheckout.current = null;
                 setStep('choose');
@@ -224,7 +231,7 @@ export function OfferSheet(props: OfferSheetProps) {
         } finally {
             setBusy(false);
         }
-    }, [actions, busy, scope, step]);
+    }, [actions, busy, confirmFirstSupport, scope, step]);
 
     const applyCode = React.useCallback(async () => {
         if (!scope?.isCurrent()) return;
@@ -236,12 +243,13 @@ export function OfferSheet(props: OfferSheetProps) {
                 surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
             });
             if (!scope.isCurrent()) return;
-            if (result.ok) setConfirmedFirstSupport(joinedAtStart ? null : { enableRingByDefault });
-            else setError(supporterCodeApplyError(result.errorCode));
+            if (result.ok) {
+                if (!joinedAtStart) confirmFirstSupport(scope, enableRingByDefault);
+            } else setError(supporterCodeApplyError(result.errorCode));
         } finally {
             setBusy(false);
         }
-    }, [actions, code, enableRingByDefault, joined, scope]);
+    }, [actions, code, confirmFirstSupport, enableRingByDefault, joined, scope]);
 
     const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
     const perks = [
@@ -322,7 +330,7 @@ export function OfferSheet(props: OfferSheetProps) {
         return (
             <SupporterThanksForAccount
                 scope={scope}
-                enableRingByDefault={confirmedFirstSupport.enableRingByDefault}
+                ringSettlement={confirmedFirstSupport.ringSettlement}
                 returning={confirmedFirstSupport.returning}
                 editionLabel={t('planSurface.passSupporterEdition')}
                 profileName={profileName ?? null}

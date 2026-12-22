@@ -12,8 +12,8 @@ import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/s
 /**
  * The one loader of `GET /v1/account/plan` (plan 01, consumed by plan 04).
  *
- * Demand-driven: it reads when the first consumer mounts and again on a plan change hint or a
- * Check again while one is mounted. Native store startup also borrows this read to attach the store observer on eligible Homes. Last-known data is
+ * Demand-driven: it reads for the first consumer and again on a plan change hint while demand
+ * remains, or on Check again. Native store startup also borrows this read to attach the store observer on eligible Homes. Last-known data is
  * kept per server, so reopening the page shows it at once while the fresh read runs, and a failed
  * read keeps it with an error status: a surface must never fall back to "Free" after a failure.
  * While a quota reader is mounted (the Plans page), every read also asks for this month's quota; launch
@@ -116,7 +116,7 @@ function adjust(counts: Map<string, number>, serverId: string, by: 1 | -1): numb
 }
 
 /**
- * Registers one mounted consumer; the first one reads. `quota` marks a reader of this month's quota: the
+ * Registers one consumer; the first one reads. `quota` marks a reader of this month's quota: the
  * first one reads again when the last answer carries none. Returns the release function.
  */
 export function retainAccountPlan(options: Readonly<{ quota?: boolean }> = {}): () => void {
@@ -192,6 +192,36 @@ export async function publishAccountPlanAfterReset(account: ActiveServerAccountS
 
 export function getAccountPlanEntry(): AccountPlanEntry {
     return entries.get(activeServerId()) ?? IDLE_ENTRY;
+}
+
+/** Retains the signed Plan until it publishes a matching fact or the owning Account retires. */
+export async function waitForAccountPlan(
+    account: ActiveServerAccountScopeLifetime,
+    matches: (plan: AccountPlanResponseV1) => boolean,
+): Promise<boolean> {
+    const serverId = activeServerId();
+    if (!account.isCurrent() || !areServerProfileIdentifiersEquivalent(account.scope.serverId, serverId)) return false;
+    const hasMatch = () => {
+        const entry = entries.get(serverId);
+        return entry?.status === 'ready' && entry.data !== null && matches(entry.data);
+    };
+    if (hasMatch()) return true;
+
+    const release = retainAccountPlan();
+    let unsubscribe: (() => void) | undefined;
+    let retirement: ReturnType<ActiveServerAccountScopeLifetime['onRetire']> | undefined;
+    try {
+        return await new Promise<boolean>(resolve => {
+            const onPlan = () => { if (hasMatch()) resolve(true); };
+            listeners.add(onPlan);
+            unsubscribe = () => { listeners.delete(onPlan); };
+            retirement = account.onRetire(() => resolve(false));
+        });
+    } finally {
+        unsubscribe?.();
+        retirement?.dispose();
+        release();
+    }
 }
 
 /** Drops account-owned data when a Home changes Accounts or all credentials are removed. */

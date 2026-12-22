@@ -7,9 +7,9 @@ import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type Support
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
-import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { loadSupporterStorePackages } from '@/sync/domains/purchases/purchaseFlow';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -271,6 +271,80 @@ describe('OfferSheet', () => {
             expect(onClose).not.toHaveBeenCalled();
         }
         await screen.unmount();
+    });
+
+    it.each([
+        { accountSwitch: false, outcome: 'enables the ring for the purchasing Account' },
+        { accountSwitch: true, outcome: 'leaves a replacement Account’s ring alone' },
+    ])('$outcome when the numbered pass arrives after Done dismisses the confirmed purchase', async ({ accountSwitch }) => {
+        let supporter: Supporter = inactiveSupporter;
+        const { checkouts, serverId } = await openCheckoutFixture(offer, () => supporter);
+        homes.answer(serverId, 'PUT /v1/account/supporter/ring', {
+            body: { visible: true, hasPublishedPublicProfile: true },
+        });
+        const onClose = vi.fn();
+        const scope = captureActiveServerAccountScopeLifetime();
+        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={offer} scope={scope} onClose={onClose}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        try {
+            const pay = screen.root.find(node => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
+            await act(async () => pay.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-check-again')).toBeTruthy());
+            expect(checkouts).toHaveLength(1);
+            homes.answer(serverId, 'POST /v1/billing/refresh', { select: input => ({
+                body: {
+                    ok: true,
+                    checkoutReceipt: input && typeof input === 'object' && 'checkoutId' in input
+                        && input.checkoutId === '9e6d11a5-a9e1-4f2c-8d55-300a20f21746'
+                        ? { status: 'settled' } : { status: 'pending' },
+                },
+            }) });
+            const checkAgain = screen.root.find(node => node.props.testID === 'supporter-check-again' && typeof node.props.action === 'function');
+            await act(async () => checkAgain.props.action());
+            expect(getAccountPlanEntry().data?.supporter.number).toBeNull();
+            expect(screen.findByTestId('supporter-thanks')).toBeFalsy();
+            await screen.pressByTestIdAsync('supporter-pending-done');
+            expect(onClose).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
+        expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(0);
+
+        if (accountSwitch) {
+            const originalPlan = getAccountPlanEntry().data;
+            if (!originalPlan) throw new Error('Expected the purchasing Account Plan');
+            const replacementAccountId = 'replacement-supporter';
+            const replacementServerId = await homes.addHome({
+                name: 'Other Supporter Home', serverUrl: 'https://other.example.test',
+                accountId: replacementAccountId, accountEncryptionMode: 'plain', currentAccount: true, active: true,
+            });
+            const replacement = await activateStorageAccountScope({ accountId: replacementAccountId, serverId: replacementServerId });
+            try {
+                homes.answer(replacementServerId, '/v1/account/plan', { body: {
+                    ...originalPlan, supporter: { active: true, since: 2000, number: 456, recurringSince: null },
+                } });
+                await refreshAccountPlan();
+                expect(getAccountPlanEntry().data?.supporter.number).toBe(456);
+                expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(0);
+            } finally {
+                replacement.dispose();
+            }
+            return;
+        }
+
+        supporter = { active: true, since: 1000, number: 123, recurringSince: null };
+        invalidateAccountPlan(serverId);
+        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/account/supporter/ring')).toEqual([
+            expect.objectContaining({ serverId, method: 'PUT', input: { visible: true, includePublicProfile: true } }),
+        ]));
+        expect(getAccountPlanEntry().data?.supporter.number).toBe(123);
+
+        const planReads = homes.requestsFor('/v1/account/plan').length;
+        invalidateAccountPlan(serverId);
+        expect(homes.requestsFor('/v1/account/plan')).toHaveLength(planReads);
+        expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(1);
     });
 
     it('chooses amounts without a request, refuses one below the minimum, and opens checkout bound to the Account', async () => {

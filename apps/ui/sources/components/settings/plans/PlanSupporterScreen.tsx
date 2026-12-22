@@ -59,6 +59,7 @@ import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyVie
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
+import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
 import { canApplySupporterCode, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -248,7 +249,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
                 // Paying the same plan by the other period is a setting, not a purchase to celebrate.
                 if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId) {
-                    showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope, enableRingByDefault: false });
+                    showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope });
                 }
                 return 'changed';
             }
@@ -292,7 +293,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 clearPendingCheckout();
                 if (pendingCheckout.kind === 'plan') showSupporterThanks({
                     editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null,
-                    scope: pendingCheckout.scope, enableRingByDefault: pendingCheckout.enableRingByDefault,
+                    scope: pendingCheckout.scope,
+                    ringSettlement: settleFirstSupporterRing(actions, pendingCheckout.scope, pendingCheckout.enableRingByDefault),
                 });
             } else if (result.status === 'refused') {
                 clearPendingCheckout();
@@ -395,11 +397,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 editionLabel: pendingPlan.editionLabel,
                 profileName: firstName ?? null,
                 scope: pendingPlan.scope,
-                enableRingByDefault: pendingPlan.enableRingByDefault,
+                ringSettlement: settleFirstSupporterRing(actions, pendingPlan.scope, pendingPlan.enableRingByDefault),
             });
         }
         return () => retirement.dispose();
-    }, [clearPendingCheckout, firstName, matchingNativePlan, pendingPlan]);
+    }, [actions, clearPendingCheckout, firstName, matchingNativePlan, pendingPlan]);
     const awaitingGitHub = pendingCheckout === null && githubClaimPending;
     const leftForBrowser = React.useRef(false);
     const checkedPlanPublication = React.useRef<{
