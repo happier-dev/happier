@@ -49,3 +49,34 @@ test('a spoken Action can be reviewed while its receipt is still pending', async
     });
     assert.equal(output, receipt);
 });
+
+test('matches an opaque Home create to the typed spoken receipt before mounted review', async () => {
+    const receipt = { ok: true, kind: 'approval_request_created', artifactId, actionId: 'settings.set' };
+    const emitted = Promise.withResolvers();
+    const created = Promise.withResolvers();
+    let accepts;
+    const reply = (origin, id, firstWrite = true) => ({
+        url: () => origin + '/v1/artifacts',
+        ok: () => true,
+        request: () => ({ method: () => 'POST', postDataJSON: () => ({ id }) }),
+        json: async () => ({ id, created: firstWrite }),
+    });
+    const output = await replayVoiceApproval({
+        page: { waitForResponse(predicate) { accepts = predicate; return created.promise; } },
+        homeOrigin,
+        approvalKind,
+        receiptBeforeReview: true,
+        async startTurn() {
+            emitted.resolve(receipt);
+            assert.equal(await accepts(reply('https://other.example', artifactId)), false);
+            assert.equal(await accepts(reply(homeOrigin, 'unrelated-created-artifact')), false);
+            assert.equal(await accepts(reply(homeOrigin, artifactId, false)), false);
+            const exact = reply(homeOrigin, artifactId);
+            assert.equal(await accepts(exact), true, 'the typed Ask identifies the exact opaque write');
+            created.resolve(exact);
+        },
+        async readReceipt() { return emitted.promise; },
+        async review(id) { assert.equal(id, artifactId); },
+    });
+    assert.equal(output, receipt);
+});
