@@ -5940,6 +5940,14 @@ an absent reset time stays absent. Source Session hydration binds the issue to
 the observed failed turn. This adds no error classifier or process-loss detector;
 loaded-runtime validation remains a separate gate.
 
+A Run launched by its owning Session wakes that Session once per terminal
+occurrence through the retained WorkerUpdate turn intake. The notice carries
+the Run identity, terminal status, report summary, available resume handle,
+and typed failure code with its safe message. Vendor diagnostics stay on the
+original Run. Follow preferences still control reports for other launch
+origins. Use matching 0.3 readers for this optional outcome. Current readers
+also accept earlier stored WorkerUpdates without it.
+
 In current development source, a failed Session input or detached Run input with
 a typed usage-limit issue projects the Workflow leaf as `needs_attention` and
 interrupts the Run. The existing Run detail and Needs you projections retain the

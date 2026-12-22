@@ -17,10 +17,13 @@ import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessi
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
+import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -529,22 +532,71 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
-  it('releases a terminal child with an unaccepted parent report while another child stays active', async () => {
-    await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+  it.each(['failed', 'succeeded'] as const)('delivers one %s Run notice to its launching Session with reporting disabled', async status => {
+    const notices: { sessionId: string; localId: string }[] = [];
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      observeTranscriptObservation: input => {
+        const { sessionId, localId } = SessionTranscriptObservationInputSchema.parse(input);
+        if (localId.startsWith('execution-run-worker-update:')) notices.push({ sessionId, localId });
+      }, run: async fixture => {
       const completed = createNativeSessionBoundary();
       const sibling = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementationOnce(completed.open).mockImplementationOnce(sibling.open);
-      const first = await fixture.start({ notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
+      const sessionId = fixture.session.sessionId;
+      const first = await fixture.start({ notifyParentOnCompletion: false, retentionPolicy: 'resumable',
+        launchOrigin: { kind: 'session', sessionId } });
       await completed.waitForInputs(1);
       const second = await fixture.start();
       await sibling.waitForInputs(1);
 
-      completed.complete();
-      await wait(fixture, first.runId);
+      const controller = new AbortController();
+      const bridge = fixture.bridge!;
+      const publication = createHostWorkerUpdatePublication({ getSession: () => fixture.session, agentId: 'codex' });
+      fixture.session.setExecutionRunWorkerUpdateSource(bridge);
+      publication.bind(fixture.session);
+      const wake = fixture.session.waitForExecutionRunWorkerUpdateChange(controller.signal);
+      const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
+        context: { cwd: fixture.directory, sessionId },
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const terminal = actions.execute(EXECUTION_RUN_WAIT_ACTION_ID_V1, { sessionId, runId: first.runId },
+        { surface: 'rpc', authority: 'present_user', signal: controller.signal });
+      try {
+        if (status === 'failed') {
+          completed.end({ cause: 'processExited', retryable: false, diagnostic: {
+            code: 'usage_limit', message: 'Vendor diagnostic with private path', severity: 'error',
+          } });
+        } else {
+          completed.complete();
+        }
+        await expect(terminal).resolves.toMatchObject({ ok: true, result: { ok: true, status, result: { run: {
+          runId: first.runId, status, ...(status === 'failed' ? { error: { code: 'usage_limit' } } : {}),
+        } } } });
+        const pending = await fixture.session.prepareExecutionRunWorkerUpdates({ signal: controller.signal });
+        expect(pending.filter(item => item.update.workerId === first.runId)).toHaveLength(1);
+        await expect(wake).resolves.toBe(true);
+      } finally {
+        controller.abort();
+        publication.dispose();
+      }
       await vi.waitFor(() => expect(completed.isDisposed()).toBe(true));
       const signal = new AbortController().signal;
-      const pending = await fixture.bridge!.prepareWorkerUpdates(fixture.session.sessionId, { signal });
-      expect(pending.map(item => item.update.workerId)).toContain(first.runId);
+      const notice = await fixture.session.takeExecutionRunWorkerUpdate(signal);
+      expect(notice?.update.workerId).toBe(first.runId);
+      await vi.waitFor(() => expect(notices).toEqual([{ sessionId, localId: notice!.localId }]));
+      const update = notice?.update;
+      expect(update).toMatchObject({
+        ownerState: status,
+        executionRunOutcome: { resumeHandle: { kind: 'provider_session.v1', providerSessionId: 'registry-native-session' },
+          ...(status === 'failed' ? { error: { code: 'usage_limit', message: expect.any(String) } } : {}) },
+      });
+      const prompt = renderWorkerUpdatePromptBlockV1(update!);
+      expect(prompt).toContain('"providerSessionId":"registry-native-session"');
+      if (status === 'failed') {
+        expect(prompt).toContain('"code":"usage_limit"');
+        expect(prompt).not.toContain('Vendor diagnostic with private path');
+      }
       expect(sibling.isDisposed()).toBe(false);
       expect(await readRun(fixture, second.runId)).toMatchObject({ status: 'running', turnInFlight: true });
 

@@ -12,6 +12,7 @@ import type { RpcHandler } from '@/api/rpc/types';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunResumeHandleSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { deriveExecutionRunWorkerUpdateLocalId } from './executionRunWorkerUpdate';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { finishExecutionRun } from './finishExecutionRun';
@@ -335,6 +336,35 @@ describe('Session-owned Run completion and transcript custody', () => {
 });
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
+  it.each(['succeeded', 'failed', 'cancelled', 'timeout'] as const)('wakes the launching Session with the %s Run outcome and its resume handle', async status => {
+    const sessionId = 'parent_session';
+    const resumeHandle = ExecutionRunResumeHandleSchema.parse({
+      kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      providerSessionId: 'provider-checkpoint',
+    });
+    const failure = status === 'failed' || status === 'timeout' ? {
+      code: 'usage_limit', message: 'Vendor diagnostic with private path',
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 2 },
+    } as const : undefined;
+    const fixture = createFinishingRun(sessionId, {
+      retentionPolicy: 'resumable', resumeHandle, runClass: 'long_lived',
+      launch: { launchOrigin: { kind: 'session', sessionId } }, runReportPolicy: { preset: 'quiet' },
+    });
+    await finishExecutionRun({ ...fixture, next: { status, finishedAtMs: 2, error: failure },
+      toolResult: { output: failure ? { status, error: failure } : { summary: 'Last authored summary' } }, sendAcp: async () => {} });
+    const bridge = await createBridge();
+    const signal = new AbortController().signal;
+    expect(await bridge.takeWorkerUpdate('unrelated_session', signal)).toBeNull();
+    const notice = await bridge.takeWorkerUpdate(sessionId, signal);
+    expect(notice?.update).toMatchObject({
+      workerId: fixture.runId, ownerState: status, result: failure ? 'Usage limit reached' : 'Last authored summary',
+      executionRunOutcome: { resumeHandle, ...(failure ? { error: { code: 'usage_limit', message: 'Usage limit reached' } } : {}) },
+    });
+    expect(JSON.stringify(notice)).not.toContain('Vendor diagnostic with private path');
+    notice!.acknowledgeAccepted();
+    expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
+  });
+
   it('keeps a completion addressed to its parent Run through sealed custody and away from the Session wake', async () => {
     await expect(retainTerminalRun('Result for the parent Run', undefined, 'succeeded',
       { preset: 'everything' }, 'bounded', 'parent-run')).resolves.toMatchObject({ status: 'succeeded' });

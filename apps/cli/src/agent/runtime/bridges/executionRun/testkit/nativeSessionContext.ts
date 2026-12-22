@@ -32,6 +32,8 @@ export function createNativeSessionBoundary(
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
     let completeCurrent: ((text: string, modelId?: string) => void) | undefined;
+    type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
+    let endCurrent: ((outcome: RuntimeEnd) => void) | undefined;
     return {
         opens,
         inputs,
@@ -76,6 +78,7 @@ export function createNativeSessionBoundary(
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
             };
+            endCurrent = outcome => listener?.({ ...base(), kind: 'runtime-ended', ...outcome });
             return {
                 functionToolsDelivered: Boolean(request.functionTools),
                 watch(next) {
@@ -107,6 +110,10 @@ export function createNativeSessionBoundary(
         complete(text = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
             completeCurrent(text, modelId);
+        },
+        end(outcome: RuntimeEnd) {
+            if (!endCurrent) throw new Error('The external Agent has not opened');
+            endCurrent(outcome);
         },
     };
 }

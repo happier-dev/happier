@@ -5,6 +5,7 @@ import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessi
 import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 
 /** The transcript identity shared by parent reports, Follow outcomes and retained Run settlement. */
 export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): string {
@@ -13,14 +14,18 @@ export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): 
 
 /** A projection of canonical terminal Run state; no additional result or status owner. */
 export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
-  if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion !== true) return null;
+  if (!run.sessionId || run.status === 'running') return null;
+  const origin = run.launch?.launchOrigin;
+  const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
+  if (!launchedByParentSession && run.notifyParentOnCompletion !== true) return null;
   const failed = run.status === 'failed' || run.status === 'timeout';
   const failure = run.error;
+  const failureCode = readSessionRuntimeIssueCode(failure?.code);
   const runtimeIssueV1: SessionRuntimeIssueV1 | undefined = failed
     ? failure?.runtimeIssueV1 ?? {
       v: 1, scope: 'primary_session', status: 'failed', source: 'unknown',
       occurredAt: run.finishedAtMs ?? run.startedAtMs,
-      code: readSessionRuntimeIssueCode(failure?.code) ?? 'execution_run_failed',
+      code: failureCode ?? 'execution_run_failed',
     } : undefined;
   const delegateReport = run.structuredMeta?.kind === 'delegate_output.v1'
     ? parseDelegateOutputV1(run.structuredMeta.payload)?.workerReport : undefined;
@@ -32,13 +37,23 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     ? run.latestToolResult.summary : null;
   // A Run error can be mirrored in the tool envelope and summary. A validated
   // worker report carries its own authored output separately from that error.
-  const result = report ? report.summary : failed ? undefined : typeof run.latestToolResult === 'string' ? run.latestToolResult
+  const error = runtimeIssueV1 ? {
+    code: failureCode ?? runtimeIssueV1.code ?? 'execution_run_failed',
+    message: SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[runtimeIssueV1.source],
+  } : undefined;
+  const result = report ? report.summary : failed ? (launchedByParentSession ? error?.message : undefined)
+    : typeof run.latestToolResult === 'string' ? run.latestToolResult
     : summary ?? (run.latestToolResult !== undefined ? JSON.stringify(run.latestToolResult) ?? ''
       : run.summary ?? '');
   const resultMaxLength = workerDeliverableResultMaxLengthV1(deliverables);
+  const executionRunOutcome = launchedByParentSession && (error || run.resumeHandle) ? {
+      ...(error ? { error } : {}),
+      ...(run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}),
+    } : undefined;
   const update = composeExecutionRunWorkerUpdateV1({
     runId: run.runId, sessionId: run.sessionId, status: run.status,
     ...(runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : {}),
+    ...(executionRunOutcome ? { executionRunOutcome } : {}),
     ...(run.effectiveEngine ? { engine: run.effectiveEngine } : {}),
     ...(result === undefined ? {} : { result: result.slice(0, resultMaxLength) }),
     ...(deliverables ? { deliverables } : {}),
@@ -47,12 +62,16 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     ...(result !== undefined && result.length > resultMaxLength ? { truncated: true } : {}),
     canInspect: run.retentionPolicy === 'resumable',
   });
+  const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
+  // Start has no addressed input reply obligation. Its own terminal occurrence
+  // wakes the launching Session through the existing WorkerUpdate turn intake.
+  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, wakeParent: true };
   // Only retained predecessor runs lack a captured policy. New starts bind it
   // before any native effect; failure to read fresh defaults cannot reach here.
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
-  return { sessionId: run.sessionId, localId: deriveExecutionRunWorkerUpdateLocalId(terminalEventId), update,
+  return { sessionId: run.sessionId, localId, update,
     ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: delivery.session.wake };
 }
 
