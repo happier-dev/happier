@@ -21,6 +21,7 @@ import type {
   SessionAgentSpawnPolicyV1,
 } from '@happier-dev/protocol';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
@@ -62,6 +63,8 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   request?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['request'];
   /** Actual signed continuation input; no synthetic consent record is needed. */
   actionInput?: unknown;
+  /** The Ask being replayed, matched against the one its Workflow step recorded. */
+  replayArtifactId?: string;
   signal?: AbortSignal;
   reportStale?: (reason: DaemonApprovalExecutionOriginStaleReason) => void;
   onWorkflowRequesterAdmitted?: (requester: AdmittedWorkflowApprovalRequester) => void;
@@ -154,7 +157,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, replayArtifactId, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onVerifiedDaemonReplayHome, onVerifiedCanvasDiscussionReplay }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -197,10 +200,11 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     // Any admitted Run principal replays with its Run's requester custody, as
     // its live steps do, whether or not its Start was signed.
     const admitApprovedWorkflow = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
-      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>) => {
-      if (!approved.matchesApprovedEffect) return;
-      carryApprovedAutomation(approved);
-      if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
+      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>,
+      hasExactRecordedAsk = false) => {
+      if (approved.matchesApprovedEffect) carryApprovedAutomation(approved);
+      if ((approved.matchesApprovedEffect || hasExactRecordedAsk) && runCaller
+        && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
         onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
           accountId: origin.accountId, machineId: origin.machineId, runId: runCaller.runId, requestId: origin.requestId,
@@ -341,7 +345,15 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             if (origin.callerPermissionMode === undefined || !doesCurrentPermissionModeAdmitApprovedMode(origin,
               approved.admission.accepted.authorization.admittedPermissionCeiling)) return stale('permission_changed');
             if (!bindCanvasDiscussionReplay(approved)) return stale('workflow_authorization_changed');
-            admitApprovedWorkflow(approved, retainedCaller);
+            // Workflow progress can retain a presentation operand while the
+            // installation signs the Action's prepared operand. The Run's own
+            // receipt links this replay to that admitted Ask across normalization.
+            const recordedAsk = retainedCaller && replayArtifactId
+              ? ActionApprovalRequestCreatedResultSchema.safeParse(approved.execution.output) : undefined;
+            if (recordedAsk?.success && recordedAsk.data.artifactId !== replayArtifactId) {
+              return stale('workflow_authorization_changed');
+            }
+            admitApprovedWorkflow(approved, retainedCaller, recordedAsk?.success === true);
           }
           return current();
         }

@@ -879,7 +879,7 @@ resolveServerFeaturesSnapshot?: () =>
       const replayApprovalCurrentness: typeof invocationApprovalCurrentness = replay && invocationApprovalCurrentness
         ? async args => {
             let admitted: AdmittedWorkflowApprovalRequester | undefined;
-            if (!await invocationApprovalCurrentness({ ...args,
+            if (!await invocationApprovalCurrentness({ ...args, replayArtifactId: replay.artifactId,
               onWorkflowRequesterAdmitted: requester => { admitted = requester; } })) return false;
             if (admitted) workflowReplayAuthorization = args.origin.externalActionExecutionAuthorization;
             if (admitted && externalActionInstallationIdentity && !workflowReplayRequester) {

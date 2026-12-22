@@ -2,6 +2,8 @@ import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -50,11 +52,16 @@ const custodyCases = [
   { custody: 'another Run', signedStart: false },
   { custody: 'another Run', signedStart: true },
   { custody: 'a Run owned by another Account', signedStart: false },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded' },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'different' },
+  { custody: 'a Run owned by another Account', signedStart: true, normalizedAsk: 'recorded' },
 ] as const;
 
 it.each(custodyCases)(
-  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart)',
-  async ({ custody, signedStart }) => {
+  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk)',
+  async (scenario) => {
+    const { custody, signedStart } = scenario;
+    const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
     const endpoint = 'http://workflow-native-replay.test';
     await withConfiguredDaemonTestHome({ prefix: 'workflow-native-replay-', env: { HAPPIER_SERVER_URL: endpoint } }, async () => {
       vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -93,10 +100,16 @@ it.each(custodyCases)(
       const runOwnerAccountId = custody === 'a Run owned by another Account' ? 'mallory' : 'owner';
       const requestId = `${runId}/review/0`;
       const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } };
-      const input = { sessionId: null, intent: 'delegate',
+      const authoredInput = { sessionId: null, intent: 'delegate',
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-        instructions: 'Review the pinned change', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        instructions: 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
+      const spec = await loadActionSpecAsync(EXECUTION_RUN_START_ACTION_ID_V1);
+      const input = normalizedAsk ? spec.inputSchema?.parse(authoredInput) : authoredInput;
+      if (normalizedAsk) {
+        expect(authoredInput.permissionMode).toBe('read-only');
+        expect(input).toMatchObject({ permissionMode: 'read_only' });
+      }
       const definition = { version: 1, inputs: [], defaults: {}, blocks: [
         { kind: 'action', id: 'review', actionId: 'execution.run.start', input: {} } ] };
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', authoredDefinition: definition, definition,
@@ -112,18 +125,18 @@ it.each(custodyCases)(
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: runOwnerAccountId, runId }, acceptedSnapshot: accepted }));
       const runStorage = createWorkflowRunStorageTestkit({ runId, accountId: runOwnerAccountId, machineId,
         state: 'running', origin: { kind: 'direct' }, acceptedEnvelope });
-      const progressEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      const progressEnvelope = (approvalArtifactId?: string) =>
+        serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'invocation_progress', accountId: runOwnerAccountId, runId, recordId: 'review', sequence: '1',
           parentRecordId: 'root', memberOrdinal: '0', attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
           blockKind: 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
           logicalInvocationRecordId: 'review', execution: { kind: 'action', actionId: 'execution.run.start',
-            actionRequestId: requestId, localInputId: 'local', input } } }));
+            actionRequestId: requestId, localInputId: 'local', input: authoredInput,
+            ...(approvalArtifactId ? { output: { kind: 'approval_request_created', artifactId: approvalArtifactId,
+              actionId: EXECUTION_RUN_START_ACTION_ID_V1 } } : {}) } } }));
       await runStorage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: runStorage.run().revision,
         checkpointEnvelope: '{}', invocations: [{ id: 'review', sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
-          contentEnvelope: progressEnvelope }] });
-      await runStorage.execute({ operation: 'invocations.fact', runId, invocationId: 'review', invocationAttempt: '0',
-        expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'waiting_for_approval',
-        contentEnvelope: progressEnvelope });
+          contentEnvelope: progressEnvelope() }] });
       app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async (request, reply) => {
         try {
           return await runStorage.execute(request.body as WorkflowRunStorageTestkitOperation);
@@ -172,6 +185,11 @@ it.each(custodyCases)(
           executionOriginV1: origin, decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } }) }));
         const artifactId = created && typeof created === 'object' && 'artifactId' in created ? String(created.artifactId) : '';
         if (!artifactId) throw new Error(`Approval was not created: ${JSON.stringify(created)}`);
+        // The Workflow records its approval receipt alongside presentation input, which can
+        // differ from the approved, normalized input produced by the Action owner.
+        await runStorage.execute({ operation: 'invocations.fact', runId, invocationId: 'review', invocationAttempt: '0',
+          expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'waiting_for_approval',
+          contentEnvelope: progressEnvelope(normalizedAsk === 'different' ? 'different-approval-artifact' : artifactId) });
 
         // The real currentness owner reads Home (features, Account, Workflow Run storage) over HTTP.
         const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
@@ -264,7 +282,7 @@ it.each(custodyCases)(
         // The installed custodian credential never stands in for the Run's requester.
         expect(JSON.stringify(starts.map(call => call.rpcContext?.requesterSessionBootstrap ?? null)), evidence)
           .not.toContain(installed.token);
-        if (custody === 'this Run') {
+        if (custody === 'this Run' && normalizedAsk !== 'different') {
           expect(starts, evidence).toHaveLength(1);
           expect(starts[0]?.rpcContext, evidence).toMatchObject({
             callerAuthority: 'account_automation',
@@ -279,15 +297,19 @@ it.each(custodyCases)(
           return;
         }
         // Custody retained for another person or another Run, or a Run Home reports for another
-        // Account, is never reopened for this replay.
-        if (signedStart) {
-          expect(starts, evidence).toHaveLength(0);
-          expect(settled.execution, evidence).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
-        }
+        // Account, or a different Ask, is never reopened for this replay.
+        if (signedStart) expect(starts, evidence).toHaveLength(0);
         expect(starts.every(call => call.rpcContext?.requesterSessionBootstrap === undefined), evidence).toBe(true);
         expect(JSON.stringify(starts.map(call => call.rpcContext ?? null)), evidence).not.toContain(runRequester.token);
-        expect(settled.execution, evidence).toMatchObject({ ok: false });
-        expect(settled.execution?.ok, evidence).not.toBe(true);
+        if (normalizedAsk === 'different' || (signedStart && custody === 'a Run owned by another Account')) {
+          // A stale origin is refused before the Ask is claimed, so nothing settles on its record.
+          expect(replayed, evidence).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false,
+            details: { reason: 'workflow_authorization_changed' } });
+          expect(settled.execution, evidence).toBeUndefined();
+        } else {
+          expect(settled.execution, evidence).toMatchObject({ ok: false,
+            ...(signedStart ? { errorCode: 'project_requester_credentials_unavailable' } : {}) });
+        }
         // The foreign-Account refusal came from Home's Run read, not from a skipped read.
         if (custody === 'a Run owned by another Account') expect(runStorage.operations(), evidence).toContain('get');
       } finally {
