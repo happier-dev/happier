@@ -59,6 +59,15 @@ export function buildDedicatedDaemonAccountCommand(): string {
     fi`,
     'install -d -o happier -g happier -m 0700 "$happier_home" "$happier_home/.happier"',
     `install -d -o happier -g happier -m 0755 ${DEDICATED_DAEMON_INSTALL_HOME}`,
+    // Minimal Linux cloud images (e.g. Ubuntu 24.04 cloudimg) omit libatomic1, which the
+    // bundled CLI binary requires during unprivileged promotion as happier. Install it once
+    // on the bootstrap root principal when absent so promotion and later runs succeed.
+    'if ! { PATH="$PATH:/usr/sbin:/sbin" command -v ldconfig >/dev/null 2>&1 && PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep -Fq "libatomic.so.1"; }; then '
+      + 'if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 >/dev/null; '
+      + 'elif command -v dnf >/dev/null 2>&1; then dnf install -y -q libatomic >/dev/null; '
+      + 'elif command -v yum >/dev/null 2>&1; then yum install -y -q libatomic >/dev/null; '
+      + 'elif command -v apk >/dev/null 2>&1; then apk add --no-cache libatomic >/dev/null; '
+      + 'fi; fi',
   ].join('; '))}`;
 }
 
