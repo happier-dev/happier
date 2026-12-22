@@ -383,16 +383,41 @@ describe('uiWebSourceFingerprint', () => {
     await rm(rootDir, { recursive: true, force: true }).catch(() => {});
   });
 
-  it('does not read Cargo workspace output while retaining Rust sources and lockfiles', async () => {
+  it('ignores iOS vendor builds without ignoring web vendor sources', async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'happier-uiweb-fingerprint-vendor-'));
+    testState.repoRootDir = rootDir;
+    const pkg = join(rootDir, 'packages', 'ssh-native');
+    const nativeFiles = [join(pkg, 'ios/vendor/lib.a'), join(pkg, 'ios/Vendor/GhosttyKit.xcframework/Info.plist')];
+    const webFile = join(pkg, 'src/vendor/browser.ts');
+    try {
+      await mkdir(join(rootDir, 'apps/ui'), { recursive: true });
+      await writeFile(join(rootDir, 'apps/ui/package.json'), JSON.stringify({ dependencies: { '@happier-dev/ssh-native': '*' } }));
+      for (const file of [...nativeFiles, webFile]) {
+        await mkdir(join(file, '..'), { recursive: true });
+        await writeFile(file, 'before');
+      }
+      const { resolveUiWebSourceFingerprint } = await import('./uiWebSourceFingerprint');
+      const before = resolveUiWebSourceFingerprint();
+      for (const file of nativeFiles) await writeFile(file, 'after');
+      expect(resolveUiWebSourceFingerprint()).toBe(before);
+      expect(testState.fileReads.some(({ path }) => nativeFiles.includes(path))).toBe(false);
+      await writeFile(webFile, 'after');
+      expect(resolveUiWebSourceFingerprint()).not.toBe(before);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['rust', 'rust/happier-ssh-native'])('skips %s/target but hashes Rust sources and lockfiles', async (crate) => {
     const rootDir = await mkdtemp(join(tmpdir(), 'happier-uiweb-fingerprint-cargo-'));
     testState.repoRootDir = rootDir;
     const uiDir = join(rootDir, 'apps', 'ui');
     const packageDir = join(rootDir, 'packages', 'iroh-native');
-    const generatedFile = join(packageDir, 'rust', 'target', 'debug', 'native.o');
+    const generatedFile = join(packageDir, crate, 'target', 'debug', 'native.o');
     const sourceFiles = [
       join(packageDir, 'rust', 'happier-iroh-core', 'src', 'lib.rs'),
-      join(packageDir, 'rust', 'Cargo.toml'),
-      join(packageDir, 'rust', 'Cargo.lock'),
+      join(packageDir, crate, 'Cargo.toml'),
+      join(packageDir, crate, 'Cargo.lock'),
       join(packageDir, 'src', 'target', 'browser.ts'),
     ];
     try {
@@ -417,7 +442,7 @@ describe('uiWebSourceFingerprint', () => {
         expect(nextFingerprint).not.toBe(previousFingerprint);
         previousFingerprint = nextFingerprint;
       }
-      await rm(join(packageDir, 'rust', 'Cargo.toml'));
+      await rm(join(packageDir, crate, 'Cargo.toml'));
       const withoutCargoWorkspace = resolveUiWebSourceFingerprint();
       await writeFile(generatedFile, 'now a source directory without a Cargo workspace');
       expect(resolveUiWebSourceFingerprint()).not.toBe(withoutCargoWorkspace);
