@@ -13551,6 +13551,16 @@ matching Protocol and SDK declarations to accept the partial result. Home's
 Task response still uses its existing reasons. The released 0.2 clients have
 no Task resource list contract.
 
+In unreleased 0.3, the Session envelope due page and existing envelope PATCH
+carry Account-recipient and Embed-parent delivery. A matching App and Home
+issue the optional Embed recipient in the V1 encryption-access wrapper. The
+Home detail request can opt into the scoped envelope, and `session_key_pending`
+means the admitted key holder still owes delivery. Existing V1 wrappers without
+the new recipient still open supported retained Session envelopes. Earlier
+strict Homes reject the new field on issuance. An earlier Home can ignore the
+scoped detail header, which preserves supported retained reads. Upgrade Home
+and App before issuing a key for current Session delivery.
+
 In unreleased 0.3, the original-input reply read accepts `?wait=settled` and
 answers the new `SessionMessageReplyWaitResultV1` (`settled: 'reply' |
 'delivery_blocked' | 'session_archived' | 'server_shutdown'`). Only an API-token invocation's

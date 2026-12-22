@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeBase64, encodeBase64, type Base64Variant } from '../crypto/base64.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
-import { ACCOUNT_API_TOKEN_BEARER_V1_SOURCE, ACCOUNT_API_TOKEN_CREDENTIAL_V1_PREFIX } from './accountApiTokenFormatV1.js';
+import { ACCOUNT_API_TOKEN_BEARER_V1_SOURCE, ACCOUNT_API_TOKEN_CREDENTIAL_V1_PREFIX, ACCOUNT_API_TOKEN_ID_V1_SOURCE } from './accountApiTokenFormatV1.js';
 
 export const API_TOKEN_ENCRYPTED_CONTENT_REFUSAL = 'This API token can’t read encrypted content, so open it in the signed-in Happier app.';
 export const API_TOKEN_PRESENT_USER_REFUSAL = 'This API token can’t complete this request, so use the signed-in Happier app.';
@@ -15,6 +15,8 @@ export type RequesterAccountContentDemand = boolean | 'own-account';
 export function allowsApiTokenContentDelegation(demand: RequesterAccountContentDemand, ownAccountRecipient: boolean): boolean {
   return demand !== false && ownAccountRecipient;
 }
+
+export const ApiTokenUuidV4Schema = lazyZodSchema(() => z.string().check(z.regex(new RegExp(`^${ACCOUNT_API_TOKEN_ID_V1_SOURCE}$`, 'u'))));
 
 const ACCOUNT_API_TOKEN_BEARER_V1_PATTERN = new RegExp(`^${ACCOUNT_API_TOKEN_BEARER_V1_SOURCE}$`, 'u');
 export const AccountApiTokenBearerV1Schema = lazyZodSchema(() => z.string().check(z.regex(ACCOUNT_API_TOKEN_BEARER_V1_PATTERN)));

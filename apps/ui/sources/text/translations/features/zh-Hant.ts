@@ -6313,6 +6313,7 @@ const embedTranslations = { 'zh-Hant': translated({
                 originNotAllowedReason: '請在 Happier 中將此網站加入嵌入的允許網站。',
                 unavailable: '這段對話在此無法使用。',
                 encrypted: '這段對話已加密，無法在此開啟。',
+                sessionKeyPending: '正在等待對話金鑰。',
                 createNotGranted: '此應用程式無法開始新對話。',
                 unsupportedVersion: '此對話需要更新的嵌入版本。',
                 unsupportedVersionReason: '請在此應用程式中更新 @happier-dev/embed。',

@@ -35,10 +35,11 @@ separately from your signed-in sessions.
    After the Account switches to its current encryption format, a newly issued
    token with full access and Encryption access can decrypt all encrypted content
    in that Account, including content created later. Tokens issued before the
-   switch keep the original content key. Tokens with limited access receive only
-   that original key, which can decrypt content saved with it. Limited API tokens
-   cannot read content encrypted with the current Account key. Open that content
-   in the signed-in Happier app.
+   switch keep the original content key. Limited API tokens can open content
+   saved with their original key. A current Embed key can also receive standalone
+   keys for compatible Sessions covered by its grant. For other content encrypted
+   with the current Account key, use a full-access token with Encryption access
+   or open the content in the signed-in Happier app.
    A token without Encryption access that asks for an Action needing encrypted
    content, such as attaching a Setup document to a Source, fails with
    `client_required` before any approval reaches your Inbox.

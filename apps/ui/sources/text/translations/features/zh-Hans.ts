@@ -6292,6 +6292,7 @@ const embedTranslations = { 'zh-Hans': translated({
                 originNotAllowedReason: '请在 Happier 中将此网站加入嵌入的允许网站。',
                 unavailable: '这段对话在此不可用。',
                 encrypted: '这段对话已加密，无法在此打开。',
+                sessionKeyPending: '正在等待对话密钥。',
                 createNotGranted: '此应用无法开始新对话。',
                 unsupportedVersion: '此对话需要更新的嵌入版本。',
                 unsupportedVersionReason: '请在此应用中更新 @happier-dev/embed。',

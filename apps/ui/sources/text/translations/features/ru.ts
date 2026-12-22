@@ -6427,6 +6427,7 @@ const embedTranslations = { ru: translated({
                 originNotAllowedReason: 'Добавьте этот сайт в разрешённые сайты встраивания в Happier.',
                 unavailable: 'Этот разговор здесь недоступен.',
                 encrypted: 'Этот разговор зашифрован и не может быть открыт здесь.',
+                sessionKeyPending: 'Ожидание ключа чата.',
                 createNotGranted: 'Это приложение не может начинать новые чаты.',
                 unsupportedVersion: 'Этому чату нужна более новая версия встраивания.',
                 unsupportedVersionReason: 'Обновите @happier-dev/embed в этом приложении.',

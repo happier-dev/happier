@@ -1,7 +1,12 @@
-import { type SessionDataKeyEnvelopeItemV1, type SessionDataKeyEnvelopeSummaryV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { type PatchSessionDataKeyEnvelopeRequestV1, type SessionDataKeyEnvelopeItemV1, type SessionDataKeyEnvelopeSummaryV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
+import { sealCurrentSessionAccountRecipientV1, sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { mapAsyncCryptoBatchWithYield } from '@/sync/encryption/cryptoBatchYield';
+import { SESSION_DATA_KEY_SEAL_CHUNK_SIZE } from '@/sync/encryption/directShareEncryption';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
     prepareCurrentSessionDataKeyEnvelopes,
     type CurrentSessionDataKeyEnvelopeTransport,
@@ -19,6 +24,8 @@ import {
     SessionSnapshotReadError,
 } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
+import { readSessionBatchForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import {
     runWithServerAccountScopeRequestGuard,
@@ -26,8 +33,9 @@ import {
 
 import type { SessionAccessRequestOptions } from './sessionAccessApi';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
-import { createEnvelopeTransport, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
+import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
+import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
 export type { SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 
 /**
@@ -49,16 +57,12 @@ export type SessionDataKeyEnvelopeRequestOptions = SessionAccessRequestOptions &
     sessionId: string;
 }>;
 
-async function runWithEnvelopeCollectionAuthority<TResult>(
-    options: SessionDataKeyEnvelopeRequestOptions,
-    operation: (bound: BoundEnvelopeCollection) => Promise<TResult>,
+type SessionEnvelopeAuthorityOptions = Pick<SessionAccessRequestOptions, 'scope' | 'signal' | 'isCurrent'>;
+
+async function runWithSessionEnvelopeAuthority<TResult>(
+    options: SessionEnvelopeAuthorityOptions,
+    operation: (bound: BoundEnvelopeAuthority) => Promise<TResult>,
 ): Promise<TResult> {
-    // A Home that does not share Sessions has no v2 envelope collection.
-    // Failing the operation is the whole contract: probing for the resource
-    // would invent a capability the Home's own decision withholds.
-    if (options.availability !== 'available') {
-        throw new SessionAccessApiError('session_access_sharing_unavailable');
-    }
     return await runWithServerAccountScopeRequestGuard({
         scope: options.scope,
         isCurrent: options.isCurrent,
@@ -69,8 +73,104 @@ async function runWithEnvelopeCollectionAuthority<TResult>(
         return await runWithServerRequestAuthorityForServerAccountScope({
             scope: options.scope,
             activeRequest: async () => { throw new SessionAccessApiError('scope_changed'); },
-        }, async authority => await operation({ authority, guard, sessionId: options.sessionId }));
+            signal: guard.signal,
+        }, async authority => await operation({ authority, guard }));
     });
+}
+
+async function runWithEnvelopeCollectionAuthority<TResult>(
+    options: SessionDataKeyEnvelopeRequestOptions,
+    operation: (bound: BoundEnvelopeCollection) => Promise<TResult>,
+): Promise<TResult> {
+    if (options.availability !== 'available') {
+        throw new SessionAccessApiError('session_access_sharing_unavailable');
+    }
+    return await runWithSessionEnvelopeAuthority(options, bound => operation({ ...bound, sessionId: options.sessionId }));
+}
+
+/** Use the Home's current-grant page as the worklist for the recovering Account. */
+export function deliverDueSessionDataKeyEnvelopes(
+    options: SessionEnvelopeAuthorityOptions & Readonly<{ scopeGeneration: number; requestConcurrencyLimit: number }>,
+): Promise<void> {
+    const key = serverAccountScopedResourceKey(options.scope, 'session-envelope-due', String(options.scopeGeneration));
+    return runSessionDataKeyPreparationDetached(key, () => runWithSessionEnvelopeAuthority(options, async bound => {
+        const { authority, guard } = bound;
+        const encryption = authority.context.encryption;
+        if (!encryption) return;
+        const currentness = captureEncryptionGenerationCurrentness(encryption, authority.scope);
+        const isCurrent = () => guard.isCurrent() && currentness.isCurrent();
+        const check = () => {
+            if (!isCurrent()) throw new SessionAccessApiError('scope_changed');
+        };
+        const homeId = resolvePortableServerIdentityForRoutingId(authority.scope.serverId);
+        const patch = createTaskLimiter(options.requestConcurrencyLimit);
+        let cursor: string | null = null;
+        do {
+            check();
+            const page = await readSessionDataKeyEnvelopeDuePage(bound, cursor);
+            if (!page) return;
+            check();
+            if (page.items.length > 0) {
+                const sessionIds = [...new Set(page.items.map(item => item.sessionId))];
+                const rows = await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
+                    includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,
+                    accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent: check });
+                const keys = new Map<string, Promise<Uint8Array | null>>();
+                const prepared = await mapAsyncCryptoBatchWithYield(page.items, async (item): Promise<Readonly<{
+                    sessionId: string;
+                    request: PatchSessionDataKeyEnvelopeRequestV1;
+                }> | null> => {
+                    const { sessionId, recipient } = item;
+                    const detail = rows.get(sessionId)?.detail;
+                    if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return null;
+                    let pending = keys.get(sessionId);
+                    if (!pending) {
+                        pending = readTransferableSessionDataKey({ session: detail.body.session, encryption });
+                        keys.set(sessionId, pending);
+                    }
+                    const sessionDataKey = await pending;
+                    if (sessionDataKey === null || !isCurrent()) return null;
+                    switch (recipient.kind) {
+                        case 'account': {
+                            const sealed = await sealCurrentSessionAccountRecipientV1({
+                                currentRecipient: recipient.currentRecipient, accountId: recipient.accountId,
+                                sessionDataKey, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
+                            });
+                            if (sealed.kind !== 'prepared') return null;
+                            return { sessionId, request: {
+                                entries: [sealed.entry], delivery: { kind: recipient.kind, directGrantId: recipient.directGrantId },
+                            } };
+                        }
+                        case 'embed': {
+                            if (!homeId) return null;
+                            const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({
+                                ...recipient, serverIdentityId: homeId, accountId: authority.scope.accountId,
+                                sessionId, sessionDataKey, randomBytes: getRandomBytes,
+                            });
+                            return { sessionId, request: { delivery: recipient, encryptedDataKey } };
+                        }
+                    }
+                }, { chunkSize: SESSION_DATA_KEY_SEAL_CHUNK_SIZE, isCurrent });
+                const submissions = await Promise.allSettled(prepared.flatMap(work => work ? [patch(async () => {
+                    check();
+                    try {
+                        await createEnvelopeTransport({ ...bound, sessionId: work.sessionId })
+                            .patchPage(work.request);
+                    } catch (error) {
+                        // Current access and readiness can change after discovery. Other grants in the page can still settle.
+                        if (!(error instanceof SessionAccessApiError) || !(
+                            error.code === 'recipient_changed' || error.code === 'recipient_key_unavailable'
+                            || error.code === 'session_not_found' || error.code === 'forbidden'
+                            || error.code === 'session_data_key_unavailable' || error.code === 'data_key_not_required'
+                        )) throw error;
+                    }
+                })] : []));
+                const failure = submissions.find(result => result.status === 'rejected');
+                if (failure?.status === 'rejected') throw failure.reason;
+            }
+            cursor = page.nextCursor;
+        } while (cursor !== null);
+    }), { startAfterInFlight: true });
 }
 
 /**

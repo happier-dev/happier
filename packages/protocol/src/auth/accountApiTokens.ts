@@ -5,9 +5,11 @@ import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenLabelSourceV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';
 import { AccountApiTokenBearerV1Schema, ApiTokenContentPublicKeySchema, ApiTokenHomeIdentitySchema, ApiTokenXWingContentPublicKeySchema,
-  accountApiTokenCanonicalBytesSchema } from './accountApiTokenCredentialV1.js';
+  ApiTokenUuidV4Schema, accountApiTokenCanonicalBytesSchema } from './accountApiTokenCredentialV1.js';
 export { AccountApiTokenBearerV1Schema, AccountApiTokenCredentialV1Schema, formatAccountApiTokenCredentialV1,
   parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1, type AccountApiTokenCredentialV1,
   type ParsedAccountApiTokenBearerV1 } from './accountApiTokenCredentialV1.js';
@@ -20,7 +22,6 @@ export const AccountApiTokenLabelV1Schema = lazyZodSchema(() => z.string().check
 export function accountApiTokenLabelBindingV1(tokenId: string) {
   return { entity: 'account_api_token', field: 'label', id: tokenId } as const;
 }
-const ApiTokenUuidV4Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)));
 
 /** Opaque sealed content material. No recovery, content or wrapping secret is transported. */
 export const AccountApiTokenEncryptionAccessV1Schema = lazyZodSchema(() => z.strictObject({
@@ -28,6 +29,7 @@ export const AccountApiTokenEncryptionAccessV1Schema = lazyZodSchema(() => z.str
   serverIdentityId: ApiTokenHomeIdentitySchema,
   contentPublicKey: ApiTokenContentPublicKeySchema,
   wrappedContentPrivateKey: accountApiTokenCanonicalBytesSchema(72, 'base64url'),
+  embedSessionRecipientPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
 }));
 export type AccountApiTokenEncryptionAccessV1 = z.infer<typeof AccountApiTokenEncryptionAccessV1Schema>;
 
@@ -165,6 +167,25 @@ export const AccountApiTokenSelfV1Schema = lazyZodSchema(() => z.strictObject({
   embedConfig: z.nullable(EmbedConfigV1Schema),
 }));
 export type AccountApiTokenSelfV1 = z.infer<typeof AccountApiTokenSelfV1Schema>;
+
+export const ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1 = 'embed-child-label' as const;
+export const AccountApiTokenSelfQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  recipient: z.optional(z.literal(ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1)),
+}));
+const AccountApiTokenEmbedChildLabelSelfV1Schema = lazyZodSchema(() => z.strictObject({
+  ...AccountApiTokenSelfV1Schema.shape,
+  accountEncryptionMode: z.literal('e2ee'),
+  parentTokenId: z.null(),
+  embedConfig: EmbedConfigV1Schema,
+  childLabelRecipient: z.strictObject({
+    publicKey: accountApiTokenCanonicalBytesSchema(XWING_DRAFT11_PUBLIC_KEY_BYTES, 'base64'),
+    bindingFingerprint: ContentPublicKeyFingerprintSchema,
+  }),
+}));
+export const AccountApiTokenSelfResponseV1Schema = lazyZodSchema(() => z.union([
+  AccountApiTokenSelfV1Schema,
+  AccountApiTokenEmbedChildLabelSelfV1Schema,
+]));
 
 /**
  * `token` is the sole plaintext bearer disclosure. The strict nested summary
@@ -307,6 +328,9 @@ export type AccountApiTokenIntrospectionConnectionFailureV1 = z.infer<
   typeof AccountApiTokenIntrospectionConnectionFailureV1Schema
 >;
 
+/** A scoped Embed parent was admitted, and the Session key holder still owes its envelope. */
+export const SESSION_EMBED_KEY_PENDING_ERROR = 'session_key_pending' as const;
+
 export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.enum([
     'invalid_request', 'present_user_required', 'account-disabled',
@@ -317,6 +341,7 @@ export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictO
     'api_token_label_recipient_envelope_rejected',
     'api_token_child_forbidden', 'api_token_child_invalid',
     'credential_scope_denied', 'credential_origin_denied', 'model_not_granted',
+    SESSION_EMBED_KEY_PENDING_ERROR,
     'approval_profile_changed', 'approval_profile_unavailable', 'approval_profile_not_owner_exclusive',
     'credential_authentication_evidence_limit',
     'credential_authentication_evidence_unavailable',

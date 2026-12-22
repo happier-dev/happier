@@ -6352,6 +6352,7 @@ const embedTranslations = { ja: translated({
                 originNotAllowedReason: 'Happier で、このサイトを埋め込みの許可サイトに追加してください。',
                 unavailable: 'この会話はここでは利用できません。',
                 encrypted: 'この会話は暗号化されているため、ここでは開けません。',
+                sessionKeyPending: 'チャットの鍵を待っています。',
                 createNotGranted: 'このアプリでは新しいチャットを開始できません。',
                 unsupportedVersion: 'このチャットには新しい埋め込みが必要です。',
                 unsupportedVersionReason: 'このアプリの @happier-dev/embed を更新してください。',

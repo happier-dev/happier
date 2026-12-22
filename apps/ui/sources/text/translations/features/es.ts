@@ -6291,6 +6291,7 @@ const embedTranslations = { es: translated({
                 originNotAllowedReason: 'Añade este sitio a los sitios permitidos de la inserción en Happier.',
                 unavailable: 'Esta conversación no está disponible aquí.',
                 encrypted: 'Esta conversación está cifrada y no se puede abrir aquí.',
+                sessionKeyPending: 'Esperando la clave de la conversación.',
                 createNotGranted: 'Esta aplicación no puede iniciar chats nuevos.',
                 unsupportedVersion: 'Este chat necesita una inserción más reciente.',
                 unsupportedVersionReason: 'Actualiza @happier-dev/embed en esta aplicación.',

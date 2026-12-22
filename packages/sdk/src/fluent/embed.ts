@@ -2,6 +2,7 @@ import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { EmbedConfigV1, EmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import type { HappierApiTokens } from '../connect.js';
+import type { ClientAccountMaterial } from '../clientCredential.js';
 import { HappierTransportError } from '../errors.js';
 import type { ActionExecutionOptions } from '../types.js';
 import type { HappierMachineSessions, HappierSessionListInput, HappierSessions } from './sessions.js';
@@ -43,9 +44,9 @@ type EmbedParams = Readonly<{
   ) => ReturnType<HappierApiTokens['createChild']>;
   machineSessions: (machineId: string) => HappierMachineSessions;
   sessions: HappierSessions;
-  readSession: (sessionId: string, signal?: AbortSignal) => Promise<unknown>;
+  readSession: (sessionId: string, signal?: AbortSignal, embedRecipient?: boolean) => Promise<unknown>;
   requireSessionId: (sessionId: string) => string;
-  getAccountMaterial?: (signal?: AbortSignal) => Promise<Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>>;
+  getAccountMaterial?: (signal?: AbortSignal) => Promise<ClientAccountMaterial>;
 }>;
 
 function refuse(code: string): never {
@@ -129,10 +130,12 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
     async createCredential(input, options) {
       const [
         { decodeBase64, encodeBase64 },
-        { EmbedCredentialV1Schema, EmbedPublicKeyV1Schema, EmbedSessionKeyV1Schema },
+        { EmbedCredentialV1Schema, EmbedPublicKeyV1Schema },
+        { readEncryptedDataKeyEnvelopeV1Base64Tag },
       ] = await Promise.all([
         import('@happier-dev/protocol/crypto/base64'),
         import('@happier-dev/protocol/embed/embedBridgeV1'),
+        import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1'),
       ]);
       const publicKey = decodeBase64(EmbedPublicKeyV1Schema.parse(input.embedPublicKey), 'base64url');
       if (!Number.isFinite(input.expiresInSeconds) || input.expiresInSeconds <= 0) {
@@ -147,6 +150,11 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         if (grant.create === null || !isApiTokenGrantCreationMachineCoveredV1(grant)) refuse('create_not_granted');
         if (!config.newChat?.enabled) refuse('new_chat_disabled');
         if (input.requireCreatedBy !== undefined) throw new TypeError('requireCreatedBy requires sessionId');
+        if (accountMode === 'e2ee') {
+          throw new HappierTransportError('New encrypted chats cannot start inside Embed. Open an existing Session instead.', {
+            code: 'session_key_not_transferable',
+          });
+        }
         childGrant = { ...grant, actions: { families: [], ids: ['session.spawn_new'] }, approve: false,
           targets: { sessions: [], machines: [grant.create.machineId] } };
       } else childGrant = await sessionChildGrant(grant, sessionId);
@@ -167,7 +175,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       if (sessionId === undefined) return credential;
       const [{ V2SessionByIdResponseSchema }, rawSession] = await Promise.all([
         import('@happier-dev/protocol/sessions/control/contract'),
-        params.readSession(sessionId, options?.signal),
+        params.readSession(sessionId, options?.signal, accountMode === 'e2ee'),
       ]);
       const parsed = V2SessionByIdResponseSchema.safeParse(rawSession);
       if (!parsed.success || parsed.data.session.id !== sessionId) refuse('invalid_session_snapshot');
@@ -178,18 +186,21 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         return credential;
       }
       // Session mode owns transcript encryption; Account mode independently owns owner metadata.
-      const standaloneKey = session.encryptionMode === 'e2ee'
-        ? EmbedSessionKeyV1Schema.safeParse(session.dataEncryptionKey) : undefined;
-      if (standaloneKey !== undefined && !standaloneKey.success) refuse('session_key_not_transferable');
+      const keyFormat = session.encryptionMode === 'e2ee' && session.dataEncryptionKey !== null
+        ? readEncryptedDataKeyEnvelopeV1Base64Tag(session.dataEncryptionKey) : null;
+      if (session.encryptionMode === 'e2ee' && keyFormat === null) refuse('session_key_not_transferable');
       if (session.encryptionMode === 'plain' && session.dataEncryptionKey !== null) refuse('account_mode_mismatch');
-      if (params.getAccountMaterial === undefined) refuse('encryption_credential_required');
+      const material = await params.getAccountMaterial?.(options?.signal);
+      if (material === undefined) refuse('encryption_credential_required');
+      const { embedSessionRecipient: embedRecipient } = material;
       const [
-        { openSessionDataKey },
+        { openSessionDataKey, createSessionContentEncryption },
+        { readSessionKeyBoundSharedMetadataV1 },
         { sealEncryptedDataKeyEnvelopeV1 },
         ownerMetadataMods,
-        material,
       ] = await Promise.all([
         import('../live/openSessionDataKey.js'),
+        import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
         import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
         session.ownerMetadata !== undefined
           ? Promise.all([
@@ -198,10 +209,10 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
             import('@happier-dev/protocol/crypto/boxBundle'),
           ])
           : Promise.resolve(null),
-        params.getAccountMaterial(options?.signal),
       ]);
       // The shared credential owns its root key; zeroize only operation-local copies.
       const accountKey = new Uint8Array(material.machineKey);
+      const accountMaterial = { ...material, machineKey: accountKey };
       const ephemeralSecrets: Uint8Array[] = [];
       const randomBytes = (length: number) => {
         const bytes = globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -211,10 +222,21 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       let dataKey: Uint8Array | undefined;
       let plaintext: Uint8Array | undefined;
       try {
-        if (standaloneKey?.success) dataKey = await openSessionDataKey(standaloneKey.data, { machineKey: accountKey }, options?.signal);
+        if (session.encryptionMode === 'e2ee') {
+          const scoped = embedRecipient ? {
+            recipient: embedRecipient.recipient,
+            context: (await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes'))
+              .createSessionEmbedRecipientContextV1({ ...embedRecipient, sessionId }),
+          } : undefined;
+          dataKey = await openSessionDataKey(session.dataEncryptionKey, accountMaterial, options?.signal, scoped);
+          const decryptedMetadata = await createSessionContentEncryption(dataKey).decryptRaw(session.metadata);
+          options?.signal?.throwIfAborted();
+          if (!readSessionKeyBoundSharedMetadataV1({ metadataLayoutVersion: session.metadataLayoutVersion, decryptedMetadata })) {
+            refuse('session_key_not_transferable');
+          }
+        }
         let sessionOptions: string | undefined;
-        // Layout-zero and shared-recipient rows have no optional owner projection.
-        // A present envelope must still open successfully; corruption is not absence.
+        // Shared recipients may have no owner projection. A present envelope must open.
         if (session.ownerMetadata !== undefined && ownerMetadataMods !== null) {
           const [
             { openSessionOwnerMetadataEnvelopeV1 },
@@ -222,7 +244,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
             { sealBoxBundle },
           ] = ownerMetadataMods;
           const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: session.ownerMetadata,
-            material: { type: 'dataKey', machineKey: accountKey } });
+            material: accountMaterial });
           if (!owner.ok) refuse('session_options_unavailable');
           // Current controls are a grant-filtered snapshot, refreshed by each credential mint.
           // The frame applies acknowledged changes of its own; changes made elsewhere become
@@ -250,7 +272,16 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         try {
           await params.apiTokens.revokeChild(minted.apiToken.tokenId);
         } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], 'Embed credential admission failed and its child could not be revoked.');
+          const cause = new AggregateError([error, cleanupError], 'Embed credential admission failed and its child could not be revoked.');
+          if (!(error instanceof HappierTransportError)) throw cause;
+          throw new HappierTransportError(error.message, {
+            code: error.code,
+            status: error.status,
+            failureCause: error.failureCause,
+            details: error.details,
+            requestId: error.requestId,
+            cause,
+          });
         }
         throw error;
       }

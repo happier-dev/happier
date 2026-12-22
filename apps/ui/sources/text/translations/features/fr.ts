@@ -6433,6 +6433,7 @@ const embedTranslations = { fr: translated({
                 originNotAllowedReason: 'Ajoute ce site aux sites autorisés de l’intégration dans Happier.',
                 unavailable: 'Cette conversation n’est pas disponible ici.',
                 encrypted: 'Cette conversation est chiffrée et ne peut pas être ouverte ici.',
+                sessionKeyPending: 'En attente de la clé de la conversation.',
                 createNotGranted: 'Cette application ne peut pas démarrer de nouvelles discussions.',
                 unsupportedVersion: 'Cette discussion nécessite une intégration plus récente.',
                 unsupportedVersionReason: 'Mets à jour @happier-dev/embed dans cette application.',

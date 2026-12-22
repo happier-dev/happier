@@ -6419,6 +6419,7 @@ const embedTranslations = { pl: translated({
                 originNotAllowedReason: 'Dodaj tę witrynę do dozwolonych witryn osadzenia w Happier.',
                 unavailable: 'Ta rozmowa nie jest tu dostępna.',
                 encrypted: 'Ta rozmowa jest zaszyfrowana i nie można jej tu otworzyć.',
+                sessionKeyPending: 'Oczekiwanie na klucz rozmowy.',
                 createNotGranted: 'Ta aplikacja nie może rozpoczynać nowych czatów.',
                 unsupportedVersion: 'Ten czat wymaga nowszego osadzenia.',
                 unsupportedVersionReason: 'Zaktualizuj @happier-dev/embed w tej aplikacji.',

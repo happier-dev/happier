@@ -712,6 +712,7 @@ function createClient(
     signal?: AbortSignal;
     allowAfterClose?: boolean;
     protectedResponse?: boolean;
+    readEmbedRecipient?: boolean;
   }>): Promise<unknown> => {
     if (lifecycle.isClosed() && params.allowAfterClose !== true) {
       throw new HappierClientClosedError(params.requestId);
@@ -721,9 +722,13 @@ function createClient(
       : combinedSignal(params.signal, lifecycle.controller.signal);
     let response: HttpResponse;
     try {
+      const base = params.body === undefined ? baseHeaders : jsonHeaders;
+      const headers = params.readEmbedRecipient
+        ? { ...base, [(await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes')).SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' }
+        : base;
       response = await lifecycle.http.request(new URL(params.path, endpoint), {
         method: params.method,
-        headers: params.body === undefined ? baseHeaders : jsonHeaders,
+        headers,
         ...(params.body === undefined ? {} : { body: params.body }),
         ...(requestSignal === undefined ? {} : { signal: requestSignal }),
       });
@@ -824,7 +829,10 @@ function createClient(
     options?: Readonly<{ signal?: AbortSignal; accountEncryptionMode?: AccountApiTokenSelfV1['accountEncryptionMode'] }>,
   ): Promise<AccountApiTokensCreateActionOutputV1> => {
     const [
-      { ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema },
+      {
+        ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema,
+        accountApiTokenLabelBindingV1,
+      },
       { sealPrivateLabelV1 },
       childCreateSchema,
     ] = await Promise.all([
@@ -834,17 +842,55 @@ function createClient(
     ]);
     const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
     const tokenId = globalThis.crypto.randomUUID();
-    // The Home admits a label only in the Account's persisted mode. An E2EE
-    // label needs the Account's recipient census, which API-token credentials
-    // cannot read, so refuse before sending anything unsealed.
+    const binding = accountApiTokenLabelBindingV1(tokenId);
     const accountEncryptionMode = options?.accountEncryptionMode ?? (await apiTokens.self(options)).accountEncryptionMode;
-    if (accountEncryptionMode !== 'plain') {
-      throw new HappierTransportError('This Account seals API-token labels end to end; an API token cannot seal one.', {
+    let label: ReturnType<typeof sealPrivateLabelV1>;
+    if (accountEncryptionMode === 'plain') {
+      label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label, binding });
+    } else {
+      const unavailable = () => new HappierTransportError('This API token cannot seal an encrypted child label.', {
         code: 'private_label_unavailable',
       });
+      // Only the Embed path can carry the already-read parent mode. It asks Home
+      // for a purpose-specific public recipient and receives no Account secrets.
+      if (options?.accountEncryptionMode === undefined) throw unavailable();
+      const {
+        ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1,
+        AccountApiTokenSelfResponseV1Schema,
+      } = await loadAccountApiTokens();
+      const self = AccountApiTokenSelfResponseV1Schema.safeParse(await requestApiToken(
+        `${ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1}?recipient=${ACCOUNT_API_TOKEN_EMBED_CHILD_LABEL_RECIPIENT_V1}`,
+        'GET', undefined, options.signal,
+      ));
+      if (!self.success) throw invalidApiTokenOutput();
+      if (!('childLabelRecipient' in self.data)) throw unavailable();
+      const { accountId, childLabelRecipient } = self.data;
+      const [{ decodeBase64 }, { sealAccountRecipientDataKey }] = await Promise.all([
+        import('@happier-dev/protocol/crypto/base64'),
+        import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1'),
+      ]);
+      const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
+      const dataKey = randomBytes(32);
+      try {
+        const { recipientAccountId, encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+          purpose: 'private-label', dataKey, randomBytes,
+          recipient: { kind: 'other', recipient: {
+            recipientAccountId: accountId,
+            publicKey: decodeBase64(childLabelRecipient.publicKey, 'base64'),
+            bindingFingerprint: childLabelRecipient.bindingFingerprint,
+          } },
+        });
+        label = sealPrivateLabelV1({
+          mode: 'e2ee', value: parsedInput.label, binding, dataKey, randomBytes,
+          recipients: [{
+            accountId: recipientAccountId,
+            envelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
+          }],
+        });
+      } finally {
+        dataKey.fill(0);
+      }
     }
-    const label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label,
-      binding: { entity: 'account_api_token', field: 'label', id: tokenId } });
     const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
       ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId }, options?.signal,
     ));
@@ -1665,7 +1711,9 @@ function createClient(
       machineSessions: (machineId) => machine(machineId).sessions,
       sessions,
       requireSessionId,
-      readSession: (sessionId, signal) => requestJson({ path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal }),
+      readSession: (sessionId, signal, readEmbedRecipient) => requestJson({
+        path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal, readEmbedRecipient,
+      }),
       getAccountMaterial: encryption === undefined ? undefined : (signal) => waitForClientMaterial(
         encryption.getMaterial(async () => {
           const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();

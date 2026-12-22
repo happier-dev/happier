@@ -6396,6 +6396,7 @@ const embedTranslations = { ca: translated({
                 originNotAllowedReason: 'Afegeix aquest lloc als llocs permesos de la incrustació a Happier.',
                 unavailable: 'Aquesta conversa no està disponible aquí.',
                 encrypted: 'Aquesta conversa està xifrada i no es pot obrir aquí.',
+                sessionKeyPending: 'Esperant la clau de la conversa.',
                 createNotGranted: 'Aquesta aplicació no pot iniciar xats nous.',
                 unsupportedVersion: 'Aquest xat necessita una incrustació més nova.',
                 unsupportedVersionReason: 'Actualitza @happier-dev/embed en aquesta aplicació.',

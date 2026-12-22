@@ -11,7 +11,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { RECIPIENT_READINESS_SELECT } from "./sessionDataKeyRecipientProjection";
 
 /**
- * The only owner of `(Session, Account)` data-key envelope persistence.
+ * The only owner of Session data-key envelope persistence.
  *
  * One tuple holds the Session owner's envelope and every other recipient's, so
  * no reader has to ask whether a viewer is the owner before it knows which
@@ -418,6 +418,29 @@ export async function readSessionDataKeyEnvelopeInTx(
 ): Promise<Uint8Array | null> {
     const stored = await readStoredSessionDataKeyEnvelopeInTx(tx, params);
     return stored ? new Uint8Array(stored.encryptedDataKey) : null;
+}
+
+/** Exact Embed parent envelopes are stored separately from Account-recipient grants. */
+export async function readSessionEmbedRecipientEnvelopeInTx(
+    tx: Tx,
+    params: Readonly<{ sessionId: string; embedTokenId: string }>,
+): Promise<Uint8Array | null> {
+    const row = await tx.sessionEmbedDataKeyEnvelope.findUnique({
+        where: { sessionId_embedTokenId: params }, select: { encryptedDataKey: true },
+    });
+    return row?.encryptedDataKey ?? null;
+}
+
+export async function writeSessionEmbedRecipientEnvelopeInTx(
+    tx: Tx,
+    input: Readonly<{ sessionId: string; embedTokenId: string; encryptedDataKey: Uint8Array }>,
+): Promise<boolean> {
+    const { sessionId, embedTokenId, encryptedDataKey } = input;
+    if (await readSessionEmbedRecipientEnvelopeInTx(tx, { sessionId, embedTokenId })) return false;
+    await tx.sessionEmbedDataKeyEnvelope.create({
+        data: { sessionId, embedTokenId, encryptedDataKey: new Uint8Array(encryptedDataKey) },
+    });
+    return true;
 }
 
 export async function readStoredSessionDataKeyEnvelopeInTx(

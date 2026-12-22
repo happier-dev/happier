@@ -1,9 +1,23 @@
 import { decodeBase64 } from "privacy-kit";
-import { classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesV1Schema, type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1, type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1, type PatchSessionDataKeyEnvelopeEntryV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import {
+    classifySessionDataKeyEnvelopeItemV1, decodeSessionDataKeyEnvelopeCursorV1, encodeSessionDataKeyEnvelopeCursorV1,
+    decodeSessionEmbedEnvelopeDueCursorV1, encodeSessionEmbedEnvelopeDueCursorV1,
+    PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopeEntryV1, type PatchSessionDataKeyEnvelopeRequestV1,
+    type SessionDataKeyEnvelopeDuePageV1, type SessionDataKeyEnvelopeDueQueryV1,
+    type SessionDataKeyEnvelopeErrorCodeV1, type SessionDataKeyEnvelopeItemV1,
+    type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1,
+} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+
+import { auth } from '@/app/auth/auth';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
+    writeSessionEmbedRecipientEnvelopeInTx,
     writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -14,15 +28,22 @@ import {
     type RecipientReadinessRow,
 } from "./sessionDataKeyRecipientProjection";
 import {
+    buildSessionAccessProjectionSelect,
     captureSessionAudienceAccountReaderInTx,
+    readSessionAccessProjectionContextInTx,
+    resolveSessionAccessDecisionsForSessionsInTx,
+    resolveSessionAccessForRowsInTx,
     resolveSessionAccessForOperation,
     resolveStructuralSessionAccessForAccountsInTx,
     resolveStructuralSessionAccessForSessionsInTx,
+    type EffectiveSessionAccess,
+    type SessionAccessProjectionRow,
 } from "@/app/session/access/sessionAccess";
 import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
+import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/sessionMachineStoredContent";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -86,18 +107,23 @@ function toBytes(value: Uint8Array): Uint8Array {
     return new Uint8Array(value);
 }
 
+function hasCurrentDirectGrant(access: EffectiveSessionAccess | null | undefined): boolean {
+    // The caller holds the exact direct grant, unique by (Session, Account).
+    // The access owner can omit it from the explanations when a Team grant is stronger.
+    return access?.capabilities.readTranscript === true && access.relationshipKinds.includes("direct");
+}
+
 /**
- * Account key setup can make an existing Team or Group audience sealable.
+ * Account key setup can make collective audiences sealable.
  * Run after the Account mutation commits so it never holds its key-admission
  * locks while publishing to other Accounts. The daemon consumes the same
  * content-free wake used for membership changes.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
-        const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
-        if (sessionIds.length === 0) return;
         const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
         if (!currentRecipient) return;
+        const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
         const owedByOwner = new Map<string, Set<string>>();
         let totalOwed = 0;
         for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
@@ -230,7 +256,7 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
 }
 
 type CollectionAuthorization =
-    | Readonly<{ ok: true; encryptionMode: "e2ee" | "plain"; ownerAccountId: string }>
+    | Readonly<{ ok: true; encryptionMode: "e2ee" | "plain"; ownerAccountId: string; metadataLayoutVersion: number | null }>
     | Readonly<{ ok: false; error: Extract<SessionDataKeyEnvelopeErrorCodeV1, "session_data_key_unavailable"> }>
     | Readonly<{ ok: false; error: Extract<SessionDataKeyEnvelopeErrorCodeV1, "session_not_found" | "forbidden" | "session_access_authentication_required" | "session_access_authentication_unavailable"> }>;
 
@@ -268,13 +294,14 @@ async function authorizeCollection(
 
     const session = await tx.session.findUnique({
         where: { id: input.sessionId },
-        select: { encryptionMode: true, accountId: true },
+        select: { encryptionMode: true, accountId: true, metadataLayoutVersion: true },
     });
     if (!session) return { ok: false, error: "session_not_found" };
     if (session.encryptionMode !== "e2ee" && session.encryptionMode !== "plain") {
         return { ok: false, error: "session_data_key_unavailable" };
     }
-    return { ok: true, encryptionMode: session.encryptionMode, ownerAccountId: session.accountId };
+    return { ok: true, encryptionMode: session.encryptionMode, ownerAccountId: session.accountId,
+        metadataLayoutVersion: session.metadataLayoutVersion };
 }
 
 async function readAudienceChunk(
@@ -319,6 +346,194 @@ function projectAudienceItem(account: RecipientReadinessRow, stored: StoredSessi
         ? { status: "unavailable" as const, reason: "encryption_setup_required" as const } : predecessor;
     return { recipientAccountId: account.id, envelopeState: projectStoredSessionRecipientEnvelope(stored, current?.recipient.bindingFingerprint),
         contentKey, ...(current ? { currentRecipient: projectSessionCurrentRecipient(current) } : {}) };
+}
+
+function findDirectSessionRepairGrantInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; sessionId: string; directGrantId: string;
+}>) {
+    return tx.sessionGrant.findFirst({
+        where: { id: input.directGrantId, sessionId: input.sessionId, principalKind: "account",
+            createdByAccountId: input.actorAccountId },
+        select: { accountId: true },
+    });
+}
+
+type SessionDataKeyEnvelopeDueInput = Readonly<{
+    actorAccountId: string;
+    query: SessionDataKeyEnvelopeDueQueryV1;
+    authentication: SessionAccessAuthentication;
+    resolveCurrentSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
+}>;
+
+type EmbedEnvelopeCandidate = Readonly<{
+    sessionId: string;
+    embedTokenId: string;
+    recipientPublicKey: string;
+    grant: ApiTokenGrantV1;
+}>;
+
+function admitsEmbedEnvelopeDelivery(grant: ApiTokenGrantV1, sessionId: string, targetMachineId?: string): boolean {
+    return evaluateApiTokenGrantV1({ grant, actionId: SESSION_TRANSCRIPT_GET_ACTION_ID_V1,
+        target: { kind: 'session', sessionId }, ...(targetMachineId ? { targetMachineId } : {}) }).ok;
+}
+
+async function readDirectEnvelopeDuePageInTx(
+    tx: Tx,
+    input: SessionDataKeyEnvelopeDueInput,
+): Promise<SessionDataKeyEnvelopeDuePageV1> {
+    const afterGrantId = input.query.cursor && decodeSessionDataKeyEnvelopeCursorV1(input.query.cursor);
+    const candidates = await tx.sessionGrant.findMany({
+        where: {
+            createdByAccountId: input.actorAccountId,
+            principalKind: "account",
+            ...(afterGrantId ? { id: { gt: afterGrantId } } : {}),
+            session: { encryptionMode: "e2ee", dataKeyEnvelopes: { some: { recipientAccountId: input.actorAccountId } } },
+        },
+        orderBy: { id: "asc" },
+        take: input.query.limit + 1,
+        select: { id: true, sessionId: true, accountId: true, session: { select: { dataKeyEnvelopes: {
+            where: { recipientAccountId: input.actorAccountId }, select: { encryptedDataKey: true },
+        } } } },
+    });
+    const page = candidates.slice(0, input.query.limit);
+    const nextCursor = candidates.length > page.length
+        ? encodeSessionDataKeyEnvelopeCursorV1(page[page.length - 1]!.id) : null;
+    const callerAccess = await resolveSessionAccessDecisionsForSessionsInTx(tx, {
+        accountId: input.actorAccountId,
+        sessionIds: page.map(grant => grant.sessionId),
+        capability: "manageAccess",
+        authentication: input.authentication,
+    });
+    const eligible = page.flatMap(grant => {
+        const encryptedDataKey = grant.session.dataKeyEnvelopes[0]?.encryptedDataKey;
+        if (!grant.accountId || grant.accountId === input.actorAccountId || !encryptedDataKey
+            || callerAccess.get(grant.sessionId)?.status !== "allowed"
+            || !parseEncryptedDataKeyEnvelopeV1(toBytes(encryptedDataKey))) return [];
+        return [{ id: grant.id, sessionId: grant.sessionId, recipientAccountId: grant.accountId }];
+    });
+    const pairsBySession = new Map<string, Set<string>>();
+    for (const { sessionId, recipientAccountId } of eligible) {
+        const recipients = pairsBySession.get(sessionId);
+        if (recipients) recipients.add(recipientAccountId);
+        else pairsBySession.set(sessionId, new Set([recipientAccountId]));
+    }
+    const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+        sessionIds: [...pairsBySession.keys()], accountIds: eligible.map(grant => grant.recipientAccountId),
+        accountIdsBySession: pairsBySession,
+    });
+    const currentGrants = eligible.filter(grant => hasCurrentDirectGrant(access.get(grant.sessionId)?.get(grant.recipientAccountId)));
+    const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, currentGrants.map(grant => grant.recipientAccountId));
+    const grantsToCheck = currentGrants.flatMap(grant => {
+        const current = currentRecipients.get(grant.recipientAccountId);
+        return current ? [{ ...grant, current }] : [];
+    });
+    const envelopesBySession = new Map<string, Map<string, StoredSessionRecipientEnvelope>>();
+    for (const chunk of portableQueryChunks({ values: grantsToCheck, bindingsPerValue: 2, fixedBindings: 0 })) {
+        const rows = await tx.sessionDataKeyEnvelope.findMany({
+            where: { OR: chunk.map(({ sessionId, recipientAccountId }) => ({ sessionId, recipientAccountId })) },
+            select: { sessionId: true, recipientAccountId: true, ...STORED_SESSION_RECIPIENT_ENVELOPE_SELECT },
+        });
+        for (const row of rows) {
+            const envelopes = envelopesBySession.get(row.sessionId);
+            if (envelopes) envelopes.set(row.recipientAccountId, row);
+            else envelopesBySession.set(row.sessionId, new Map([[row.recipientAccountId, row]]));
+        }
+    }
+    const items: SessionDataKeyEnvelopeDuePageV1["items"] = [];
+    for (const grant of grantsToCheck) {
+        const stored = envelopesBySession.get(grant.sessionId)?.get(grant.recipientAccountId) ?? null;
+        if (projectStoredSessionRecipientEnvelope(stored, grant.current.recipient.bindingFingerprint) === "prepared") continue;
+        items.push({ sessionId: grant.sessionId, recipient: {
+            kind: "account", directGrantId: grant.id, accountId: grant.recipientAccountId,
+            currentRecipient: projectSessionCurrentRecipient(grant.current),
+        } });
+    }
+    return { items, nextCursor };
+}
+
+async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyEnvelopeDueInput & Readonly<{
+    serverIdentityId: string;
+    limit: number;
+    cursor: ReturnType<typeof decodeSessionEmbedEnvelopeDueCursorV1>;
+}>) {
+    const parents = await auth.readApiTokenEmbedParentRecipientsInTx(tx, {
+        accountId: input.actorAccountId, serverIdentityId: input.serverIdentityId,
+        ...(input.cursor ? { fromTokenId: input.cursor.embedTokenId } : {}),
+    });
+    if (parents.size === 0) return { candidates: [], nextCursor: null };
+    const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.actorAccountId]);
+    const select = withSessionContentSelect({
+        ...buildSessionAccessProjectionSelect(input.actorAccountId, projectionContext),
+        dataKeyEnvelopes: { where: { recipientAccountId: input.actorAccountId }, select: { encryptedDataKey: true } },
+    });
+    const accessRows = new Map<string, SessionAccessProjectionRow>();
+    const candidates: EmbedEnvelopeCandidate[] = [];
+    let nextCursor: string | null = null;
+    let remaining = input.limit;
+    for (const [embedTokenId, recipient] of parents) {
+        const targets = recipient.grant.targets;
+        const narrowedToSessions = targets !== null && targets.machines.length === 0;
+        if (narrowedToSessions && targets.sessions.length === 0) continue;
+        const afterSessionId = input.cursor?.embedTokenId === embedTokenId ? input.cursor.afterSessionId : null;
+        // A selected Machine is resolved through the live publisher owner below. Explicit
+        // Session scopes can use the Session index directly, including while offline.
+        const rows = await tx.session.findMany({
+            where: { accountId: input.actorAccountId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                ...(narrowedToSessions || afterSessionId ? { id: {
+                    ...(narrowedToSessions ? { in: targets.sessions } : {}),
+                    ...(afterSessionId ? { gt: afterSessionId } : {}),
+                } } : {}),
+                embedDataKeyEnvelopes: { none: { embedTokenId } },
+                dataKeyEnvelopes: { some: { recipientAccountId: input.actorAccountId } },
+            },
+            orderBy: { id: 'asc' }, take: remaining + 1,
+            select,
+        }).then(decodeSessionStoredContent);
+        const page = rows.slice(0, remaining);
+        for (const row of page) {
+            const bytes = row.dataKeyEnvelopes[0]?.encryptedDataKey;
+            if (!bytes || readEncryptedDataKeyEnvelopeV1Tag(toBytes(bytes)) !== ENCRYPTED_DATA_KEY_SELF_TAG) continue;
+            accessRows.set(row.id, row);
+            candidates.push({ sessionId: row.id, embedTokenId, ...recipient });
+        }
+        remaining -= page.length;
+        if (rows.length > page.length) {
+            nextCursor = encodeSessionEmbedEnvelopeDueCursorV1({ embedTokenId, afterSessionId: page.at(-1)?.id ?? afterSessionId });
+            break;
+        }
+    }
+    const access = await resolveSessionAccessForRowsInTx(tx, {
+        accountId: input.actorAccountId, capability: 'manageAccess', authentication: input.authentication,
+    }, [...accessRows.values()]);
+    return { candidates: candidates.filter(candidate => access.get(candidate.sessionId)?.status === 'allowed'), nextCursor };
+}
+
+/** Recover work from current grants even when the previous change cursor has expired. */
+export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnvelopeDueInput): Promise<SessionDataKeyEnvelopeDuePageV1> {
+    const serverIdentityId = await getOrCreateServerIdentityId();
+    const cursor = input.query.cursor ? decodeSessionEmbedEnvelopeDueCursorV1(input.query.cursor) : null;
+    const snapshot = await captureReadSnapshot(async tx => {
+        const direct: SessionDataKeyEnvelopeDuePageV1 = cursor
+            ? { items: [], nextCursor: null }
+            : await readDirectEnvelopeDuePageInTx(tx, input);
+        if (direct.nextCursor) return { direct, embeds: null };
+        const embeds = await readEmbedEnvelopeDueCandidatesInTx(tx, {
+            ...input, serverIdentityId, limit: input.query.limit - direct.items.length, cursor,
+        });
+        return { direct, embeds };
+    });
+    if (!snapshot.embeds) return snapshot.direct;
+    const { candidates, nextCursor } = snapshot.embeds;
+    const machineScoped = [...new Set(candidates.flatMap(candidate => candidate.grant.targets?.machines.length
+        ? [candidate.sessionId] : []))];
+    const machines = machineScoped.length ? await input.resolveCurrentSessionMachines?.(machineScoped) : undefined;
+    const items: SessionDataKeyEnvelopeDuePageV1['items'] = [...snapshot.direct.items];
+    for (const { sessionId, embedTokenId, recipientPublicKey, grant } of candidates) {
+        if (admitsEmbedEnvelopeDelivery(grant, sessionId, machines?.get(sessionId))) {
+            items.push({ sessionId, recipient: { kind: 'embed', embedTokenId, recipientPublicKey } });
+        }
+    }
+    return { items, nextCursor };
 }
 
 export async function readSessionDataKeyEnvelopePage(input: Readonly<{
@@ -411,11 +626,17 @@ function validateEntries(entries: readonly PatchSessionDataKeyEnvelopeEntryV1[])
 export async function applySessionDataKeyEnvelopes(input: Readonly<{
     actorAccountId: string;
     sessionId: string;
-    entries: readonly PatchSessionDataKeyEnvelopeEntryV1[];
     authentication: SessionAccessAuthentication;
-}>): Promise<SessionDataKeyEnvelopePatchResult> {
-    const validated = validateEntries(input.entries);
+    resolveCurrentSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
+}> & PatchSessionDataKeyEnvelopeRequestV1): Promise<SessionDataKeyEnvelopePatchResult> {
+    const embed = 'encryptedDataKey' in input ? input : null;
+    if (embed && !input.authentication.verifiedPresentAccountCredential) return { ok: false, error: 'forbidden' };
+    const validated = 'entries' in input ? validateEntries(input.entries) : [];
     if (validated === null) return { ok: false, error: "invalid_request" };
+    const embedDelivery = embed ? {
+        serverIdentityId: await getOrCreateServerIdentityId(),
+        targetMachineId: (await input.resolveCurrentSessionMachines?.([input.sessionId]))?.get(input.sessionId),
+    } : null;
 
     return await inTx(async tx => {
         await acquireSessionAccountCursorLocksInTx(tx, [input.sessionId],
@@ -424,6 +645,13 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
         if (!authorization.ok) return { ok: false, error: authorization.error };
         if (authorization.encryptionMode === "plain") {
             return { ok: false, error: "data_key_not_required" };
+        }
+
+        if (input.delivery?.kind === "account") {
+            const grant = await findDirectSessionRepairGrantInTx(tx, { ...input, directGrantId: input.delivery.directGrantId });
+            if (validated.length !== 1 || grant?.accountId !== validated[0]?.recipientAccountId) {
+                return { ok: false, error: "recipient_changed" };
+            }
         }
 
         // Require a structurally supported caller envelope. Only the invoking
@@ -445,12 +673,34 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             return { ok: false, error: "session_data_key_unavailable" };
         }
 
+        if (embed && embedDelivery) {
+            const { embedTokenId, recipientPublicKey } = embed.delivery;
+            if (authorization.ownerAccountId !== input.actorAccountId || authorization.metadataLayoutVersion !== 1
+                || readEncryptedDataKeyEnvelopeV1Tag(toBytes(callerEnvelope.encryptedDataKey)) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
+                return { ok: false, error: 'recipient_changed' };
+            }
+            const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
+                serverIdentityId: embedDelivery.serverIdentityId, accountId: input.actorAccountId, tokenId: embedTokenId,
+            });
+            if (parent?.recipientPublicKey !== recipientPublicKey
+                || !admitsEmbedEnvelopeDelivery(parent.grant, input.sessionId, embedDelivery.targetMachineId)) {
+                return { ok: false, error: 'recipient_changed' };
+            }
+            const changed = await writeSessionEmbedRecipientEnvelopeInTx(tx, {
+                sessionId: input.sessionId, embedTokenId, encryptedDataKey: decodeBase64(embed.encryptedDataKey),
+            });
+            return { ok: true, appliedCount: changed ? 1 : 0 };
+        }
+
         const recipientIds = validated.map(entry => entry.recipientAccountId);
         const access = await resolveStructuralSessionAccessForAccountsInTx(tx, {
             sessionId: input.sessionId, accountIds: recipientIds,
         });
         for (const recipientAccountId of recipientIds) {
-            if (access.get(recipientAccountId)?.capabilities.readTranscript !== true) {
+            const recipient = access.get(recipientAccountId);
+            if (input.delivery?.kind !== "account"
+                ? recipient?.capabilities.readTranscript !== true
+                : !hasCurrentDirectGrant(recipient)) {
                 return { ok: false, error: "recipient_changed" };
             }
         }

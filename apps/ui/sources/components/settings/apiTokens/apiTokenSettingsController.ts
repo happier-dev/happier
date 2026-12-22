@@ -761,7 +761,7 @@ export function createApiTokenSettingsController(
                     activeRequest = pending;
                     const context = await readEncryptionContext(lifetime, pending.signal);
                     prepared = await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
-                        restricted: grant !== null && isApiTokenGrantRestrictedV1(grant), signal: pending.signal });
+                        restricted: grant !== null && isApiTokenGrantRestrictedV1(grant), embed: draft.embedConfig != null, signal: pending.signal });
                     binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId };
                     if (activeRequest === pending) activeRequest = null;
                 }

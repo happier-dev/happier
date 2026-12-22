@@ -505,9 +505,9 @@ key on your backend; give the browser only the short-lived child returned by
 `client.embed.createCredential()`. The backend must authorize the signed-in
 user's access to each requested Session before minting its credential.
 
-The parent has Account-wide Session targets for its granted Actions. Configured
-folder and tags are listing defaults, not access restrictions on that key; the
-backend's user authorization and the Session child's target bound each chat.
+The parent can cover all accessible Sessions or select Sessions and Machines.
+That scope also governs Session key delivery. The host still authorizes each user
+before exchanging a credential for a conversation.
 
 ```ts
 const config = await client.embed.get();
@@ -545,8 +545,9 @@ const sessions = await client.embed.listSessions({}, {
 The carrier must be admitted by the parent grant. Plain Accounts can list without
 a target.
 
-Omitting `sessionId` mints a spawn-only child when new chats are enabled and the
-parent grant covers the configured creation Machine. Record its returned
+For a Plain Account, omitting `sessionId` mints a spawn-only child when new chats
+are enabled and the grant covers the configured creation Machine. An E2EE Account
+returns `session_key_not_transferable` before it issues a new-chat child. Record its returned
 `tokenId` against the signed-in user until that child expires. On
 the frame's `reason: 'created'` request, verify that mapping and pass
 `requireCreatedBy: request.createdByTokenId`: the server verifies creation
@@ -557,16 +558,16 @@ neither creation nor listing authority.
 Plain Accounts carry no encryption material. For an E2EE Account, the backend
 requires the encryption-capable `hapc_v1` credential and seals a bounded
 composer-options projection to the frame's ephemeral public key. An E2EE Session
-also requires an available standalone Session-key envelope, which the SDK seals
-to that same key. A plain Session in an E2EE Account receives sealed options but
-no Session key. Legacy E2EE Sessions without a standalone envelope
-throw `session_key_not_transferable`; this boundary depends on the actual key
-envelope, including Sessions created by a daemon with legacy credentials.
+requires a standalone Session-key envelope and layout-1 shared metadata. The
+SDK verifies the key against the metadata before sealing it to the frame. A
+plain Session in an E2EE Account can carry sealed options. Create a new Embed
+key to receive current Session keys. A covered Session awaiting delivery returns
+`session_key_pending`. Carry the code through the host credential callback.
 An E2EE Account with a bearer-only backend key throws
 `encryption_credential_required`.
 
 Both the credential-serving backend and active host-page code are trusted. The
-E2EE parent key gives your backend Account-wide content access. During the normal
+E2EE parent key gives your backend access to compatible Sessions in its scope. During the normal
 handoff the host page passes sealed blobs and the frame keeps opened material in
 memory. The SDK seals to the supplied `embedPublicKey`; it does not authenticate
 that key as belonging to a Happier frame. An authorized hostile host script can

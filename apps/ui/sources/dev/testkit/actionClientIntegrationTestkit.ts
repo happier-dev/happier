@@ -81,6 +81,14 @@ export const readUiTargetedPluginProjection: typeof import('./actionClientIntegr
         return machinePluginUiTargetedContributionsRead(machineId, input);
     };
 
+export const captureUiActionClientChangesCursorReader: typeof import('./actionClientIntegrationTestkit.d.mts').captureUiActionClientChangesCursorReader =
+    async (accountId) => {
+        const app = getSyncSingleton();
+        const serverId = getActiveServerSnapshot().serverId;
+        await app.resumeSync('changes-catch-up');
+        return () => app.readAppliedAccountChangesCursor(serverId, accountId);
+    };
+
 export const captureUiSavedSecretUpdate: typeof import('./actionClientIntegrationTestkit.d.mts').captureUiSavedSecretUpdate =
     async (serverId) => {
         const [{ captureLazyActionAccountContext }, { updateSavedSecretResourceInContext }, { runTeamAction }] = await Promise.all([

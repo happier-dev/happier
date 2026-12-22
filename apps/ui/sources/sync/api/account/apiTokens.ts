@@ -79,6 +79,7 @@ async function requestCurrentAccountApiTokens<
     outputSchema: TOutputSchema,
     options?: CurrentAccountApiTokensOptionsV1,
     effect: 'read' | 'write' = 'read',
+    onCommitted?: (output: z.output<TOutputSchema>, lifetime: ActiveServerAccountScopeLifetime) => void,
 ): Promise<CurrentAccountApiTokensResult<z.output<TOutputSchema>>> {
     const request = inputSchema.parse(input);
     if (options?.signal?.aborted) return unavailable();
@@ -149,6 +150,7 @@ async function requestCurrentAccountApiTokens<
             return effect === 'write' && issued ? outcomeUnknown() : unavailable();
         }
         if (!parsed.success) return effect === 'write' ? outcomeUnknown() : invalidResponse();
+        onCommitted?.(parsed.data, lifetime);
         return parsed.data;
     } catch {
         if ((controller.signal.aborted || !isCurrent(captured)) && !issued) return unavailable();
@@ -276,5 +278,11 @@ export async function updateCurrentAccountApiToken(
         AccountApiTokensUpdateActionOutputV1Schema,
         options,
         'write',
+        ({ apiToken }, lifetime) => {
+            if (input.grant === undefined || !apiToken.embedConfig) return;
+            fireAndForget(import('@/sync/syncEngine').then(({ sync }) => sync.onEmbedScopeCommitted(lifetime)), {
+                tag: 'deliver due Session envelopes after an Embed scope save',
+            });
+        },
     );
 }

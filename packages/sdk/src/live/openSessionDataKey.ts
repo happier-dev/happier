@@ -10,6 +10,7 @@ import {
   SESSION_DATA_KEY_NONCE_BYTES,
 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import type { SessionContentEncryption } from '@happier-dev/sync-client';
 
 import { HappierTransportError } from '../errors.js';
@@ -25,9 +26,10 @@ type SessionDataKeyMaterial = Readonly<{
   contentRoot?: Uint8Array;
 }>;
 
-/** The viewer envelope is opened only with the Account's scoped content material. */
+/** Opens the viewer envelope with the credential admitted for that projection. */
 export async function openSessionDataKey(
   envelope: unknown, material: SessionDataKeyMaterial, signal?: AbortSignal,
+  embed?: Readonly<{ recipient: XWingDraft11Recipient; context: Uint8Array }>,
 ): Promise<Uint8Array> {
   signal?.throwIfAborted();
   const locked = () => new HappierTransportError('The Session data key could not be opened.', { code: 'session_content_locked' });
@@ -39,6 +41,10 @@ export async function openSessionDataKey(
   let key: Uint8Array | null;
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, recipientSecretKeyOrSeed: material.machineKey });
+  } else if (embed) {
+    if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) throw locked();
+    const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, ...embed, purpose: 'session', kem: await loadXWingDraft11() });
   } else {
     if (!contentRoot) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
       code: 'api_token_content_reissue_required',

@@ -194,6 +194,8 @@ export function readUiTargetedPluginProjection(machineId: string, input: Readonl
     Promise<Readonly<{ supported: true; targetedContributions: import('@happier-dev/protocol/plugins/ui').PluginUiTargetedContributionsV1 }>
         | Readonly<{ supported: false; reason: string }>>;
 
+export function captureUiActionClientChangesCursorReader(accountId: string): Promise<() => number | undefined>;
+
 export function captureUiSavedSecretUpdate(serverId: string): Promise<Readonly<{
     scope: Readonly<{ serverId: string; accountId: string }>;
     update(input: Readonly<{ resourceId: string; expectedRevision: number; nextName: string }>,

@@ -1746,6 +1746,8 @@ class Sync {
       /** A changes wake arrived while not in the foreground and has not been caught up yet. */
       private changesCatchUpOwedWhileAway = false;
       private postSubscriptionChangesCatchUpPending = false;
+      /** The first online pass for this scope and each resumed connection share the same due read. */
+      private sessionEnvelopeDueReadPending = true;
     private settingsSecretsKey: Uint8Array | null = null;
     private settingsSecretsReadKeys: readonly Uint8Array[] = [];
     private messageTransport: SyncMessageTransport = createDefaultMessageTransport();
@@ -3862,6 +3864,7 @@ class Sync {
         this.automationInFlightIncludesRuns = false;
         this.changesCatchUpQueuedAfterResume = null;
         this.postSubscriptionChangesCatchUpPending = false;
+        this.sessionEnvelopeDueReadPending = true;
         this.sessionDraftSyncEnabled = false;
         this.sessionDraftFlushSync?.stop();
         this.sessionDraftFlushSync = null;
@@ -9357,6 +9360,10 @@ class Sync {
           reason: 'app-foreground' | 'socket-reconnect' | 'changes-catch-up' | 'manual' | 'server-reachable',
           pushedPage?: PushedAccountChangesPageV1,
       ): Promise<void> => {
+          if (reason === 'socket-reconnect' || reason === 'app-foreground' && this.socketStatus !== 'connected') {
+              // Mark before joining: an incoming push may already own the shared resume.
+              this.sessionEnvelopeDueReadPending = true;
+          }
           return runWithInFlightDedupe(
               {
                   get: () => this.resumeInFlight,
@@ -15170,6 +15177,7 @@ class Sync {
       }): Promise<ResumeViaChangesOutcome> {
           const CHANGES_PAGE_LIMIT = this.syncTuning.changesPageLimit;
           const embedScope = this.embedSessionScope;
+          const scopeGeneration = this.serverScopeGeneration;
           const afterCursor = this.changesCursor;
           const shouldContinue = () => (opts.shouldContinue?.() ?? true)
               && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
@@ -15344,6 +15352,7 @@ class Sync {
                         refreshedByCatchUp.machines = !embedScope;
                         if (embedScope) return snapshot;
                         refreshedByCatchUp.projectAccountRows = true;
+	                    this.sessionEnvelopeDueReadPending = true;
 	                    this.invalidateTeamEnvelopeRepairs();
 	                    resetCollectionWatches();
 	                    resetSettingsWatches();
@@ -15840,8 +15849,38 @@ class Sync {
               this.safeCursorLagState = null;
           }
 
+          if (!embedScope && sessionRecordChangeScope && shouldContinue() && isAppliedTransportCurrent()
+              && this.sessionEnvelopeDueReadPending) {
+              this.sessionEnvelopeDueReadPending = false;
+              this.scheduleSessionEnvelopeDueDelivery(sessionRecordChangeScope, scopeGeneration,
+                  () => shouldContinue() && isAppliedTransportCurrent(), opts.signal);
+          }
+
           return finish('ok');
       }
+
+    onEmbedScopeCommitted(lifetime: ServerAccountScopeLifetime): void {
+        if (this.embedSessionScope || !areServerAccountScopesEqual(getActiveServerAccountScope(), lifetime.scope)) return;
+        this.scheduleSessionEnvelopeDueDelivery(lifetime.scope, this.serverScopeGeneration, () => lifetime.isCurrent());
+    }
+
+    private scheduleSessionEnvelopeDueDelivery(
+        scope: ServerAccountScope, scopeGeneration: number, isCurrent: () => boolean, signal?: AbortSignal,
+    ): void {
+        if (!this.encryption) return;
+        const repair = async () => {
+            const { deliverDueSessionDataKeyEnvelopes } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
+            if (!isCurrent()) return;
+            try {
+                await deliverDueSessionDataKeyEnvelopes({
+                    scope, scopeGeneration, isCurrent, signal, requestConcurrencyLimit: this.syncTuning.resumeConcurrencyLimit,
+                });
+            } catch (error) {
+                if (isCurrent()) throw error;
+            }
+        };
+        fireAndForget(repair(), { tag: 'Sync.deliverDueSessionDataKeyEnvelopes' });
+    }
 
     private handleUpdate = async (update: unknown) => {
           const scope = this.embedSessionScope;

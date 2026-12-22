@@ -9032,25 +9032,29 @@ the normal handoff.
 Plain Sessions carry no key material. Missing or invalid E2EE material fails
 closed and never becomes plaintext or an Account-key fallback.
 
-Support depends on a standalone Session-key envelope being present, not on when
-the Session was created. The `legacy` branch of
-`apps/cli/src/api/client/encryptionKey.ts` still creates Sessions using the Account
-secret with no standalone DEK envelope. Both older and newly created Sessions of
-that kind are outside the embed transfer contract: `createCredential` must return
-`session_key_not_transferable`. An E2EE backend without content access must return
-`encryption_credential_required`.
+The SDK verifies the opened Session key against its layout-1 shared metadata
+before resealing it to the frame. Account-secret-keyed Sessions and layout-0
+Sessions return `session_key_not_transferable`. An E2EE backend without content
+access returns `encryption_credential_required`.
+
+The signed-in key holder seals current Session keys within the parent grant’s
+scope. Home stores an opaque envelope for the exact Session and Embed parent and
+serves it to that parent on an admitted detail read. The App reconciles pending
+work on reconnect through the shared Session envelope owner. An in-scope Session
+awaiting delivery returns `session_key_pending`. Older Embed keys can still open
+supported retained Session envelopes.
 
 Both the credential-serving backend and active host-page code are trusted. The
-backend holding the embed's encryption-capable parent credential (`hapc`) can read
-every Session the Account can read. The opaque handoff avoids ordinary pass-through
+backend holding the Embed’s encryption-capable parent credential (`hapc`) can open
+compatible Session content within its grant. The opaque handoff avoids ordinary pass-through
 disclosure, but the host supplies the recipient public key to the credential
 endpoint. An authorized hostile host script can substitute its own key and open
 the returned Session key and options. The handoff does not authenticate that key
 as belonging to a Happier frame. Use a dedicated Account whose content the
 dashboard backend and page code are trusted to access.
 Revocation stops future credential access; it cannot erase keys or plaintext
-already disclosed. In-frame new-chat creation sends no message content until the Session key
-handoff completes, then uses the normal encrypted Session send path.
+already disclosed. An in-frame E2EE new-chat request returns
+`session_key_not_transferable` before the SDK issues a child credential.
 
 ## Server-side at-rest sealing
 

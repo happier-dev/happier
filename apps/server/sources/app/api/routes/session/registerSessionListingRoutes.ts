@@ -17,7 +17,14 @@ import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessi
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { readSessionEmbedRecipientEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { SESSION_EMBED_KEY_PENDING_ERROR } from '@happier-dev/protocol/auth/accountApiTokens';
+import { auth } from '@/app/auth/auth';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
@@ -1777,7 +1784,10 @@ export function registerSessionListingRoutes(app: Fastify) {
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
                 ]),
                 404: V2SessionByIdNotFoundSchema,
-                409: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
+                409: z.union([
+                    SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_RESPONSE_SCHEMA,
+                    z.strictObject({ error: z.literal(SESSION_EMBED_KEY_PENDING_ERROR) }),
+                ]),
                 426: z.union([
                     OperationUpdateRequiredV1Schema,
                     AnyClientUpgradeRequiredV1Schema,
@@ -1859,6 +1869,42 @@ export function registerSessionListingRoutes(app: Fastify) {
                 return sendJsonWithHttpEntityTag(request, reply, statusResult.body);
             }
             return reply.code(statusResult.status).send(statusResult.body);
+        }
+        if (request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] === '1') {
+            const principal = request.apiTokenPrincipal;
+            if (!principal || principal.parentTokenId !== null || !principal.embedConfig || !isApiTokenGrantRestrictedV1(principal.grant)) {
+                return reply.code(403).send({ error: "credential_scope_denied" });
+            }
+            const result = await captureReadSnapshot(async tx => {
+                const detail = await readSessionDetail({ ...input, userId: request.userId }, tx);
+                if (detail.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return detail;
+                const { dataEncryptionKey } = detail.body.session;
+                const format = dataEncryptionKey === null ? null : readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey);
+                if (format === null || format === ENCRYPTED_DATA_KEY_LEGACY_TAG) return detail;
+                const envelope = await readSessionEmbedRecipientEnvelopeInTx(tx, {
+                    sessionId: input.sessionId, embedTokenId: principal.credentialId,
+                });
+                if (!envelope) {
+                    const recipient = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
+                        accountId: request.userId, tokenId: principal.credentialId, serverIdentityId: await getOrCreateServerIdentityId(),
+                    });
+                    return recipient ? { status: 409, body: { error: SESSION_EMBED_KEY_PENDING_ERROR } } as const : detail;
+                }
+                // The exact key handoff carries the shared view of the admitted Session.
+                // Keeping the owner projection role here would require its owner envelope.
+                const { id, seq, createdAt, updatedAt, active, activeAt, encryptionMode,
+                    metadata, metadataVersion, metadataLayoutVersion, agentStateVersion } = detail.body.session;
+                return { status: 200 as const, body: { session: {
+                    id, seq, createdAt, updatedAt, active, activeAt, encryptionMode,
+                    metadata, metadataVersion, metadataLayoutVersion, agentStateVersion,
+                    agentState: null,
+                    share: { accessLevel: 'view' as const, canApprovePermissions: false },
+                    dataEncryptionKey: encodeBase64(envelope),
+                } } };
+            });
+            if (result.status !== 200) return reply.code(result.status).send(result.body);
+            return sendJsonWithHttpEntityTag(request, reply,
+                projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility));
         }
         const result = await readSessionDetail({ ...input, userId: request.userId,
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION

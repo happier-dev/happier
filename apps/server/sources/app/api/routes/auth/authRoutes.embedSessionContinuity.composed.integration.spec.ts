@@ -1,0 +1,434 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import tweetnacl from 'tweetnacl';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import {
+    ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    AccountApiTokensCreateActionOutputV1Schema,
+    formatAccountApiTokenCredentialV1,
+} from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createApiTokenEmbedSessionRecipientV1, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema, EmbedSessionKeyV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
+import { sealSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import {
+    PatchSessionDataKeyEnvelopesResultV1Schema,
+    SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1,
+    SESSION_DETAIL_EMBED_RECIPIENT_HEADER,
+    SessionDataKeyEnvelopeBytesV1Schema,
+    SessionDataKeyEnvelopeDuePageV1Schema,
+} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+
+import { startSocket } from '@/app/api/socket';
+import type { Fastify as AppFastify } from '@/app/api/types';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { auth } from '@/app/auth/auth';
+import { pruneAgedAccountChangesOnce } from '@/app/retention/rules/accountChangeRetentionRule';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+
+import { connect } from '../../../../../../../packages/sdk/src/index.js';
+import { createSessionContentEncryption } from '../../../../../../../packages/sdk/src/live/openSessionDataKey.js';
+import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
+import { changesRoutes } from '../changes/changesRoutes';
+import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
+import { registerSessionDataKeyEnvelopeRoutes } from '../session/registerSessionDataKeyEnvelopeRoutes';
+import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
+import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
+import { registerAccountApiTokenManagementRoutes } from './registerAccountApiTokenManagementRoutes';
+
+function bearer(token: string): Readonly<{ authorization: string }> {
+    return { authorization: `Bearer ${token}` };
+}
+
+describe('authRoutes (API-token Session and Embed continuity) (integration)', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-api-token-session-continuity-',
+            initAuth: true,
+            env: {
+                AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_FEATURE_SHARING__SESSION__ENABLED: '1',
+            },
+        });
+    }, 120_000);
+
+    // Keep the enrolled Account for the lifetime of this disposable database.
+    afterAll(async () => { await harness?.close(); });
+
+    function createTestApp() {
+        const fastify = Fastify({ logger: false });
+        fastify.setValidatorCompiler(validatorCompiler);
+        fastify.setSerializerCompiler(serializerCompiler);
+        const app = fastify.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        enableAuthentication(app);
+        registerAccountApiTokenManagementRoutes(app);
+        registerSessionCreateOrLoadRoute(app);
+        registerSessionDataKeyEnvelopeRoutes(app);
+        registerSessionListingRoutes(app);
+        return app;
+    }
+
+    it('opens a Home-written Plain Session using the SDK-issued frame child', async () => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const embedConfig = EmbedConfigV1Schema.parse({
+            v: 1, ui: { attachments: false }, newChat: null,
+            organization: { folderId: null, tagIds: [] }, style: null,
+        });
+        const origin = 'https://embed.test';
+        const contentHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
+            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        );
+        let client: ReturnType<typeof connect> | undefined;
+        const frame = tweetnacl.box.keyPair();
+        try {
+            await getOrCreateServerIdentityId();
+            const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+            const written = await app.inject({
+                method: 'POST', url: '/v1/sessions', headers: { ...bearer(signed), ...contentHeaders },
+                payload: { tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: '{"v":1}' }, ownerMetadata: { t: 'plain', v: { v: 1 } },
+                    agentState: null, dataEncryptionKey: null },
+            });
+            expect(written.statusCode).toBe(200);
+            const { id: sessionId } = V2SessionByIdResponseSchema.parse({ session: written.json().session }).session;
+            const issued = await app.inject({
+                method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signed),
+                payload: {
+                    tokenId: randomUUID(), label: plainPrivateLabel('Synthetic Plain Embed'),
+                    embedConfig, grant: buildEmbedParentGrantV1({
+                        send: false, approve: false, changeModel: false, models: null,
+                        permissionModes: null, sites: [origin], create: null,
+                    }, embedConfig),
+                },
+            });
+            expect(issued.statusCode).toBe(200);
+            const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(issued.json());
+            client = connect({ endpoint, token });
+            const issuedChild = await client.embed.createCredential({ sessionId, expiresInSeconds: 900,
+                embedPublicKey: encodeBase64(frame.publicKey, 'base64url') });
+            const bridge = projectEmbedCredentialV1(issuedChild);
+            expect(bridge.sessionKey).toBeUndefined();
+            expect(bridge.sessionOptions).toBeUndefined();
+            const reopened = await app.inject({ method: 'GET', url: '/v2/sessions/' + sessionId,
+                headers: { ...bearer(bridge.token), origin, ...contentHeaders } });
+            expect(reopened.statusCode).toBe(200);
+            expect(V2SessionByIdResponseSchema.parse(reopened.json()).session).toMatchObject({
+                id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null, metadata: '{"v":1}',
+            });
+        } finally {
+            frame.secretKey.fill(0);
+            try { await client?.close(); }
+            finally { await app.close(); }
+        }
+    });
+
+    it('recovers current Session delivery beyond change retention, opens and renews the Embed and refuses outside scope', async () => {
+        const app = createTestApp();
+        registerSessionMessageRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        changesRoutes(app);
+        const closeSockets = startSocket(app);
+        const clients: ReturnType<typeof connect>[] = [];
+        const keys: Uint8Array[] = [];
+        const recoverySeed = 67;
+        const previousRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(recoverySeed));
+        keys.push(previousRoot);
+
+        const contentHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
+            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        );
+        const createSession = async (
+            signed: string,
+            writer: { suite: 'legacy'; recipientPublicKey: Uint8Array; recipientSecretKey: Uint8Array }
+                | { suite: 'self'; contentRoot: Uint8Array; launch?: { machineId: string; installationId: string } },
+        ) => {
+            const policy = await app.inject({
+                method: 'GET', url: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, headers: bearer(signed),
+            });
+            expect(policy.statusCode).toBe(200);
+            const currentness = AccountEncryptionCurrentnessResponseSchema.parse(policy.json());
+            const dataKey = randomBytes(32);
+            keys.push(dataKey);
+            const content = createSessionContentEncryption(dataKey);
+            const response = await app.inject({
+                method: 'POST', url: '/v1/sessions',
+                headers: {
+                    ...bearer(signed), ...contentHeaders,
+                    ...(writer.suite === 'self' && writer.launch
+                        ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(writer.launch) } : {}),
+                },
+                payload: {
+                    tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: await content.encryptRaw({ v: 1 }) },
+                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                        writePolicy: admitAccountWritePolicy({
+                            mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
+                        }),
+                        material: writer.suite === 'legacy'
+                            ? { type: 'dataKey', machineKey: writer.recipientSecretKey }
+                            : { type: 'contentRoot', contentRoot: writer.contentRoot },
+                        ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1 }), randomBytes,
+                    }),
+                    agentState: null,
+                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'session', dataKey, randomBytes,
+                        ...(writer.suite === 'legacy'
+                            ? { suite: 'legacy', recipientPublicKey: writer.recipientPublicKey }
+                            : { suite: 'self', contentRoot: writer.contentRoot }),
+                    }), 'base64'),
+                },
+            });
+            expect(response.statusCode).toBe(200);
+            return V2SessionByIdResponseSchema.parse({ session: response.json().session }).session.id;
+        };
+
+        try {
+            const serverIdentityId = await getOrCreateServerIdentityId();
+            const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+            const retained: { legacy?: string; predecessor?: string } = {};
+            const fixture = await createRotatedE2eeAccount({
+                seed: recoverySeed,
+                beforeEnrollment: async (accountId, retainedContent) => {
+                    const signed = await auth.createToken(accountId, undefined, {
+                        kind: 'account', authority: 'present_user', signIn: 'new',
+                    });
+                    retained.legacy = await createSession(signed, {
+                        suite: 'legacy', recipientPublicKey: retainedContent.publicKey,
+                        recipientSecretKey: retainedContent.secretKey,
+                    });
+                },
+                beforeRotation: async (accountId, _retainedContentPublicKey, predecessorRecipient) => {
+                    keys.push(predecessorRecipient.secretKey);
+                    // Before rotation, Home admits a SELF write only from an owned, ready installation.
+                    const launch = { machineId: randomUUID(), installationId: randomUUID() };
+                    const installation = tweetnacl.sign.keyPair();
+                    keys.push(installation.secretKey);
+                    await db.machine.create({ data: {
+                        id: launch.machineId, accountId, metadata: '{}', installationId: launch.installationId,
+                        installationPublicKey: Buffer.from(installation.publicKey),
+                        contentRootUpgradeV1: await createReadyMachineContentRootSlot({
+                            ...launch, accountId, installation, currentRecipient: predecessorRecipient,
+                        }),
+                    } });
+                    const signed = await auth.createToken(accountId, undefined, {
+                        kind: 'account', authority: 'present_user', signIn: 'new',
+                    });
+                    retained.predecessor = await createSession(signed, { suite: 'self', contentRoot: previousRoot, launch });
+                },
+            });
+            const { accountId, retiredContent, rotatedRoot, currentRecipient } = fixture;
+            keys.push(retiredContent.secretKey, rotatedRoot, currentRecipient.secretKey);
+            const { legacy, predecessor } = retained;
+            if (!legacy || !predecessor) throw new Error('Expected the two Sessions written before rotation');
+
+            const signed = await auth.createToken(accountId, undefined, {
+                kind: 'account', authority: 'present_user', signIn: 'new',
+            });
+            const { seq: oldCursor } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
+            const unshared = await createSession(signed, { suite: 'self', contentRoot: rotatedRoot });
+            const current = await createSession(signed, { suite: 'self', contentRoot: rotatedRoot });
+            const issue = async (mode: 'current-sdk' | 'embed' | 'legacy-embed') => {
+                const embed = mode !== 'current-sdk';
+                const tokenId = randomUUID();
+                const wrappingSecret = randomBytes(32);
+                keys.push(wrappingSecret);
+                const context = { tokenId, accountId, serverIdentityId, contentPublicKey: encodeBase64(retiredContent.publicKey, 'base64') };
+                const currentContext = { ...context, accountXWingPublicKey: encodeBase64(currentRecipient.publicKey, 'base64url') };
+                const embedConfig = EmbedConfigV1Schema.parse({
+                    v: 1, ui: { attachments: false }, newChat: null,
+                    organization: { folderId: null, tagIds: [] }, style: null,
+                });
+                const grant = buildEmbedParentGrantV1({
+                    send: false, approve: false, changeModel: false, models: null,
+                    permissionModes: null, sites: ['https://embed.test'], create: null,
+                }, embedConfig);
+                const embedRecipient = mode === 'embed' ? await createApiTokenEmbedSessionRecipientV1(wrappingSecret) : null;
+                if (embedRecipient) keys.push(embedRecipient.secretKey);
+                const access = embed
+                    ? { ...wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey: retiredContent.secretKey, randomBytes }),
+                        ...(embedRecipient ? { embedSessionRecipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url') } : {}) }
+                    : await wrapApiTokenEncryptionAccessV2({ context: currentContext, wrappingSecret,
+                        contentPrivateKey: retiredContent.secretKey, contentRoot: rotatedRoot, randomBytes });
+                const issued = await app.inject({
+                    method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signed),
+                    payload: {
+                        tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Synthetic integration grant'),
+                        encryption: { access },
+                        ...(embed ? { embedConfig, grant: mode === 'embed'
+                            ? { ...grant, targets: { sessions: [legacy], machines: [] } } : grant } : {}),
+                    },
+                });
+                expect(issued.statusCode, 'Settings can issue the restricted Session recipient').toBe(200);
+                const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(issued.json());
+                const client = connect({ endpoint, token: formatAccountApiTokenCredentialV1({
+                    bearer: token, accountId, serverIdentityId, contentPublicKey: context.contentPublicKey,
+                    ...(embed ? {} : { accountXWingPublicKey: currentContext.accountXWingPublicKey }),
+                    wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+                }) });
+                clients.push(client);
+                return { client, token, tokenId, recipientPublicKey: embedRecipient?.publicKey, grant };
+            };
+
+            const { client: sdk } = await issue('current-sdk');
+            for (const [label, sessionId] of [['current', current], ['retained standalone', legacy]] as const) {
+                const live = await sdk.sessions.get(sessionId).live();
+                try {
+                    expect(live.getSnapshot().lockedReason, label).toBeNull();
+                    expect(live.getSnapshot().metadata, label).not.toBeNull();
+                } finally { await live.close(); }
+            }
+            await expect(sdk.sessions.get(predecessor).live()).rejects.toMatchObject({ code: 'session_content_locked' });
+
+            const { client: embed, token: embedBearer, tokenId: embedParentId, recipientPublicKey, grant } = await issue('embed');
+            if (!recipientPublicKey) throw new Error('Settings did not create an Embed recipient');
+            const frame = tweetnacl.box.keyPair();
+            keys.push(frame.secretKey);
+            const frameInput = { embedPublicKey: encodeBase64(frame.publicKey, 'base64url'), expiresInSeconds: 900 };
+            const input = { ...frameInput, sessionId: current };
+            await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'api_token_child_invalid' });
+
+            const updateScope = async (sessions: string[]) => app.inject({
+                method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers: bearer(signed),
+                payload: { tokenId: embedParentId, grant: { ...grant, targets: { sessions, machines: [] } } },
+            });
+            expect((await updateScope([legacy, current])).statusCode).toBe(200);
+            await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_pending' });
+            await pruneAgedAccountChangesOnce({ cutoff: new Date(), batchSize: 1_000, dryRun: false });
+            const oldChanges = await app.inject({ method: 'GET', url: `/v2/changes?after=${oldCursor}`, headers: bearer(signed) });
+            expect(oldChanges.statusCode).toBe(410);
+            expect(oldChanges.json()).toMatchObject({ error: 'cursor-gone' });
+            const readDue = async () => {
+                const response = await app.inject({ method: 'GET', url: SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1, headers: bearer(signed) });
+                expect(response.statusCode, 'recovery can read due envelopes after change retention').toBe(200);
+                return SessionDataKeyEnvelopeDuePageV1Schema.parse(response.json());
+            };
+            const { items, nextCursor } = await readDue();
+            const recipient = { kind: 'embed', embedTokenId: embedParentId, recipientPublicKey: encodeBase64(recipientPublicKey, 'base64url') };
+            expect(items).toEqual([{ sessionId: current, recipient }]);
+            expect(nextCursor).toBeNull();
+            const pending = items[0]?.recipient;
+            if (pending?.kind !== 'embed') throw new Error('Recovery omitted the active Embed recipient');
+            const target = await app.inject({ method: 'GET', url: '/v2/sessions/' + current,
+                headers: { ...bearer(signed), ...contentHeaders } });
+            expect(target.statusCode).toBe(200);
+            const ownerSession = V2SessionByIdResponseSchema.parse(target.json()).session;
+            const currentKey = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(SessionDataKeyEnvelopeBytesV1Schema.parse(ownerSession.dataEncryptionKey)),
+                contentRoot: rotatedRoot, purpose: 'session',
+            });
+            if (!currentKey) throw new Error('Current Session could not be opened by its owner');
+            keys.push(currentKey);
+            const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({
+                ...pending, serverIdentityId, accountId, sessionId: current, sessionDataKey: currentKey, randomBytes,
+            });
+            const publish = (sessionId: string) => app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}/data-key/envelopes`,
+                headers: bearer(signed), payload: { delivery: pending, encryptedDataKey } });
+            const outside = await publish(unshared);
+            expect(outside.statusCode).toBe(409);
+            expect(outside.json()).toEqual({ error: 'recipient_changed' });
+            const shared = await publish(current);
+            expect(shared.statusCode, 'the shared envelope collection accepts the selected recipient').toBe(200);
+            expect(PatchSessionDataKeyEnvelopesResultV1Schema.parse(shared.json())).toEqual({ appliedCount: 1 });
+            expect(await readDue()).toEqual({ items: [], nextCursor: null });
+            const recipientDetail = await app.inject({
+                method: 'GET', url: '/v2/sessions/' + current,
+                headers: { ...bearer(embedBearer), ...contentHeaders, [SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' },
+            });
+            expect(recipientDetail.statusCode, 'the scoped recipient detail serializes after delivery').toBe(200);
+            const scopedSession = V2SessionByIdResponseSchema.parse(recipientDetail.json()).session;
+            expect(scopedSession).toMatchObject({ id: current, agentState: null, share: { accessLevel: 'view' } });
+            expect(Object.hasOwn(scopedSession, 'ownerMetadata')).toBe(false);
+            expect(scopedSession.effectiveAccess).toBeUndefined();
+            await expect(embed.embed.createCredential({ ...frameInput, sessionId: unshared }))
+                .rejects.toMatchObject({ code: 'api_token_child_invalid' });
+            let previousTokenId: string | undefined;
+            for (const reason of ['initial', 'renewal']) {
+                const credential = await embed.embed.createCredential(input);
+                expect(credential.tokenId, reason).not.toBe(previousTokenId);
+                previousTokenId = credential.tokenId;
+                const bridge = projectEmbedCredentialV1(credential);
+                expect(bridge.sessionOptions).toBeUndefined();
+                const frameKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(bridge.sessionKey)),
+                    recipientSecretKeyOrSeed: frame.secretKey,
+                });
+                if (!frameKey) throw new Error('Frame could not open the delivered key');
+                keys.push(frameKey);
+                const response = await app.inject({
+                    method: 'GET', url: '/v2/sessions/' + current,
+                    headers: { ...bearer(bridge.token), origin: 'https://embed.test', ...contentHeaders },
+                });
+                expect(response.statusCode).toBe(200);
+                const row = V2SessionByIdResponseSchema.parse(response.json()).session;
+                await expect(createSessionContentEncryption(frameKey).decryptRaw(row.metadata)).resolves.toEqual({ v: 1 });
+            }
+            await expect(embed.embed.createCredential({ ...frameInput, sessionId: legacy })).resolves.toMatchObject({
+                sessionKey: expect.any(String),
+            });
+            // A V1 wrapper persisted before the exact-recipient field existed still opens its original Session.
+            const { client: retainedEmbed } = await issue('legacy-embed');
+            await expect(retainedEmbed.embed.createCredential({ ...frameInput, sessionId: legacy })).resolves.toMatchObject({
+                sessionKey: expect.any(String),
+            });
+            expect((await updateScope([legacy])).statusCode).toBe(200);
+            await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'api_token_child_invalid' });
+            const narrowed = await publish(current);
+            expect(narrowed.statusCode).toBe(409);
+            expect(narrowed.json()).toEqual({ error: 'recipient_changed' });
+            const pendingSessions = [unshared];
+            for (let index = 1; index < 20; index += 1) {
+                pendingSessions.push(await createSession(signed, { suite: 'self', contentRoot: rotatedRoot }));
+            }
+            const readBatch = async (sessionIds: string[]) => {
+                expect((await updateScope(sessionIds)).statusCode).toBe(200);
+                let sessionLookups = 0;
+                const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                    if (model === 'Session' && action === 'findMany') sessionLookups += 1;
+                } });
+                try {
+                    const page = await readDue();
+                    expect(page.nextCursor).toBeNull();
+                    expect(page.items.map(({ sessionId }) => sessionId).sort()).toEqual([...sessionIds].sort());
+                    return sessionLookups;
+                } finally { stop(); }
+            };
+            expect(await readBatch(pendingSessions.slice(0, 2))).toBe(1);
+            expect(await readBatch(pendingSessions)).toBe(1);
+            const revoked = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
+                headers: bearer(signed), payload: { tokenId: embedParentId } });
+            expect(revoked.statusCode).toBe(200);
+            expect(revoked.json()).toMatchObject({ revoked: true });
+            await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ status: 401 });
+        } finally {
+            try { await Promise.all(clients.map(client => client.close())); }
+            finally {
+                for (const key of keys) key.fill(0);
+                try { await closeSockets(); }
+                finally { await app.close(); }
+            }
+        }
+    });
+});

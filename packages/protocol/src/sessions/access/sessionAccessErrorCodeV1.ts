@@ -31,7 +31,7 @@ export const SessionAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'session_access_invalid_recipient_envelope',
   SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1,
   SESSION_RESPONSIBILITY_CANDIDATES_INVALID_CURSOR_V1,
-  'invalid_request', 'data_key_not_required',
+  'invalid_request', 'data_key_not_required', 'session_key_not_transferable',
   'recipient_envelope_required', 'recipient_key_unavailable', 'recipient_changed',
 ]));
 export type SessionAccessErrorCodeV1 = z.infer<typeof SessionAccessErrorCodeV1Schema>;

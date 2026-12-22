@@ -1,9 +1,14 @@
 import { z } from "zod/mini";
 
-import { decodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageQueryV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import {
+    decodeSessionDataKeyEnvelopeCursorV1, PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopeRequestV1Schema,
+    SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1, SessionDataKeyEnvelopeDuePageV1Schema, SessionDataKeyEnvelopeDueQueryV1Schema,
+    SessionDataKeyEnvelopePageQueryV1Schema, SessionDataKeyEnvelopePageV1Schema,
+} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
 import {
     applySessionDataKeyEnvelopes,
+    readSessionDataKeyEnvelopeDuePage,
     readSessionDataKeyEnvelopePage,
     type SessionDataKeyEnvelopePageError,
     type SessionDataKeyEnvelopePatchError,
@@ -12,6 +17,7 @@ import { type Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
+import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 
 /**
  * Transport for the per-Session recipient envelope collection.
@@ -74,6 +80,32 @@ function statusForPatchError(error: SessionDataKeyEnvelopePatchError): 400 | 403
 }
 
 export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
+    const machineResolver = (accountId: string) => {
+        const resolve = app.resolveCurrentSessionMachines;
+        return resolve ? (sessionIds: readonly string[]) => resolve({ accountId, sessionIds }) : undefined;
+    };
+    app.get(SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1, {
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        attachValidation: true,
+        schema: {
+            querystring: SessionDataKeyEnvelopeDueQueryV1Schema,
+            response: {
+                200: SessionDataKeyEnvelopeDuePageV1Schema,
+                400: InvalidRequestErrorSchema,
+                403: ForbiddenErrorSchema,
+            },
+        },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
+        const resolveCurrentSessionMachines = machineResolver(request.userId);
+        return reply.send(await readSessionDataKeyEnvelopeDuePage({
+            actorAccountId: request.userId,
+            query: request.query,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            ...(resolveCurrentSessionMachines ? { resolveCurrentSessionMachines } : {}),
+        }));
+    });
+
     app.get("/v2/sessions/:sessionId/data-key/envelopes", {
         preHandler: app.authenticate,
         config: { restrictedCredentialBinding: { scope: "session", session: "params.sessionId", allowSessionRuntime: false } },
@@ -115,7 +147,7 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
         attachValidation: true,
         schema: {
             params: ParamsSchema,
-            body: PatchSessionDataKeyEnvelopesV1Schema,
+            body: PatchSessionDataKeyEnvelopeRequestV1Schema,
             response: {
                 200: PatchSessionDataKeyEnvelopesResultV1Schema,
                 400: InvalidRequestErrorSchema,
@@ -127,11 +159,17 @@ export function registerSessionDataKeyEnvelopeRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
+        if (request.body.delivery !== undefined) {
+            await requireNonMachinePresentUserSignIn(request, reply);
+            if (reply.sent) return;
+        }
+        const resolveCurrentSessionMachines = machineResolver(request.userId);
         const result = await applySessionDataKeyEnvelopes({
+            ...request.body,
             actorAccountId: request.userId,
             sessionId: request.params.sessionId,
-            entries: request.body.entries,
             authentication: readSessionAccessAuthenticationFromRequest(request),
+            ...(resolveCurrentSessionMachines ? { resolveCurrentSessionMachines } : {}),
         });
         if (!result.ok) return reply.code(statusForPatchError(result.error)).send({ error: result.error });
         return reply.send({ appliedCount: result.appliedCount });

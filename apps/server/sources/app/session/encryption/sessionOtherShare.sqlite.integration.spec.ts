@@ -34,7 +34,7 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from "@happier-dev/protocol/
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { setSavedSecretResourceGrantsInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { joinArtifactSignedInLinkAccessInTx } from "@/app/artifacts/artifactAccessService";
@@ -48,6 +48,8 @@ import { commitMachineRecipientKeyEnvelopesInTx, setMachineAccessGrantInTx } fro
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
+import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
+import { pruneAgedAccountChangesOnce } from "@/app/retention/rules/accountChangeRetentionRule";
 import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
 import { registerSessionDataKeyEnvelopeRoutes } from "@/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes";
@@ -61,7 +63,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { storeWorkflowRunInitialKeyEnvelopesInTx } from "@/app/workflows/workflowRunAccess";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
@@ -92,6 +94,173 @@ describe("protected Session share", () => {
         } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("recovers only the original sharer’s current due grant after Account change retention", async () => {
+        const owner = await createRotatedE2eeAccount();
+        const ready = await createRotatedE2eeAccount();
+        const recoverySecret = randomBytes(32);
+        const signer = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const waiting = await db.account.create({ data: {
+            publicKey: Buffer.from(signer.publicKey).toString("hex"), encryptionMode: "e2ee",
+        } });
+        await db.userRelationship.createMany({ data: [ready.accountId, waiting.id].map(toUserId => ({
+            fromUserId: owner.accountId, toUserId, status: "friend",
+        })) });
+        const dataKey = randomBytes(32);
+        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", contentRoot: owner.rotatedRoot, dataKey, randomBytes,
+        });
+        const readyAdmission = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [ready.accountId]))).get(ready.accountId);
+        if (!readyAdmission) throw new Error("Missing enrolled recipient");
+        const kem = await loadXWingDraft11();
+        const readyEnvelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: readyAdmission.recipient, dataKey, kem, purpose: "session", randomBytes,
+        });
+        const sharedMetadata = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey), "base64");
+        const ownerMetadata = JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: "legacy", secret: owner.retiredContent.secretKey, contentRoot: owner.rotatedRoot },
+            ownerMetadata: { v: 1 }, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+        }));
+        const [current, revoked] = await Promise.all(["current", "revoked"].map(async tag => {
+            const row = await db.session.create({ data: { accountId: owner.accountId, tag, metadata: sharedMetadata,
+                ownerMetadata, metadataLayoutVersion: 1, encryptionMode: "e2ee", currentStorageState: "hosted" } });
+            expect(await inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: row.id, recipientAccountId: owner.accountId, suite: "self",
+                encryptedDataKey: ownerEnvelope, markRecipientChanged: false,
+            }))).toEqual({ ok: true });
+            return row;
+        }));
+        const headers = { ...currentAccountStoredContentCompatibilityHeaders, "x-test-user-id": owner.accountId };
+        const register = (app: Parameters<typeof registerSessionAccessGrantRoutes>[0]) => {
+            registerSessionAccessGrantRoutes(app);
+            registerSessionDataKeyEnvelopeRoutes(app);
+            registerSessionMessageRoutes(app);
+            registerSessionReadBatchRoute(app);
+            changesRoutes(app);
+        };
+        const expectedMessage = { role: "user", content: { type: "text", text: "Shared before enrollment" } };
+        const { seq: staleCursor } = await db.account.findUniqueOrThrow({ where: { id: owner.accountId }, select: { seq: true } });
+        await withAuthenticatedTestApp(register, async app => {
+            const subject = { kind: "account", accountId: waiting.id };
+            const grant = (sessionId: string, subject: { kind: string; accountId: string }, accountEnvelopeInput?: object) =>
+                app.inject({ method: "POST", url: "/v2/sessions/access-grants/set", headers,
+                    payload: { sessionId, subject, accessLevel: "view", canApprovePermissions: false, accountEnvelopeInput } });
+            const readyGrant = await grant(current.id, { kind: "account", accountId: readyEnvelope.recipientAccountId }, {
+                v: 1, encryptedDataKey: readyEnvelope.encryptedDataKey,
+                recipientContentPublicKeyFingerprint: readyEnvelope.recipientContentPublicKeyFingerprint,
+            });
+            expect(readyGrant.statusCode, readyGrant.body).toBe(200);
+            for (const session of [current, revoked]) {
+                const pending = await grant(session.id, subject);
+                expect(pending.statusCode, pending.body).toBe(200);
+            }
+            const message = await app.inject({ method: "POST", url: `/v2/sessions/${current.id}/messages`, headers,
+                payload: { localId: randomUUID(), messageRole: "user",
+                    content: { t: "encrypted", c: encodeBase64(await sealSessionMessageDataKeyBundle(expectedMessage, dataKey), "base64") } } });
+            expect(message.statusCode, message.body).toBe(200);
+        });
+        const grants = await db.sessionGrant.findMany({ where: { accountId: waiting.id }, select: { id: true, sessionId: true } });
+        const grantId = (sessionId: string) => {
+            const grant = grants.find(candidate => candidate.sessionId === sessionId);
+            if (!grant) throw new Error("Missing waiting direct grant");
+            return grant.id;
+        };
+        // The Account now has a signed classical content binding from setup. Enrollment below
+        // must use the real proof and publication owners, and must not write either Session key.
+        await db.account.update({ where: { id: waiting.id }, data: createSignedAccountContentBinding(undefined, signer) });
+        await enrollE2eeFixtureAccount(waiting.id, recoverySecret);
+        const peerHeaders = { ...headers, "x-test-user-id": waiting.id };
+        const seek = { sessionIds: [current.id], accessProjectionVersion: 1,
+            includeTurns: false, includeSnapshot: true, includeMessages: true };
+        await withAuthenticatedTestApp(register, async app => {
+            expect(await db.sessionDataKeyEnvelope.count({ where: { recipientAccountId: waiting.id } })).toBe(0);
+            const waitingResponse = await app.inject({ method: "POST", url: "/v2/sessions/read-batch", headers: peerHeaders, payload: seek });
+            expect(waitingResponse.statusCode, waitingResponse.body).toBe(200);
+            expect(SessionReadBatchResponseV1Schema.parse(waitingResponse.json()).results[0]?.detail)
+                .toMatchObject({ status: 200, body: { session: { dataEncryptionKey: null } } });
+            const removed = await app.inject({ method: "POST", url: "/v2/sessions/access-grants/remove", headers,
+                payload: { sessionId: revoked.id, subject: { kind: "account", accountId: waiting.id } } });
+            expect(removed.statusCode, removed.body).toBe(200);
+        });
+        await pruneAgedAccountChangesOnce({ cutoff: new Date(), batchSize: 1_000, dryRun: false });
+        await withAuthenticatedTestApp(register, async app => {
+            const paths = { ready: `/v2/sessions/${current.id}/data-key/envelopes`, revoked: `/v2/sessions/${revoked.id}/data-key/envelopes` };
+            const expired = await app.inject({ method: "GET", url: `/v2/changes?after=${staleCursor}`, headers });
+            expect(expired.statusCode, expired.body).toBe(410);
+            expect(expired.json()).toMatchObject({ error: "cursor-gone" });
+            const duePath = "/v2/sessions/data-key/envelopes/due";
+            const census = () => app.inject({ method: "GET", url: duePath, headers });
+            const due = await census();
+            expect(due.statusCode, due.body).toBe(200);
+            const { items, nextCursor } = due.json();
+            expect(nextCursor).toBeNull();
+            expect(items).toEqual([expect.objectContaining({ sessionId: current.id, recipient: expect.objectContaining({
+                kind: "account", directGrantId: grantId(current.id), accountId: waiting.id,
+            }) })]);
+            const first = await app.inject({ method: "GET", url: `${duePath}?limit=1`, headers });
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json().nextCursor).toEqual(expect.any(String));
+            const second = await app.inject({
+                method: "GET", url: `${duePath}?limit=1&cursor=${encodeURIComponent(first.json().nextCursor)}`, headers,
+            });
+            expect(second.statusCode, second.body).toBe(200);
+            expect(second.json().nextCursor).toBeNull();
+            expect([...first.json().items, ...second.json().items]).toEqual(items);
+            const crossAccount = await app.inject({ method: "GET", url: duePath, headers: peerHeaders });
+            expect(crossAccount.statusCode, crossAccount.body).toBe(200);
+            expect(crossAccount.json()).toMatchObject({ items: [] });
+            const terminal = await app.inject({ method: "GET", url: duePath, headers: { ...headers, "x-test-auth-token-kind": "terminal" } });
+            expect(terminal.statusCode).toBe(403);
+            const recipient = items[0]?.recipient?.currentRecipient;
+            if (!recipient) throw new Error("The repair worklist omitted the current recipient");
+            const verified = await verifyAccountPqCurrentBinding(recipient.signedXWingRecipient, {
+                homeId: await getOrCreateServerIdentityId(), accountId: waiting.id, ed25519Pk: recipient.recipientEd25519Pk,
+            });
+            if (!verified) throw new Error("The worklist recipient failed its current binding proof");
+            const callerResponse = await app.inject({ method: "POST", url: "/v2/sessions/read-batch", headers, payload: seek });
+            expect(callerResponse.statusCode, callerResponse.body).toBe(200);
+            const callerDetail = SessionReadBatchResponseV1Schema.parse(callerResponse.json()).results[0]?.detail;
+            if (callerDetail?.status !== 200 || !callerDetail.body.session.dataEncryptionKey) throw new Error("Missing sharer key");
+            const opened = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(callerDetail.body.session.dataEncryptionKey, "base64"),
+                contentRoot: owner.rotatedRoot, purpose: "session",
+            });
+            if (!opened) throw new Error("Sharer could not open the Session key");
+            const entry = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                recipient: projectVerifiedOtherResourceRecipientV1(verified.binding), dataKey: opened, kem, purpose: "session", randomBytes,
+            });
+            const patch = (path: string, directGrantId: string) => app.inject({ method: "PATCH", url: path, headers,
+                payload: { delivery: { kind: "account", directGrantId }, entries: [entry] } });
+            const declined = await patch(paths.revoked, grantId(revoked.id));
+            expect(declined.statusCode).toBe(409);
+            expect(declined.json()).toEqual({ error: "recipient_changed" });
+            const applied = await patch(paths.ready, grantId(current.id));
+            expect(applied.statusCode, applied.body).toBe(200);
+            expect(applied.json()).toEqual({ appliedCount: 1 });
+            const cleared = await census();
+            expect(cleared.statusCode, cleared.body).toBe(200);
+            expect(cleared.json()).toMatchObject({ items: [], nextCursor: null });
+        });
+
+        await withAuthenticatedTestApp(register, async app => {
+            const response = await app.inject({ method: "POST", url: "/v2/sessions/read-batch", headers: peerHeaders, payload: seek });
+            expect(response.statusCode, response.body).toBe(200);
+            const result = SessionReadBatchResponseV1Schema.parse(response.json()).results[0];
+            if (result?.detail?.status !== 200 || result.messages?.status !== 200 || !result.detail.body.session.dataEncryptionKey) {
+                throw new Error("Reopened Session did not serve its repaired envelope and transcript");
+            }
+            const opened = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(result.detail.body.session.dataEncryptionKey, "base64"), kem, purpose: "session",
+                recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
+            });
+            if (!opened) throw new Error("The peer could not open the repaired Session key");
+            expect(await Promise.all(result.messages.body.messages.map(message => {
+                if (message.content.t !== "encrypted") throw new Error("Expected encrypted Session content");
+                return openSessionDataKeyBundle(decodeBase64(message.content.c, "base64"), opened);
+            }))).toEqual([{ status: "authenticated", value: expectedMessage }]);
+        });
+    });
 
     it.each(["Team fanout", "a direct grant", "Team fanout followed by a direct edit"] as const)(
       "opens and reopens a legacy-owner Session shared through %s", async (share) => {

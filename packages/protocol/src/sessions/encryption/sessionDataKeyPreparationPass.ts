@@ -56,9 +56,15 @@ const inFlightDetachedPasses = new Map<string, Promise<unknown>>();
 export function runSessionDataKeyPreparationDetached<TResult>(
     key: string,
     start: () => Promise<TResult>,
+    options?: Readonly<{ startAfterInFlight?: boolean }>,
 ): Promise<TResult> {
     const existing = inFlightDetachedPasses.get(key);
-    if (existing) return existing as Promise<TResult>;
+    if (existing) {
+        if (!options?.startAfterInFlight) return existing as Promise<TResult>;
+        // A later reconnect needs a new worklist. Wakes waiting on the same pass join its successor.
+        const runNext = () => runSessionDataKeyPreparationDetached(key, start);
+        return existing.then(runNext, runNext);
+    }
 
     const promise = start();
     inFlightDetachedPasses.set(key, promise);

@@ -33,7 +33,8 @@ Send includes answering Agent questions. The grant owner also admits the exact
 `session.user_action.answer` id independently; that id never grants
 `session.message.send`, and a child cannot widen its parent's Actions.
 
-The parent grant covers all Sessions when its targets are unset. When it names
+The parent grant controls which Sessions the key holder prepares for Embed. An
+unset target covers all Sessions the Account can access. When it names
 Sessions or Machines, child credentials stay within those targets. For a scoped
 parent, new chat requires the bound Machine in the same grant. Configured folder
 and tags are listing defaults. The backend authorizes each host user before
@@ -122,13 +123,19 @@ validation, separate from source-level server tests.
 
 ## Encryption and host trust
 
-Plain Sessions require no Account or Session data-encryption material. E2EE
-Sessions require a standalone per-Session key envelope. Support depends on that
-envelope's availability, not the Session's creation date or component version.
-`apps/cli/src/api/client/encryptionKey.ts` still creates Account-secret-keyed
-Sessions for a `legacy` credential, without a standalone key. Such Sessions,
-including newly created ones, cannot be transferred to the frame and must return
-`session_key_not_transferable`. No Account-key fallback is permitted.
+Plain Sessions carry no transcript key. The SDK opens the standalone key for an
+E2EE Session and verifies it against the Session’s layout-1 shared metadata.
+Account-secret-keyed Sessions and those with layout-0 metadata return
+`session_key_not_transferable`.
+
+The signed-in Happier app prepares current Session keys for each eligible Embed
+parent and recovers pending delivery through the shared Session envelope owner
+on reconnect. An in-scope Session awaiting its key returns `session_key_pending`.
+Carry the code through the host credential handler. Older Embed keys still open
+supported retained Sessions. Create a new Embed key in Settings to receive
+current Session keys. A direct SDK credential with current Account material
+opens current Session envelopes. It reports `session_content_locked` when the
+Session remains protected by an unavailable predecessor root.
 
 The E2EE frame generates an X25519 pair in memory. The backend SDK opens the
 Session DEK with the parent credential's content access and seals it to that frame
@@ -144,7 +151,7 @@ credential minting. The frame shows its own validated, acknowledged changes;
 changes made by another client become visible at credential renewal or reload.
 
 Both the credential-serving backend and active host-page code are trusted. The
-backend's `hapc` content access can read every Session the Account can read. The
+backend’s `hapc` can open compatible Session content within its grant. The
 opaque handoff avoids plaintext disclosure during ordinary pass-through, but the
 credential endpoint accepts the recipient public key from the host page. An
 authorized hostile host script can supply its own key and open the returned
@@ -154,10 +161,10 @@ whose content you trust the dashboard backend and page code to access.
 Revocation ends future credential access and cascades to
 children; it cannot recall keys or content already disclosed.
 
-In-frame new-chat creation sends no message content in `session.spawn_new`. After creation,
-the Session credential/key exchange completes before the preserved draft is sent
-through the normal encrypted message path. Missing or unopenable material fails
-closed with a typed embed state, without plaintext fallback or repair prompts.
+Plain in-frame new-chat creation sends the preserved draft after the Session
+credential exchange completes. An E2EE new-chat credential request returns
+`session_key_not_transferable` before child issuance. Open an existing Session
+in the Embed to continue an encrypted conversation.
 See [Encryption and data encoding](encryption.md#embed-key-handoff-development).
 
 The runner webhook acknowledges physical launch, not native Agent Session open.

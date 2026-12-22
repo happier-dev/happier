@@ -44,6 +44,16 @@ function deriveWrappingKey(context: ApiTokenEncryptionAccessContextV1, wrappingS
     : ['v2', ...bindings, xWingPublicKey]);
 }
 
+/** Restricted Embed uses a token-specific recipient for individually shared Session keys. */
+export async function createApiTokenEmbedSessionRecipientV1(wrappingSecret: Uint8Array) {
+  const seed = deriveKey(wrappingSecret, 'Happier Embed Session Recipient', ['v1']);
+  try {
+    const recipient = await createXWingDraft11Recipient(seed);
+    try { return { publicKey: recipient.publicKey, secretKey: new Uint8Array(recipient.secretKey) }; }
+    finally { recipient.secretKey.fill(0); }
+  } finally { seed.fill(0); }
+}
+
 function validateContentPrivateKey(contentPrivateKey: Uint8Array, contentPublicKey: string): Uint8Array {
   // Account material admission remains the sole private/public pair validator.
   const validated = createAccountScopedCryptoMaterialSnapshotV1({

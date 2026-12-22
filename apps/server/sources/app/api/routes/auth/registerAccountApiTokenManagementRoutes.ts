@@ -1,7 +1,9 @@
-import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
 import { AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { db } from '@/storage/db';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
 
 import {
     auth,
@@ -367,16 +369,36 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         config: { allowApiToken: true, allowScopedApiToken: true, allowOAuthMcpToken: true,
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read") },
         preHandler: app.authenticate,
-        schema: { response: { 200: AccountApiTokenSelfV1Schema, 403: AccountApiTokensServerErrorV1Schema,
-            401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 409: AccountApiTokensServerErrorV1Schema } },
+        attachValidation: true,
+        schema: { querystring: AccountApiTokenSelfQueryV1Schema, response: {
+            200: AccountApiTokenSelfResponseV1Schema, 400: AccountApiTokensServerErrorV1Schema,
+            401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 403: AccountApiTokensServerErrorV1Schema,
+            409: AccountApiTokensServerErrorV1Schema,
+        } },
     }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         const principal = request.apiTokenPrincipal;
         if (request.authTokenKind !== "api_token" || !principal) return reply.code(403).send({ error: "api_token_required" });
-        const account = await db.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: { encryptionMode: true } });
-        return reply.header("cache-control", "no-store").send(AccountApiTokenSelfV1Schema.parse({ accountId: principal.accountId, credentialId: principal.credentialId,
-            accountEncryptionMode: account.encryptionMode,
-            parentTokenId: principal.parentTokenId, grant: principal.grant,
-            expiresAt: principal.expiresAt?.toISOString() ?? null, embedConfig: principal.embedConfig,
-        }));
+        const includeChildRecipient = request.query?.recipient !== undefined;
+        const projectSelf = async (tx: Tx) => {
+            const account = await tx.account.findUniqueOrThrow({ where: { id: principal.accountId }, select: { encryptionMode: true } });
+            const self = { accountId: principal.accountId, credentialId: principal.credentialId,
+                accountEncryptionMode: account.encryptionMode,
+                parentTokenId: principal.parentTokenId, grant: principal.grant,
+                expiresAt: principal.expiresAt?.toISOString() ?? null, embedConfig: principal.embedConfig,
+            };
+            if (!includeChildRecipient || account.encryptionMode !== "e2ee") return self;
+            return { ...self, childLabelRecipient: await auth.projectEmbedChildLabelRecipientInTx(tx, principal) };
+        };
+        try {
+            const self = includeChildRecipient ? await inReadSnapshot(projectSelf) : await projectSelf(db);
+            return reply.header("cache-control", "no-store").send(admitResponse(AccountApiTokenSelfResponseV1Schema, self));
+        } catch (error) {
+            if (error instanceof ApiTokenOperationError) {
+                if (error.code === "credential_scope_denied") return reply.code(403).send({ error: error.code });
+                if (error.code === "api_token_encryption_not_ready") return reply.code(409).send({ error: error.code });
+            }
+            throw error;
+        }
     });
 }
