@@ -4,9 +4,9 @@ description: Every HAPPIER_FEATURE_* variable the server reads, generated from t
 ---
 
 This is the complete list of environment variables the server reads to decide
-what it advertises and how much of it a client may use. There are **182**, of
+what it advertises and how much of it a client may use. There are **183**, of
 which **78** are on/off switches and the rest are limits, timeouts,
-policies and header names. **182** of them can also be set by a Home owner
+policies and header names. **183** of them can also be set by a Home owner
 in Home Administration; an explicit env value still wins there and is shown as fixed.
 
 - **Switches** (`…__ENABLED`) turn a capability on or off. When the capability
@@ -64,10 +64,11 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_AUTH_MTLS__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | mTLS client certificate authentication support. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER` | Setting | string | `x-happier-client-cert-email` | Live | Home settings or env | Header carrying the certificate email in forwarded mode. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER` | Setting | string | `x-happier-client-cert-sha256` | Live | Home settings or env | Header carrying the certificate SHA-256 fingerprint in forwarded mode. |
+| `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT` | Setting | one of `legacy_headers`, `nginx_escaped_pem`, `rfc9440_client_cert` | `legacy_headers` | Live | Home settings or env | Selects the trusted gateway input used for certificate sign-in. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER` | Setting | string | `x-happier-client-cert-issuer` | Live | Home settings or env | Header carrying the certificate issuer in forwarded mode. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_SUBJECT_HEADER` | Setting | string | `x-happier-client-cert-subject` | Live | Home settings or env | Header carrying the certificate subject in forwarded mode. |
 | `HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_UPN_HEADER` | Setting | string | `x-happier-client-cert-upn` | Live | Home settings or env | Header carrying the certificate UPN in forwarded mode. |
-| `HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE` | Setting | one of `san_email`, `san_upn`, `subject_cn`, `fingerprint` | `san_email` | Live | Home settings or env | Certificate field that identifies the account. |
+| `HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE` | Setting | one of `san_email`, `san_upn`, `subject_cn`, `fingerprint`, `ad_sid` | `san_email` | Live | Home settings or env | Certificate field that identifies the account. |
 | `HAPPIER_FEATURE_AUTH_MTLS__MODE` | Setting | one of `forwarded`, `direct` | `forwarded` | Live | Home settings or env | Where the client certificate is verified: `forwarded` (by a proxy) or `direct`. |
 | `HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES` | Setting | list | — | Live | Home settings or env | Return addresses allowed after mTLS sign-in. Unset: the app scheme and the web app address. |
 | `HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS` | Setting | boolean | `false` | Live | Home settings or env | Trust the identity headers the proxy forwards. |

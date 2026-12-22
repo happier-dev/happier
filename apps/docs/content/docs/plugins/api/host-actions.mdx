@@ -10702,6 +10702,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `secrets.REDIS_URL.replace` (secret, required): REDIS_URL
 - `values` (json, required): Values
 - `discardPendingRestart` (boolean): Discard pending restart
+- `mtlsMappingConfirmation` (text): Mtls mapping confirmation
+- `mtlsMappingCursor` (text): Mtls mapping cursor
 
 ## `homes.clientCertificate.remove`
 
@@ -15798,6 +15800,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `channelId` (text, required): Webhook id
 - `patch` (json, required): Webhook configuration
 
+## `operator.community_index.listing.purge`
+
+**Purge Store listing** — Permanently delete Community Index listing metadata and published bytes for a legal or abuse removal. An optional version limits deletion to that version. Referencing messages fall back to :label:. Reports and appeals are retained.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `reason` (text, required): Reason
+- `version` (text): Version
+
 ## `operator.community_index.listing.restore`
 
 **Restore Store listing** — Restore a restricted Community listing with an audited reason.
@@ -19037,6 +19055,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceId` (text, required): Registry
 - `itemId` (text, required): Item id
 - `version` (text): Version
+- `creatorProfile` (boolean): Creator profile
 - `appMappingCorrection` (json): App mapping correction
 
 ## `registries.sources.create`
@@ -20236,21 +20255,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roundOrdinal` (integer, required): Round
 - `reviewers` (json, required): Requested reviewers
 
-## `review.settle_round`
-
-**Finish Review round** — Settle one admitted Review round from its host-published reviewer outcomes.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `optional` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
-
-### Input guidance
-
-- `reviewRound` (json, required): Review round
-- `reviewerResults` (json, required): Reviewer results
-
 ## `review.start`
 
 **Start review** — No additional description is published.
@@ -20635,7 +20639,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workflowRunId` (text): Workflow run id
 - `sourceSessionId` (text): Source session id
 - `updated` (json): Updated
-- `scope` (text): Scope
+- `scope` (select): Scope
 - `reviewIds` (text_list): Review ids
 - `spaceId` (text): Space id
 - `spaceMembershipMode` (select): Space membership mode
