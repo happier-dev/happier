@@ -87,7 +87,7 @@ async function login() {
   return JSON.parse(output.join(''));
 }
 
-it('leaves no Machine or sign-in behind when this computer refuses to save the Home', async () => {
+it('leaves no Machine or sign-in behind when this computer refuses to save the Home, and names the saved address', async () => {
   await setServerProfileEndpointsById({ id: 'owner', serverUrl: ownerUrl, webappUrl: ownerUrl });
   await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'owner', observation: 'exact',
     descriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: ownerUrl, revision: 1,
@@ -98,9 +98,25 @@ it('leaves no Machine or sign-in behind when this computer refuses to save the H
   const result = await login();
 
   expect(result).toMatchObject({ ok: false, error: { code: 'identity_mismatch', phase: 'credential_persistence' } });
+  expect(result.error.message).toContain(`--server-url ${ownerUrl}`);
   expect(register).not.toHaveBeenCalled();
   expect(signInActive).toBe(false);
   expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toBeNull();
+});
+
+it('tells a person who reinstalled the Home how to replace the saved entry', async () => {
+  const serverUrl = new URL(configuration.serverUrl).origin;
+  const serverId = configuration.activeServerId;
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: serverId, createIfMissing: true, observation: 'exact',
+    descriptor: { v: 1, homeServerIdentityId: 'srv_before_reinstall', canonicalServerUrl: serverUrl, revision: 1,
+      endpoints: [{ kind: 'https', url: serverUrl }] } });
+  serveHome(serverUrl, 'b'.repeat(64));
+
+  const result = await login();
+
+  expect(result).toMatchObject({ ok: false, error: { code: 'home-identity-mismatch' } });
+  expect(result.error.message).toContain(`happier server remove ${serverId}`);
+  expect(signInActive).toBe(false);
 });
 
 it('completes a second login after saving the Home succeeded and registering the Machine failed', async () => {

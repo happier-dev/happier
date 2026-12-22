@@ -46,6 +46,7 @@ import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/json
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
 import { projectSafeAuthError } from './errorDiagnostic';
@@ -1068,7 +1069,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           organizationPolicy: configuration.organizationPolicy,
           ...(signal ? { signal } : {}),
         });
-        if (!selected.ok) throw new NativeEmailCommandError(selected.code);
+        if (!selected.ok) {
+          throw new NativeEmailCommandError(selected.code, selected.code === 'home-identity-mismatch'
+            ? formatDifferentHomeRefusal(await getServerProfile(serverId)) : undefined);
+        }
         const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged } = selected;
         const captured: CapturedNativeAttempt = {
           serverId,
@@ -1273,7 +1277,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
-      || error instanceof CliAccountModeDowngradeUnverifiedError
+      || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand

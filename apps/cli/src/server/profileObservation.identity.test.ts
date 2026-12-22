@@ -212,6 +212,39 @@ describe('authenticated Home profile identity reuse', () => {
     });
   });
 
+  it.each([
+    { refusal: 'a Home saved under another entry', entry: 'selected', claims: 'srv_owner', help: ['--server-url'], not: ['server remove'] },
+    { refusal: 'a replaced Home', entry: 'selected', saved: 'srv_before', claims: 'srv_after', help: ['server remove selected'], not: [] },
+    { refusal: 'a replaced Happier Cloud', entry: 'cloud', saved: 'srv_before', claims: 'srv_after', help: [], not: ['server remove'] },
+    { refusal: 'a Stack identity owned by another entry', entry: 'selected', saved: 'srv_before', claims: 'srv_owner', replaces: 'srv_before',
+      help: [], not: ['--server-url', 'server remove'] },
+  ])('gives the help that fits $refusal', async ({ entry, saved, claims, replaces, help, not }) => {
+    await withTempDir('happier-profile-refusal-help-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const publishedAt = (serverUrl: string, homeServerIdentityId: string) => ({ v: 1 as const, homeServerIdentityId,
+        canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https' as const, url: serverUrl }] });
+      const ownerUrl = 'https://owner.example.test';
+      await setServerProfileEndpointsById({ id: 'owner', serverUrl: ownerUrl, webappUrl: ownerUrl });
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor: publishedAt(ownerUrl, 'srv_owner'),
+        expectedProfileId: 'owner', observation: 'exact' });
+      if (entry !== 'cloud') {
+        await setServerProfileEndpointsById({ id: entry, serverUrl: 'https://selected.example.test', webappUrl: 'https://selected.example.test' });
+      }
+      const serverUrl = entry === 'cloud' ? 'https://cloud.example.test' : (await getServerProfile(entry)).serverUrl;
+      if (saved) await adoptServerProfileHomeConnectionDescriptor({ descriptor: publishedAt(serverUrl, saved),
+        expectedProfileId: entry, createIfMissing: true, observation: 'exact' });
+
+      const refusal = await adoptServerProfileHomeConnectionDescriptor({ descriptor: publishedAt(serverUrl, claims), expectedProfileId: entry,
+        observation: 'exact', ...(replaces ? { replacesHomeServerIdentityId: replaces } : {}) }).then(() => null, (error: unknown) => error);
+
+      expect(refusal).toMatchObject({ code: 'identity_mismatch' });
+      for (const advice of help) expect((refusal as Error).message).toContain(advice);
+      for (const advice of not) expect((refusal as Error).message).not.toContain(advice);
+    });
+  });
+
   it.each(['env', 'stack'] as const)('starts a seeded daemon when the %s profile already owns its Home', async ownerKind => {
     await withTempDir('happier-profile-identity-reuse-', async homeDir => {
       const serverUrl = 'http://fixture.localhost:3012';

@@ -125,6 +125,14 @@ export class ServerProfileIdentityMismatchError extends Error {
   }
 }
 
+/** What a person is told when the Home that answered isn't the one saved in this entry, and how to replace it. */
+export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name'>): string {
+  const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
+  // Happier Cloud's entry can't be removed.
+  return profile.id === 'cloud' ? refusal
+    : `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", then sign in again with --server-url and its address.`;
+}
+
 export class ServerProfileDescriptorInvalidError extends Error {
   readonly name = 'ServerProfileDescriptorInvalidError';
   readonly code = 'invalid_home_descriptor' as const;
@@ -659,9 +667,9 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     assertValidStoredHomeDescriptors(servers);
     const identityMatch = findUniqueProfileByHomeServerIdentityId(servers, incoming.homeServerIdentityId);
     const identityMatchId = identityMatch?.[0] ?? null;
-    if (opts.replacesHomeServerIdentityId && identityMatchId && identityMatchId !== expectedProfileId) {
+    if (opts.replacesHomeServerIdentityId && identityMatch && identityMatchId !== expectedProfileId) {
       throw new ServerProfileIdentityMismatchError(
-        `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
+        `The new Home identity already belongs to the saved entry "${identityMatch[1].name}", so nothing was changed.`,
       );
     }
     let descriptor = incoming;
@@ -681,7 +689,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
         || !incoming.endpoints.every(endpoint => endpoint.kind === 'https'
           ? isKnownUrl(endpoint.url) : isKnownIrohEndpoint(endpoint))) {
         throw new ServerProfileIdentityMismatchError(
-          `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
+          `This Home is already saved on this computer as "${owner.name}", and what it reported here doesn't match that entry. `
+          + `Use its saved address: add --server-url ${owner.serverUrl}`,
         );
       }
       // Moved addresses belong to the incoming revision. Claiming that revision without
@@ -700,9 +709,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     const reestablishes = Boolean(opts.replacesHomeServerIdentityId)
       && expectedIdentity === opts.replacesHomeServerIdentityId && expectedIdentity !== incoming.homeServerIdentityId;
     if (expectedIdentity && expectedIdentity !== incoming.homeServerIdentityId && !reestablishes) {
-      throw new ServerProfileIdentityMismatchError(
-        `Profile ${expectedProfileId} belongs to Home ${expectedIdentity}, not ${incoming.homeServerIdentityId}`,
-      );
+      throw new ServerProfileIdentityMismatchError(formatDifferentHomeRefusal(expected!));
     }
 
     resolvedId = identityMatchId ?? expectedProfileId ?? '';
