@@ -60,9 +60,16 @@ function readBlobs(git, oids) {
   const bytes = git(['cat-file', '--batch'], { input: Buffer.from(`${oids.join('\n')}\n`), encoding: 'buffer' });
   for (let offset = 0; offset < bytes.length;) {
     const end = bytes.indexOf(10, offset);
-    const [oid, , size] = bytes.subarray(offset, end).toString('utf8').split(' ');
-    contents.set(oid, bytes.subarray(end + 1, end + 1 + Number(size)).toString('utf8'));
-    offset = end + 2 + Number(size);
+    if (end < 0) break;
+    const [oid, type, size] = bytes.subarray(offset, end).toString('utf8').split(' ');
+    offset = end + 1;
+    // Missing objects have a header only. Leave them to the direct read.
+    if (type === 'missing') continue;
+    if (type !== 'blob' || !/^\d+$/u.test(size)) break;
+    const next = offset + Number(size);
+    if (bytes[next] !== 10) break;
+    contents.set(oid, bytes.subarray(offset, next).toString('utf8'));
+    offset = next + 1;
   }
   return contents;
 }
@@ -90,16 +97,19 @@ function observeWorkingSource(observe, file, digest) {
 export function createRevisionViewReader(repo, { trackedOnly = false, observe, deferExports } = {}) {
   const git = gitIn(repo);
   const views = new Map();
+  // Blob contents are immutable across revisions. Paths, resolution and
+  // export tables depend on the enclosing tree and stay in each view.
+  const contents = new Map();
   let checkoutChanges;
   const changedOnDisk = file => (checkoutChanges ??= workingTreeChanges(git)).has(file);
   return rev => {
     const tree = git(['rev-parse', '--verify', `${rev}^{tree}`]).trim();
-    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk, observe, deferExports));
+    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, contents, trackedOnly, changedOnDisk, observe, deferExports));
     return views.get(tree);
   };
 }
 
-function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, deferExports) {
+function buildRevisionView(repo, git, rev, contents, trackedOnly, changedOnDisk, observe, deferExports) {
   ts ??= require('typescript');
   const entries = new Map();
   const collectEntries = (args, consume) => {
@@ -128,7 +138,6 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
       for (const [file, { oid }] of entries) yield [file, oid];
     },
   };
-  const contents = new Map();
   const hasFile = file => {
     observe?.files.add(file);
     return blobs.has(file);

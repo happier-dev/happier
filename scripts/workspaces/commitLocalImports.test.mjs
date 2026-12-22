@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -440,6 +441,18 @@ test('revision export lookups reuse the complete result of recurring names acros
   await write(branch, "export * from './root.js';\nexport * from 'unknown-exports';\n");
   await write(leaf, 'export const present = 1;\n');
   const tree = commit('apps/ui');
+  // Count actual Git blob reads across both views, including batched manifests.
+  const reads = [];
+  const run = childProcess.execFileSync;
+  const probe = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    if (command === 'git' && args[0] === 'cat-file') {
+      if (args[1] === '--batch') reads.push(...options.input.toString().trim().split('\n'));
+      if (args[1] === 'blob') reads.push(args[2]);
+    }
+    return run(command, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { probe.mock.restore(); syncBuiltinESMExports(); });
   const tracked = new Set();
   const readRevision = createRevisionViewReader(repo, { trackedOnly: true, observe: { files: tracked } });
   const view = readRevision(tree);
@@ -459,9 +472,29 @@ test('revision export lookups reuse the complete result of recurring names acros
 
   await write(leaf, 'export const replacement = 2;\n');
   const moved = readRevision(commit(leaf));
+  assert.equal(moved.exportsName(root, 'replacement'), true);
   assert.equal(moved.exportsName(leaf, 'present'), false);
   assert.ok(tracked.has(leaf), 'a changed tree must resolve the name from its own blob');
   assert.equal(view.exportsName(leaf, 'present'), true);
+  assert.equal(reads.length, new Set(reads).size, 'one Git read per distinct blob across parent and candidate');
+});
+
+test('a missing batch object stays unreadable until it arrives, unlike an empty blob', async t => {
+  const { repo } = await fixture(t);
+  const git = (input, ...args) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
+  const text = 'export const present = true;\n';
+  const pending = git(text, 'hash-object', '--stdin');
+  const empty = git('', 'hash-object', '-w', '--stdin');
+  const files = `100644 blob ${pending}\tpending.ts\n100644 blob ${empty}\tempty.ts\n`;
+  const readRevision = createRevisionViewReader(repo);
+  const before = readRevision(git(files, 'mktree', '--missing'));
+  before.prefetch(['pending.ts', 'empty.ts']);
+  assert.equal(before.read('empty.ts'), '');
+  assert.throws(() => before.read('pending.ts'), { status: 128 });
+
+  git(text, 'hash-object', '-w', '--stdin');
+  const after = readRevision(git(files + `100644 blob ${empty}\tother.ts\n`, 'mktree'));
+  assert.equal(after.read('pending.ts'), text);
 });
 
 test('a revision view lists every tracked blob for import-cycle environment hashing', async t => {
