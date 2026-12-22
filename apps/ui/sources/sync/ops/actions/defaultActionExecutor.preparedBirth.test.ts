@@ -544,9 +544,11 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { select: () => ({ body: { status: 'ready', revision: profileGuard } }) });
     homes.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: { status: 'absent' } });
     homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: raw => {
-        const { id } = ProfileRowReadRequestV1Schema.parse(raw);
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(raw);
         const row = presetRows.get(id);
-        return { body: row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' } };
+        const read = row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' };
+        // An addressed launch read also captures the transfer control row (ProfileRowReadWithTransferV1).
+        return { body: includeTransferControl ? { row: read, transferControl: { status: 'absent' } } : read };
     } });
     homes.answer(serverId, `POST ${PROFILE_RECORDS_ROUTE_V1}`, { select: (raw, http) => {
         expectBearer(http.init);

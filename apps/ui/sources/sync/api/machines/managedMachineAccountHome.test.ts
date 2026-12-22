@@ -9,8 +9,8 @@ import { createManagedMachinePresetResizeOverrideV1, openManagedMachinePresetRec
     sealManagedMachinePresetContentV1, withManagedMachinePresetRecipientDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
-import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -18,6 +18,7 @@ import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/pl
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { admitUiManagedAccountHome, createUiManagedAccountHome } from './managedMachineAccountHome';
 
 // Load the Account transport with the suite so source transformation time is outside the action assertions.
@@ -58,31 +59,22 @@ describe('Account managed admission boundary', () => {
         const { hydrateUiManagedOpaquePreset } = await import('./managedMachineAccountAcquire');
         const accountId = machine.custodianAccountId;
         const presetId = 'preset';
-        const seed = new Uint8Array(32).fill(71);
-        const publicKey = deriveBoxPublicKeyFromSeed(seed);
-        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(99));
+        // The active writer seals only to a signed current recipient; this Account has no classical key at the Home.
+        const recoverySecret = new Uint8Array(32).fill(71);
+        const signed = await makeSignedAccountResourceRecipient({ homeId: 'srv_managed_home', accountId, recoverySecret });
+        const recipient = await createXWingDraft11Recipient(signed.xWingSeed);
         const kem = await loadXWingDraft11();
         const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-        const sealed = sealManagedMachinePresetContentV1({
-            mode: 'e2ee', presetId, randomBytes,
+        const classicalPublicKey = deriveBoxPublicKeyFromSeed(recoverySecret);
+        const { content, recipients } = await sealManagedMachinePresetContentV1({
+            mode: 'e2ee', presetId, randomBytes, homeId: 'srv_managed_home', actor: null,
             content: { v: 1, name: 'Private preset', launch },
             recipientCensus: [{ account: { kind: 'account', accountId, name: 'Owner', firstName: 'Owner',
                 lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' }],
+            readiness: { status: 'available', contentPublicKey: encodeBase64(classicalPublicKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classicalPublicKey) }, envelopeStatus: 'missing',
+            ...signed.projection }],
         });
-        const { content } = sealed;
-        const accountKey = deriveBoxSecretKeyFromSeed(seed);
-        const dataKey = openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(sealed.recipients[0]!.envelope.encryptedDataKey), recipientSecretKeyOrSeed: accountKey,
-        });
-        accountKey.fill(0);
-        if (!dataKey) throw new Error('Expected predecessor fixture key');
-        const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine-preset',
-            recipientPublicKey: recipient.publicKey, dataKey, kem, randomBytes }));
-        dataKey.fill(0);
-        const recipients = [{ accountId, envelope: { encryptedDataKey: currentEnvelope,
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) } }];
         const openCurrentDataKey = async (envelope: string) => openEncryptedDataKeyEnvelopeV1({
             envelope: decodeBase64(envelope), recipient, kem, purpose: 'machine-preset',
         });
