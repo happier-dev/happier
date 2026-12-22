@@ -13,7 +13,8 @@ describe('Workflow host Action contract failures', () => {
     const actions = createActionExecutor({});
     const read = createWorkflowHostActionContractReader({ token: 'token', sessionId: 'session', mode: 'plain', ctx: null,
       credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://home.test',
-    }, async input => actions.execute('action.spec.get', input, { surface: 'cli' }));
+    }, async (_actionId, _target, complete) => ({ ok: true,
+      result: await complete(input => actions.execute('action.spec.get', input, { surface: 'cli' })) }));
     const target = { machineId: 'machine', directory: '/repo' };
     expect(await read('action.spec.get', target)).toMatchObject({ inputSchema: expect.any(Object) });
     let thrown: unknown;

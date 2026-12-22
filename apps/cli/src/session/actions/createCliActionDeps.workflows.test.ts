@@ -86,6 +86,7 @@ import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { manifest as accountWorkflowStartManifest } from './accountWorkflowStart.testkit';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import * as runtimeLease from '@/plugins/runtime/reload/runtimeLease';
 import { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -453,6 +454,63 @@ describe('createCliActionDeps workflow boundary', () => {
     // Past the origin ingress, the Start continues as the requester; it is no longer refused for its workspace.
     expect(JSON.stringify(result), JSON.stringify(result)).not.toContain('caller_workspace_unavailable');
   });
+
+  it('reads a whole Account Action contract from one runtime when a Workflow starts', async () => {
+    const lease = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
+    });
+    await lease.release();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const homeUrl = 'https://account-contract.test';
+    const home = Fastify();
+    registerAccountHomeHttp(home, { accountId: 'account-1', serverId: 'srv_contract_home' });
+    await registerAuthoredAccountActionRelease(home, 'account-1', { includeBundledPluginIds: ['happier.design'] });
+    onTestFinished(() => home.close());
+    // One Account runtime selects each plugin once; selections count composed runtimes.
+    const selectionPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'];
+    let designSelections = 0;
+    const viaHome = async (method: 'GET' | 'POST', url: string, payload?: unknown) => {
+      const path = new URL(url);
+      if (path.pathname === selectionPath && JSON.stringify(payload).includes('happier.design')) designSelections += 1;
+      const response = await home.inject({ method, url: path.pathname + path.search,
+        ...(payload === undefined ? {} : { payload: JSON.stringify(payload), headers: { 'content-type': 'application/json' } }) });
+      return { status: response.statusCode, data: response.json() };
+    };
+    const baseGet = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
+      return url.endsWith('/v1/account/encryption') ? viaHome('GET', url) : baseGet(url);
+    });
+    const basePost = http.post.getMockImplementation()!;
+    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) =>
+      new URL(url).pathname.startsWith('/v1/plugins/') ? viaHome('POST', url, body) : basePost(url, body));
+    http.request.mockResolvedValue({ status: 200, data: { v: 1, rows: [] } });
+    const observeMachine = async (method: string) => {
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+        protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, actionsById: {} } };
+      throw new Error(`Unexpected Machine RPC ${method}`);
+    };
+    machineRpc.mockImplementation(async ({ method }: { method: string }) => observeMachine(method));
+    const identity = createMachineInstallationIdentityFixture();
+    const deps = createCliActionDeps({ token, credentials, serverId: 'profile', serverHttpBaseUrl: homeUrl,
+      serverIdentityId: 'srv_contract_home', resolveServerFeaturesSnapshot: () => enabledFeatures as never,
+      externalActionMachineRequestPrivateKey: Buffer.from(identity.privateKeyBase64, 'base64url'),
+      externalActionMachineInstallationId: identity.installationId, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: observeMachine },
+    });
+    const result = await runWithServerHttpBaseUrl(homeUrl, () => createActionExecutor(deps).execute('workflow.run.start', {
+      runId: '77777777-7777-4777-8777-777777777781', source: { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [
+        { kind: 'action', id: 'read', actionId: 'happier.design/actions/work/read', input: {
+          ref: { kind: 'literal', value: { serverId: 'srv_contract_home', artifactId: 'work' } } } },
+      ] } } },
+    { surface: 'cli', authority: 'account_automation', serverId: 'profile',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: tmpdir() } } }));
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    // The contract has many schema pages; none of them composes the plugins again.
+    expect(designSelections).toBe(1);
+  }, 60_000);
 
   it('names an unusable E2EE currentness reading instead of an unknown Run encryption failure', async () => {
     // C114 (BL4-CONFIRM-B 11-23): the person saw content_unavailable with

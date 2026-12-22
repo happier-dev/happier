@@ -1,6 +1,6 @@
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import type { ActionId } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { evaluateInputPredicate } from '@happier-dev/protocol/inputs/inputPredicates';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
@@ -67,6 +67,24 @@ export function executeAccountPluginAction(params: AccountPluginActionRequest): 
     (runtime, credentials, requester) => executeInAccountRuntime(params, runtime, credentials, requester));
 }
 
+/** Reads one contract page by page from one admitted Account runtime, never composing it again per page. */
+export async function readAccountPluginActionSpec<T>(
+  { actionId, ...request }: Omit<AccountPluginActionRequest, 'input'>,
+  complete: (readPage: (input: Readonly<{ id: string; includeOutputSchema: boolean; schemaPath?: string }>) => Promise<ActionExecuteResult>) => Promise<T>,
+): Promise<{ matched: false } | { matched: true; result: { ok: true; result: T } | Extract<ActionExecuteResult, { ok: false }> }> {
+  const read = { ...request, actionId: 'action.spec.get' as const };
+  const attempt = await withAccountPluginActionRuntime({ ...read, input: { id: actionId } },
+    async (runtime, credentials, requesterOperation) => ({ spec: await complete(async input => {
+      const page = await executeInAccountRuntime({ ...read, input }, runtime, credentials, requesterOperation);
+      return page.matched ? page.result
+        : { ok: false, errorCode: 'plugin_action_handler_missing', error: 'plugin_action_handler_missing' };
+    }) }));
+  if ('spec' in attempt) return { matched: true, result: { ok: true, result: attempt.spec } };
+  if (!attempt.matched) return { matched: false };
+  if (attempt.result.ok) throw new Error('invalid_action_spec_read');
+  return { matched: true, result: attempt.result };
+}
+
 /** The executor already admitted and claimed the replay. Reopen its Account handler. */
 export function replayAccountPluginAction(host: AccountPluginActionRuntimeRequest['host'],
   invocation: Parameters<AccountActionInvoker>[0]): Promise<CurrentProcessPluginActionExecutionAttempt> {
@@ -113,7 +131,7 @@ export async function readAccountPluginActionDefinition(host: AccountPluginActio
 }
 
 /** Selects Account custody for both invocation and host-private declaration reads. */
-async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null }>(
+async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
   params: AccountPluginActionRuntimeRequest,
   useRuntime: (runtime: AccountExecutionRuntime, credentials: StoredCredentials, requester?: RequesterAccountActionContext) => T | Promise<T>,
   readDaemonDeclaration?: (manifest: PluginPortableReleaseManifestV1,
@@ -349,7 +367,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     let retired: { attempt: CurrentProcessPluginActionExecutionAttempt; pluginId: string; custodyId: string };
     try {
       const attempt = await useRuntime(runtime, credentials, requester);
-      if ('definition' in attempt || !attempt.matched || attempt.result.ok || attempt.result.errorCode !== 'plugin_action_generation_retired'
+      if ('definition' in attempt || 'spec' in attempt || !attempt.matched || attempt.result.ok || attempt.result.errorCode !== 'plugin_action_generation_retired'
         || attempt.result.effectAttempted !== false || !pluginId || params.actionId !== 'action.invoke'
         || params.inheritedInvocation || params.context?.expectedContributedActionOccurrenceId !== undefined
         || (params.input && typeof params.input === 'object' && 'expectedContributorOccurrenceId' in params.input)) return attempt;

@@ -1061,11 +1061,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const definition = await readAccountPluginActionDefinition(params, selection.id, caller);
       return definition ? [definition] : [];
     },
-    readLocalActionSpec: async (input, target) => {
+    readLocalActionSpec: async (actionId, target, complete) => {
       const installedMachineId = localMachineId ?? (await readCurrentMachineControlIdentity()).machineId;
       if (target.machineId !== installedMachineId) return null;
       const deps = readEffectiveDeps?.() ?? actionDeps;
-      const contributed = parseQualifiedPluginActionId(input.id);
+      const contributed = parseQualifiedPluginActionId(actionId);
       const context: ActionExecutorContext = {
         surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
         workflowActionContractRead: true,
@@ -1074,11 +1074,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ...(target.signal ? { signal: target.signal } : {}),
       };
       if (contributed) {
-        const { executeAccountPluginAction } = await import('./executeAccountPluginAction');
-        const account = await executeAccountPluginAction({ host: params, deps, actionId: 'action.spec.get', input, context });
+        const { readAccountPluginActionSpec } = await import('./executeAccountPluginAction');
+        const account = await readAccountPluginActionSpec({ host: params, deps, actionId, context }, complete);
         if (account.matched) return account.result;
       }
-      return createActionExecutor(deps).execute('action.spec.get', input, context);
+      const executor = createActionExecutor(deps);
+      return { ok: true, result: await complete(input => executor.execute('action.spec.get', input, context)) };
     },
     ...(nativeAccount ? { nativeAccount } : {}), deploymentAction: (...args) => actionDeps.deploymentAction!(...args),
     executeFilesystem: request => (readEffectiveDeps?.().filesystemActionExecute ?? filesystemDeps.filesystemActionExecute)!(request),
