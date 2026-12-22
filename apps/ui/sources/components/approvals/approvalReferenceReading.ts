@@ -36,6 +36,7 @@ import { describeUnnamedApprovalSession, resolveApprovalHomeName, resolveApprova
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
+import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -94,6 +95,7 @@ import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsageReading';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 type ApprovalReference = ApprovalActionReference;
 
 export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; subject?: 'managedMachine';
@@ -187,7 +189,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     }
     sources.principalName = await readApprovalPrincipalName(principal, scope, signal, () => { account.assertCurrent(); return true; });
     if (sources.principalName !== null) account.assertCurrent();
-    if (reference.kind === 'approvalProfile' && reference.id !== null) {
+    if (reference.kind === 'approvalProfile' && reference.id !== null && !getBuiltInApprovalProfileV1(reference.id)) {
         try {
             sources.approvalProfileName = (await readApprovalProfileDescriptor(account, reference.id, signal))?.name;
         } catch {
@@ -587,7 +589,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const credentialProjection = useApprovalTeamCredentialResource(credentialResourceId, approvalServerId);
     const principal = useApprovalPrincipalName(credentialAudience
         ? credentialAudiencePrincipal(credentialAudience, credentialProjection.resource?.teamId) : reference, approvalServerId);
-    const profileId = reference?.kind === 'approvalProfile' ? reference.id : null;
+    const profileId = reference?.kind === 'approvalProfile' && !getBuiltInApprovalProfileV1(reference.id) ? reference.id : null;
     const nativeModel = reference?.kind === 'agentModel' ? reference : null;
     const modelTarget = nativeModel?.target && areServerProfileIdentifiersEquivalent(nativeModel.target.serverId, approvalServerId)
         ? nativeModel.target : null;
@@ -1094,9 +1096,13 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         // A detached Session follows the person's Account settings; a default picker's null is its None choice.
         if (reference.id === null) return { text: reference.unset === 'accountSettings'
             ? t('approvalProfilePage.startAccount') : approvalProfileDefaultNoneTitle(), named: true, label };
+        // A built-in profile is not an Artifact; it reads by its one translated name.
+        const builtInName = builtInApprovalProfileTitle(reference.id);
+        if (builtInName) return { text: builtInName, named: true, label };
         if (sources.approvalProfileName) return { text: sources.approvalProfileName, named: true, label };
         if (sources.approvalProfileResolving) return { text: t('common.loading'), named: false, resolving: true, label };
-        return { text: t('common.unavailable'), named: false, label };
+        // A profile this device can't read says so, never suggesting it is safe or stricter; its id stays in Technical details (J12).
+        return { text: t('approvalProfilePage.unreadableProfile'), named: false, explained: true, label };
     }
     if (sources.principalName) return { text: sources.principalName, named: true };
     if (sources.principalResolving) return { text: t('common.loading'), named: false, resolving: true };

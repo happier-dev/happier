@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "プロファイルを作成",
     startSelected: "選んだアクションだけ",
     startSelectedDescription: "空の状態で始めます。追加したものだけを実行できます。後から Happier に追加されるものも含め、それ以外はすべてオフです。",
+    unreadableProfile: "このデバイスではこのプロファイルを表示できません。削除されたか、あなたと共有されていない可能性があります。",
+    externalRestrictedTitle: "外部 / 制限付き",
     startAccount: "アカウント設定を使う",
     startAccountDescription: "アカウント設定のまま始め、例外だけを追加します。後から追加されるアクションもアカウント設定に従います。",
     startReadOnly: "読み取り専用から始める",

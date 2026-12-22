@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "建立設定檔",
     startSelected: "僅選定的動作",
     startSelectedDescription: "從空白開始。只有你加入的可以執行，其他全部關閉，包括之後加入 Happier 的動作。",
+    unreadableProfile: "此裝置無法顯示這個設定檔。它可能已被移除,或未與你共用。",
+    externalRestrictedTitle: "外部 / 受限",
     startAccount: "使用我的帳戶設定",
     startAccountDescription: "以你的帳戶設定開始，只需加入例外。之後新增的動作遵循你的帳戶設定。",
     startReadOnly: "從「唯讀」開始",

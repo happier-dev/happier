@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "Créer le profil",
     startSelected: "Seulement les actions choisies",
     startSelectedDescription: "Commence vide. Seul ce que vous ajoutez peut s’exécuter. Tout le reste est désactivé, y compris les actions ajoutées plus tard à Happier.",
+    unreadableProfile: "Cet appareil ne peut pas afficher ce profil. Il a peut-être été supprimé, ou il n'est pas partagé avec vous.",
+    externalRestrictedTitle: "Externe / Restreint",
     startAccount: "Utiliser les réglages de mon compte",
     startAccountDescription: "Commence avec les réglages de votre compte ; vous n’ajoutez que les exceptions. Les actions ajoutées plus tard suivent les réglages de votre compte.",
     startReadOnly: "Commencer en lecture seule",

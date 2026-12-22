@@ -48,6 +48,10 @@ export type ApprovalProfilePageCopy = Readonly<{
     createSubmit: string;
     startSelected: string;
     startSelectedDescription: string;
+    /** The built-in profile external triggers run under, by the name a person reads. */
+    externalRestrictedTitle: string;
+    /** An approval names a profile this device can't read: say so plainly. */
+    unreadableProfile: string;
     startAccount: string;
     startAccountDescription: string;
     startReadOnly: string;

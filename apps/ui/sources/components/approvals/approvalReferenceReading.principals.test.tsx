@@ -9,9 +9,11 @@ import * as React from 'react';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { ActionConfirmationReviewFacts } from './ActionConfirmationReview';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
+import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { t } from '@/text';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
@@ -64,6 +66,9 @@ describe('approval principal names', () => {
     it.each([
         { case: 'a saved profile', approvalProfileId: profileId, reads: profileName },
         { case: 'detach', approvalProfileId: null, reads: 'approvalProfilePage.startAccount' },
+        // A built-in profile is not an Artifact: it reads by its own name, never as an unreadable one.
+        { case: 'a built-in profile', approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+            reads: t('settingsApiTokens.detail.readOnlyActions') },
     ])('reads $case in a Session approval profile change by what it selects', async ({ approvalProfileId, reads }) => {
         const accountId = 'viewer';
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://session-profile.test', accountId });
@@ -79,6 +84,47 @@ describe('approval principal names', () => {
             expect(text).not.toContain(profileId);
             expect(text).not.toContain(t('teams.settings.memberDefaults.approvalProfileNone'));
         } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { case: 'a built-in profile', id: READ_ONLY_APPROVAL_PROFILE_ID,
+            reads: { text: t('settingsApiTokens.detail.readOnlyActions'), named: true } },
+        // Only the exact built-in ids carry a built-in name; any other builtin: id stays unreadable, and says so.
+        { case: 'an unknown builtin: id', id: 'builtin:read_only_v2',
+            reads: { text: t('approvalProfilePage.unreadableProfile'), named: false, explained: true } },
+    ])('reads $case the same in the approval card and its confirmation', async ({ id, reads }) => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://builtin-profile.test', accountId: 'viewer' });
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-builtin-profile.test', accountId: 'other' });
+        const reference = { kind: 'approvalProfile' as const, id };
+        const hook = await renderHook(() => useApprovalReferenceReading(reference, id, home), { flushOptions: { cycles: 25 } });
+        await flushHookEffects({ cycles: 25 });
+        expect(hook.getCurrent()).toMatchObject(reads);
+        const account = await captureLazyActionAccountContext(home);
+        try { expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject(reads); }
+        finally { account.dispose(); }
+        await hook.unmount();
+    });
+
+    it('says plainly that this device can\'t show a profile, folded, open and in the confirmation', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://unreadable-profile.test', accountId: 'viewer' });
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-unreadable-profile.test', accountId: 'other' });
+        const id = 'profile-removed-or-unshared';
+        const sentence = t('approvalProfilePage.unreadableProfile');
+        const presentation = describeApprovalActionFields({ actionId: 'session.approval_profile.set',
+            actionArgs: { sessionId: 'session-1', serverId: home, expectedMetadataRevision: 3, approvalProfileId: id } });
+        for (const collapsed of [true, false]) {
+            const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId={home} presentation={presentation} />);
+            try { await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence)); }
+            finally { await screen.unmount(); }
+        }
+        const reference = { kind: 'approvalProfile' as const, id };
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            const reading = await readApprovalReferenceForConfirmation(reference, account);
+            expect(reading).toMatchObject({ text: sentence, named: false, explained: true });
+            // Approve stays on: the reading never withholds the approval.
+            expect(reading).not.toHaveProperty('withholdsApproval', true);
+        } finally { account.dispose(); }
     });
 
     it.each([
@@ -139,7 +185,7 @@ describe('approval principal names', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('uses an em dash for Group and profile names the approver cannot read', async () => {
+    it('uses an em dash for a Group, and says so for a profile, the approver cannot read', async () => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://private-policy-review.test', accountId: 'viewer' });
         harness.answer(home, 'POST /v1/session-access/principals/resolve', {
             select: input => ({ body: { v: 1, principals: (input as { subjects: { kind: string }[] }).subjects
@@ -155,7 +201,9 @@ describe('approval principal names', () => {
             await vi.waitFor(() => {
                 const text = screen.getTextContent();
                 expect(text).toContain(team.name);
-                expect(text.split('—')).toHaveLength(3);
+                // The Group stays a dash; the unreadable profile says so, and neither id shows (J12).
+                expect(text.split('—')).toHaveLength(2);
+                expect(text).toContain(t('approvalProfilePage.unreadableProfile'));
                 for (const hidden of [groupId, profileId, 'Unshared profile', 'Other Home profile']) expect(text).not.toContain(hidden);
             });
         } finally { await screen.unmount(); }

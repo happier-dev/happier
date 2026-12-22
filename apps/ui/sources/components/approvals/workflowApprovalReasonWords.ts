@@ -1,8 +1,9 @@
-import { getBuiltInApprovalProfileV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/automationRunCause';
 
 import { t } from '@/text';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 /** Pull request triggers watch GitHub; a brand name is the same in every language. */
 const PULL_REQUEST_SOURCE_NAME = 'GitHub';
@@ -30,7 +31,7 @@ export function formatWorkflowApprovalReason(input: Readonly<{
         return input.pluginName ? t('workflows.triggers.guided.profile.applies.askOutside', { source: input.pluginName })
             : t('workflows.triggers.guided.profile.applies.askOutsideUnnamed');
     }
-    const profile = getBuiltInApprovalProfileV1(approvalProfileId)?.name ?? input.profiles.find((row) => row.id === approvalProfileId)?.name;
+    const profile = builtInApprovalProfileTitle(approvalProfileId) ?? input.profiles.find((row) => row.id === approvalProfileId)?.name;
     switch (source) {
         case 'step': return profile === undefined ? t('workflows.triggers.guided.profile.applies.askStepUnnamed')
             : t('workflows.triggers.guided.profile.applies.askStep', { profile });

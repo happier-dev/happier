@@ -23,6 +23,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useApprovalProfileMachineNames } from './useApprovalProfileMachineNames';
 import { useApprovalProfileAudience } from './useApprovalProfileAudience';
 import { joinList } from '@/utils/text/joinList';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 const stylesheet = StyleSheet.create(() => ({
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: HEADER_ACTIONS_GAP_PX },
@@ -46,7 +47,7 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     const router = useRouter();
     const { builtIn, profileRow, write } = props;
     const profile = profileRow?.profile ?? builtIn ?? null;
-    const title = !profileRow && builtIn ? t('settingsApiTokens.detail.readOnlyActions') : profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
+    const title = !profileRow && builtIn ? builtInApprovalProfileTitle(builtIn.id) ?? builtIn.name : profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
     const screenOptions = React.useMemo(() => ({ headerTitle: title }), [title]);
     const access = profileRow?.access ?? null;
     const isOwner = access === 'owner';

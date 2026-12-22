@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "Profil erstellen",
     startSelected: "Nur ausgewählte Aktionen",
     startSelectedDescription: "Startet leer. Nur was du hinzufügst, kann laufen. Alles andere ist aus, auch später zu Happier hinzugefügte Aktionen.",
+    unreadableProfile: "Dieses Gerät kann dieses Profil nicht anzeigen. Es wurde vielleicht entfernt oder nicht mit dir geteilt.",
+    externalRestrictedTitle: "Extern / Eingeschränkt",
     startAccount: "Meine Konto-Einstellungen verwenden",
     startAccountDescription: "Startet mit deinen Konto-Einstellungen; du fügst nur die Ausnahmen hinzu. Später hinzugefügte Aktionen folgen deinen Konto-Einstellungen.",
     startReadOnly: "Mit „Nur lesen“ starten",

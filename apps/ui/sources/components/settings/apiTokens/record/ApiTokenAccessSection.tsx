@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -27,6 +26,7 @@ import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from '../grant/
 import { summarizeApiTokenGrantPermissionModes, useApiTokenGrantModeAgentType } from '../grant/apiTokenGrantPermissionModes';
 import { useApiTokenGrantEnvironmentName, useApiTokenGrantModelGroups, useApiTokenGrantProfileName, useApiTokenSessionFacts } from '../grant/useApiTokenGrantCatalogs';
 import { describeApplyFailure, useApiTokenProfileState } from '../profile/approvalProfileConnectionPresentation';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 /** Names a fact shows before it only counts the rest. */
 const NAMED = 12;
@@ -96,8 +96,9 @@ function ProfileCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     if (state.status === 'unavailable') return <RecordFactColumn fact={{ ...base, value: t('approvalProfileConnections.nothing') }} />;
     const link = { label: t('apiTokenRecord.openProfile'), testID: 'settings-api-token-detail-profile',
         onPress: () => router.push(buildApprovalProfileSettingsRoute(profileId)) };
-    if (getBuiltInApprovalProfileV1(profileId)) {
-        return <RecordFactColumn fact={{ ...base, value: also(t('settingsApiTokens.detail.readOnlyActions')), detail: t('approvalProfilePage.readOnlyDescription'), link }} />;
+    const builtInTitle = builtInApprovalProfileTitle(profileId);
+    if (builtInTitle) {
+        return <RecordFactColumn fact={{ ...base, value: also(builtInTitle), detail: t('approvalProfilePage.readOnlyDescription'), link }} />;
     }
     return <RecordFactColumn fact={{ ...base, value: also(name ? t('apiTokenRecord.profileNamed', { name }) : t('settingsApiTokens.create.accessLimited')), link }} />;
 }

@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "Crea el perfil",
     startSelected: "Només les accions triades",
     startSelectedDescription: "Comença buit. Només es pot executar el que afegeixis. Tota la resta està desactivada, també les accions que Happier afegeixi després.",
+    unreadableProfile: "Aquest dispositiu no pot mostrar aquest perfil. Potser s'ha eliminat o no s'ha compartit amb tu.",
+    externalRestrictedTitle: "Extern / Restringit",
     startAccount: "Fes servir la configuració del meu compte",
     startAccountDescription: "Comença com la configuració del teu compte; només hi afegeixes les excepcions. Les accions que s’afegeixin després segueixen la configuració del teu compte.",
     startReadOnly: "Comença amb només lectura",

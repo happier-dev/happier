@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "Создать профиль",
     startSelected: "Только выбранные действия",
     startSelectedDescription: "Начинает пустым. Выполняться может только то, что вы добавите. Всё остальное выключено, включая добавленные позже в Happier действия.",
+    unreadableProfile: "Это устройство не может показать этот профиль. Возможно, он удалён или к нему нет общего доступа.",
+    externalRestrictedTitle: "Внешний / Ограниченный",
     startAccount: "Использовать настройки моего аккаунта",
     startAccountDescription: "Начинает с настроек аккаунта; вы добавляете только исключения. Добавленные позже действия следуют настройкам аккаунта.",
     startReadOnly: "Начать с «Только чтение»",

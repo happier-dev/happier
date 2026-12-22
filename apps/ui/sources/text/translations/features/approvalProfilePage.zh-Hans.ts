@@ -43,6 +43,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     createSubmit: "创建配置",
     startSelected: "仅选定的操作",
     startSelectedDescription: "从空白开始。只有你添加的可以运行，其他全部关闭，包括以后加入 Happier 的操作。",
+    unreadableProfile: "此设备无法显示该配置文件。它可能已被删除,或未与你共享。",
+    externalRestrictedTitle: "外部 / 受限",
     startAccount: "使用我的账户设置",
     startAccountDescription: "以你的账户设置开始，只需添加例外。以后新增的操作遵循你的账户设置。",
     startReadOnly: "从“只读”开始",
