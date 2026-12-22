@@ -29,6 +29,8 @@ import { buildDefaultConnectedServiceCredentialLifecycleDescriptor } from '../cr
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { computeConnectedServiceAccessTokenFingerprint } from './credentialFreshness/tokenFingerprint';
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
+import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 
 const { spawnSpy } = vi.hoisted(() => ({
   spawnSpy: vi.fn(),
@@ -2073,6 +2075,101 @@ afterEach(() => {
       releaseDistribution();
       await distributionOwner;
     }
+  });
+
+  it('lets two sessions of one profile recover from an auth failure at the same time', async () => {
+    const harness = await buildGroupHomeOwnershipHarness();
+    const sessionIds = ['session-group-owner-a', 'session-group-owner-c'];
+    const connectedServices = {
+      v: 1 as const,
+      bindingsByServiceId: {
+        'claude-subscription': {
+          source: 'connected' as const,
+          selection: 'group' as const,
+          groupId: 'pool',
+          profileId: 'workA',
+        },
+      },
+    };
+    harness.coordinator.registerSpawnTarget({
+      pid: 129,
+      agentId: 'claude',
+      sessionId: 'session-group-owner-c',
+      sessionDirectory: await mkdtemp(join(tmpdir(), 'happier-connected-services-project-group-owner-c-')),
+      connectedServicesBindingsRaw: connectedServices,
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'group',
+          serviceId: 'claude-subscription',
+          groupId: 'pool',
+          activeProfileId: 'workA',
+          fallbackProfileId: 'workB',
+          generation: 4,
+        }]),
+      },
+      materializationKey: 'session-claude-group-owner-c',
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        access_token: 'rotated-access',
+        refresh_token: 'rotated-refresh',
+        expires_in: 3600,
+      }),
+    })) as unknown as typeof fetch);
+
+    // The daemon shares one lock registry between recovery and the application of refreshed auth.
+    const switchCore = createConnectedServiceSessionAuthSwitchCore();
+    const appliedSessionIds = new Set<string>();
+    harness.onAuthUpdated.mockImplementation(async (event: Readonly<{
+      affectedTargets: ReadonlyArray<Readonly<{ sessionId: string }>>;
+    }>) => {
+      for (const { sessionId } of event.affectedTargets) {
+        await switchCore.run({
+          sessionId,
+          reason: 'automatic_runtime_failure',
+          acceptLoan: true,
+          execute: async () => { appliedSessionIds.add(sessionId); },
+        });
+      }
+    });
+
+    const outcomes = new Map<string, Readonly<{ status: string; applied: boolean }>>();
+    for (const sessionId of sessionIds) {
+      void handleConnectedServiceRuntimeAuthFailureForSession({
+        getChildren: () => sessionIds.map((happySessionId, index) => ({
+          startedBy: 'daemon',
+          happySessionId,
+          pid: index === 0 ? 127 : 129,
+          spawnOptions: { directory: '/tmp/project', connectedServices },
+        })),
+        switchCoordinator: { switchAfterClassifiedFailure: vi.fn() },
+        switchCore,
+        credentialRefreshService: harness.coordinator,
+        sessionId,
+        switchesThisTurn: 0,
+        classification: {
+          kind: 'auth_expired',
+          limitCategory: 'auth_invalid',
+          serviceId: 'claude-subscription',
+          profileId: 'workA',
+          groupId: 'pool',
+          resetsAtMs: null,
+          planType: null,
+          rateLimits: null,
+          source: 'structured_provider_error',
+        },
+      }).then(
+        ({ status }) => outcomes.set(sessionId, { status, applied: appliedSessionIds.has(sessionId) }),
+        (error: unknown) => outcomes.set(sessionId, { status: String(error), applied: false }),
+      );
+    }
+
+    await expect.poll(() => Object.fromEntries(outcomes), { timeout: 2_000 }).toEqual({
+      'session-group-owner-a': { status: 'credential_refreshed', applied: true },
+      'session-group-owner-c': { status: 'credential_refreshed', applied: true },
+    });
+    expect(harness.api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
   });
 
   it('reports a successful old-member refresh as superseded when the session materializes current group truth', async () => {
