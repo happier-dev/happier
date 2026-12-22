@@ -2,8 +2,8 @@ import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happie
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { projectReviewRoundQualityV1, readReviewRoundRangeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewPrRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewQualityPresentationV1';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createScopedAccountSettingSource } from '@/sync/store/settingsReadHooks';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { getReviewDetailSnapshot, reviewDetailKey, subscribeReviewDetail, type ReviewDetailData } from '@/sync/store/domains/reviews/detail';
 
@@ -13,6 +13,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
 }>): PluginUiResourceStore {
     // The Action reader reaches plugin composition, so acquire it after composition loads.
     const owner = () => import('@/sync/engine/reviews/detail');
+    const qualityAggregation = createScopedAccountSettingSource(input.lifetime.scope, 'reviewQualityAggregation');
     const reviewInputFor = (resource: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         if (typeof resource === 'string' || !('hostRead' in resource) || resource.hostRead !== 'review.get') {
             throw Object.assign(new Error('Unsupported Review host read'), { code: 'unsupported_method', retryable: false });
@@ -59,10 +60,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
         const roundRevision = round.reviewedHead ? { roundOrdinal, reviewedHead: round.reviewedHead, range } : undefined;
         if (round.state !== 'completed' && round.state !== 'partial') return { roundRevision, roundRange: range };
         try {
-            const { settings, settingsScope } = getStorage().getState();
-            const aggregation = areServerAccountScopesEqual(settingsScope, input.lifetime.scope)
-                ? settings.reviewQualityAggregation : 'lowest';
-            const quality = projectReviewRoundQualityV1(round, aggregation);
+            const quality = projectReviewRoundQualityV1(round, qualityAggregation.read());
             const roundQuality: ReviewPrRoundQualityV1 | undefined = quality ? {
                 roundOrdinal, aggregation: quality.aggregation, score: quality.score,
                 reviewers: quality.reviewers.map(({ displayName, score }) => ({ displayName, score })),
@@ -106,12 +104,12 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
                 const snapshot = getReviewDetailSnapshot(key);
                 if (snapshot.error || snapshot.status === 'ready' && !snapshot.stale) listener({ kind: 'invalidated' });
             });
-            const unsubscribeSettings = getStorage().subscribe(() => {
+            const unsubscribeSettings = qualityAggregation.subscribe(() => {
                 const data = getReviewDetailSnapshot(key).data;
                 const ordinal = roundOrdinal ?? data?.review.currentRoundOrdinal;
                 const round = data?.record?.rounds.find(candidate => candidate.ordinal === ordinal);
                 if (round?.reviewerQuality?.length) listener({ kind: 'invalidated' });
-            }, { settings: ['reviewQualityAggregation'], settingsScope: true });
+            });
             const dispose = () => {
                 unsubscribe(); unsubscribeSettings(); release();
                 options?.signal?.removeEventListener('abort', dispose);

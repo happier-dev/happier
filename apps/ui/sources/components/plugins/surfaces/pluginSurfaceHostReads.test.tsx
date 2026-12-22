@@ -29,6 +29,8 @@ import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/se
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
@@ -590,6 +592,26 @@ describe('mounted native and hosted host reads', () => {
         const screen = await renderScreen(<PluginHostApiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
             accountLifetime={lifetime} mountedPluginId="happier.scm.forge.github"><Probe /></PluginHostApiProviderInternal>);
         try {
+            if (scenario === 'current') {
+                const prior = storage.getState();
+                const settingsScope = { serverId: 'foreground-home', accountId: 'foreground-account' };
+                try {
+                    const readQuality = async () => {
+                        const content = await native.api.readResource(resource);
+                        return JSON.parse(new TextDecoder().decode(content.bytes)).roundQuality;
+                    };
+                    await act(async () => {
+                        storage.setState({ settingsScope, settings: { ...settingsDefaults, reviewQualityAggregation: 'lowest' } });
+                        saveAccountSettings(lifetime.scope, { ...settingsDefaults, reviewQualityAggregation: 'median' }, 1);
+                    });
+                    expect(await readQuality()).toMatchObject({ aggregation: 'median', score: 3.5 });
+                    await expect.poll(() => evidence?.quality).toMatchObject({ aggregation: 'median', score: 3.5 });
+                    await act(async () => { saveAccountSettings(lifetime.scope, settingsDefaults, 2); });
+                    await expect.poll(() => evidence?.quality).toMatchObject({ aggregation: 'lowest', score: 2 });
+                } finally {
+                    await act(async () => { storage.setState({ settingsScope: prior.settingsScope, settings: prior.settings }); });
+                }
+            }
             if (status === 'current') {
                 await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: second.roundOrdinal,
                     reviewedHead: observedHead, quality: { roundOrdinal: second.roundOrdinal, score: 2 },

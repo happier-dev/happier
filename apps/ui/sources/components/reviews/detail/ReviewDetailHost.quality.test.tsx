@@ -1,5 +1,9 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { storage } from '@/sync/domains/state/storageStore';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
@@ -10,6 +14,7 @@ import {
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
+const { ReviewDetailHost } = await import('./ReviewDetailHost');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
   | undefined;
@@ -86,7 +91,6 @@ async function renderReview(
     serverUrl: 'https://review-quality.test',
     settings,
   });
-  const { ReviewDetailHost } = await import('./ReviewDetailHost');
   return await fixture.render(
     <ReviewDetailHost
       artifact={reviewArtifact(fixture.scope.serverId, state, scored)}
@@ -95,6 +99,25 @@ async function renderReview(
     />,
   );
 }
+
+it('uses the addressed Home’s setting and updates the open Review from that Home', async () => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://addressed-review-quality.test' });
+  const previous = storage.getState();
+  const settingsScope = { serverId: 'foreground-home', accountId: 'foreground-account' };
+  const addressedScope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+  storage.setState({ settingsScope, settings: { ...settingsDefaults, reviewQualityAggregation: 'lowest' } });
+  saveAccountSettings(addressedScope, { ...settingsDefaults, reviewQualityAggregation: 'median' }, 1);
+  const screen = await fixture.render(<ReviewDetailHost artifact={reviewArtifact(addressedScope.serverId, 'completed')}
+    addressedScope={addressedScope} bodyState="ready" onRetry={() => {}} />);
+  try {
+    await expect.poll(() => textOf(screen, 'review-detail:quality-score')).toBe('Quality 3/5');
+    await act(async () => { saveAccountSettings(addressedScope, settingsDefaults, 2); });
+    await expect.poll(() => textOf(screen, 'review-detail:quality-score')).toBe('Quality 2/5');
+  } finally {
+    await screen.unmount();
+    storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings });
+  }
+});
 
 function textOf(
   screen: Awaited<ReturnType<typeof renderReview>>,

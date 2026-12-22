@@ -99,7 +99,7 @@ import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflo
 import { useWorkflowInlineRunControls } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '../reviewRequesterPresentation';
-import { useSetting } from '@/sync/store/settingsReadHooks';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -562,7 +562,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const presentedRecord = React.useMemo(() => record && round && round !== storedRound
     ? { ...record, rounds: record.rounds.map(item => item === storedRound ? round : item) }
     : record, [record, round, storedRound]);
-  const qualityAggregation = useSetting('reviewQualityAggregation');
+  const qualityAggregation = useScopedAccountSetting(scope, 'reviewQualityAggregation');
   const roundQuality = React.useMemo(() => describeReviewRoundQualityV1(round, qualityAggregation), [round, qualityAggregation]);
   // Show all names each scored reviewer through the round section's name owner (`reviewRoundReviewerIdentity`): its
   // recorded name, else the name the score kept, else its place ("Reviewer 2").
